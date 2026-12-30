@@ -152,6 +152,8 @@ class Heard:
     is_lost: bool = False
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
+    # What a task that works with what is heard has got of its words.
+    handed_over: str = ""
 
     @property
     def has_early_stop(self) -> bool:
@@ -483,6 +485,12 @@ class Speech:
     def is_held_by_words(self) -> bool:
         """Whether first words hold the task, which they do until all of their part is judged or dropped."""
         return any(map(self.awaits_verdict, self.first_words.holding))
+
+    async def until_judged(self) -> None:
+        """Waits for the verdict on every part begun by now, within SEGMENT_S, HEARD_LIMIT_S and HEARD_JOB_LIMIT_S."""
+        parts = [part for part in (self.routed, *self.heard, self.hearing) if part]
+        while self.pending_change is None and any(map(self.awaits_verdict, parts)):
+            await asyncio.sleep(0.01)
 
     async def hear_out(self, check: SpeechCheck) -> bool:
         """Waits once for the verdict on what has been said up to now, before a step that cannot be undone.

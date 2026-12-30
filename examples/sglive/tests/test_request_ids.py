@@ -2800,3 +2800,37 @@ def test_decision_question_parallel_readings_share_request_options(
             and "reasoning_effort" not in body
             and "rid" not in body
         )
+
+
+@pytest.mark.parametrize(
+    "judge, words",
+    [("is_listening_task", []), ("is_still_right", ["click Pay", ["make it fifty"]])],
+)
+def test_the_judgements_of_a_listening_task_use_the_decision_credentials(
+    monkeypatch: pytest.MonkeyPatch, judge: str, words: list
+) -> None:
+    from gateway import router
+    from gateway.executor.requests import RequestOptions
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    keys = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        keys.append(request.headers["authorization"])
+        choice = {"finish_reason": "stop", "message": {"content": "yes"}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> bool:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            return await getattr(router, judge)(
+                http,
+                "http://decision/v1",
+                "Qwen3",
+                ["task"],
+                *words,
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+
+    assert asyncio.run(run())
+    assert keys == ["Bearer decision-secret"]

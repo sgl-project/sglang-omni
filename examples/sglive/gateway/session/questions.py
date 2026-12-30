@@ -8,7 +8,7 @@ import time
 
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS
-from gateway.session.failures import paused_task_instruction
+from gateway.session.failures import paused_task_instruction, typed_resume_instruction
 from gateway.session.front import REQUEST_ID, valid_request_id
 from gateway.session.memory import EventKind
 from gateway.session.phrases import (
@@ -139,6 +139,11 @@ class Questions:
             return
         else:
             pass
+        instruction = (
+            typed_resume_instruction
+            if self.executor.is_listening
+            else paused_task_instruction
+        )
         self.question_id += 1
         self.pending_question = asyncio.get_running_loop().create_future()
         self.question_owner = self.executor, owner
@@ -153,7 +158,7 @@ class Questions:
             {
                 "type": "assistant_message",
                 "kind": "question",
-                "text": why + paused_task_instruction(self.chinese),
+                "text": why + instruction(self.chinese),
                 "id": self.question_id,
                 "resume": True,
             }

@@ -532,6 +532,7 @@ class SleepTime:
         monkeypatch.setattr(browser, "time", SimpleNamespace(**clock))
         loop = {**vars(asyncio), "sleep": self.sleep}
         monkeypatch.setattr(browser, "asyncio", SimpleNamespace(**loop))
+        monkeypatch.setattr(Executor, "pause", lambda _, seconds: self.sleep(seconds))
 
     async def sleep(self, seconds: float) -> None:
         self.now_s += seconds
@@ -621,17 +622,62 @@ def test_a_watch_of_a_still_screen_is_quiet_unless_the_user_steps_in(
     assert asyncio.run(second_wait()) == quiet_waits
 
 
-def test_words_of_the_user_end_a_wait(monkeypatch) -> None:
+@pytest.mark.parametrize("is_answer", [True, False])
+def test_words_of_the_user_end_a_wait(monkeypatch, is_answer: bool) -> None:
     play = watch(monkeypatch, news_at=10**6)
+    monkeypatch.setattr(browser, "WATCH_S", (0, 60))
     draw = play.page.draw
 
     def speak(inputs: int, looks: int) -> bytes:
-        if looks == 10:
+        if looks != 10:
+            pass
+        elif is_answer:
             play.runner.clarifications.append(("Anything else?", "Skip it."))
         else:
-            pass
+            play.runner.hear("Skip it.", time.perf_counter())
         return draw(inputs, looks)
 
     play.page.draw = speak
     play.start()
     assert play.runner.quiet_waits == 0 and play.page.looks < 15
+
+
+def test_heard_words_join_the_kept_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The kept conversation left them out, and the task still reported its end."""
+    play = Play(
+        monkeypatch,
+        ["click 100 100 A", "wait", "wait", "wait"],
+        lambda inputs, looks: picture(looks * 20 % 250),
+    )
+    answer = play.reply
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        count = len(play.bodies) + 1
+        if count == 2:
+            # The verdict on the task comes after its first step.
+            play.runner.is_listening = True
+        elif count == 3:
+            play.runner.hear("the blue one, please", time.perf_counter())
+        else:
+            pass
+        return answer(request)
+
+    play.reply = reply
+    play.start()
+    told = [
+        [
+            message["content"][-1]["text"]
+            for message in body["messages"]
+            if message["role"] == "user"
+        ]
+        for body in play.bodies
+    ]
+    assert not any("the blue one" in text for text in told[2])
+    for later in told[3:]:
+        assert sum("the blue one, please" in text for text in later) == 1
+        assert sum("HEARD, a speech transcript" in text for text in later) == 1
+    for body, following in zip(play.bodies[3:], play.bodies[4:]):
+        kept = len(body["messages"]) - 1
+        assert following["messages"][:kept] == body["messages"][:kept]

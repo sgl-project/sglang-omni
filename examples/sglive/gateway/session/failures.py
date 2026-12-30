@@ -209,6 +209,14 @@ def paused_task_instruction(chinese: bool) -> str:
         return "The original task is paused. Would you like to resume it? Say yes or 'resume previous task' to continue, no to stop, or repeat your instruction."
 
 
+def typed_resume_instruction(chinese: bool) -> str:
+    """For a task that works with what is heard, where a spoken yes may be from the call."""
+    if chinese:
+        return "这个任务在听别人说话，口头回答不算数。请输入“是”继续，或输入“不”停止。"
+    else:
+        return "This task listens to other people, so a spoken answer does not count. Type yes to continue or no to stop."
+
+
 def unheard_sentence(chinese: bool) -> str:
     """Why a step that sends, deletes or pays waits after words that got no verdict."""
     if chinese:

@@ -590,6 +590,19 @@ class SophonBrainTest(unittest.IsolatedAsyncioTestCase):
                 )  # Sophon answered "cancel" itself
                 self.assertEqual([t for t in self.says() if "确认" not in t], [])
 
+    async def test_a_yes_does_not_approve_when_the_task_listens_to_people(self) -> None:
+        """The yes may be from the call; only the button approves."""
+        task = await self.call("c1", "computer_task", {"instruction": "填完 submit"})
+        for listens in (True, None):
+            with patch.object(self.gateway, "listens", AsyncMock(return_value=listens)):
+                await asyncio.wait_for(
+                    await self.call("c2", "answer_confirmation", {"approve": True}), 2
+                )
+            self.assertIn("点确认按钮", self.results()["c2"]["output"])
+            self.assertFalse(self.gateway.pending_confirm.done())
+        self.gateway.pending_confirm.set_result(True)  # the button
+        await asyncio.wait_for(task, 2)
+
     async def test_confirmed_step_still_running(self) -> None:
         FakeExecutor.after_confirm = asyncio.Event()
         with patch.object(sophon, "CONFIRM_WAIT_S", 0.1):

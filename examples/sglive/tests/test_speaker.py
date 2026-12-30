@@ -288,6 +288,35 @@ def test_short_answers_do_not_teach_or_replace_a_voice() -> None:
     asyncio.run(run())
 
 
+def test_someone_else_only_gives_a_listening_task_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Minutes of a call need what the others say, and it was dropped like talk beside the task."""
+
+    async def run() -> None:
+        words = "先别买这个，确认。"
+        async with asyncio.timeout(5), room(monkeypatch, {BYSTANDER: words}) as gateway:
+            task = await run_task(gateway)
+            gateway.executor.hear = Mock()
+            gateway.listening = asyncio.create_task(asyncio.sleep(0, True))
+            confirmation = asyncio.create_task(
+                gateway.ask_confirm({"action": "click", "target": "Send"})
+            )
+            await asyncio.sleep(0)
+            await say(gateway, *[BYSTANDER] * LONG_CHUNKS)
+            await settle(gateway)
+            assert [call.args[0] for call in gateway.executor.hear.mock_calls] == [
+                words
+            ]
+            assert ignored_reasons(gateway) == ["for_task"]
+            assert not task.done() and not confirmation.done()
+            assert not gateway.in_doubt(0)
+            gateway.pending_confirm.set_result(False)
+            assert not await confirmation
+
+    asyncio.run(run())
+
+
 def test_who_asks_for_a_task_and_who_changes_it_may_touch_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

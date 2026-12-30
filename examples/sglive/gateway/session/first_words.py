@@ -127,6 +127,7 @@ class FirstWords(AsrPartials):
                 VOCABULARY,
                 DECISION_REASONING,
                 **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                **({"is_listening": True} if await gateway.listens(0) else {}),
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None

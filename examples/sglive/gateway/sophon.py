@@ -265,6 +265,15 @@ SAY_APPROVED = {
 }  # the confirmed step is still running; its outcome is announced when it comes
 NO_CONFIRMATION = "现在没有需要确认的操作。"
 NOT_BOOLEAN = "approve 只能是 true 或 false，这次没有执行。请按用户的话重新调用。"
+# The task works with what is heard, so a spoken yes may be from the call and does not approve.
+NEEDS_CLICK = {
+    "zh": "这个任务在听别人说话，口头同意不算数，操作仍在等待确认。请用户自己点确认按钮。",
+    "en": "This task listens to other people, so a spoken yes does not count and the step still waits. The user has to press the confirm button.",
+}
+SAY_NEEDS_CLICK = {
+    "zh": "请点一下确认按钮。",
+    "en": "Please press the confirm button.",
+}
 # How often a held approval looks whether the utterance has ended
 UTTERANCE_POLL_S = 0.05
 # The outcome a stop gives the confirmation that waits for the stopped step
@@ -852,6 +861,10 @@ class SophonFront(FrontHooks):
     ) -> tuple[str, str | None]:
         gateway = self.gateway
         if pending is None or pending.done() or gateway.pending_confirm is not pending:
+            return NO_CONFIRMATION, NO_CONFIRMATION
+        elif approve and await gateway.listens(None) is not False:
+            return NEEDS_CLICK[self.task_lang], SAY_NEEDS_CLICK[self.task_lang]
+        elif pending.done() or gateway.pending_confirm is not pending:
             return NO_CONFIRMATION, NO_CONFIRMATION
         else:
             pass

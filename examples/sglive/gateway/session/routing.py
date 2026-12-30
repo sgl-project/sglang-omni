@@ -45,6 +45,8 @@ from gateway.router import (
     first_decided,
     instant,
     is_dictating,
+    is_listening_task,
+    is_still_right,
     judge_for_task,
     route_request,
     shortcut_key,
@@ -123,6 +125,10 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
+# The verdict is asked for when the task starts, so only words right after that can wait for it.
+LISTENING_VERDICT_S = 0.5
+# Longer than this, deciding on the step again is as fast.
+STILL_RIGHT_LIMIT_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -162,6 +168,9 @@ def agreed(verdicts: list[str | None]) -> str | None:
         return "stop"
     elif new == "change" or "unsure" in verdicts:
         return "unsure"
+    elif "heard" in verdicts:
+        # A stop that a pause cut in two is one in the joined reading only.
+        return "unsure" if joined == "stop" else "heard"
     else:
         return "ignore"
 
@@ -586,6 +595,25 @@ class Routing:
                 pass
             return await self.ask_user(question, executor)
 
+        async def still_right(step: str, heard: list[str]) -> bool:
+            try:
+                async with asyncio.timeout(STILL_RIGHT_LIMIT_S):
+                    return await is_still_right(
+                        self.http,
+                        DECISION_URL,
+                        DECISION_MODEL,
+                        self.task_words,
+                        step,
+                        heard,
+                        DECISION_REASONING,
+                        **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                    )
+            except (httpx.HTTPError, TimeoutError, ValueError) as error:
+                logger.warning(
+                    f"Could not tell whether a step is still right ({type(error).__name__})"
+                )
+                return False
+
         kind = TickExecutor if vision and STYLE == "tick" else Executor
         executor = kind(
             VISION_URL if vision else EXECUTOR_URL,
@@ -598,8 +626,10 @@ class Routing:
             key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
             screen=self.screen if vision else None,
+            still_right=still_right,
         )
         executor.hear_out, executor.hears_words = self.hear_out, self.hears_words
+        executor.until_judged = self.until_judged
         if self.native_controls_active and self.page_top is not None:
             executor.show_pen, executor.page_top = self.show_pen, self.page_top
         else:
@@ -673,6 +703,7 @@ class Routing:
         else:
             pass
         self.task_words, self.task_actions, self.task_steps = [], [], []
+        self.drop_listening()
         self.task, self.task_text = asyncio.current_task(), text
         self.task_request = REQUEST_ID.get()
         self.paused_change = False
@@ -837,7 +868,13 @@ class Routing:
                     VOICE.set(await voice)
                     if self.is_other_voice(VOICE.get(), heard.text or text):
                         heard.is_other_voice = True
-                        heard.text = text = ""
+                        words, heard.text, text = heard.text or text, "", ""
+                        if words and await self.listens(HEARD_LIMIT_S):
+                            # Note (Jiaxin Deng): the others in a call are who such a task listens to. They give it words,
+                            # and still cannot change it, answer it or approve a step of it.
+                            self.hand_over(words, since or time.perf_counter())
+                        else:
+                            pass
                     else:
                         pass
                 else:
@@ -866,9 +903,10 @@ class Routing:
                 )
             elif self.pending is asyncio.current_task():
                 await final.wait()
-                reason = (
-                    "other_voice" if heard and heard.is_other_voice else "no_speech"
-                )
+                if heard is None or not heard.is_other_voice:
+                    reason = "no_speech"
+                else:
+                    reason = "for_task" if heard.handed_over else "other_voice"
                 await self.broadcast({"type": "ignored", "text": "", "reason": reason})
         except asyncio.CancelledError:
             raise
@@ -982,6 +1020,7 @@ class Routing:
             else:
                 pass
             if self.task is asyncio.current_task():
+                self.drop_listening()
                 self.task_progress = None
                 self.doubted.clear()
                 if self.resume_question:
@@ -1149,6 +1188,70 @@ class Routing:
         else:
             pass
 
+    def drop_listening(self) -> None:
+        if self.listening is not None:
+            self.listening.cancel()
+            self.listening = None
+        else:
+            pass
+
+    async def judge_listening(self, executor: Executor) -> bool | None:
+        """Whether the task works with what is heard, or None if the model did not say."""
+        for _ in range(2):
+            try:
+                executor.is_listening = await is_listening_task(
+                    self.http,
+                    DECISION_URL,
+                    DECISION_MODEL,
+                    self.task_words,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                )
+            except (httpx.HTTPError, ValueError) as error:
+                logger.warning(
+                    f"Could not tell whether the task listens ({type(error).__name__})"
+                )
+            else:
+                return executor.is_listening
+        return None
+
+    async def listens(self, timeout_s: float | None) -> bool | None:
+        """Whether the running task works with what is heard, or None if that is not known in time."""
+        listening = self.listening
+        if listening is None:
+            return False
+        else:
+            if not listening.done() and timeout_s != 0:
+                await asyncio.wait([listening], timeout=timeout_s)
+            else:
+                pass
+            return (
+                listening.result()
+                if listening.done() and not listening.cancelled()
+                else None
+            )
+
+    def hand_over(self, text: str, ended_at: float) -> None:
+        """Gives the task words that it works with, each part once, though a part is also judged with the one before it."""
+        part = self.routed
+        if part is None or part.job is not asyncio.current_task():
+            pass
+        else:
+            if part.before is not None and part.before.handed_over:
+                text = part.text
+            else:
+                pass
+            # Handed over in a short pause, the part can have gone on after it.
+            if part.handed_over == text:
+                return
+            else:
+                part.handed_over = text
+        material = self.executor.hear(text, ended_at)
+        change = self.held_change
+        while change is not None:
+            change.executor.take_words([material])
+            change = change.previous
+
     async def route_during_task(
         self,
         text: str,
@@ -1157,6 +1260,7 @@ class Routing:
         *,
         resume_question: bool = False,
         limit_s: float | None = None,
+        is_listening: bool = False,
     ) -> dict:
         """Only a change or a stop may touch the task that is running."""
         part = self.routed
@@ -1196,42 +1300,57 @@ class Routing:
             talk_before = self.talk_before[0].text
         else:
             pass
-        async with asyncio.timeout(limit_s):
-            screen = await self.tabs.describe()
-            judging = [
-                judge_for_task(
-                    self.http,
-                    DECISION_URL,
-                    DECISION_MODEL,
-                    words,
-                    (
-                        self.task_words + self.held_change.words
-                        if self.held_change
-                        else self.task_words
-                    ),
-                    self.task_actions,
-                    screen,
-                    VOCABULARY,
-                    DECISION_REASONING,
-                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
-                    **({"resume_question": True} if resume_question else {}),
-                    **(
-                        {"talk_before": talk_before}
-                        if talk_before and words is readings[-1]
-                        else {}
-                    ),
+        try:
+            async with asyncio.timeout(limit_s):
+                screen = await self.tabs.describe()
+                judging = [
+                    judge_for_task(
+                        self.http,
+                        DECISION_URL,
+                        DECISION_MODEL,
+                        words,
+                        (
+                            self.task_words + self.held_change.words
+                            if self.held_change
+                            else self.task_words
+                        ),
+                        self.task_actions,
+                        screen,
+                        VOCABULARY,
+                        DECISION_REASONING,
+                        **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                        **({"resume_question": True} if resume_question else {}),
+                        **(
+                            {"talk_before": talk_before}
+                            if talk_before and words is readings[-1]
+                            else {}
+                        ),
+                        **({"is_listening": True} if is_listening else {}),
+                    )
+                    for words in readings
+                ]
+                if len(judging) == 1:
+                    # Without a task in between, so the verdict holds the old task as early as it did.
+                    verdict = await judging[0]
+                else:
+                    verdict = await first_decided(judging, agreed)
+                if verdict is None:
+                    raise ValueError(
+                        "The router gave no verdict on words during a task"
+                    )
+                else:
+                    pass
+        except (httpx.HTTPError, ValueError, TimeoutError) as error:
+            if not is_listening or part is None:
+                raise
+            else:
+                # Note (Jiaxin Deng): the task works with these words, so it gets them now. They may have been a stop, so
+                # they still keep a step back that sends, deletes or pays.
+                logger.warning(
+                    f"Words for a listening task were not judged ({type(error).__name__})"
                 )
-                for words in readings
-            ]
-            if len(judging) == 1:
-                # Without a task in between, so the verdict holds the old task as early as it did.
-                verdict = await judging[0]
-            else:
-                verdict = await first_decided(judging, agreed)
-            if verdict is None:
-                raise ValueError("The router gave no verdict on words during a task")
-            else:
-                pass
+                part.is_lost = True
+                verdict = "unsure"
         if part is None or part.job is not asyncio.current_task():
             pass
         elif verdict == "stop":
@@ -1242,7 +1361,7 @@ class Routing:
         if part is None or part.job is not asyncio.current_task():
             pass
         elif (
-            verdict == "ignore"
+            verdict in ("ignore", "heard")
             and part.early is not None
             and (
                 part.has_early_stop
@@ -1256,9 +1375,9 @@ class Routing:
             # reading of it: "你要是想让它改成发" of "…给别人，直接跟它说就行。" kept a task waiting 130 s for an answer.
             verdict, self.talk_before = "unsure", None
             self.doubt(part)
-        elif verdict == "ignore":
+        elif verdict in ("ignore", "heard"):
             part.is_talk = True
-            self.talk_before = part, time.monotonic()
+            self.talk_before = (part, time.monotonic()) if verdict == "ignore" else None
             if part.before is not None:
                 # Note (Jiaxin Deng): read on with what followed, the words before were talk. Kept, their hold made
                 # a task wait 130 s for an answer in a meeting.
@@ -1278,7 +1397,7 @@ class Routing:
         else:
             self.talk_before = None
         if verdict == "unsure":
-            verdict = "ignore"
+            verdict = "heard" if is_listening else "ignore"
         else:
             pass
         if (
@@ -1399,6 +1518,10 @@ class Routing:
                 # takes no step while the router decides, and no verdict is a stop.
                 self.executor.may_act.pause()
                 if await self.verdict_while_waiting(text) == "ignore":
+                    if await self.listens(LISTENING_VERDICT_S):
+                        self.hand_over(text, since or time.perf_counter())
+                    else:
+                        pass
                     await final.wait()
                     if self.pending is asyncio.current_task():
                         await self.broadcast({"type": "ignored", "text": text})
@@ -1414,7 +1537,22 @@ class Routing:
             # Stopping early is the safe direction, so it does not wait for the end of the utterance.
             await self.stop("voice", since)
             return
-        if self.pending_confirm and not self.pending_confirm.done():
+        is_answer_open = (
+            (self.pending_confirm is not None and not self.pending_confirm.done())
+            or self.pending_question is not None
+            or self.paused_change
+        )
+        # Typed words are always for the agent.
+        listens = not from_text and await self.listens(
+            None if is_answer_open else LISTENING_VERDICT_S
+        )
+        # Note (Jiaxin Deng): a "yes" in the call that a task listens to would approve a payment or answer for the user.
+        is_material = is_answer_open and listens is not False
+        if is_material:
+            recovery = None
+        else:
+            pass
+        if self.pending_confirm and not self.pending_confirm.done() and not is_material:
             if (
                 question_id is not None
                 or progress is not None
@@ -1482,7 +1620,7 @@ class Routing:
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
             # another client, so its words only decline and then run as a request.
             pending.set_result(False)
-        if self.resume_question:
+        if self.resume_question and not is_material:
             pending = self.pending_question
             if pending is None or not self.owns_question(question_id, pending):
                 return
@@ -1520,7 +1658,9 @@ class Routing:
             else:
                 # The user can retry or replace a failed change while the question remains open.
                 pass
-        elif question_id is not None or self.pending_question is not None:
+        elif not is_material and (
+            question_id is not None or self.pending_question is not None
+        ):
             pending = self.pending_question
             if pending is None or not self.owns_question(question_id, pending):
                 return
@@ -1601,7 +1741,7 @@ class Routing:
             ):
                 return
             partial = False
-        if self.paused_change and self.locked_task() is not None:
+        if self.paused_change and self.locked_task() is not None and not is_material:
             resume = RESUME_PREVIOUS_TASK.fullmatch(in_simplified(text.strip()))
             if resume or YES_WORDS.fullmatch(in_simplified(text)):
                 await final.wait()
@@ -1801,6 +1941,7 @@ class Routing:
                         final,
                         resume_question=recovery is not None,
                         limit_s=None if from_text else HEARD_LIMIT_S,
+                        is_listening=listens is True and recovery is None,
                     )
                 else:
                     routing = route_request(
@@ -2094,6 +2235,12 @@ class Routing:
                         }
                     )
                     return
+                elif route["action"] == "heard":
+                    self.hand_over(text, since or time.perf_counter())
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "reason": "for_task"}
+                    )
+                    return
                 elif route["action"] == "ignore":
                     self.pending_text = None
                     # Note (Jiaxin Deng): never during a task, where answering words for someone else would disturb it.
@@ -2235,6 +2382,12 @@ class Routing:
                     )
                     if look:
                         self.task_words = [*earlier, text]
+                        if STYLE == "line":
+                            self.listening = asyncio.create_task(
+                                self.judge_listening(self.executor)
+                            )
+                        else:
+                            pass
                     else:
                         pass
                     if not staged and (not run or draft is not None):
@@ -2293,6 +2446,8 @@ class Routing:
                     executor = self.make_executor(True, emit_candidate)
                     executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
+                    executor.is_listening = self.executor.is_listening
+                    executor.take_words(self.executor.untold_words())
                     executor.click_count = route.get("click_count")
                     executor.screen = None
                     task = self.look_task(

@@ -122,6 +122,10 @@ class NeedlessMark(PlaywrightError):
     """The model marked an ordinary send, so it decides again before the user is asked."""
 
 
+class NewWords(PlaywrightError):
+    """Words for the request were heard after the model had decided on a step that may not be undone."""
+
+
 class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
 
@@ -816,6 +820,19 @@ class PageChecks:
         else:
             return True
 
+    async def heed_new_words(self, action: dict) -> None:
+        """Has the step decided again if it is not right any more with the words heard since."""
+        while self.has_unseen_words.is_set() and self.heeded < len(self.heard):
+            new = [words.text for words in self.heard[self.heeded :]]
+            self.heeded = len(self.heard)
+            # Note (Jiaxin Deng): asking takes about 0.3 s and a new step 1 s, and most words change nothing about a press.
+            what = action.get("element") or action.get("key") or action.get("text")
+            step = f"{action['action']} {what or ''}".strip()
+            if self.still_right is None or not await self.still_right(step, new):
+                raise NewWords("New words were heard first. Decide again with them")
+            else:
+                await self.may_act.wait()
+
     async def allowed(
         self,
         action: dict,
@@ -931,7 +948,8 @@ class PageChecks:
         # no list of that wait, and the press went out 0.33 s after its first sound.
         if final:
             self.heard_out_at = SpeechCheck(limit_s=None)
-        if (final or await self.may_lose(action, pressed)) and self.hear_out:
+        is_careful = final or await self.may_lose(action, pressed)
+        if is_careful and self.hear_out:
             # After the user's answer the step is not heard out a second time.
             if await self.hear_out(self.heard_out_at or SpeechCheck()):
                 self.heard_out_at = None
@@ -1034,6 +1052,7 @@ class PageChecks:
                 pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
             await self.may_act.wait()
+            await self.heed_new_words(action)
             if self.stopped.is_set():
                 return False
             if (
@@ -1067,6 +1086,11 @@ class PageChecks:
         # Note (Jiaxin Deng): the reads and the question above take time, and the target is compared again below.
         await self.hear_late_words()
         await self.may_act.wait()
+        if is_careful:
+            # Also after a yes: the amount can have been corrected in the call while the question was open.
+            await self.heed_new_words(action)
+        else:
+            pass
         if self.stopped.is_set():
             return False
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
