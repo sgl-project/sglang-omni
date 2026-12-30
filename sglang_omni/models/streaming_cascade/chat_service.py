@@ -11,7 +11,6 @@ import runpy
 import sys
 from collections.abc import AsyncIterator, Sequence
 
-from sglang.srt.entrypoints import http_server
 from sglang.srt.entrypoints.openai import chat_encoding_adapters, serving_inkling
 from sglang.srt.entrypoints.openai.protocol import (
     ChatCompletionRequest,
@@ -34,8 +33,8 @@ from sglang.srt.parser.inkling_output import (  # noqa: leading-underscore  # th
 from sglang.srt.parser.inkling_renderer import load_tml_renderers
 
 from sglang_omni.models.streaming_cascade.chat_kv_budget import (
-    build_launch_server_with_total_gpu_memory_fraction,
     extract_total_gpu_memory_fraction_arg,
+    install_launch_server_total_gpu_memory_fraction,
 )
 
 STRING_TYPES = frozenset({"string", "str", "text", "varchar", "char"})
@@ -557,9 +556,7 @@ def main() -> None:
     sys.argv = [sys.argv[0], *filtered_argv]
     if total_gpu_memory_fraction is not None:
         # note (0xtoward): Pass a picklable module-level wrapper so spawned scheduler children size KV from total GPU memory minus this PID's NVML footprint.
-        http_server.launch_server = build_launch_server_with_total_gpu_memory_fraction(
-            total_gpu_memory_fraction
-        )
+        install_launch_server_total_gpu_memory_fraction(total_gpu_memory_fraction)
     else:
         pass
     runpy.run_module("sglang.launch_server", run_name="__main__", alter_sys=True)

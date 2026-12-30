@@ -9,7 +9,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from sglang.srt.entrypoints import http_server
+import sglang.srt.entrypoints as sglang_entrypoints
 from sglang.srt.entrypoints.openai import serving_inkling
 from sglang.srt.entrypoints.openai.chat_encoding_adapters import OPENAI_CHAT_WIRE
 from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest, Function, Tool
@@ -209,7 +209,6 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
         "_process_tool_call_stream",
         OpenAIServingChat._process_tool_call_stream,  # noqa: leading-underscore
     )
-    monkeypatch.setattr(http_server, "launch_server", http_server.launch_server)
     monkeypatch.setattr(
         serving_inkling, "InklingOutputParser", serving_inkling.InklingOutputParser
     )
@@ -516,9 +515,17 @@ def test_chat_service_main_wires_total_gpu_fraction_only_when_flag_passed(
         captured["server_args"] = server_args
         captured["func"] = run_scheduler_process_func
 
-    original_launch = http_server.launch_server
-    monkeypatch.setattr(chat_kv_budget, "SGLANG_LAUNCH_SERVER", fake_launch)
-    monkeypatch.setattr(http_server, "launch_server", original_launch)
+    fake_http_server = SimpleNamespace(
+        launch_server=fake_launch,
+        init_tokenizer_manager=lambda *args, **kwargs: None,
+        run_detokenizer_process=lambda *args, **kwargs: None,
+    )
+    monkeypatch.setitem(
+        sys.modules, "sglang.srt.entrypoints.http_server", fake_http_server
+    )
+    monkeypatch.setattr(
+        sglang_entrypoints, "http_server", fake_http_server, raising=False
+    )
     monkeypatch.setattr(
         serving_inkling, "InklingOutputParser", serving_inkling.InklingOutputParser
     )
@@ -543,14 +550,14 @@ def test_chat_service_main_wires_total_gpu_fraction_only_when_flag_passed(
     main()
 
     assert (
-        http_server.launch_server is original_launch
+        fake_http_server.launch_server is fake_launch
     ), "omitting --total-gpu-memory-fraction leaves upstream launch_server untouched"
 
     monkeypatch.setattr(
         sys, "argv", ["chat_service", "--total-gpu-memory-fraction", "0.30"]
     )
     main()
-    http_server.launch_server("args")
+    fake_http_server.launch_server("args")
     unpickled = pickle.loads(pickle.dumps(captured["func"]))
 
     assert sys.argv == [

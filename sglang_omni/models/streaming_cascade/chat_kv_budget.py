@@ -15,7 +15,6 @@ from multiprocessing.connection import Connection
 from typing import Protocol
 
 import torch
-from sglang.srt.entrypoints import http_server
 from sglang.srt.managers.scheduler import run_scheduler_process
 from sglang.srt.mem_cache import kv_cache_configurator
 from sglang.srt.mem_cache.kv_cache_configurator import KVCacheConfigurator
@@ -87,7 +86,6 @@ class LaunchServerFn(Protocol):
         """Launch the SGLang HTTP server."""
 
 
-SGLANG_LAUNCH_SERVER = http_server.launch_server
 SGLANG_PROFILE_AVAILABLE_BYTES = (
     KVCacheConfigurator._profile_available_bytes  # noqa: leading-underscore
 )
@@ -339,6 +337,10 @@ def run_scheduler_process_with_total_gpu_memory_fraction(
 
 def build_launch_server_with_total_gpu_memory_fraction(
     total_gpu_memory_fraction: float,
+    *,
+    original_launch_server: LaunchServerFn,
+    default_init_tokenizer_manager: TokenizerInitFn,
+    default_run_detokenizer_process: DetokenizerProcessFn,
 ) -> LaunchServerFn:
     """Return an http_server.launch_server wrapper bound to total_gpu_memory_fraction."""
     default_scheduler_fn = functools.partial(
@@ -348,14 +350,14 @@ def build_launch_server_with_total_gpu_memory_fraction(
 
     def launch_server_with_total_gpu_memory_fraction(
         server_args: ServerArgs,
-        init_tokenizer_manager_func: TokenizerInitFn = http_server.init_tokenizer_manager,
+        init_tokenizer_manager_func: TokenizerInitFn = default_init_tokenizer_manager,
         run_scheduler_process_func: SchedulerProcessFn = default_scheduler_fn,
-        run_detokenizer_process_func: DetokenizerProcessFn = http_server.run_detokenizer_process,
+        run_detokenizer_process_func: DetokenizerProcessFn = default_run_detokenizer_process,
         execute_warmup_func: WarmupFn | None = None,
         launch_callback: LaunchCallback | None = None,
     ) -> None:
         if execute_warmup_func is None:
-            SGLANG_LAUNCH_SERVER(
+            original_launch_server(
                 server_args,
                 init_tokenizer_manager_func=init_tokenizer_manager_func,
                 run_scheduler_process_func=run_scheduler_process_func,
@@ -363,7 +365,7 @@ def build_launch_server_with_total_gpu_memory_fraction(
                 launch_callback=launch_callback,
             )
         else:
-            SGLANG_LAUNCH_SERVER(
+            original_launch_server(
                 server_args,
                 init_tokenizer_manager_func=init_tokenizer_manager_func,
                 run_scheduler_process_func=run_scheduler_process_func,
@@ -372,4 +374,27 @@ def build_launch_server_with_total_gpu_memory_fraction(
                 launch_callback=launch_callback,
             )
 
+    launch_server_with_total_gpu_memory_fraction.original_launch_server = (
+        original_launch_server
+    )
     return launch_server_with_total_gpu_memory_fraction
+
+
+def install_launch_server_total_gpu_memory_fraction(
+    total_gpu_memory_fraction: float,
+) -> None:
+    """Patch sglang.srt.entrypoints.http_server.launch_server lazily for chat_service."""
+    # note (0xtoward): import http_server lazily so importing chat_service or chat_kv_budget does not trigger SGLang's global uvloop event-loop policy side effect.
+    from sglang.srt.entrypoints import http_server
+
+    original_launch_server = getattr(
+        http_server.launch_server,
+        "original_launch_server",
+        http_server.launch_server,
+    )
+    http_server.launch_server = build_launch_server_with_total_gpu_memory_fraction(
+        total_gpu_memory_fraction,
+        original_launch_server=original_launch_server,
+        default_init_tokenizer_manager=http_server.init_tokenizer_manager,
+        default_run_detokenizer_process=http_server.run_detokenizer_process,
+    )
