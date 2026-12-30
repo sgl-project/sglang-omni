@@ -18,7 +18,10 @@ from sglang_omni.models.minicpm_o.prompt_frontend import render_ordered_chat
 from sglang_omni.models.minicpm_o.video_frontend import MAX_VIDEO_FRAMES
 from sglang_omni.preprocessing import audio, image, video
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
-from sglang_omni.serve.openai_errors import is_bad_request_error
+from sglang_omni.serve.openai_errors import (
+    generation_error_status_code,
+    is_bad_request_error,
+)
 
 MPEG4_KEYFRAME_INTERVAL = 2
 
@@ -168,6 +171,33 @@ def test_invalid_embedded_aac_is_a_bad_request(tmp_path: Path) -> None:
         video.extract_audio_from_path(media, 16_000)
 
     assert is_bad_request_error(caught.value)
+
+
+def test_extract_audio_from_path_rejects_missing_codec_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An existing audio track without a codec context returned HTTP 500."""
+
+    class Container:
+        streams = [
+            SimpleNamespace(type="video", index=0),
+            SimpleNamespace(type="audio", index=2, codec_context=None),
+        ]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(video.av, "open", lambda _path: Container())
+
+    with pytest.raises(
+        video.VideoDecodeError, match="no decodable audio track"
+    ) as caught:
+        video.extract_audio_from_path(Path("broken.mp4"), 16_000)
+
+    assert generation_error_status_code(caught.value) == 400
 
 
 def test_extract_audio_from_path_rejects_empty_audio_stream(

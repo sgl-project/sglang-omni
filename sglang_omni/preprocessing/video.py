@@ -451,6 +451,13 @@ def extract_audio_from_path(
             else:
                 audio_codec = audio_stream.codec_context
 
+            if audio_codec is None:
+                raise VideoDecodeError(
+                    f"Invalid media data while extracting embedded audio from {video_path}: no decodable audio track"
+                )
+            else:
+                pass
+
             # note (Ricky): Some FFmpeg versions keep the container's channel count even when the five-bit AAC object type is zero.
             audio_config = audio_codec.extradata if audio_codec.name == "aac" else None
             if audio_codec.layout.nb_channels == 0 or (
