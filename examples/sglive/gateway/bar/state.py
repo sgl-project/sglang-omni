@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -133,7 +134,7 @@ class BarView:
     reply_point: tuple[float, float] | None = None
     annotations_json: str = ""
     annotate_revision: int = 0
-    annotate_seconds: float = 12.0
+    annotate_deadline: float | None = None
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -711,7 +712,7 @@ class Bar:
         self.stop_keys = ""
         self.annotations_json = ""
         self.annotate_revision = 0
-        self.annotate_seconds = 12.0
+        self.annotate_deadline: float | None = None
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -963,7 +964,10 @@ class Bar:
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
-                if event.get("append") and self.annotations_json:
+                now = time.monotonic()
+                deadline = self.annotate_deadline
+                is_expired = deadline is not None and now >= deadline
+                if event.get("append") and self.annotations_json and not is_expired:
                     try:
                         existing = json.loads(self.annotations_json)
                     except ValueError:
@@ -972,18 +976,20 @@ class Bar:
                 else:
                     combined = items
                 self.annotations_json = json.dumps(combined, ensure_ascii=False)
-                raw_seconds = event.get("seconds", 12.0)
-                self.annotate_seconds = (
-                    max(0.0, float(raw_seconds))
+                raw_seconds = event.get("seconds")
+                seconds = (
+                    float(raw_seconds)
                     if isinstance(raw_seconds, (int, float))
                     else 12.0
                 )
+                self.annotate_deadline = now + seconds if seconds > 0 else None
                 self.annotate_revision += 1
             else:
                 pass
         elif kind == "clear_annotations":
             if self.annotations_json:
                 self.annotations_json = ""
+                self.annotate_deadline = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1233,6 +1239,7 @@ class Bar:
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:
                 self.annotations_json = ""
+                self.annotate_deadline = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1386,7 +1393,7 @@ class Bar:
             reply_point=self.reply_point,
             annotations_json=self.annotations_json,
             annotate_revision=self.annotate_revision,
-            annotate_seconds=self.annotate_seconds,
+            annotate_deadline=self.annotate_deadline,
         )
 
 
