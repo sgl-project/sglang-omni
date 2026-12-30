@@ -13,7 +13,9 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS, PreTrainedModel
 from transformers.utils.generic import is_flash_attention_requested
 
-from .audio_config import LLaDA3LiveAudioEncoderConfig
+from sglang_omni.models.llada3_live.duplex_live.streaming.audio_config import (
+    LLaDA3LiveAudioEncoderConfig,
+)
 
 
 def repeat_kv(

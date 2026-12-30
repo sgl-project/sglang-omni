@@ -6,12 +6,11 @@ from sglang.srt.layers.activation import SiluAndMul
 from sglang.srt.layers.layernorm import RMSNorm
 from torch.nn import functional as F
 
+from sglang_omni.models.llada3_live.duplex_live.mtp_batch import BatchStage
 from sglang_omni.models.llada3_live.talker.external_rope_runtime import (
     patch_external_rope,
 )
 from sglang_omni.models.llada3_live.talker.mtp_streaming.graphs import Acoustic, Talker
-
-from .mtp_batch import BatchStage
 
 
 class SRTLayers:

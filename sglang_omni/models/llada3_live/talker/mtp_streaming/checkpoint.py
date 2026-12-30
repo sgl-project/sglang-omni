@@ -6,7 +6,13 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-from .graphs import Acoustic, Prefix, Talker, TextEmbedding, WaveDecoder
+from sglang_omni.models.llada3_live.talker.mtp_streaming.graphs import (
+    Acoustic,
+    Prefix,
+    Talker,
+    TextEmbedding,
+    WaveDecoder,
+)
 
 STAGES = ("text_embedding", "mtp_prefix", "talker", "acoustic")
 

@@ -9,7 +9,7 @@ import codecs
 import queue
 import time
 
-from .qwen_token_stream import QwenTokenStream
+from sglang_omni.models.llada3_live.duplex_live.qwen_token_stream import QwenTokenStream
 
 
 class SpeechCancelled(Exception):

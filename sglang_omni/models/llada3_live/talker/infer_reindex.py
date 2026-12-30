@@ -27,9 +27,15 @@ from typing import Iterable, Iterator, Optional
 import numpy as np
 import torch
 
-from .external_rope_runtime import patch_external_rope
-from .mtp_streaming.torch_runtime import TorchRuntime
-from .text_normalization import strip_emoji as _strip_emoji
+from sglang_omni.models.llada3_live.talker.external_rope_runtime import (
+    patch_external_rope,
+)
+from sglang_omni.models.llada3_live.talker.mtp_streaming.torch_runtime import (
+    TorchRuntime,
+)
+from sglang_omni.models.llada3_live.talker.text_normalization import (
+    strip_emoji as _strip_emoji,
+)
 
 # =============================================================================
 # 1. 路径与固定 Token ID 常量

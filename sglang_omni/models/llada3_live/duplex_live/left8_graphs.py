@@ -6,7 +6,9 @@ from collections import Counter
 import torch
 import torch.nn.functional as F
 
-from .left_context_encoder import LeftContextEncoder
+from sglang_omni.models.llada3_live.duplex_live.left_context_encoder import (
+    LeftContextEncoder,
+)
 
 
 class Left8Graphs:

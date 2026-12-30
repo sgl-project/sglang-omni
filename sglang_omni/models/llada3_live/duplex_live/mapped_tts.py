@@ -1,6 +1,8 @@
 """Map LLaDA-Live token IDs to Qwen tokens without losing partial UTF-8 bytes."""
 
-from .router.qwen_chunk_router import QwenChunkRouter
+from sglang_omni.models.llada3_live.duplex_live.router.qwen_chunk_router import (
+    QwenChunkRouter,
+)
 
 
 class MappedTTS:

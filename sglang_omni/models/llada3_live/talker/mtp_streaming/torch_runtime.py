@@ -2,8 +2,14 @@
 
 import torch
 
-from .checkpoint import STAGES, Checkpoint, signature
-from .talker_runtime import StreamingRuntime
+from sglang_omni.models.llada3_live.talker.mtp_streaming.checkpoint import (
+    STAGES,
+    Checkpoint,
+    signature,
+)
+from sglang_omni.models.llada3_live.talker.mtp_streaming.talker_runtime import (
+    StreamingRuntime,
+)
 
 
 class TorchStage:

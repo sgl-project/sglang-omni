@@ -14,7 +14,9 @@ from pathlib import Path
 
 from tokenizers import Tokenizer
 
-from .qwen_id_router import QwenIdRouter
+from sglang_omni.models.llada3_live.duplex_live.router.qwen_id_router import (
+    QwenIdRouter,
+)
 
 QWEN_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}|"

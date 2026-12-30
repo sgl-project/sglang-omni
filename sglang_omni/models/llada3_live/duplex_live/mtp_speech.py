@@ -11,11 +11,16 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from sglang_omni.models.llada3_live.duplex_live.mapped_tts import MappedTTS
+from sglang_omni.models.llada3_live.duplex_live.mtp_runtime import (
+    OnlineInput,
+    SpeechCancelled,
+)
+from sglang_omni.models.llada3_live.duplex_live.talker_instruct import (
+    PRIORITIES,
+    select_instruct,
+)
 from sglang_omni.models.llada3_live.talker import infer_reindex
-
-from .mapped_tts import MappedTTS
-from .mtp_runtime import OnlineInput, SpeechCancelled
-from .talker_instruct import PRIORITIES, select_instruct
 
 
 @dataclass
@@ -121,7 +126,7 @@ class MTPSpeech:
             self.pin_first_frames = 0
             self.runtime.rt.prewarm(self.speaker, "chinese", "")
             return
-        from .mtp_sglang import attach_sglang
+        from sglang_omni.models.llada3_live.duplex_live.mtp_sglang import attach_sglang
 
         self.batch_adapters = attach_sglang(
             self.runtime.rt, self.slots, self.batch_wait_ms

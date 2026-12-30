@@ -9,9 +9,15 @@ import torch
 from safetensors import safe_open
 from transformers import WhisperFeatureExtractor
 
-from .duplex_protocol import MAX_DUPLEX_TOKENS
-from .left_context_encoder import LeftContextEncoder
-from .thinker_api import DuplexProtocol, resolve_system_prompt, session_prompt
+from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import MAX_DUPLEX_TOKENS
+from sglang_omni.models.llada3_live.duplex_live.left_context_encoder import (
+    LeftContextEncoder,
+)
+from sglang_omni.models.llada3_live.duplex_live.thinker_api import (
+    DuplexProtocol,
+    resolve_system_prompt,
+    session_prompt,
+)
 
 
 class LLaDA3LiveResultAdapter:
@@ -109,8 +115,10 @@ def thinker_config(source):
 class LLaDA3LiveAudio:
     def __init__(self, device, source):
         source = Path(source)
-        from .streaming.audio_config import LLaDA3LiveAudioEncoderConfig
-        from .streaming.audio_encoder import (
+        from sglang_omni.models.llada3_live.duplex_live.streaming.audio_config import (
+            LLaDA3LiveAudioEncoderConfig,
+        )
+        from sglang_omni.models.llada3_live.duplex_live.streaming.audio_encoder import (
             LLaDA3LiveAudioEncoder,
             LLaDA3LiveMultiModalProjector,
         )
