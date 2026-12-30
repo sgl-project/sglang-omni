@@ -144,6 +144,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The task card stays under the pointer**: when a task went on while you dragged its card, the card could jump back. When you resize it past the edge of the screen, its other side now stays where it is, and the card goes back on the screen once you let go, as the other cards do.
 
 - **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
+- **Settings export with a pasted website address**: a website rule in App enhancement that held a query or a fragment, such as a YouTube watch address, made every settings export, import and sync fail with “invalid rule record”. The file now takes the address without them, which is how the rule is matched.
 ### 中文
 
 #### 新增
@@ -276,6 +277,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **拖任务卡片时不再跳回去**：拖动时任务还在更新，卡片可能会跳回原处，现在一直跟着指针。拖边改大小超出屏幕时，另一边留在原位，松手后再收回屏幕内，和其他卡片一样。
 
 - **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
+- **粘贴的网址不再让设置导出失败**：应用增强里的网站规则如果带有查询参数或片段（例如 YouTube 的观看地址），之前会让设置的导出、导入和同步全部失败，并提示“invalid rule record”。现在写入文件的地址不带这两部分，规则本来也是这样匹配的。
 ## [2.2.0] - 2026-12-09
 
 ### Added

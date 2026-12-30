@@ -336,3 +336,34 @@ func TestProtocolAuthentication(t *testing.T) {
 		}
 	}
 }
+
+// A website rule pasted from the address bar keeps its query or fragment in the library.
+func TestExportRuleAddressWithoutQuery(t *testing.T) {
+	pasted := []string{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/watch?v=9bZkp7q19f0", "https://mail.google.com/mail/u/0/#inbox", "example.com/docs/*?tab=1"}
+	d := mustRead(t, sampleDB(t))
+	g := appctx.NewGroup("id1", "Video")
+	g.URLs = pasted
+	d.Docs[appctx.Key] = string(marshal(appctx.Rules{Version: appctx.Version, Groups: []appctx.Group{g}}))
+	doc, err := Export(d, Source{Sections: Defaults})
+	if err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	var got []string
+	for _, item := range doc.Items {
+		if item.Kind == "rule" {
+			got = as[scene](item.Value).URLs
+		}
+	}
+	want := []string{"https://www.youtube.com/watch*", "https://mail.google.com/mail/u/0/*", "example.com/docs/*"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("addresses = %q, want %q", got, want)
+	}
+	for i, u := range []string{pasted[0], pasted[2], pasted[3]} {
+		if appctx.CanonicalPattern(got[i]) != appctx.CanonicalPattern(u) {
+			t.Errorf("%q matches as %q, not as %q", got[i], appctx.CanonicalPattern(got[i]), appctx.CanonicalPattern(u))
+		}
+	}
+	if _, err := Preview(d, exported(t, mustRead(t, sampleDB(t)), Source{Sections: Defaults}), Options{}); err != nil {
+		t.Fatalf("import into the same library: %v", err)
+	}
+}
