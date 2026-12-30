@@ -55,10 +55,12 @@ def create_talker(
 
     try:
         model = LLaDA3LiveTalker(runtime, ReindexConfig())
-        for _ in synthesize(iter(["你好。"]), language="chinese"):
-            pass
+        # note (SolarisAdams): Collect one frame for capture, then warm replay through both batch workers.
+        next(synthesize(iter(["你好。"]), language="chinese"))
         for worker in runtime.workers:
             worker.warm(talker_compact_graphs)
+        for _ in synthesize(iter(["你好。"]), language="chinese"):
+            pass
     except Exception:
         runtime.close()
         raise
