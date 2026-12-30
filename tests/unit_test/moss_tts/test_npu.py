@@ -13,15 +13,16 @@ from sglang.srt.models.qwen3 import Qwen3Attention
 import sglang_omni.models.moss_tts.sglang_model as moss_model
 from sglang_omni.models.moss_tts.model_runner import MossTTSModelRunner
 from sglang_omni.models.moss_tts.sampling_npu import (
-    moss_hash32,
     multinomial_with_seed_and_token_ids_npu,
-    multinomial_with_seed_npu,
 )
 from sglang_omni.models.moss_tts.sglang_model import (
     MossNPUAttention,
     MossTTSDelaySGLangModel,
 )
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling import murmur_hash
+from sglang_omni.sampling.categorical import multinomial_with_seed
+from sglang_omni.sampling.murmur_hash import murmur_hash32_pytorch
 
 UINT32_MAX_HASH_POSITION = 1_707_985_137
 UINT32_ZERO_HASH_POSITION = 1_625_054_877
@@ -73,7 +74,9 @@ def test_model_hash_matches_scalar_reference(device: str) -> None:
         [murmur_hash32_scalar(int(seed), int(position), int(col)) for col in columns]
         for seed, position in zip(seeds, positions)
     ]
-    actual = moss_hash32(seeds.to(device), positions.to(device), columns.to(device))
+    actual = murmur_hash32_pytorch(
+        seeds.to(device), positions.to(device), columns.to(device)
+    )
     assert actual.device.type == device
     assert actual.tolist() == expected
 
@@ -109,8 +112,11 @@ def sample_seeded_scalar(
 
 @pytest.mark.accelerator
 @pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU is required")
-def test_npu_compact_sampler_handles_request_batch_shapes() -> None:
-    """Request dispatch preserves original token IDs through padded NPU batches."""
+def test_npu_compact_sampler_handles_request_batch_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cold-start request dispatch must preserve token IDs on repeated padded graph calls."""
+    monkeypatch.setattr(murmur_hash, "HASH_SHIFT_CONSTANTS", {})
     token_ids = torch.tensor([12, 13], device="npu")
     generator = torch.Generator().manual_seed(42)
     for rows in range(1, 17):
@@ -152,7 +158,7 @@ def test_npu_seeded_sampler_matches_scalar_reference(compact: bool) -> None:
             scores.npu(), seeds.npu(), positions.npu(), token_ids.npu()
         )
     else:
-        actual = multinomial_with_seed_npu(scores.npu(), seeds.npu(), positions.npu())
+        actual = multinomial_with_seed(scores.npu(), seeds.npu(), positions.npu())
     assert actual.device.type == "npu"
     assert actual.tolist() == expected
 
@@ -171,7 +177,7 @@ def test_npu_seeded_sampler_masks_hash_endpoints(
     seeds = torch.tensor([0], dtype=torch.long, device="npu")
     positions = torch.tensor([position], dtype=torch.long, device="npu")
     assert murmur_hash32_scalar(0, position, 0) == expected_hash
-    assert multinomial_with_seed_npu(scores, seeds, positions).item() == 1
+    assert multinomial_with_seed(scores, seeds, positions).item() == 1
     compact = multinomial_with_seed_and_token_ids_npu(
         scores.flip(1),
         seeds,
@@ -197,11 +203,11 @@ def test_npu_seeded_sampler_replays_updated_inputs(compact: bool) -> None:
     )
 
     def sample() -> torch.Tensor:
-        return multinomial_with_seed_npu(
+        return multinomial_with_seed(
             device_scores,
             device_seeds,
             device_positions,
-            device_columns if compact else None,
+            token_ids=device_columns if compact else None,
         )
 
     stream = torch.npu.Stream()
@@ -212,7 +218,7 @@ def test_npu_seeded_sampler_replays_updated_inputs(compact: bool) -> None:
     graph = torch.npu.NPUGraph()
     with torch.npu.graph(graph, stream=stream, capture_error_mode="thread_local"):
         sampled = sample()
-        hashes = moss_hash32(device_seeds, device_positions, device_columns)
+        hashes = murmur_hash32_pytorch(device_seeds, device_positions, device_columns)
     for selected_column in (3, 1, 4):
         scores.fill_(-torch.inf)
         scores[:, selected_column] = 0
@@ -245,17 +251,17 @@ def test_npu_seeded_sampler_replays_updated_inputs(compact: bool) -> None:
 @pytest.mark.accelerator
 @pytest.mark.skipif(not current_platform.is_npu(), reason="Ascend NPU is required")
 def test_npu_loading_warms_model_sampler(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Loading must warm the sampler used by NPU requests, not the shared draw."""
+    """Loading must warm the shared draw used by NPU requests."""
     sampled_columns: list[list[int]] = []
 
     def record_sampled_columns(
         scores: torch.Tensor, seeds: torch.Tensor, positions: torch.Tensor
     ) -> torch.Tensor:
-        sampled = multinomial_with_seed_npu(scores, seeds, positions)
+        sampled = multinomial_with_seed(scores, seeds, positions)
         sampled_columns.append(sampled.cpu().tolist())
         return sampled
 
-    monkeypatch.setattr(moss_model, "multinomial_with_seed_npu", record_sampled_columns)
+    monkeypatch.setattr(moss_model, "multinomial_with_seed", record_sampled_columns)
     model = SimpleNamespace(
         device=torch.device("npu"), config=SimpleNamespace(vocab_size_list=[257])
     )

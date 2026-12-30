@@ -6,6 +6,7 @@ sampling module when it draws those requests."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol
 
 import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
@@ -20,6 +21,12 @@ else:
     pass
 
 
+class SeededSampler(Protocol):
+    def __call__(
+        self, scores: torch.Tensor, seeds: torch.Tensor, positions: torch.Tensor, /
+    ) -> torch.Tensor: ...
+
+
 @dataclass(frozen=True, kw_only=True)
 class SamplerCompileForms:
     device: torch.device
@@ -29,7 +36,9 @@ class SamplerCompileForms:
     should_load_flashinfer_sampling: bool = False
 
 
-def compile_sampler_functions(forms: SamplerCompileForms) -> None:
+def compile_sampler_functions(
+    forms: SamplerCompileForms, *, seeded_sampler: SeededSampler = multinomial_with_seed
+) -> None:
     # note (ratish): the scheduler samples under DynamicGradMode; in its inference mode,
     # inputs allocated at load (seed buffers, graph outputs) still compile on first use.
     with DynamicGradMode():
@@ -40,14 +49,14 @@ def compile_sampler_functions(forms: SamplerCompileForms) -> None:
             # note (ratish): standalone tensors, as an entry built on one also serves
             # views of a graph buffer, while one built on a view guards its base.
             if forms.seeded_log_probability_dtype is not None:
-                multinomial_with_seed(
-                    logprobs=torch.zeros(
+                seeded_sampler(
+                    torch.zeros(
                         shape,
                         dtype=forms.seeded_log_probability_dtype,
                         device=forms.device,
                     ),
-                    seed=torch.zeros(rows, dtype=torch.long, device=forms.device),
-                    positions=torch.zeros(rows, dtype=torch.long, device=forms.device),
+                    torch.zeros(rows, dtype=torch.long, device=forms.device),
+                    torch.zeros(rows, dtype=torch.long, device=forms.device),
                 )
             else:
                 pass

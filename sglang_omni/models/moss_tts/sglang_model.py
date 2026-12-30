@@ -47,11 +47,9 @@ from sglang_omni.models.moss_tts.sampling_cuda_graph import (
     MossTTSDelayMixedSamplingCudaGraphRunner,
     MossTTSDelaySamplingCudaGraphRunner,
 )
-from sglang_omni.models.moss_tts.sampling_npu import (
-    moss_hash_shift_constants,
-    multinomial_with_seed_npu,
-)
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling.categorical import multinomial_with_seed
+from sglang_omni.sampling.murmur_hash import hash_shift_constants
 from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
     compile_sampler_functions,
@@ -880,7 +878,7 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
         else:
             pass
         if current_platform.is_npu():
-            moss_hash_shift_constants(self.device)
+            hash_shift_constants(self.device)
         else:
             pass
         runner = MossTTSDelaySamplingCudaGraphRunner.capture(
@@ -996,25 +994,14 @@ class MossTTSDelaySGLangModel(torch.nn.Module):
 
     def precompile_kernels_after_loading(self) -> None:
         """Warm the seeded sampler used by this device's default requests."""
-        if current_platform.is_npu():
-            for request_count in (1, 2):
-                multinomial_with_seed_npu(
-                    torch.zeros(
-                        (request_count, int(self.config.vocab_size_list[0])),
-                        dtype=torch.float32,
-                        device=self.device,
-                    ),
-                    torch.zeros(request_count, dtype=torch.long, device=self.device),
-                    torch.zeros(request_count, dtype=torch.long, device=self.device),
-                )
-        else:
-            compile_sampler_functions(
-                SamplerCompileForms(
-                    device=self.device,
-                    vocab_size=int(self.config.vocab_size_list[0]),
-                    seeded_log_probability_dtype=torch.float32,
-                )
-            )
+        compile_sampler_functions(
+            SamplerCompileForms(
+                device=self.device,
+                vocab_size=int(self.config.vocab_size_list[0]),
+                seeded_log_probability_dtype=torch.float32,
+            ),
+            seeded_sampler=multinomial_with_seed,
+        )
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         stacked_params_mapping = [

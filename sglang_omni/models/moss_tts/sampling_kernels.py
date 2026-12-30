@@ -6,9 +6,10 @@ from __future__ import annotations
 import torch
 import triton
 import triton.language as tl
-from sglang.kernels.ops.sampling.murmur_hash import fmix32, murmur3_mix, murmur_hash32
-from sglang.srt.layers.sampler import multinomial_with_seed
+from sglang.kernels.ops.sampling.murmur_hash import fmix32, murmur3_mix
 from triton.language.extra import libdevice
+
+from sglang_omni.sampling.categorical import multinomial_with_seed
 
 _UINT32_MAX_F64 = tl.constexpr(float(torch.iinfo(torch.uint32).max))
 
@@ -146,24 +147,6 @@ def seeded_gumbel_argmax(
         num_warps=4,
     )
     return result
-
-
-@torch.compile(dynamic=True)
-def multinomial_with_seed_and_token_ids(
-    logprobs: torch.Tensor,
-    seed: torch.Tensor,
-    positions: torch.Tensor,
-    token_ids: torch.Tensor,
-) -> torch.Tensor:
-    """Seeded Gumbel-max using original vocabulary ids as RNG columns."""
-
-    seed = seed.to(torch.uint64)
-    hashed = murmur_hash32(seed, positions, token_ids)
-    noise = hashed.to(torch.float64) / torch.iinfo(torch.uint32).max
-    noise.log_().clamp_(min=torch.finfo(noise.dtype).min, max=-(2.0**-32)).neg_()
-    noise.log_().neg_()
-    noise.add_(logprobs.to(torch.float64))
-    return torch.argmax(noise, dim=1)
 
 
 _F64_MIN = tl.constexpr(-1.7976931348623157e308)
@@ -392,14 +375,13 @@ def sample_seeded_branchless(
 
     probs = torch.softmax(scores, dim=-1)
     probs = torch.nan_to_num(probs, nan=0.0, posinf=0.0, neginf=0.0)
-    sampled = multinomial_with_seed(scores, seeds, positions).view(-1)
+    sampled = multinomial_with_seed(scores, seeds, positions)
     fallback = (~do_sample) | (probs.sum(dim=-1) <= 0)
     return torch.where(fallback, torch.argmax(logits, dim=-1), sampled)
 
 
 __all__ = [
     "MAX_FUSED_SAMPLE_VOCAB",
-    "multinomial_with_seed_and_token_ids",
     "sample_seeded_branchless",
     "sample_seeded_fused",
     "seeded_gumbel_argmax",
