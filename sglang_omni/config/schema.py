@@ -1176,6 +1176,10 @@ class PipelineConfig(BaseModel):
         """Return whether this pipeline reports requested token logprobs on /v1/chat/completions."""
         return False
 
+    def audio_input_error(self) -> str | None:
+        """Return why this pipeline cannot accept audio input, or None when it can."""
+        return None
+
     def resolve_speaker_embedding_size(self) -> int | None:
         """Return the number of values a precomputed speaker embedding carries.
 

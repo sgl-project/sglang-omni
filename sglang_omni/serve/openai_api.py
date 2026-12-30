@@ -26,6 +26,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Mapping
 from contextlib import aclosing, suppress
 from dataclasses import asdict, replace
 from enum import Enum
@@ -261,6 +262,7 @@ def create_app(
     audio_metrics: AudioMetrics | None = None,
     supports_beam_search: bool = False,
     supports_chat_logprobs: bool = False,
+    audio_input_error: str | None = None,
 ) -> FastAPI:
     """Create a FastAPI application with OpenAI-compatible endpoints.
 
@@ -282,6 +284,8 @@ def create_app(
             beam_width > 1 on /v1/chat/completions and /generate.
         supports_chat_logprobs: Whether the configured pipeline returns
             requested token logprobs on /v1/chat/completions.
+        audio_input_error: Clear error returned when the configured pipeline
+            cannot accept audio input, or None when it can.
         required_speech_reference_count: Exact reference count required before
             dispatching a speech request to the backend.
         speaker_embedding_size: Number of values a precomputed speaker
@@ -349,6 +353,7 @@ def create_app(
     app.state.supports_audio_translation = supports_audio_translation
     app.state.supports_beam_search = supports_beam_search
     app.state.supports_chat_logprobs = supports_chat_logprobs
+    app.state.audio_input_error = audio_input_error
     app.state.audio_chunking = audio_chunking or ResolvedAudioChunking.disabled()
     app.state.interleaved_output = interleaved_output
     app.state.long_audio_admission = LongAudioAdmission(
@@ -1098,6 +1103,40 @@ def common_model_info_value(
     return None
 
 
+AUDIO_INPUT_CONTENT_PART_TYPES = frozenset({"audio_url", "input_audio"})
+
+
+def content_has_audio_input(content: object) -> bool:
+    if not isinstance(content, list):
+        return False
+    else:
+        pass
+    return any(
+        isinstance(part, Mapping) and part.get("type") in AUDIO_INPUT_CONTENT_PART_TYPES
+        for part in content
+    )
+
+
+def chat_request_has_audio_input(req: ChatCompletionRequest) -> bool:
+    if req.audios:
+        return True
+    else:
+        pass
+    return any(content_has_audio_input(message.content) for message in req.messages)
+
+
+def generate_request_has_audio_input(req: RolloutGenerateRequest) -> bool:
+    if req.metadata and req.metadata.get("audios"):
+        return True
+    else:
+        pass
+    if not req.messages:
+        return False
+    else:
+        pass
+    return any(content_has_audio_input(message.content) for message in req.messages)
+
+
 def register_chat_completions(app: FastAPI) -> None:
     @app.post("/v1/chat/completions")
     async def chat_completions(
@@ -1152,6 +1191,13 @@ def register_chat_completions(app: FastAPI) -> None:
                 status_code=400,
                 detail="logprobs is not supported by the served model",
             )
+        else:
+            pass
+
+        if app.state.audio_input_error is not None and chat_request_has_audio_input(
+            req
+        ):
+            raise HTTPException(status_code=400, detail=app.state.audio_input_error)
         else:
             pass
 
@@ -1728,6 +1774,14 @@ def register_generate(app: FastAPI) -> None:
                 status_code=400,
                 detail="beam_width > 1 is not supported by the served model",
             )
+        else:
+            pass
+
+        if (
+            app.state.audio_input_error is not None
+            and generate_request_has_audio_input(req)
+        ):
+            raise HTTPException(status_code=400, detail=app.state.audio_input_error)
         else:
             pass
 
