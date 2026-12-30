@@ -366,7 +366,9 @@ def test_ignored_text_during_speech_returns_the_bar_to_the_running_task(
             assert panel.view().phase is Phase.WORKING
             assert session.pending is not None
             await session.pending
-            bar.send.assert_any_call({"type": "ignored", "text": "谢谢"})
+            bar.send.assert_any_call(
+                {"type": "ignored", "text": "谢谢", "from_text": True}
+            )
             assert session.task is original and not original.done()
             assert panel.view().phase is Phase.WORKING
             gate.set()
