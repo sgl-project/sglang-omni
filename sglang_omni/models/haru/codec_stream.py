@@ -50,13 +50,11 @@ class TorchCodecStream:
         return waveform
 
 
-def open_stream(
+def resolve_codec_backend(
     codec: VibeVoiceCodec,
-    *,
     backend: Literal["torch", "triton", "auto"],
-    batch_size: int = 1,
-) -> TorchCodecStream | TritonCodecStream:
-    """A codec stream; auto picks Triton for a bfloat16 codec on CUDA."""
+) -> Literal["torch", "triton"]:
+    """Resolve the backend once using the native codec's capability rule."""
     can_use_triton = (
         HAS_CUDA_TRITON
         and codec.device.type == "cuda"
@@ -67,6 +65,19 @@ def open_stream(
             "the Triton codec backend needs triton and a bfloat16 codec on CUDA"
         )
     elif backend == "torch" or not can_use_triton:
+        return "torch"
+    else:
+        return "triton"
+
+
+def open_stream(
+    codec: VibeVoiceCodec,
+    *,
+    backend: Literal["torch", "triton", "auto"],
+    batch_size: int = 1,
+) -> TorchCodecStream | TritonCodecStream:
+    """A codec stream; auto picks Triton for a bfloat16 codec on CUDA."""
+    if resolve_codec_backend(codec, backend) == "torch":
         return TorchCodecStream(codec, batch_size)
     else:
         return TritonCodecStream(codec, batch_size)

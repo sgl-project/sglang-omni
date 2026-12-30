@@ -1,15 +1,96 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that the Haru codec gives a live conversation what it gives a whole clip."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.models.haru import codec_stream
 from sglang_omni.models.haru.codec import VibeVoiceCodec, sessionwise_linear
 from sglang_omni.models.haru.codec_stream import open_stream
+from sglang_omni.models.haru.dynamic_codec import DynamicCodecDirection
 from sglang_omni.models.haru.model_config import CodecConfig
 
 FRAMES = 4
+
+
+class FrameGraphStub:
+    def __init__(self, width: int) -> None:
+        self.input = torch.zeros(width, 2)
+        self.states = [
+            [torch.zeros(width, 2), torch.zeros(width, 1, 2)] for _ in range(2)
+        ]
+        self.live_state_index = 0
+
+    def step(self, frames: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        self.input.copy_(frames)
+        source = self.states[self.live_state_index]
+        target = self.states[1 - self.live_state_index]
+        target[0].copy_(source[0] + self.input)
+        target[1].copy_(source[1] + self.input[:, None] * 2)
+        self.live_state_index = 1 - self.live_state_index
+        return target[0].to(dtype, copy=True)
+
+
+def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse() -> None:
+    capacity = 35
+    graphs = {width: FrameGraphStub(width) for width in (1, 2, 4, 8, 10, 16, 32)}
+    direction = DynamicCodecDirection(graphs, capacity, torch.float32)
+    reference = [torch.zeros(capacity, 2), torch.zeros(capacity, 1, 2)]
+
+    def step(slots: list[int]) -> None:
+        frames = torch.arange(1, 2 * len(slots) + 1, dtype=torch.float32).view(-1, 2)
+        expected = []
+        for slot, frame in zip(slots, frames, strict=True):
+            reference[0][slot] += frame
+            reference[1][slot] += frame[None] * 2
+            expected.append(reference[0][slot].clone())
+        assert torch.equal(direction.step(slots, frames), torch.stack(expected))
+        for actual, expected_state in zip(direction.state, reference, strict=True):
+            assert torch.equal(actual, expected_state)
+
+    step([4, 1, 7, 2])
+    assert graphs[4].live_state_index == 1
+    step([7, 4, 2])
+    assert graphs[4].live_state_index == 0
+    assert torch.count_nonzero(graphs[4].input[3:]) == 0
+    for layer in graphs[4].states[graphs[4].live_state_index]:
+        assert torch.count_nonzero(layer[3:]) == 0
+    direction.reset(4)
+    for layer in reference:
+        layer[4].zero_()
+    step([4, 1])
+    step(list(reversed(range(capacity))))
+
+
+@pytest.mark.parametrize(
+    "backend,device,dtype,has_triton,expected",
+    [
+        ("torch", "cuda", torch.bfloat16, True, "torch"),
+        ("auto", "cuda", torch.bfloat16, True, "triton"),
+        ("auto", "cuda", torch.float32, True, "torch"),
+        ("auto", "cpu", torch.bfloat16, False, "torch"),
+        ("triton", "cuda", torch.bfloat16, True, "triton"),
+        ("triton", "cpu", torch.bfloat16, False, None),
+    ],
+)
+def test_codec_backend_uses_the_native_capability_rule(
+    backend: str,
+    device: str,
+    dtype: torch.dtype,
+    has_triton: bool,
+    expected: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(codec_stream, "HAS_CUDA_TRITON", has_triton)
+    codec = SimpleNamespace(device=torch.device(device), dtype=dtype)
+    if expected is None:
+        with pytest.raises(RuntimeError, match="Triton codec backend"):
+            codec_stream.resolve_codec_backend(codec, backend)
+    else:
+        assert codec_stream.resolve_codec_backend(codec, backend) == expected
 
 
 @pytest.mark.parametrize("layout", ["rows", "windows"])
