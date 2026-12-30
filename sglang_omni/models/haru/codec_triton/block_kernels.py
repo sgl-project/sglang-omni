@@ -13,7 +13,7 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 
-from sglang_omni.models.haru.codec import Block
+from sglang_omni.models.haru.codec import Block, sessionwise_linear
 from sglang_omni.models.haru.codec_triton.kernel_helpers import (
     Params,
     depthwise_taps,
@@ -340,8 +340,11 @@ def block(
         BT=bt,
         num_warps=warps,
     )
-    y = F.linear(
-        F.gelu(F.linear(xn.view(B * T, C), p["w1"], p["b1"])), p["w2"], p["b2"]
+    y = sessionwise_linear(
+        F.gelu(sessionwise_linear(xn.view(B * T, C), p["w1"], p["b1"], B)),
+        p["w2"],
+        p["b2"],
+        B,
     )
     residual_kernel[(triton.cdiv(B * T, bt),)](
         y,

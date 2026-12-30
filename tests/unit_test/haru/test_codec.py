@@ -1,13 +1,63 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test that the Haru codec gives a live conversation what it gives a whole clip."""
 
+import pytest
 import torch
+import torch.nn.functional as F
 
-from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.codec import VibeVoiceCodec, sessionwise_linear
 from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.model_config import CodecConfig
 
 FRAMES = 4
+
+
+@pytest.mark.parametrize("layout", ["rows", "windows"])
+@pytest.mark.parametrize("batch_size", [1, 3])
+def test_sessionwise_linear_preserves_each_operand(
+    layout: str, batch_size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generator = torch.Generator().manual_seed(17)
+    frames, channels, kernel, stride = 4, 5, 3, 2
+    if layout == "rows":
+        x = torch.randn(batch_size * frames, channels, generator=generator)
+        rows_per_session = frames
+    else:
+        source = torch.randn(
+            batch_size, (frames - 1) * stride + kernel, channels, generator=generator
+        )
+        x = source.as_strided(
+            (batch_size, frames, kernel * channels),
+            (source.stride(0), stride * channels, 1),
+        )
+        rows_per_session = 1
+    weight = torch.randn(7, x.shape[-1], generator=generator)
+    bias = torch.randn(7, generator=generator)
+    sessions = x.split(rows_per_session, dim=0)
+    linear = F.linear
+    expected = torch.cat([linear(session, weight, bias) for session in sessions], dim=0)
+    operands = []
+
+    def record_linear(session, actual_weight, actual_bias):
+        operands.append((session, actual_weight, actual_bias))
+        return linear(session, actual_weight, actual_bias)
+
+    monkeypatch.setattr(F, "linear", record_linear)
+    actual = sessionwise_linear(x, weight, bias, batch_size)
+
+    assert torch.equal(actual, expected)
+    assert len(operands) == batch_size
+    for (session, actual_weight, actual_bias), original in zip(
+        operands, sessions, strict=True
+    ):
+        assert session.shape == original.shape
+        assert session.stride() == original.stride()
+        assert actual_weight is weight
+        assert actual_bias is bias
+    if batch_size == 1:
+        assert operands[0][0] is x
+    else:
+        pass
 
 
 def test_frames_continue_the_clip_and_a_reset_starts_it_over() -> None:
