@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 59cf7a2b3857. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 242a7e012e51. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -713,12 +714,8 @@
 <h2>Quick start<a class="headerlink" href="#quick-start" title="Link to this heading">#</a></h2>
 <section id="installation-requirements">
 <h3>Installation requirements<a class="headerlink" href="#installation-requirements" title="Link to this heading">#</a></h3>
-<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a> on Linux with NVIDIA CUDA GPUs, then install the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra (<code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code>):</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"sglang-omni[haru]"</span>
-</pre></div>
-</div>
-<p>For a source install from the repository root, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">-e</span> <span class="pre">'.[haru]'</span></code>. Run the commands below from the repository root when referencing <code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h100.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">playground/realtime/app.py</span></code>.</p>
-<p>On Intel XPU the commands above would pull CUDA torch; follow <a class="reference internal" href="../other_platforms/installation_xpu.html#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru on Intel XPU</span></a> instead.</p>
+<p>Follow the <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">CUDA installation guide</span></a> on Linux with NVIDIA CUDA GPUs. Native source installs need no Haru extra; older released wheels still require the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra. Run the commands below from the repository root when referencing <code class="docutils literal notranslate"><span class="pre">examples/haru/session_122b_h100.yaml</span></code> or <code class="docutils literal notranslate"><span class="pre">playground/realtime/app.py</span></code>.</p>
+<p>On Intel XPU, follow <a class="reference internal" href="../other_platforms/installation_xpu.html#haru-full-duplex-speech-to-speech-single-xpu"><span class="std std-ref">Haru on Intel XPU</span></a> instead.</p>
 </section>
 <section id="start-the-server-and-check-readiness">
 <h3>Start the server and check readiness<a class="headerlink" href="#start-the-server-and-check-readiness" title="Link to this heading">#</a></h3>
@@ -1009,7 +1006,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>

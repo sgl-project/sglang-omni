@@ -1,52 +1,16 @@
 {
   "changed": [
     {
-      "page": "basic_usage/mps_dp.html",
-      "title": "Same-GPU Data Parallelism with CUDA MPS",
-      "added": 37,
-      "removed": 13
-    },
-    {
-      "page": "basic_usage/process_topology.html",
-      "title": "Process Topology, Replicas, and GPU Sharing",
-      "added": 1,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/auk.html",
-      "title": "AuK",
-      "added": 39,
-      "removed": 1
-    },
-    {
-      "page": "cookbook/cosmos3_nano.html",
-      "title": "Cosmos3 Nano serving",
-      "added": 40,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/minicpm_o.html",
-      "title": "MiniCPM-o",
-      "added": 11,
-      "removed": 0
-    },
-    {
-      "page": "cookbook/nemotron_diarization.html",
-      "title": "Nemotron 3 Diarization",
-      "added": 32,
-      "removed": 3
-    },
-    {
-      "page": "cookbook/qwen3_tts/tuning.html",
-      "title": "Qwen3-TTS Tuning",
-      "added": 19,
-      "removed": 5
+      "page": "cookbook/minicpm_o_5_5.html",
+      "title": "MiniCPM-o 5.5",
+      "added": 14,
+      "removed": 2
     },
     {
       "page": "developer_reference/config.html",
       "title": "Config",
-      "added": 2,
-      "removed": 2
+      "added": 1,
+      "removed": 1
     }
   ],
   "added": [],

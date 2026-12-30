@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 59cf7a2b3857. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6845 at commit 242a7e012e51. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../cookbook/companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../cookbook/minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../cookbook/voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -817,7 +818,7 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">nvidia/NVIDIA-NemotronLabs-VoiceChat-11B</span></code> (the tokenizer comes from <code class="docutils literal notranslate"><span class="pre">nvidia/NVIDIA-Nemotron-Nano-9B-v2</span></code>; see <a class="reference internal" href="../cookbook/nemotron_voicechat.html"><span class="std std-doc">Nemotron VoiceChat</span></a>)</p></td>
 </tr>
 <tr class="row-odd"><td><p>Native: Haru</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">haru-speech==0.1.1</span></code> (the <code class="docutils literal notranslate"><span class="pre">haru</span></code> extra)</p></td>
+<td><p>None</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-4B</span></code> or <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">higurashi-ai/Haru-122B-A10B-Preview</span></code> (see <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a>)</p></td>
 </tr>
 <tr class="row-even"><td><p>Native: AmphionLive-1.0</p></td>
@@ -850,7 +851,7 @@
 <p>A session server accepts only realtime sessions; serve the model’s default pipeline for chat completions, <code class="docutils literal notranslate"><span class="pre">/generate</span></code> or offline recordings.</p>
 <section id="native-full-duplex-minicpm-o">
 <h3>Native Full Duplex: MiniCPM-o<a class="headerlink" href="#native-full-duplex-minicpm-o" title="Link to this heading">#</a></h3>
-<p><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> is served for full duplex with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant; <a class="reference internal" href="../cookbook/minicpm_o.html"><span class="std std-doc">MiniCPM-o</span></a> covers its installation and chat usage.</p>
+<p><a class="reference external" href="https://huggingface.co/openbmb/MiniCPM-o-4_5">MiniCPM-o 4.5</a> is served for full duplex with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant; <a class="reference internal" href="../cookbook/minicpm_o_4_5.html"><span class="std std-doc">MiniCPM-o 4.5</span></a> covers its installation and chat usage.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
@@ -933,7 +934,7 @@
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">speech.enable_chunk_npu_graph</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
-<td><p>Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the <a class="reference internal" href="../cookbook/minicpm_o.html#ascend-npu"><span class="std std-ref">Ascend NPU recipe</span></a></p></td>
+<td><p>Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the <a class="reference internal" href="../cookbook/minicpm_o_4_5.html#ascend-npu"><span class="std std-ref">Ascend NPU recipe</span></a></p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">speech.chunk_npu_graph_max_streams</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1</span></code></p></td>
@@ -1182,9 +1183,8 @@
 </section>
 <section id="native-full-duplex-haru">
 <h3>Native Full Duplex: Haru<a class="headerlink" href="#native-full-duplex-haru" title="Link to this heading">#</a></h3>
-<p><a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-4B">Haru-4B</a> and <a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview">Haru-122B-A10B-Preview</a> serve full-duplex conversations on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>; <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a> covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (<code class="docutils literal notranslate"><span class="pre">--model-path</span></code> also accepts a local checkpoint directory):</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span>-e<span class="w"> </span><span class="s1">'.[haru]'</span>
-<span class="c1"># Haru-4B on one GPU</span>
+<p><a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-4B">Haru-4B</a> and <a class="reference external" href="https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview">Haru-122B-A10B-Preview</a> serve full-duplex conversations on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>; <a class="reference internal" href="../cookbook/haru.html"><span class="std std-doc">Haru</span></a> covers installation, options, and benchmarks. On Linux with CUDA, start the realtime server (<code class="docutils literal notranslate"><span class="pre">--model-path</span></code> also accepts a local checkpoint directory):</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Haru-4B on one GPU</span>
 sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-4B<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 <span class="c1"># Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)</span>
 sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/haru/session_122b_h100.yaml<span class="w"> </span>--model-path<span class="w"> </span>higurashi-ai/Haru-122B-A10B-Preview<span class="w"> </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
@@ -4995,7 +4995,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>
