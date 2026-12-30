@@ -1818,7 +1818,8 @@ class DesktopPage:
                     if kind in ("click", "double_click")
                     else "Action interrupted by user input"
                 )
-            self.check(target)
+            # An app opens over any window.
+            self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
             if (

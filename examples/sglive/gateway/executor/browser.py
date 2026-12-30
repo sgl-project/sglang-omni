@@ -18,7 +18,7 @@ from typing import Literal, Protocol
 
 import httpx
 from gateway import config
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES, STYLE
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.page_scripts import (
     ANNOTATE_JS,
     ANY_OPEN_SELECT_JS,
@@ -50,6 +50,7 @@ from gateway.executor.screen import (
     OPEN_NOTE,
     OPENING_NOTE,
     REPEATED_BATCHES,
+    SAME_SCREEN_NOTE,
     STOPPED_NOTE,
     WAITED_NOTE,
     NormalizedRegion,
@@ -2094,14 +2095,17 @@ class BrowserActions:
         repetitions: int,
         *,
         observed_wait: bool = False,
+        has_changed: bool = False,
     ) -> str:
-        """no_effect's note, with what the click landed on where the screenshot does not tell."""
+        """no_effect's note, with what the click landed on where the screenshot does not tell. has_changed is for another tab or a noted page change."""
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
         if note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
-        if observed_wait and note == WAITED_NOTE:
+        if (observed_wait and note == WAITED_NOTE) or (
+            has_changed and note == SAME_SCREEN_NOTE
+        ):
             note = ""
         clicked_control = (
             await self.clicked_control(clicked_at) if note and clicked_at else None
@@ -2116,7 +2120,7 @@ class BrowserActions:
             note
             and DESKTOP
             and not CLIENT
-            and NOTES
+            and self.takes_notes
             and self.metrics
             and self.metrics[-1].action["action"] == "click"
         ):
@@ -2176,10 +2180,16 @@ class BrowserActions:
                 continue
             else:
                 pass
-            note = await self.screen_note(
-                sample, previous_shot, history, clicked_at, last_batch, repetitions
-            )
             change = page_change(self.page_lines, await self.read_page_lines())
+            note = await self.screen_note(
+                sample,
+                previous_shot,
+                history,
+                clicked_at,
+                last_batch,
+                repetitions,
+                has_changed=bool(change),
+            )
             seen = history.copy()
             if seen and note:
                 seen[-1] += f"   {note}"

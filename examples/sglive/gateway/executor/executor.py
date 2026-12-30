@@ -69,13 +69,18 @@ from gateway.executor.options import (
     DESKTOP,
     DUMP_DIR,
     MACOS,
-    NOTES,
     STYLE,
     VIEWPORT,
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE, OUT_OF_STEPS
+from gateway.executor.prompts import (
+    CHECK_DONE,
+    NO_LIST_NOTE,
+    NOTE_PLACE,
+    OUT_OF_STEPS,
+    UNSEEN_DONE,
+)
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -462,9 +467,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     shot = look.image
                 self.remind_before_leaving = False
                 text = await self.step_text(task, history, controls=())
+                system = OUT_OF_STEPS
+                if self.kept_screens:
+                    # Note (Jiaxin Deng): what a step adds after this text is only how to act.
+                    text = self.asked.text
+                    system = system.replace("the screenshot;", "the screenshots;", 1)
+                else:
+                    pass
                 if self.chinese:
                     text += "\nReply in Chinese."
-                reply = self.deltas(client, data_url(shot), text, OUT_OF_STEPS)
+                reply = self.deltas(client, data_url(shot), text, system)
                 async with aclosing(reply) as deltas:
                     async for delta in deltas:
                         result += delta
@@ -571,6 +583,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         async with (
             client_context as client,
             self.drawing(),
+            self.conversation(client),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -1029,6 +1042,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
+                page_lines = await self.read_page_lines()
+                change = page_change(self.page_lines, page_lines)
+                self.keep_seen(self.page_lines, page_lines)
+                self.page_lines = page_lines
                 note = await self.screen_note(
                     sample,
                     previous_shot,
@@ -1041,6 +1058,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
                     ),
+                    has_changed=bool(change)
+                    or (last_context is not None and last_context[0] is not self.page),
                 )
                 # Before the first action, a dialog is from before this request and not about it.
                 asked = "" if DESKTOP else self.tabs.dialog_note()
@@ -1048,10 +1067,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     note = "   ".join(filter(None, (note, asked)))
                 else:
                     pass
-                page_lines = await self.read_page_lines()
-                change = page_change(self.page_lines, page_lines)
-                self.keep_seen(self.page_lines, page_lines)
-                self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
                 # unchanged screen still counts toward a repeated click/wait round.
@@ -1298,7 +1313,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
-                if NOTES:
+                if self.takes_notes:
                     left_page, left_label = noted_page, label
                     if CLIENT:
                         title = look.title or self.page.url
@@ -1798,7 +1813,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             continue
                         # A goto or an open that starts the request leaves nothing worth a note.
                         if (
-                            NOTES
+                            self.takes_notes
                             and (
                                 (
                                     action["action"] == "tab"
@@ -1915,12 +1930,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
-                            history.append(
-                                CHECK_DONE
-                                if can_check
-                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
-                                "do it now. If this screenshot shows them all done, write done again"
-                            )
+                            history.append(CHECK_DONE if can_check else UNSEEN_DONE)
                             checked_done = len(history) - 1 if can_check else None
                             noted_rows = []
                             checks += can_check
@@ -3045,6 +3055,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ),
                         }
                     )
+                elif self.kept_screens:
+                    self.keep_turn(sample, calls)
                 if CLICK_SEQUENCE_HINT and len(results) > communication_results:
                     count = len(results) - communication_results
                     if (

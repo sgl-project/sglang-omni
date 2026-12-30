@@ -26,6 +26,9 @@ class ModelProfile:
     thinking_budget: int = 0
     # Whether its server takes sound in a chat request, so that what the microphone heard can be put to it apart from the call.
     takes_sound: bool = False
+    # How many earlier screenshots a desktop request keeps, in one conversation that only grows; 0 sends every step as a
+    # new request with the newest screenshot.
+    kept_screens: int = 0
     # Whether a speech recognition model takes the vocabulary as its prompt.
     vocabulary_prompt: bool = False
 
@@ -59,11 +62,12 @@ PROFILES = (
             pixel_coordinates=True,
         ),
     ),
-    # DeepSeek, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
     (
-        r"(?i)\s*(.*/)?(claude-|deepseek)[^/]*$",
-        ModelProfile(pixel_coordinates=True),
+        r"(?i)\s*(.*/)?deepseek[^/]*$",
+        ModelProfile(pixel_coordinates=True, kept_screens=12),
     ),
+    # Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
+    (r"(?i)\s*(.*/)?claude-[^/]*$", ModelProfile(pixel_coordinates=True)),
     (
         r"(?i)\s*(.*/)?kimi-k3[^/]*$",
         ModelProfile(

@@ -11,7 +11,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -230,14 +230,26 @@ def with_more_room(body: dict) -> dict:
 LineImages = str | tuple[str, str, str]
 
 
+def look_message(images: Sequence[str], text: str) -> dict:
+    """What one step shows the model: the screen, then the words about it."""
+    return {
+        "role": "user",
+        "content": [
+            *[{"type": "image_url", "image_url": {"url": url}} for url in images],
+            {"type": "text", "text": text},
+        ],
+    }
+
+
 def line_body(
     model: str,
     image: LineImages,
     text: str,
     system: str = SYSTEM_PROMPT,
     max_tokens: int = LINE_MAX_TOKENS,
+    earlier: Sequence[dict] = (),
 ) -> dict:
-    """The request of one line-style step."""
+    """The request of one line-style step. earlier: the messages of the steps before it."""
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
@@ -246,16 +258,8 @@ def line_body(
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": [
-                    *[
-                        {"type": "image_url", "image_url": {"url": url}}
-                        for url in images
-                    ],
-                    {"type": "text", "text": text},
-                ],
-            },
+            *earlier,
+            look_message(images, text),
         ],
         "stream": True,
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},

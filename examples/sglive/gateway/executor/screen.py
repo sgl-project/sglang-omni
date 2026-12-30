@@ -12,6 +12,7 @@ from functools import cached_property
 from math import ceil, floor
 
 from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.prompts import UNSEEN_DONE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
@@ -416,6 +417,16 @@ def no_effect(
     pixels: bool = False,
 ) -> str:
     """The note the last action gets when the screen did not change after it, or an empty string."""
+    if history and history[-1] == UNSEEN_DONE:
+        is_same = (
+            previous is not None
+            and previous.data
+            and looks_same(sample, previous)
+            and (
+                sample is previous or not small_change(sample, previous, pixels=pixels)
+            )
+        )
+        return SAME_SCREEN_NOTE if is_same else ""
     if not (
         previous is not None
         and previous.data
@@ -460,6 +471,13 @@ FIELD_NOTE = (
 )
 EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
 NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
+# Note (Jiaxin Deng): for a done in the same reply as its action. Without it Qwen repeated "I opened it" of a dead link.
+# Told to look for the change itself, or with an "unless", Qwen3.8-27B still said so half of the time.
+SAME_SCREEN_NOTE = (
+    "THE VISIBLE PART LOOKS THE SAME as before the actions of that reply, and neither the tab list nor the history shows "
+    "a change: what should have opened did not, so do not say that it did. An action that shows nothing when it works, "
+    "such as a copy, needs no repeat for this alone"
+)
 CONTROL_NOTES = {
     "field": FIELD_NOTE,
     "slider": "; that is a slider, now at {}",
