@@ -88,6 +88,13 @@ def dictation(text: str, skip: str) -> dict:
         ("Please type information here.", "Please type in", "information here."),
         ("Write download instructions.", "write down", "download instructions."),
         ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
+        ("键入明天见，路上小心。", "键入", "明天见，路上小心。"),
+        (" 键入明天见，路上小心。", "键入", "明天见，路上小心。"),
+        ("\u3000输入你好，路上小心。", "\u3000输入", "你好，路上小心。"),
+        ("\t输入你好，路上小心。", "\t输入", "你好，路上小心。"),
+        (" 输入hello, world", "输入", "hello, world"),
+        ("打一句明天见，路上小心。", "打一句", "明天见，路上小心。"),
+        ("打一句话明天见，路上小心。", "打一句话", "明天见，路上小心。"),
     ],
 )
 def test_leaves_out_the_instruction_words(text, skip, typed):
@@ -111,6 +118,7 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("帮我输入法换成中文", "帮我输入"),
         ("TypeScript is useful.", "type"),
         ("Type hello", "Ty"),
+        ("\tif ready:", ""),
     ],
 )
 def test_keeps_words_that_are_not_an_instruction(text, skip):

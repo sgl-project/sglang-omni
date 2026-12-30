@@ -883,35 +883,41 @@ def test_fallback_look_fails_look_cases_and_reports_count(
 
 
 @pytest.mark.parametrize(
-    "text,typed",
+    "text,expected",
     [
-        ("写上明天见，然后保存", None),
-        ("输入你好，再按回车。", None),
-        ("打字今天下雨，然后换行", None),
-        ("帮我写下会议改到三点，保存一下", None),
-        ("写上明天见并保存", None),
-        ("输入密码提示，然后关掉窗口", None),
-        ("写上我到了，再发送", None),
-        ("写上我到了然后再发送", None),
-        ("写上我到了，并提交", None),
-        ("写下请大家修改后再提交", "请大家修改后再提交"),
-        ("写下请大家看完再保存", "请大家看完再保存"),
-        ("写下请大家检查并提交", "请大家检查并提交"),
-        ("写上明天见", "明天见"),
-        ("输入保存", "保存"),
-        ("帮我打字请大家及时保存", "请大家及时保存"),
-        ("写下我先备份，然后保存体力", "我先备份，然后保存体力"),
-        ("打字先洗菜，然后切菜", "先洗菜，然后切菜"),
+        ("写上明天见，然后保存", {"action": "look"}),
+        ("输入你好，再按回车。", {"action": "look"}),
+        ("打字今天下雨，然后换行", {"action": "look"}),
+        ("帮我写下会议改到三点，保存一下", {"action": "look"}),
+        ("写上明天见并保存", {"action": "look"}),
+        ("输入密码提示，然后关掉窗口", {"action": "look"}),
+        ("写上我到了，再发送", {"action": "look"}),
+        ("写上我到了然后再发送", {"action": "look"}),
+        ("写上我到了，并提交", {"action": "look"}),
+        (
+            "写下请大家修改后再提交",
+            {"action": "type_text", "text": "请大家修改后再提交"},
+        ),
+        (
+            "写下请大家看完再保存",
+            {"action": "type_text", "text": "请大家看完再保存"},
+        ),
+        (
+            "写下请大家检查并提交",
+            {"action": "type_text", "text": "请大家检查并提交"},
+        ),
+        ("写上明天见", {"action": "type_text", "text": "明天见"}),
+        ("输入保存", {"action": "type_text", "text": "保存"}),
+        ("帮我打字请大家及时保存", {"action": "type_text", "text": "请大家及时保存"}),
+        ("写下我先备份，然后保存体力", None),
+        ("打字先洗菜，然后切菜", None),
     ],
 )
 def test_dictation_that_ends_in_a_command_goes_to_the_agent(
-    monkeypatch: pytest.MonkeyPatch, text: str, typed: str | None
+    monkeypatch: pytest.MonkeyPatch, text: str, expected: dict[str, str] | None
 ) -> None:
     """ "写上明天见，然后保存" typed "明天见，然后保存" and saved nothing."""
     monkeypatch.setattr(router, "DESKTOP", True)
-    expected = (
-        {"action": "look"} if typed is None else {"action": "type_text", "text": typed}
-    )
     assert router.instant(text) == expected
 
 
@@ -950,6 +956,55 @@ def test_text_followed_by_a_command_goes_to_the_agent(
     """The router model typed "see you tomorrow and save it" and saved nothing."""
     monkeypatch.setattr(router, "DESKTOP", desktop)
     assert router.instant(text) == ({"action": "look"} if to_agent else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("写上明天见，按 F5", None),
+        ("输入 hello，按 Insert", None),
+        ("输入 hello，然后按 Enter", None),
+        ("输入 hello 然后按 Tab", None),
+        ("打字 hello，接着再按一下 Escape", None),
+        ("写上明天见，打开计算器", None),
+        ("输入你好，点一下发送按钮", None),
+        ("写上第一条，切换到 Safari", None),
+        ("写上明天见，路上小心。", None),
+        ("写上大家辛苦了，按时下班。", None),
+        ("输入今天开会，按照计划执行。", None),
+        ("写上先按 F5，然后休息", None),
+        ("输入 hello, press F5", None),
+        ("输入 hello,3秒后按 F5", None),
+        ("输入 test1,3秒后按 F5", None),
+        ("输入 test1,500毫秒后按 F5", None),
+        ("输入 1,000,3秒后按 F5", None),
+        ("输入 1,000, 按 F5", None),
+        ("写上然后，按 F5", None),
+        ("输入 hello. 按 F5", None),
+        ("输入你好.按 F5", None),
+        ("输入 hello\n按 Insert", None),
+        ("写上 3.14，按 F5", None),
+        ("写上明天见。", {"action": "type_text", "text": "明天见。"}),
+        ("写上明天见，", {"action": "type_text", "text": "明天见，"}),
+        ("写上 3.14", {"action": "type_text", "text": "3.14"}),
+        ("写上 v1.2 已发布", {"action": "type_text", "text": "v1.2 已发布"}),
+        ("输入访问 example.com", {"action": "type_text", "text": "访问 example.com"}),
+        ("写上按照计划执行", {"action": "type_text", "text": "按照计划执行"}),
+        ("输入按时完成任务", {"action": "type_text", "text": "按时完成任务"}),
+        ("写上保存文件是按 F5", {"action": "type_text", "text": "保存文件是按 F5"}),
+        ("输入点击 OK 按钮继续", {"action": "type_text", "text": "点击 OK 按钮继续"}),
+        ("写上 v1.2 按 F5", {"action": "type_text", "text": "v1.2 按 F5"}),
+        ("输入然后再说", {"action": "type_text", "text": "然后再说"}),
+        ("写上苹果、香蕉、橘子", {"action": "type_text", "text": "苹果、香蕉、橘子"}),
+        ("写上主题：周报", {"action": "type_text", "text": "主题：周报"}),
+    ],
+)
+def test_multi_clause_desktop_dictation_goes_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, text: str, expected: dict[str, str] | None
+) -> None:
+    """Multi-clause desktop dictations bypass the instant shortcut so the router model decides."""
+    monkeypatch.setattr(router, "DESKTOP", True)
+    assert router.instant(text) == expected
 
 
 @pytest.mark.parametrize(
