@@ -26,6 +26,7 @@ from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
+from gateway.session.phrases import norm
 from gateway.session.speech import MIC_RATE
 from playwright.async_api import Error as PlaywrightError
 
@@ -82,10 +83,6 @@ PAGE_JS = (
     "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
     "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
 )
-
-
-def norm(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
 
 
 def literal(text: str) -> str:
@@ -189,11 +186,9 @@ class ListenAhead:
         self.pending_partial = None
         gateway = self.gateway
         if phrases.is_stop(text):
+            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so nothing is drafted from it; the
+            # final transcript decides between stop and correction, as without listen ahead.
             self.reset()
-            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
-            # the final transcript decides between stop and correction, as without listen ahead.
-            if gateway.executor:
-                gateway.executor.may_act.clear()
             return
         if self.partial_text is not None and norm(self.partial_text) == norm(text):
             return

@@ -553,15 +553,12 @@ async def client_socket(socket: WebSocket) -> None:
             gateway.disconnect_browser_bar()
             gateway.preroll.clear()
             # Finished speech still being transcribed or routed could be a stop, so a running task must not go on without it.
-            unresolved_speech = (
-                gateway.pending
-                and (gateway.pending_text is None or gateway.checking_stop)
-                and not gateway.speech
-            )
+            unresolved_speech = gateway.has_undecided_words()
             # Note (Yanchuan Tang): the browser session outlives its clients, and what the last one said must not reach the next one's prompts.
             gateway.forget_conversations()
             # Nor may its speech still being transcribed be carried into the next client's first utterance.
-            gateway.carried = gateway.pending_audio = b""
+            gateway.pending_audio = b""
+            gateway.drop_heard()
             needs_stop = (
                 gateway.dictating
                 or gateway.pending_question is not None
