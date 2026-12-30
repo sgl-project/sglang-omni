@@ -5,7 +5,6 @@ import torch
 import torch.nn.functional as F
 from dac.nn.layers import Snake1d
 
-from sglang_omni.models.fishaudio_drama3.codec_transformer import codec_transformer
 from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac import (
     DAC,
     CausalConvNet,
@@ -13,6 +12,7 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
     DecoderBlock,
     ResidualUnit,
 )
+from sglang_omni.modules.fish_codec.codec_transformer import codec_transformer
 from sglang_omni.utils.channels_last_conv import (
     channels_last_conv1d,
     channels_last_conv_transpose1d,

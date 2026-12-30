@@ -28,9 +28,9 @@ from sglang_omni.models.fishaudio_drama3.vocoder import (
     Drama3IncrementalVocoderScheduler,
     Drama3VocoderScheduler,
 )
-from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
 from sglang_omni.models.fishaudio_s2_pro.stages import FishReferenceEncodeHook
 from sglang_omni.models.fishaudio_s2_pro.streaming_vocoder import WindowDecoder
+from sglang_omni.scheduling.window_graphs import WindowGraphDecoder
 from tests.unit_test.fishaudio_drama3.test_prompt import (
     DEFAULT_SYSTEM_TURN,
     END,

@@ -171,6 +171,47 @@ def test_streaming_vocoder_chunk_cadence() -> None:
         stop_scheduler(scheduler, thread)
 
 
+def test_streaming_vocoder_windows_grow_along_the_ramp() -> None:
+    """Short first windows bring the first audio forward; the ramp then builds up a playback buffer."""
+    codec = ContextCodec()
+    state = StreamVocoderState()
+    codes = torch.arange(11 * 16, dtype=torch.long).reshape(11, 16)
+    window_ends: list[int] = []
+    chunks: list[torch.Tensor] = []
+
+    for end in range(1, 17):
+        output = build_stream_vocoder_chunk(
+            state,
+            codes[:, end - 1 : end],
+            codec=codec,
+            device=torch.device("cpu"),
+            stream_stride=2,
+            stream_followup_stride_ramp=(3, 4),
+            stream_followup_stride=5,
+            stream_overlap_tokens=1,
+            stream_crossfade_samples=0,
+        )
+        if output is not None:
+            window_ends.append(end)
+            chunks.append(audio_tensor(output))
+        else:
+            pass
+    flushed = flush_stream_vocoder_chunk(
+        state,
+        codec=codec,
+        device=torch.device("cpu"),
+        stream_overlap_tokens=1,
+        stream_crossfade_samples=0,
+    )
+    assert flushed is not None
+
+    assert window_ends == [2, 5, 9, 14]
+    torch.testing.assert_close(
+        torch.cat([*chunks, audio_tensor(flushed)]),
+        codec.from_indices(codes[1:][None])[0, 0],
+    )
+
+
 def test_streaming_vocoder_sample_level_matches_contextual_full_decode() -> None:
     codec = ContextCodec()
     state = StreamVocoderState()

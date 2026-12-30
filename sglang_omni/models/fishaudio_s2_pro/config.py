@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import Field, PositiveInt
 
 from sglang_omni.config import (
     EngineStageConfig,
@@ -20,6 +20,19 @@ _PKG = "sglang_omni.models.fishaudio_s2_pro"
 PREPROCESSING_TOTAL_RESERVE_BYTES = "6GiB"
 
 
+class S2ProVocoderFactoryArgs(FactoryArgs):
+    """The streaming window schedule, in codec frames; an unset field takes the default of the decoder in use."""
+
+    window_cuda_graphs: bool | None = None
+    stream_stride: PositiveInt | None = None
+    stream_followup_stride_ramp: tuple[PositiveInt, ...] | None = None
+    stream_followup_stride: PositiveInt | None = None
+
+
+class S2ProVocoderStageConfig(StageConfig):
+    factory: S2ProVocoderFactoryArgs = Field(default_factory=S2ProVocoderFactoryArgs)
+
+
 class S2ProPipelineConfig(PipelineConfig):
     """3-stage TTS pipeline: preprocessing → tts_engine → vocoder."""
 
@@ -28,6 +41,7 @@ class S2ProPipelineConfig(PipelineConfig):
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "tts_engine": EngineStageConfig,
+        "vocoder": S2ProVocoderStageConfig,
     }
 
     model_path: str
@@ -56,7 +70,7 @@ class S2ProPipelineConfig(PipelineConfig):
             next="vocoder",
             stream_to=["vocoder"],
         ),
-        StageConfig(
+        S2ProVocoderStageConfig(
             name="vocoder",
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_vocoder_executor",

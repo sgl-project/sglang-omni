@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Drama 3 vocoder window decoders that replay captured CUDA graphs."""
+"""Codec window decoders that replay captured CUDA graphs."""
 
 from __future__ import annotations
 
@@ -252,7 +252,7 @@ class WindowGraphDecoder:
             length: sizes for length, sizes in batch_sizes.items() if sizes
         }
         logger.info(
-            f"Drama 3 vocoder: batched window replay over one-at-a-time GPU time "
+            f"Codec window graphs: batched window replay over one-at-a-time GPU time "
             f"{' '.join(ratios)}; batching {batched_lengths or 'no window length'}"
         )
         return batch_sizes

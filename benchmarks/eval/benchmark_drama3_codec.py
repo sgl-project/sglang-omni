@@ -13,14 +13,12 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-)
 from sglang_omni.models.fishaudio_drama3.stateful_decoder import StatefulDACDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_graphs import StatefulGraphDecoder
-from sglang_omni.models.fishaudio_drama3.window_graphs import WindowGraphDecoder
 from sglang_omni.models.fishaudio_s2_pro.stages import load_codec
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
 from sglang_omni.scheduling.audio_stream import StreamVocoderState, decode_stream_window
+from sglang_omni.scheduling.window_graphs import WindowGraphDecoder
 
 
 def frame_partitions(frame_count: int) -> list[int]:

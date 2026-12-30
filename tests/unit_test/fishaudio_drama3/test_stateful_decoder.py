@@ -10,9 +10,6 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from sglang_omni.models.fishaudio_drama3.channels_last_decoder import (
-    ChannelsLastDecoder,
-)
 from sglang_omni.models.fishaudio_drama3.stateful_decoder import StatefulDACDecoder
 from sglang_omni.models.fishaudio_drama3.stateful_waveform import (
     StatefulWaveformDecoder,
@@ -22,6 +19,7 @@ from sglang_omni.models.fishaudio_s2_pro.fish_speech.models.dac.modded_dac impor
     ModelArgs,
     WindowLimitedTransformer,
 )
+from sglang_omni.modules.fish_codec.channels_last_decoder import ChannelsLastDecoder
 from tests.unit_test.fixtures.fishaudio_codec import tiny_fishaudio_codec
 
 

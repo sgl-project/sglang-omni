@@ -19,12 +19,14 @@ from typing import TYPE_CHECKING
 import torch
 
 from sglang_omni.models.fishaudio_s2_pro.payload_types import S2ProState
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.audio import decode_audio_bytes_av, parse_wav_bytes
 from sglang_omni.preprocessing.cache_key import hash_bytes as _hash_bytes
 from sglang_omni.preprocessing.cache_key import (
     reference_path_cache_key as _reference_path_cache_key,
 )
 from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling.audio_stream import resolve_stream_overlap_tokens
 from sglang_omni.scheduling.pipeline_state import load_state as _load_pipeline_state
 from sglang_omni.scheduling.pipeline_state import store_state as _store_pipeline_state
 from sglang_omni.scheduling.reference_encoder import (
@@ -32,6 +34,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
+from sglang_omni.scheduling.stream_windows import stream_window_lengths
 from sglang_omni.utils.audio import load_audio
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
@@ -47,6 +50,11 @@ else:
 logger = logging.getLogger(__name__)
 
 _MAX_PREPROCESSING_INTRAOP_THREADS = 8
+
+# note (xinlij): each window costs a decode, so a short first window that grows step by step keeps up with playback only with the decoder that replays CUDA graphs.
+GRAPH_STREAM_STRIDE = 20
+GRAPH_STREAM_FOLLOWUP_STRIDE_RAMP = (24, 32)
+EAGER_STREAM_STRIDE = 40
 
 
 def configure_preprocessing_threads(worker_count: int) -> int:
@@ -526,18 +534,53 @@ def create_vocoder_executor(
     gpu_id: int | None = None,
     max_batch_size: int = 8,
     max_batch_wait_ms: int = 2,
-    stream_stride: int = 40,
+    window_cuda_graphs: bool = True,
+    stream_stride: int | None = None,
+    stream_followup_stride_ramp: tuple[int, ...] | None = None,
     stream_followup_stride: int = 45,
     stream_overlap_tokens: int | None = 20,
     stream_crossfade_samples: int = 512,
 ):
     from sglang_omni.models.fishaudio_s2_pro.streaming_vocoder import (
         S2ProVocoderScheduler,
+        build_window_graph_decoder,
     )
 
     device = str(resolve_concrete_device(device, gpu_id))
     checkpoint_dir = _resolve_checkpoint(model_path)
     codec = load_codec(checkpoint_dir, device)
+    uses_window_graphs = window_cuda_graphs and current_platform.is_cuda()
+    if stream_stride is None:
+        stream_stride = (
+            GRAPH_STREAM_STRIDE if uses_window_graphs else EAGER_STREAM_STRIDE
+        )
+    else:
+        pass
+    if stream_followup_stride_ramp is None:
+        stream_followup_stride_ramp = (
+            GRAPH_STREAM_FOLLOWUP_STRIDE_RAMP if uses_window_graphs else ()
+        )
+    else:
+        pass
+    if uses_window_graphs:
+        decode_window = build_window_graph_decoder(
+            codec,
+            device=torch.device(device),
+            window_lengths=stream_window_lengths(
+                stream_stride=stream_stride,
+                stream_followup_stride_ramp=stream_followup_stride_ramp,
+                stream_followup_stride=stream_followup_stride,
+                stream_overlap_tokens=resolve_stream_overlap_tokens(
+                    codec, stream_overlap_tokens
+                ),
+            ),
+        )
+    else:
+        decode_window = None
+    logger.info(
+        f"S2-Pro vocoder: window_cuda_graphs={uses_window_graphs}, new frames per window "
+        f"{(stream_stride, *stream_followup_stride_ramp, stream_followup_stride)}"
+    )
 
     return S2ProVocoderScheduler(
         codec,
@@ -548,4 +591,6 @@ def create_vocoder_executor(
         stream_crossfade_samples=stream_crossfade_samples,
         max_batch_size=max_batch_size,
         max_batch_wait_ms=max_batch_wait_ms,
+        decode_window=decode_window,
+        stream_followup_stride_ramp=stream_followup_stride_ramp,
     )

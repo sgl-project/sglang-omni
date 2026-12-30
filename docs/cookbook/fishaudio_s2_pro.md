@@ -50,6 +50,14 @@ sgl-omni serve \
   --port 8000
 ```
 
+### Streaming Windows
+
+A streamed request decodes its audio in windows of codec frames (21.5 frames per second of audio). On CUDA, the first window holds 20 new frames, the next two hold 24 and 32, and every later one holds 45. The short first window brings the first audio forward, and the growing ones build up a playback buffer. The vocoder decodes in float16 and replays one CUDA graph per window length, which keeps the extra windows cheap.
+
+To decode in float32 without these graphs, start the server with `--vocoder.factory.window_cuda_graphs false`. The first window then holds 40 frames and every later one 45, as on platforms other than CUDA: without the graphs, shorter windows cause gaps in playback under concurrent load.
+
+`stream_stride`, `stream_followup_stride_ramp` and `stream_followup_stride` under `--vocoder.factory` set the frame counts of the first window, the windows after it and all later ones.
+
 ### Async Decode
 
 On CUDA, enable one-step async decode to overlap CPU result collection with the next GPU decode step:
@@ -150,7 +158,7 @@ Plain TTS works unchanged. The prompt, the semantic sampler (repetition penalty,
 
 - The voice to clone comes in the request body: `ref_audio` is a WAV file as base64 or a `data:audio/wav;base64,...` URL, with `ref_text` its transcript; `references` items take the WAV as `data` or `audio`, or the codes as `vq_codes`. Paths and URLs, and `audio_path`, return 400. A WAV may be 8, 16, 24 or 32-bit PCM or float, at a common sample rate (8 to 192 kHz), with up to 254 channels. A request may hold 4 references, with 60 s of audio and 2048 transcript characters in all.
 - `voice` must be `default` (or empty); there are no uploaded voices.
-- `response_format` is `wav` or `pcm`; `speed` must be `1.0`; `stream_format` must be `audio`. A streamed request decodes in the CUDA server's windows (40 frames, then every 45, with 20 frames of overlap and a 512-sample crossfade).
+- `response_format` is `wav` or `pcm`; `speed` must be `1.0`; `stream_format` must be `audio`. A streamed request decodes in windows of 40 frames, then every 45, with the CUDA server's 20 frames of overlap and 512-sample crossfade.
 - Started with `--model-name`, it returns 404 for any other `model`; without that flag, `model` is ignored, as on CUDA.
 - Errors are `{"detail": "..."}`, and every invalid field, including `top_k` outside `-1` or `1..30`, returns 400.
 - Requests run one at a time and `--max-queued-requests` (default 2) more wait; the rest get 503, and `/health` shows the queue.

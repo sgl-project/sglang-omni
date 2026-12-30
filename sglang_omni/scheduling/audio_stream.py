@@ -39,6 +39,7 @@ class StreamVocoderState:
     next_vocode_tokens: int = 0
     pending_tail: torch.Tensor | None = None
     total_tokens: int = 0
+    decoded_window_count: int = 0
 
 
 def stable_codec_sample_count(
@@ -104,6 +105,7 @@ def build_stream_vocoder_chunk(
     stream_overlap_tokens: int,
     stream_crossfade_samples: int,
     decode_window: WindowDecoder | None = None,
+    stream_followup_stride_ramp: tuple[int, ...] = (),
 ) -> dict[str, bytes | list[int] | str | int] | None:
     assert codes.ndim == 2
 
@@ -130,7 +132,12 @@ def build_stream_vocoder_chunk(
         is_final=False,
         decode_window=decode_window,
     )
-    stream_state.next_vocode_tokens = total_tokens + stream_followup_stride
+    if stream_state.decoded_window_count < len(stream_followup_stride_ramp):
+        next_stride = stream_followup_stride_ramp[stream_state.decoded_window_count]
+    else:
+        next_stride = stream_followup_stride
+    stream_state.decoded_window_count += 1
+    stream_state.next_vocode_tokens = total_tokens + next_stride
     return chunk
 
 
