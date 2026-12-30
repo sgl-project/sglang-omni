@@ -1335,14 +1335,16 @@ public enum UILabKeyboardRecordingUX: String, Codable, Equatable, Sendable, Case
     case fullPad
 
     public init(from decoder: Decoder) throws {
-        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "legacy"
+        let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? "fullPad"
         switch raw {
-        case "fullPad":
-            self = .fullPad
+        case "legacy":
+            self = .legacy
         case "waveOrb", "waveCapsule", "canvas", "ribbon", "liveCaptions":
             self = .waveOrb
+        case "fullPad":
+            self = .fullPad
         default:
-            self = .legacy
+            self = .fullPad
         }
     }
 }
@@ -1370,7 +1372,7 @@ public struct UILabConfig: Codable, Equatable, Sendable {
     public var designFoundationV2: Bool
 
     public init(
-        keyboardRecordingUX: UILabKeyboardRecordingUX = .legacy,
+        keyboardRecordingUX: UILabKeyboardRecordingUX = .fullPad,
         glassStyle: UILabKeyboardGlassStyle = .tactile,
         transcriptPacing: UILabTranscriptPacing = .instant,
         slowPolishSkipEnabled: Bool = false,
@@ -1396,7 +1398,7 @@ public struct UILabConfig: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.keyboardRecordingUX = try container.decodeIfPresent(UILabKeyboardRecordingUX.self, forKey: .keyboardRecordingUX) ?? .legacy
+        self.keyboardRecordingUX = try container.decodeIfPresent(UILabKeyboardRecordingUX.self, forKey: .keyboardRecordingUX) ?? .fullPad
         self.glassStyle = try container.decodeIfPresent(UILabKeyboardGlassStyle.self, forKey: .glassStyle) ?? .tactile
         self.transcriptPacing = try container.decodeIfPresent(UILabTranscriptPacing.self, forKey: .transcriptPacing) ?? .instant
         self.slowPolishSkipEnabled = try container.decodeIfPresent(Bool.self, forKey: .slowPolishSkipEnabled) ?? false
@@ -1407,7 +1409,7 @@ public struct UILabConfig: Codable, Equatable, Sendable {
     public static let classic = UILabConfig()
 
     public static let dreamPreset = UILabConfig(
-        keyboardRecordingUX: .waveOrb,
+        keyboardRecordingUX: .fullPad,
         glassStyle: .tactile,
         transcriptPacing: .instant,
         slowPolishSkipEnabled: true,

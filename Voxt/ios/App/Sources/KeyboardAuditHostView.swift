@@ -291,20 +291,31 @@ struct KeyboardAuditHostView: View {
             return
         }
 
+        let waveOrbCfg = UILabConfig(
+            keyboardRecordingUX: .waveOrb,
+            glassStyle: .tactile,
+            transcriptPacing: .instant,
+            slowPolishSkipEnabled: true,
+            polishFailRepolishEnabled: true,
+            designFoundationV2: true
+        )
         switch scene {
         case "idle-dark", "idle-light":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .ready,
                 stage: nil
             )
         case "idle-notice-dark":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .ready,
                 stage: nil,
                 showPausedWhileClosed: true
             )
         case "recording-short-dark":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .recording(0.45),
                 stage: .listening,
                 asrStreamsPartials: true,
@@ -314,6 +325,7 @@ struct KeyboardAuditHostView: View {
             )
         case "recording-long-dark", "recording-long-light":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .recording(0.55),
                 stage: .listening,
                 asrStreamsPartials: true,
@@ -323,6 +335,7 @@ struct KeyboardAuditHostView: View {
             )
         case "processing-dark":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .processing(translating: false),
                 stage: nil,
                 asrStreamsPartials: true,
@@ -332,11 +345,12 @@ struct KeyboardAuditHostView: View {
             )
         case "demo-long-stream-dark", "demo-long-stream-light":
             km.configureForVisualAudit(
+                uiLab: waveOrbCfg,
                 status: .ready,
                 stage: nil
             )
         default:
-            km.configureForVisualAudit(status: .ready, stage: nil)
+            km.configureForVisualAudit(uiLab: waveOrbCfg, status: .ready, stage: nil)
         }
         _model = StateObject(wrappedValue: km)
     }

@@ -84,13 +84,14 @@ import VoxtBridge
 
         let channel = DictationChannel(directory: dir, name: "test.voxt.uilab")
         #expect(channel.uiLabConfig() == .classic)
+        #expect(channel.uiLabConfig().keyboardRecordingUX == .fullPad)
         #expect(!channel.uiLabConfig().isAnyExperimentActive)
 
         try channel.setUILabConfig(.dreamPreset)
         let loaded = channel.uiLabConfig()
         #expect(loaded == .dreamPreset)
         #expect(loaded.isAllDreamEnabled)
-        #expect(loaded.keyboardRecordingUX == .waveOrb)
+        #expect(loaded.keyboardRecordingUX == .fullPad)
         #expect(loaded.transcriptPacing == .instant)
         #expect(loaded.slowPolishSkipEnabled)
         #expect(loaded.polishFailRepolishEnabled)
