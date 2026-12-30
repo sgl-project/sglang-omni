@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit 68e0a759b694. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6635 at commit 6c5d9a9cb3b1. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -704,7 +705,7 @@
 <li><p><strong>37.0 GB of engine weights</strong> in the default FP8 checkpoint; the <a class="reference internal" href="#int4-checkpoint"><span class="std std-ref">int4 checkpoint</span></a> needs 20.8 GB</p></li>
 <li><p><strong>Speaker tags</strong> <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:0|&gt;</span></code> … <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:15|&gt;</span></code> — one text can carry up to 16 characters</p></li>
 <li><p><strong>Long text</strong> is chunked automatically and can be streamed per chunk</p></li>
-<li><p><strong>Shared request fields, streaming and clients</strong> are in <a class="reference internal" href="../basic_usage/tts.html"><span class="std std-doc">TTS Model Usage</span></a>; this page covers the CUDA server, and the native Apple Silicon server is under <a class="reference internal" href="fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a></p></li>
+<li><p><strong>Shared request fields, streaming and clients</strong> are in <a class="reference internal" href="../basic_usage/tts.html"><span class="std std-doc">TTS Model Usage</span></a>; this page covers the CUDA server, while Intel CPU and the native Apple Silicon server are under <a class="reference internal" href="fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a></p></li>
 </ul>
 <p>Figure from the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">Fish Audio Drama 3 Technical Report</a>, reproduced from the report’s vector drawing.</p>
 <p><span id="installation-and-startup"></span></p>
@@ -733,7 +734,7 @@
 </pre></div>
 </div>
 <p><span id="attention-backend"></span></p>
-<p>Drama 3 runs its attention on the <code class="docutils literal notranslate"><span class="pre">triton</span></code> backend only. The server refuses to start with any other attention backend, for example <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span> <span class="pre">fa3</span></code>.</p>
+<p>Drama 3 runs its attention on the <code class="docutils literal notranslate"><span class="pre">triton</span></code> backend only, or on <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> on Intel CPU. The server refuses to start with any other attention backend, for example <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span> <span class="pre">fa3</span></code>.</p>
 <p><span id="synthesize-speech"></span></p>
 </section>
 <section id="synthesizing-speech">
@@ -912,7 +913,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <section id="known-limitations">
 <h3>Known limitations<a class="headerlink" href="#known-limitations" title="Link to this heading">#</a></h3>
 <ul class="simple">
-<li><p><strong>Attention backend.</strong> Only <code class="docutils literal notranslate"><span class="pre">triton</span></code>; any other <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code> stops startup.</p></li>
+<li><p><strong>Attention backend.</strong> Only <code class="docutils literal notranslate"><span class="pre">triton</span></code> (<code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> on Intel CPU); any other <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code> stops startup.</p></li>
 <li><p><strong>Reference audio length.</strong> Each reference given as audio may be at most 60 seconds long; a longer one fails the request with HTTP 400 before it is encoded. Raise the limit with <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_reference_audio_seconds</span></code> and the preprocessing reserve with it; see <a class="reference internal" href="fishaudio_drama3/reference.html#reference-audio-length"><span class="std std-ref">Reference Audio Length</span></a>.</p></li>
 <li><p><strong>Prompt length.</strong> A prompt may have at most 8192 rows, counting the text tokens and about 21.5 rows per second of reference audio. A longer one fails with HTTP 400. Change the cap with <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.max_prompt_rows</span></code>; see <a class="reference internal" href="fishaudio_drama3/reference.html#prompt-length"><span class="std std-ref">Prompt Length</span></a>.</p></li>
 <li><p><strong>Validated kernel architectures.</strong> The fastest sampling and decoder kernels run on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs. Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See <a class="reference internal" href="fishaudio_drama3/tuning.html#kernel-fallbacks"><span class="std std-ref">Kernel fallbacks</span></a>.</p></li>
@@ -939,7 +940,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <ul class="simple">
 <li><p><a class="reference internal" href="fishaudio_drama3/tuning.html"><span class="std std-doc">Tuning</span></a>: vocoder placement, tensor parallelism, high concurrency, non-streaming decode limits, engine defaults, kernel fallbacks, and the incremental streaming codec.</p></li>
 <li><p><a class="reference internal" href="fishaudio_drama3/reference.html"><span class="std std-doc">Reference</span></a>: the reference-length and prompt-length limits in detail, and the int4 weight layout.</p></li>
-<li><p><a class="reference internal" href="fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>: the native Apple Silicon MLX server and expert offload.</p></li>
+<li><p><a class="reference internal" href="fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>: Intel CPU, the native Apple Silicon MLX server and expert offload.</p></li>
 <li><p><a class="reference internal" href="fishaudio_drama3/benchmarks.html"><span class="std std-doc">Benchmarks</span></a>: streaming and non-streaming measurements on H200, the FP8 and int4 comparison, tensor-parallel layouts, and native MLX parity.</p></li>
 </ul>
 </section>
@@ -1044,7 +1045,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>
