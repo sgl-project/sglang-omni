@@ -353,6 +353,7 @@ class PreLMEncoderServiceBase(ABC, Generic[ItemT, EncodedT, EmbeddingT, ResultT]
                         recovered += 1
                     except Exception as item_exc:
                         item_exc = self.handle_item_failure(entry, item_exc)
+                        traceback.clear_frames(item_exc.__traceback__)
                         self.set_exception(entry, item_exc)
             self.notify_batch_finished(
                 batch,

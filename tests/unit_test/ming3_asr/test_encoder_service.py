@@ -282,8 +282,9 @@ def test_device_stream_batch_matches_separate_chunks() -> None:
         torch.testing.assert_close(got, expected, rtol=1e-5, atol=1e-5)
 
 
-def test_batch_failure_retries_each_request() -> None:
-    """A failed batch kept its embeddings alive while the worker retried each request."""
+@pytest.mark.parametrize("fail_first_retry", [False, True])
+def test_batch_failure_retries_each_request(fail_first_retry: bool) -> None:
+    """A failed batch or retry kept its embeddings alive during the next retry."""
     torch.manual_seed(0)
     encoder = tiny_encoder()
     long_mel = torch.randn(12, encoder.config.n_mels)
@@ -297,31 +298,37 @@ def test_batch_failure_retries_each_request() -> None:
     failed_embeddings: list[weakref.ReferenceType[torch.Tensor]] = []
     original = service.encode_batch
 
-    def fail_multi(requests: list[list[torch.Tensor]]) -> EncodedMelBatch:
+    def encode(requests: list[list[torch.Tensor]]) -> EncodedMelBatch:
         request_counts.append(len(requests))
-        if len(requests) > 1:
-            encoded = original(requests)
+        assert all(reference() is None for reference in failed_embeddings)
+        encoded = original(requests)
+        if len(requests) > 1 or (fail_first_retry and requests[0][0] is long_mel):
             failed_embeddings.extend(
                 weakref.ref(tensor) for tensor in encoded.embeddings
             )
-            raise RuntimeError("batch encode failed")
+            if len(requests) > 1:
+                raise RuntimeError("batch encode failed")
+            else:
+                raise ValueError("first retry failed")
         else:
-            pass
-        assert all(reference() is None for reference in failed_embeddings)
-        return original(requests)
+            return encoded
 
-    service.encode_batch = fail_multi
+    service.encode_batch = encode
     try:
         futures = [service.submit([long_mel]), service.submit([short_mel])]
-        results = [future.result(timeout=5) for future in futures]
+        if fail_first_retry:
+            with pytest.raises(ValueError, match="first retry failed"):
+                futures[0].result(timeout=5)
+            results = [futures[1].result(timeout=5)]
+            mels = [short_mel]
+        else:
+            results = [future.result(timeout=5) for future in futures]
+            mels = [long_mel, short_mel]
     finally:
         service.close()
     assert request_counts == [2, 1, 1]
     with torch.inference_mode():
-        expected = [
-            encoder.embed_mels([long_mel])[0],
-            encoder.embed_mels([short_mel])[0],
-        ]
+        expected = [encoder.embed_mels([mel])[0] for mel in mels]
     for got, target in zip(results, expected, strict=True):
         torch.testing.assert_close(got, target, rtol=1e-5, atol=1e-5)
 
