@@ -10,15 +10,18 @@ from pathlib import Path
 
 import pytest
 import requests
+from pydantic import JsonValue
 
 from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
 from benchmarks.dataset.seedtts import load_seedtts_samples
+from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.tasks.tts import preload_reference_audio
 from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
 )
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
+from tests import utils
 from tests.test_model.tts_ci_config import select_tts_ci_preset
 from tests.utils.npu_ci import NpuServer, managed_npu_server
 
@@ -32,6 +35,7 @@ pytestmark = [
 ]
 
 PRESET = select_tts_ci_preset("qwen3-tts")[1].model
+TTS_REQUESTS: dict[bool, list[dict[str, JsonValue]]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -43,6 +47,7 @@ def tts_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def tts_server(tts_output: Path) -> Iterator[NpuServer]:
+    TTS_REQUESTS.clear()
     with managed_npu_server("TTS", tts_output) as server:
         yield server
 
@@ -93,10 +98,15 @@ def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> 
         **Qwen3TTSPipelineConfig.generation_admission_defaults(),
     )
     results = asyncio.run(run_tts_seedtts_benchmark(config, save_audio=False))
-    assert (
-        results["summary"]["completed_requests"] == len(results["per_request"]) == 1088
-    )
-    for request in results["per_request"]:
-        assert request["is_success"], request["error"]
-        assert request["audio_duration_s"] > 0, request["id"]
-        assert request["finish_reason"] != "length", request["id"]
+    summary, rows = results["summary"], results["per_request"]
+    print_speed_summary(summary, config.model, config.concurrency)
+    assert summary["completed_requests"] == len(rows) == 1088
+    utils.assert_summary_metrics(summary, check_tokens=not stream)
+    utils.assert_per_request_fields(rows, check_tokens=not stream)
+    TTS_REQUESTS[stream] = rows
+    if len(TTS_REQUESTS) == 2:
+        utils.assert_streaming_consistency(
+            TTS_REQUESTS[False], TTS_REQUESTS[True], expected_stream_count=len(rows)
+        )
+    else:
+        pass
