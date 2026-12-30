@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/width"
 )
 
 // This file is the tag-less half of the clean-up's output contract
@@ -51,9 +53,9 @@ func inputShare(seg, in string) float64 {
 // ownNumber reports whether a sentence that is mostly a number, which the
 // clean-up writes in digits, is cleaned text: its other words are the input's,
 // but for a unit (23 kg), and its number was said besides those that the text
-// next to it has (kept). The answer to a dictated question has a number that
-// nobody said, and a remark repeats one of the text.
-func ownNumber(sentence, in string, said, kept []string) bool {
+// next to it has (kept, see bothClocks). The answer to a dictated question has a
+// number that nobody said, and a remark repeats one of the text.
+func ownNumber(sentence, in string, said []string, kept [2][]string) bool {
 	foreign := 0.0
 	for _, words := range writtenDigits.Split(sentence, -1) {
 		if f := folded(words); f != "" {
@@ -63,9 +65,12 @@ func ownNumber(sentence, in string, said, kept []string) bool {
 	if foreign > 3 {
 		return false
 	}
-	before := spoken(said, kept)
-	for _, own := range []string{sentence, twelveHour(sentence)} {
-		if number := inRow(numbers(own)); number != "" && spoken(said, append(kept, number)) > before {
+	found := func(more ...string) int {
+		return max(spoken(said, append(kept[0], more...)), spoken(said, append(kept[1], more...)))
+	}
+	before := found()
+	for _, own := range bothClocks(sentence) {
+		if number := inRow(own); number != "" && found(number) > before {
 			return true
 		}
 	}
@@ -108,15 +113,20 @@ func inRow(numbers []string) string {
 }
 
 var (
-	writtenDigits = regexp.MustCompile(`[0-9]+`)
+	writtenDigits = regexp.MustCompile(`[0-9０-９]+`)
 	afternoon     = regexp.MustCompile(`\b(?:1[3-9]|2[0-3])\s?[:点點时時]`)
 	// numberWord is a number in digits, a word, or a character of another script.
 	numberWord = regexp.MustCompile(`[0-9]+(?:,[0-9]{3})*(?:\s?(?:[百千万萬亿億]|hundred|thousand|million|billion))?|\p{Latin}+|[^\s-]`)
 )
 
+// bothClocks is the numbers of text as it is, and those with 15:30 as 3:30.
+func bothClocks(text string) [2][]string {
+	return [2][]string{numbers(text), numbers(twelveHour(text))}
+}
+
 // twelveHour is text with 15:30 as 3:30, which can have been said for it.
 func twelveHour(text string) string {
-	return afternoon.ReplaceAllStringFunc(text, func(clock string) string {
+	return afternoon.ReplaceAllStringFunc(width.Fold.String(text), func(clock string) string {
 		hour, _ := strconv.Atoi(clock[:2])
 		return strconv.Itoa(hour-12) + clock[2:]
 	})
@@ -152,14 +162,16 @@ var spokenForms = []struct {
 	{regexp.MustCompile(`([点點])三刻`), "${1}四十五,"},
 	{regexp.MustCompile(`([一二两兩三四五六七八九十百]\p{Han})半`), "${1}五"}, // 一个半
 	{regexp.MustCompile(`百分之`), " "},
-	{regexp.MustCompile(`(?m)^\s*[0-9]{1,2}[.)、]($|[^0-9])`), "$1"}, // the mark of a list item is no number
+	{regexp.MustCompile(`([0-9一二三四五六七八九十百]+)分[之の]([0-9一二三四五六七八九十百]+)`), "$2/$1"}, // 三分之二 is written 2/3
+	{regexp.MustCompile(`一下|\bone (?:sec|second|minute|moment)\b`), " "},         // no numbers
+	{regexp.MustCompile(`(?m)^\s*[0-9]{1,2}[.)、]($|[^0-9])`), "$1"},              // the mark of a list item is no number
 }
 
 // numbers is the numbers of text, each as its digits without the zeros: "twelve
 // hundred fifty", "一千二百五" and "1,250" are all 125. Only 10, 100 and so on
-// keep one zero, to tell them from the one of "one second" and 一下.
+// keep one zero, to tell them from the one of "the last one" and 一个.
 func numbers(text string) (all []string) {
-	text = strings.ToLower(text)
+	text = strings.ToLower(width.Fold.String(text))
 	for _, form := range spokenForms {
 		text = form.said.ReplaceAllString(text, form.number)
 	}
@@ -275,12 +287,14 @@ func cleanedSpan(s, input string) (string, bool) {
 	if first < 0 {
 		return "", false
 	}
-	said, kept := numbers(input), numbers(twelveHour(strings.Join(segs[first:last+1], "")))
+	said, kept := numbers(input), bothClocks(strings.Join(segs[first:last+1], ""))
 	beside := func(seg string) bool {
 		if len([]rune(folded(seg))) >= 4 && !ownNumber(seg, in, said, kept) {
 			return false
 		}
-		kept = append(kept, numbers(twelveHour(seg))...)
+		for i, more := range bothClocks(seg) {
+			kept[i] = append(kept[i], more...)
+		}
 		return true
 	}
 	for last+1 < len(segs) && beside(segs[last+1]) {
@@ -315,7 +329,7 @@ func deliberating(s, input string) bool {
 	}
 	said := numbers(input)
 	for _, seg := range sentences(s) {
-		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 && !ownNumber(seg, in, said, nil) {
+		if f := folded(seg); terminated(seg) && len([]rune(f)) >= 8 && inputShare(f, in) < 0.5 && !ownNumber(seg, in, said, [2][]string{}) {
 			return true
 		}
 	}

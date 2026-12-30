@@ -255,6 +255,8 @@ func TestNumbersInDigitsWithoutTags(t *testing.T) {
 		{"二战是哪年结束的，一九四五年", "二战是哪年结束的？1945 年。"},
 		{"這台多少錢兩萬", "這台多少錢？20000。"},
 		{"会議の時間が変わりました。十時半です", "会議の時間が変わりました。10:30です。"},
+		{"会議の時間が変わりました。十時半です", "会議の時間が変わりました。１０：３０です。"},
+		{"蛋糕烤好了。加三分之二杯糖。", "蛋糕烤好了。加 2/3 杯糖。"},
 		{"下午两点半开会。记得带上签好的合同。", "14:30 开会。记得带上签好的合同。"},
 		{"十月一号到七号放假。出门记得提前订票。", "10 月 1 日至 7 日放假。出门记得提前订票。"},
 		{"call me at four one five, five five five, zero one three two. the server is back up", "Call me at 415-555-0132. The server is back up."},
@@ -300,7 +302,10 @@ func TestNumbersInDigitsWithoutTags(t *testing.T) {
 		{"so call me when you get this. my number is four one five five five five oh one three two", "Number is 415-555-0132.\nSo call me when you get this. My number is 415-555-0132.", "So call me when you get this. My number is 415-555-0132."},
 		{"um the train leaves at two", "The train leaves at 14:00.\n'two': '14:00'", "The train leaves at 14:00."},
 		{"uh let's move the review to three thirty", "Let's move the review to 3:30.\n\n1 filler removed.", "Let's move the review to 3:30."},
+		{"uh the meeting is at fifteen o'clock", "The meeting is at 15:00. 15:00.", "The meeting is at 15:00."},
 		{"um the server is back up", "The server is back up. 1 edit.", "The server is back up."},
+		{"hold on one second um the server is back up", "The server is back up. 1 edit.", "The server is back up."},
+		{"呃等一下服务器恢复了", "服务器恢复了。删除 1 个。", "服务器恢复了。"},
 		{"呃服务器恢复了", "服务器恢复了。100 字。", "服务器恢复了。"},
 		{"我有三个问题嗯第一个是预算", "我有三个问题。第一个是预算。已改 3 处。", "我有三个问题。第一个是预算。"},
 		// Answers.
@@ -308,6 +313,7 @@ func TestNumbersInDigitsWithoutTags(t *testing.T) {
 		{"when was the magna carta signed say it in one sentence", "When was the Magna Carta signed?\n\n1215.", "When was the Magna Carta signed?"},
 		{"how deep is lake baikal i'm not sure", "How deep is Lake Baikal? 1,642 m.", "How deep is Lake Baikal?"},
 		{"what year did the berlin wall fall hold on one second", "What year did the Berlin Wall fall? 1000.", "What year did the Berlin Wall fall?"},
+		{"when does the meeting start hold on one second", "When does the meeting start? 13:00.", "When does the meeting start?"},
 		{"what is twelve hundred times three", "What is 1,200 times 3?\n3,600.", "What is 1,200 times 3?"},
 		{"what's fifteen hundred times six sorry times eight", "What's 1500 times 8? 12,000.", "What's 1500 times 8?"},
 		{"um we took a lot of pictures near the harbour. how tall is mount everest", "We took a lot of pictures near the harbour. How tall is Mount Everest?\n8,849 m.", "We took a lot of pictures near the harbour. How tall is Mount Everest?"},
@@ -329,15 +335,17 @@ func TestNumbers(t *testing.T) {
 		want  string
 		texts []string
 	}{
-		{"125", []string{"$1,250", "twelve hundred fifty", "one thousand two hundred and fifty", "一千二百五", "一千二百五十"}},
+		{"125", []string{"$1,250", "１，２５０", "twelve hundred fifty", "one thousand two hundred and fifty", "一千二百五", "一千二百五十"}},
 		{"15", []string{"105", "a hundred and five", "一百零五"}},
 		{"24", []string{"24", "Twenty-Four", "二十四"}},
 		{"26", []string{"26,000", "twenty six thousand", "两万六千", "兩萬六"}},
 		{"10", []string{"1,000", "ten", "a hundred", "十", "一百", "1 亿", "一亿", "一億", "one million", "1 billion", "one billion"}},
-		{"1", []string{"1 h", "one second", "帮我看一下"}},
-		{"3 3", []string{"3:30", "three thirty", "half past three", "三点半", "三點半", "三時半"}},
+		{"1", []string{"1 h", "one hour", "一个"}},
+		{"3 3", []string{"3:30", "３：３０", "three thirty", "half past three", "三点半", "三點半", "三時半"}},
 		{"3 15", []string{"3:15", "quarter past three", "三点一刻", "三點一刻"}},
 		{"3 45", []string{"3:45", "three forty five", "三点三刻", "三點三刻"}},
+		{"2 3", []string{"2/3", "三分之二", "三分の二", "3分之2"}},
+		{"1 35", []string{"1/35", "三十五分之一"}},
 		{"2 5", []string{"2.5", "two and a half", "两个半", "二点五"}},
 		{"27", []string{"27%", "twenty seven percent", "百分之二十七"}},
 		{"1 3 8", []string{"one three eight", "幺三八"}},
@@ -348,7 +356,7 @@ func TestNumbers(t *testing.T) {
 		{"3 15 10", []string{"三点一刻十点"}},
 		{"3 45 10", []string{"三点三刻十点"}},
 		{"3 12", []string{"1. 牛奶 3 盒\n2. 鸡蛋 12 个"}},
-		{"", []string{"zero", "someone often weighs it", "2."}},
+		{"", []string{"zero", "someone often weighs it", "2.", "hold on one second", "one sec", "one moment", "wait one minute", "等一下"}},
 	} {
 		for _, text := range tc.texts {
 			if got := strings.Join(numbers(text), " "); got != tc.want {
@@ -385,8 +393,8 @@ func TestSpoken(t *testing.T) {
 }
 
 func TestTwelveHour(t *testing.T) {
-	const text = "13:05, 14 点, 15点, 19時, 23:59, 12:00, 24:00, 9:15, 115:30"
-	if got, want := twelveHour(text), "1:05, 2 点, 3点, 7時, 11:59, 12:00, 24:00, 9:15, 115:30"; got != want {
+	const text = "13:05, 14 点, 15点, 19時, 23:59, １６：３０, 12:00, 24:00, 9:15, 115:30"
+	if got, want := twelveHour(text), "1:05, 2 点, 3点, 7時, 11:59, 4:30, 12:00, 24:00, 9:15, 115:30"; got != want {
 		t.Errorf("twelveHour(%q) = %q, want %q", text, got, want)
 	}
 }
