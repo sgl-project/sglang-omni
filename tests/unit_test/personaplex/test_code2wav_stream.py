@@ -18,6 +18,7 @@ from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.message import OutgoingMessage
+from tests.unit_test.fixtures.accelerator import assert_replay_matches_eager
 
 CUDA_FORWARD_DELAY_CYCLES = 2_000_000_000
 
@@ -553,8 +554,9 @@ def test_batched_graph_replay_matches_eager_decode_across_slot_reuse(random_code
             for slot_index in slot_of_stream:
                 slots.release(slot_index)
         for stream in range(3):
-            # The same steps replayed and run eagerly agree bit for bit.
-            assert torch.equal(outputs["graphed"][stream], outputs["eager"][stream])
+            assert_replay_matches_eager(
+                outputs["graphed"][stream], outputs["eager"][stream], device
+            )
             # A batch of one rounds differently (TF32 convolutions pick kernels
             # per shape), so against it only a row decoding the wrong stream,
             # an error the size of the signal, is ruled out.

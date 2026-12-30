@@ -96,7 +96,8 @@ type run struct {
 	ended    bool // guarded by m.mu
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
-	historyRetry bool
+	historyRetry    bool
+	requireAllParts bool // SGLive cannot use a request with missing or truncated words.
 	// hideErrors keeps the text, and what a model said of its failure, out of the log: that can quote the text.
 	hideErrors bool
 	onDraft    func(string)

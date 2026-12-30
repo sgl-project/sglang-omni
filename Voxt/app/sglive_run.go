@@ -5,11 +5,10 @@ package main
 // microphone hears in sglive_run_speech.go, and the check in sglive_run_check.go.
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"time"
 
+	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -67,12 +66,21 @@ type sgliveSetup struct {
 // sgliveTrouble is why the bar is not there.
 type sgliveTrouble struct {
 	text, action string // for the user, and the notice's button
-	short        string // for the notice, which has one line; "": text
+	reason       sgliveRunReason
 	missing      string // the permission
 	failed       bool   // it was starting or open, and can simply start again
 }
 
-func (a *app) sgliveNow() sgliveView { return a.bar.view }
+func (a *app) sgliveNow() sgliveView {
+	view := a.bar.view
+	switch {
+	case view.Missing != "":
+		view.Problem = sglivePermissionProblem(i18n.CurrentTranslator(), view)
+	case view.reason != 0:
+		view.Problem = view.reason.text(i18n.CurrentTranslator())
+	}
+	return view
+}
 
 // sgliveSetupNow is what a bar would run with now, or what is missing for it.
 func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
@@ -106,7 +114,7 @@ func (a *app) openSGLive(mic bool) {
 	case sgliveStarting:
 		b.wantMic = b.wantMic || mic
 		if b.view.Missing != "" {
-			a.showSGLiveStartNotice(sgliveWaits(b.view.Missing).notice()) // it waits for the user
+			a.showSGLiveStartNotice(sglivePermissionNotice(b.view.Missing)) // it waits for the user
 		}
 		return
 	case sgliveOpen:
@@ -168,7 +176,9 @@ func (a *app) setSGLiveMic(on bool) {
 		return
 	}
 	b.wantMic = on
-	b.process.SetMic(on)
+	if b.process != nil { // still starting: sgliveOpened turns it on if wantMic is
+		b.process.SetMic(on)
+	}
 }
 
 // sgliveMicIs is the microphone as the bar has it, also after a click there.
@@ -180,6 +190,7 @@ func (a *app) sgliveMicIs(start int, on bool) {
 	if on {
 		a.warmSpeech() // it unloads when it is not used
 	}
+	a.logSGLive("debug", "SGLive says its microphone is "+onOff(on))
 	b.wantMic = on
 	view := b.view
 	view.Mic = on
@@ -198,6 +209,7 @@ func (a *app) sgliveTyping(start int, on bool) {
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	b := &a.bar
+	a.logSGLive("debug", "SGLive's shortcut asks for the microphone "+onOff(!b.wantMic))
 	switch on := !b.wantMic; {
 	case b.view.Phase != sgliveOpen:
 		a.openSGLive(true)
@@ -325,7 +337,7 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 		a.showSGLive(sgliveView{})
 		return
 	}
-	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing}
+	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing, reason: trouble.reason}
 	if trouble.failed {
 		view.Phase = sgliveFailed
 	}
@@ -333,12 +345,8 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 	a.showNotice(trouble.notice())
 }
 
-func (t *sgliveTrouble) notice() sessionNotice {
-	return sessionNotice{text: cmp.Or(t.short, t.text), action: t.action, hold: 2 * noticeTime}
-}
-
 func (a *app) showSGLiveStarting() {
-	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
+	a.showSGLiveStartNotice(sessionNotice{localize: sgliveStartingUp.text, info: true, hold: sgliveStartNoticeHold})
 }
 
 // showSGLiveStartNotice shows progress on the overlay and remembers it, so a
@@ -359,35 +367,44 @@ func (a *app) clearSGLiveStartNotice() {
 }
 
 func (a *app) showSGLive(view sgliveView) {
-	if a.bar.view != view {
+	if was := a.bar.view; was != view {
 		a.bar.view = view
 		a.buildTrayMenu()
 		a.syncHotkeys() // a card has no keys while the user types in the bar
+		if was.Mic != view.Mic {
+			a.sgliveMicSound(view.Mic)
+		}
 	}
+}
+
+// sgliveMicSound plays the start or the stop sound of a recording for SGLive's
+// microphone, but not into a recording of Voxt, which has its own sounds.
+func (a *app) sgliveMicSound(on bool) {
+	cue := stopCue
+	if on {
+		cue = startCue
+	}
+	sound, play := a.cueTarget(cue), a.playSound
+	if sound.Kind != sounds.KindNone && !a.sgliveHolds.held() {
+		a.async(func() { play(sound) })
+	}
+}
+
+// meetingTurnsSGLiveMicOff is a meeting, subtitles or a voice memo that begins.
+func (a *app) meetingTurnsSGLiveMicOff() {
+	if a.bar.wantMic {
+		a.logSGLive("debug", "a meeting turns SGLive's microphone off")
+	}
+	a.setSGLiveMic(false)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func (a *app) logSGLive(level, message string) {
 	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: "sglive", Message: message})
-}
-
-// sgliveTroubleOf is what the user reads about the end of a run. The log has the rest.
-func sgliveTroubleOf(err error) *sgliveTrouble {
-	var missing sgliveMissing
-	switch {
-	case err == nil, errors.Is(err, sglive.ErrClosed):
-		return nil
-	case errors.As(err, &missing):
-		return missing.trouble()
-	case errors.Is(err, errSGLiveUpdated):
-		return &sgliveTrouble{text: i18n.T("Voxt was updated. Quit and reopen Voxt, then open SGLive.")}
-	case errors.Is(err, errSGLiveUnread):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read which permissions it has. Try again.")}
-	case errors.Is(err, errSGLiveKey):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read the model's key from the Keychain.")}
-	case errors.Is(err, sglive.ErrNotReady):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive took too long to start. Try again.")}
-	case errors.Is(err, errSGLiveWasOpen):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive ended unexpectedly. What it was doing may be half done.")}
-	}
-	return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive could not start. The Logs page has the details.")}
 }

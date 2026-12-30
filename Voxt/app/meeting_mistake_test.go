@@ -245,7 +245,7 @@ func TestMeetingMistakeKeepWithFinalPass(t *testing.T) {
 	s.meetingSave()
 	var early bool
 	s.pump("the final pass and its filing", func() bool {
-		early = early || s.meetOvView.Saved && s.meetSnap.State == meeting.StateFinishing && s.meetingWritesSummary()
+		early = early || s.meetOvView.Saved && s.meetSnap.State == meeting.StateFinishing
 		return !s.meetingActive()
 	})
 	s.pump("the card to say it is saved", func() bool { return s.meetOvView.Saved })

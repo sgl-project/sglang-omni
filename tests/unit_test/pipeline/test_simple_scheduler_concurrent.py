@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import weakref
 from collections.abc import Callable
 from typing import Any
 
@@ -42,6 +43,28 @@ def run_scheduler(
         if before_collect is not None:
             before_collect()
         return [scheduler.outbox.get(timeout=2.0) for _ in range(output_count)]
+    finally:
+        scheduler.stop()
+        thread.join(timeout=2.0)
+
+
+def test_idle_workers_release_completed_request() -> None:
+    """Concurrent workers retained the previous input and consumed result until more work arrived."""
+    input_released = threading.Event()
+    result_released = threading.Event()
+    scheduler = SimpleScheduler(set.copy, max_concurrency=2)
+    thread = threading.Thread(target=scheduler.start, daemon=True)
+    thread.start()
+    try:
+        payload = {"audio"}
+        weakref.finalize(payload, input_released.set)
+        scheduler.enqueue(IncomingMessage("first", "new_request", payload))
+        result = scheduler.outbox.get(timeout=2.0).data
+        assert result == payload
+        weakref.finalize(result, result_released.set)
+        del payload, result
+        assert input_released.wait(timeout=2.0)
+        assert result_released.wait(timeout=2.0)
     finally:
         scheduler.stop()
         thread.join(timeout=2.0)

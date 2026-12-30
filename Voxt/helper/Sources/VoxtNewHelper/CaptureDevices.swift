@@ -133,6 +133,13 @@ func deviceName(_ id: AudioObjectID) -> String {
     stringProperty(id, kAudioObjectPropertyName) ?? stringProperty(id, kAudioDevicePropertyDeviceUID) ?? "input \(id)"
 }
 
+func deviceTransport(_ id: AudioObjectID) -> String? {
+    guard id != 0 else { return nil }
+    var transport = UInt32(0)
+    guard property(id, kAudioDevicePropertyTransportType, &transport) else { return nil }
+    return transportName(transport)
+}
+
 func isAlive(_ id: AudioObjectID) -> Bool {
     var alive = UInt32(0)
     return property(id, kAudioDevicePropertyDeviceIsAlive, &alive) && alive != 0

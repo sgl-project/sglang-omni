@@ -24,7 +24,11 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 		navRow(c, "xf-row", i18n.T("Settings for another computer"), note, "", func() { actions.manageTransfer(settingsTransferIntent{Op: "open"}) })
 		return
 	}
-	groupTitle(c, i18n.T("Cross-device settings"), nil)
+	title := i18n.T("Cross-device settings")
+	if s.LegacyImport {
+		title = i18n.T("Import older settings")
+	}
+	groupTitle(c, title, nil)
 	send := func(op, key, value string) {
 		actions.manageTransfer(settingsTransferIntent{Op: op, Key: key, Value: value})
 	}
@@ -59,37 +63,54 @@ func transferSettings(c *ui.Context, s *settingsTransferViewState, actions setti
 		transferPreview(c, s, actions)
 		return
 	}
-	caption(c, i18n.T("Choose what to share. Microphones, credentials, privacy, recordings and history stay on each device."))
-	ui.Row(c).Gap(px(t, sp3)).Wrap().Children(func() {
-		for _, v := range s.Sections {
-			checked := v.Checked
-			if checkbox(c.Key("xf-section-"+v.Key), &checked, v.Title).Disabled(s.Busy || s.Enabled).Changed() {
-				send("toggle", v.Key, "")
-			}
+	if s.LegacyImport {
+		if s.NeedsPassword {
+			settingGroup(c, "", func() {
+				settingRow(c, "xf-password-row", i18n.T("Settings file password"), i18n.T("Enter the password for this older settings file."), func() {
+					ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Settings file password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
+				})
+			})
 		}
-	})
-	if !s.Selected {
-		caption(c, i18n.T("Select at least one category.")).TextColor(tok(t).Warning)
+		op := "import-unencrypted"
+		if s.NeedsPassword {
+			op = "import"
+		}
+		if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || (s.NeedsPassword && local.transferPassword == "")).Clicked() {
+			withPassword(op)
+		}
+	} else {
+		caption(c, i18n.T("Choose what to share. Microphones, credentials, privacy, recordings and history stay on each device."))
+		ui.Row(c).Gap(px(t, sp3)).Wrap().Children(func() {
+			for _, v := range s.Sections {
+				checked := v.Checked
+				if checkbox(c.Key("xf-section-"+v.Key), &checked, v.Title).Disabled(s.Busy || s.Enabled).Changed() {
+					send("toggle", v.Key, "")
+				}
+			}
+		})
+		if !s.Selected {
+			caption(c, i18n.T("Select at least one category.")).TextColor(tok(t).Warning)
+		}
+		settingGroup(c, "", func() {
+			settingRow(c, "xf-password-row", i18n.T("Transfer password"), i18n.T("Use 8 to 1024 bytes. Automatic sync saves the password in the system credential store."), func() {
+				ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Transfer password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
+			})
+			settingRowNote(c, "xf-manual", i18n.T("Settings file"), i18n.T("Enter a password to export or open an encrypted .voxtsettings file."), func() {
+				if ui.Button(c.Key("xf-export"), i18n.T("Export settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+					withPassword("export")
+				}
+				if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
+					withPassword("import")
+				}
+			})
+			settingRowNote(c, "xf-unencrypted", i18n.T("Unencrypted files"), i18n.T("Leave the password blank to read an older settings file or a .voxtlibrary backup. Only open files you trust."), func() {
+				if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted…")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
+					send("import-unencrypted", "", "")
+				}
+			})
+		})
+		transferSync(c, s, send, withPassword, local)
 	}
-	settingGroup(c, "", func() {
-		settingRow(c, "xf-password-row", i18n.T("Transfer password"), i18n.T("Use 8 to 1024 bytes. Automatic sync saves the password in the system credential store."), func() {
-			ui.TextInput(c.Key("xf-password"), &local.transferPassword).Password().Label(i18n.T("Transfer password")).Placeholder(i18n.T("Enter a password")).Width(px(t, 210))
-		})
-		settingRowNote(c, "xf-manual", i18n.T("Settings file"), i18n.T("Enter a password to export or open an encrypted .voxtsettings file."), func() {
-			if ui.Button(c.Key("xf-export"), i18n.T("Export settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
-				withPassword("export")
-			}
-			if ui.Button(c.Key("xf-import"), i18n.T("Import settings…")).Disabled(s.Busy || !s.Selected).Clicked() {
-				withPassword("import")
-			}
-		})
-		settingRowNote(c, "xf-unencrypted", i18n.T("Unencrypted files"), i18n.T("Leave the password blank to read an older settings file or a .voxtlibrary backup. Only open files you trust."), func() {
-			if ui.Button(c.Key("xf-unencrypted-import"), i18n.T("Import unencrypted…")).Disabled(s.Busy || !s.Selected || local.transferPassword != "").Clicked() {
-				send("import-unencrypted", "", "")
-			}
-		})
-	})
-	transferSync(c, s, send, withPassword, local)
 	if ui.Button(c.Key("xf-history"), i18n.T("Version history")).Disabled(s.Busy).Clicked() {
 		send("history", "", "")
 	}

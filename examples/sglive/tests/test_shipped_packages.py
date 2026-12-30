@@ -17,6 +17,7 @@ PACKAGES = {
     "CoreMedia": "pyobjc-framework-CoreMedia",
     "libdispatch": "pyobjc-framework-libdispatch",
     "Foundation": "pyobjc-framework-Cocoa",
+    "kaldi_native_fbank": "kaldi-native-fbank",
     "PIL": "pillow",
     "Quartz": "pyobjc-framework-Quartz",
     "ScreenCaptureKit": "pyobjc-framework-ScreenCaptureKit",
