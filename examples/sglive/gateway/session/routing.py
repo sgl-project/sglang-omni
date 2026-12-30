@@ -2056,7 +2056,9 @@ class Routing:
                             pass
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "from_text": from_text}
+                    )
                     if (
                         is_offered
                         and self.offer is None
@@ -2297,7 +2299,13 @@ class Routing:
                                 self.doubt(part)
                             else:
                                 pass
-                            await self.broadcast({"type": "ignored", "text": text})
+                            await self.broadcast(
+                                {
+                                    "type": "ignored",
+                                    "text": text,
+                                    "from_text": from_text,
+                                }
+                            )
                         else:
                             raise ValueError(failure or "The change was not confirmed")
                         return

@@ -736,7 +736,7 @@ def test_a_late_route_cannot_share_progress_with_the_next_client(
                 )
                 assert not other.of("assistant_message")
                 assert other.of("ignored") == [
-                    {"type": "ignored", "text": "Any progress?"}
+                    {"type": "ignored", "text": "Any progress?", "from_text": True}
                 ]
             finally:
                 drained.set()
