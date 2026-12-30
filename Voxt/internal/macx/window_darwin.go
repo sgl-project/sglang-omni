@@ -189,6 +189,16 @@ func loadCGWindow() error {
 
 // The window server needs no Accessibility permission and lists windows front to back.
 func windowServerFocusedWindowFrame(pid int) (WindowFrame, bool) {
+	return windowServerAppFrame(pid, false)
+}
+
+// LargestWindowFrame skips floating controls in front of the main window
+// without requiring Accessibility access.
+func LargestWindowFrame(pid int) (WindowFrame, bool) {
+	return windowServerAppFrame(pid, true)
+}
+
+func windowServerAppFrame(pid int, largest bool) (WindowFrame, bool) {
 	if loadCGWindow() != nil || pid <= 0 {
 		return WindowFrame{}, false
 	}
@@ -198,6 +208,7 @@ func windowServerFocusedWindowFrame(pid int) (WindowFrame, bool) {
 		return WindowFrame{}, false
 	}
 	defer cgWindow.release(list)
+	var best WindowFrame
 	for i := 0; i < cgWindow.arrayCount(list); i++ {
 		window := cgWindow.arrayValueAt(list, i)
 		var ownerPID, layer int32
@@ -208,10 +219,15 @@ func windowServerFocusedWindowFrame(pid int) (WindowFrame, bool) {
 			continue
 		}
 		if frame, ok := cgWindowFrame(window); ok {
-			return frame, true
+			if !largest {
+				return frame, true
+			}
+			if frame.Width*frame.Height > best.Width*best.Height {
+				best = frame
+			}
 		}
 	}
-	return WindowFrame{}, false
+	return best, best.Width > 0
 }
 
 // windowAt walks the window server's list front to back for the first

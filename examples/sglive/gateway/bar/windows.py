@@ -374,9 +374,13 @@ class TextBox:
         width = max(self.size[0], self.minimum_width)
         return min(width, self.room[0]), min(self.size[1], self.room[1])
 
-    def scroll(self, delta: int) -> None:
-        wanted = self.first_line - round(delta / WHEEL_DELTA * WHEEL_LINES)
+    def scroll(self, delta: int) -> bool:
+        previous = self.first_line
+        lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
+        visible = self.layout.visible_lines
+        wanted = previous - max(-visible, min(lines, visible))
         self.first_line = max(0, min(wanted, self.layout.last_first_line))
+        return self.first_line != previous
 
     def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
         if self.layout is None:
@@ -660,7 +664,6 @@ def main() -> None:
     # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
     annotate_panel: PictureWindow | None = None
     annotate_revision = 0
-    annotate_deadline: float | None = None
     raw_w = user32.GetSystemMetrics(0)
     raw_h = user32.GetSystemMetrics(1)
     screen_w = (
@@ -900,15 +903,13 @@ def main() -> None:
         step_panel.set_visible(True)
 
     def scroll(event: tkinter.Event) -> None:
-        if box.layout is not None:
-            box.scroll(event.delta)
+        if box.layout is not None and box.scroll(event.delta):
             redraw()
         else:
             pass
 
     def scroll_reply(event: tkinter.Event) -> None:
-        if reply_panel.is_shown:
-            reply.scroll(event.delta)
+        if reply_panel.is_shown and reply.scroll(event.delta):
             redraw_reply()
         else:
             pass
@@ -1161,56 +1162,42 @@ def main() -> None:
             pass
 
     def update_annotations() -> None:
-        nonlocal annotate_panel, annotate_revision, annotate_deadline
+        nonlocal annotate_panel, annotate_revision
         if current is None:
             return
-        else:
-            pass
-        if current.annotate_revision != annotate_revision:
-            annotate_revision = current.annotate_revision
-            if not current.annotations_json:
-                annotate_deadline = None
-                if annotate_panel is not None:
-                    annotate_panel.set_visible(False)
-                else:
-                    pass
-            else:
-                try:
-                    items = json.loads(current.annotations_json)
-                except ValueError:
-                    items = []
-                if items:
-                    if annotate_panel is None:
-                        annotate_panel = PictureWindow(
-                            tkinter.Toplevel(root), "1x1+0+0", is_shown=False
-                        )
-                    else:
-                        pass
-                    picture = draw_annotations(
-                        items,
-                        (screen_w, screen_h),
-                        scale,
-                        fonts.body,
-                    )
-                    annotate_panel.show(picture, 0, 0)
-                    annotate_panel.set_visible(True)
-                    annotate_deadline = (
-                        time.monotonic() + current.annotate_seconds
-                        if current.annotate_seconds > 0
-                        else None
-                    )
-                elif annotate_panel is not None:
-                    annotate_deadline = None
-                    annotate_panel.set_visible(False)
-                else:
-                    pass
-        elif (
-            annotate_deadline is not None
-            and time.monotonic() >= annotate_deadline
-            and annotate_panel is not None
+        elif not current.annotations_json or (
+            current.annotate_deadline is not None
+            and time.monotonic() >= current.annotate_deadline
         ):
-            annotate_deadline = None
-            annotate_panel.set_visible(False)
+            if annotate_panel is not None:
+                annotate_panel.set_visible(False)
+            else:
+                pass
+        elif current.annotate_revision != annotate_revision:
+            annotate_revision = current.annotate_revision
+            try:
+                items = json.loads(current.annotations_json)
+            except ValueError:
+                items = []
+            if items:
+                if annotate_panel is None:
+                    annotate_panel = PictureWindow(
+                        tkinter.Toplevel(root), "1x1+0+0", is_shown=False
+                    )
+                else:
+                    pass
+                picture = draw_annotations(
+                    items,
+                    (screen_w, screen_h),
+                    scale,
+                    fonts.body,
+                )
+                annotate_panel.show(picture, 0, 0)
+                annotate_panel.set_visible(True)
+            elif annotate_panel is not None:
+                annotate_panel.set_visible(False)
+            else:
+                pass
         else:
             pass
 

@@ -271,6 +271,99 @@ def test_an_open_line_in_the_browser_fails_the_step(
     run_script(monkeypatch, ["open Gmail\n", "done fixed"], check)
 
 
+FORM = (
+    "<form onsubmit=\"top.document.title+='sent';return false\">"
+    '<input value=Ann style="position:fixed;left:0;top:0;width:400px;height:100px"></form>'
+)
+FORM_IN = {
+    "page": FORM,
+    "frame": f'<iframe style="position:fixed;left:0;top:0;border:0;width:600px;height:300px" srcdoc="{html.escape(FORM)}"></iframe>',
+    "shadow root": f"<div id=host></div><script>host.attachShadow({{mode:'open'}}).innerHTML={json.dumps(FORM)}</script>",
+}
+
+
+@pytest.mark.parametrize(
+    "key,place",
+    [
+        *(("Control+f", place) for place in FORM_IN),
+        *((key, "page") for key in ("ctrl+F", "F3", "Meta+l", "Alt+d", "Meta+t")),
+    ],
+)
+def test_typing_after_a_browser_shortcut_stays_out_of_the_form(
+    monkeypatch: pytest.MonkeyPatch, key: str, place: str
+) -> None:
+    """The browser has no find bar here, so the search text replaced the name and Enter sent the form."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "not found"
+        assert f"key {key}   FAILED: there is no find bar" in texts[2]
+        assert await page.title() == ""
+        assert [
+            await field.input_value()
+            for frame in page.frames
+            for field in await frame.locator("form input").all()
+        ] == ["Ann"]
+
+    run_script(
+        monkeypatch,
+        [
+            "click 100 60 Name\n",
+            f"key {key}\ntype Export\nkey Enter\n",
+            "done not found",
+        ],
+        check,
+        FORM_IN[place],
+    )
+
+
+@pytest.mark.parametrize("place", ["page", "frame"])
+@pytest.mark.parametrize("listens", ["last", "first and alone"])
+def test_find_of_the_page_itself_takes_the_typing(
+    monkeypatch: pytest.MonkeyPatch, place: str, listens: str
+) -> None:
+    """An online document opens its own find box on Control+f."""
+    listen = (
+        "onkeydown=open"
+        if listens == "last"
+        else "addEventListener('keydown',e=>{open(e);if(e.key==='f')e.stopImmediatePropagation()},true)"
+    )
+    content = (
+        f"<input id=box style='position:fixed;top:400px' onkeydown=\"if(event.key==='Enter')document.title='found '+value\">{FORM_IN[place]}"
+        "<script>const open=e=>{if(e.ctrlKey&&e.key==='f'){e.preventDefault();box.focus()}};"
+        f"{listen};const frame=document.querySelector('iframe');if(frame)frame.onload=()=>frame.contentWindow.{listen}</script>"
+    )
+
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.title() == "found Export"
+        assert "FAILED" not in texts[2]
+
+    run_script(
+        monkeypatch,
+        ["click 100 60 Name\n", "key Control+f\ntype Export\nkey Enter\n", "done"],
+        check,
+        content,
+    )
+
+
+def test_other_shortcuts_the_page_does_not_handle_still_succeed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert "FAILED" not in texts[2]
+        assert await page.locator("form input").input_value() == "Bob"
+
+    run_script(
+        monkeypatch,
+        [
+            "click 100 60 Name\n",
+            "key Control+s\nkey Control+a\nkey Backspace\nkey Control+z\nkey Control+a\ntype Bob\n",
+            "done",
+        ],
+        check,
+        FORM,
+    )
+
+
 def test_done_answer_keeps_every_line(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check(page, runner, answer, texts) -> None:
         assert answer == "first line\nsecond line"
@@ -911,7 +1004,13 @@ def test_rejected_tool_line_leaves_the_reason_to_the_failure_message() -> None:
 def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> None:
     runner = Executor("", "local", Tabs([None]), None, None)
     assert runner.read_action("drag 100 500 900 -1")["action"] == "unreadable"
-    for line in ("drag 0 1000 1000 0", "scroll -1200", "hold 500 500 1500 Chart"):
+    assert runner.read_action("scroll 1001 500 300")["action"] == "unreadable"
+    for line in (
+        "drag 0 1000 1000 0",
+        "scroll -1200",
+        "scroll 1000 0 -1200",
+        "hold 500 500 1500 Chart",
+    ):
         assert runner.read_action(line) == executor_actions.parse_action(line)
 
 
@@ -1549,11 +1648,12 @@ def test_number_field_keeps_both_minus_signs_on_tab(
     run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
 
 
-@pytest.mark.parametrize("command", ["type 12,50", "append ,50"])
-def test_number_field_rejects_a_comma_before_enter(
-    monkeypatch: pytest.MonkeyPatch, command: str
+@pytest.mark.parametrize("command", ["type 12", "append "])
+@pytest.mark.parametrize("separator", [",", "，", "。", "٫"])
+def test_number_field_rejects_a_separator_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str, separator: str
 ) -> None:
-    """Chromium dropped the decimal comma and submitted 1250 instead of 12.50."""
+    """Chromium dropped the separator between 12 and 50 and submitted 1250."""
     content = """
     <form onsubmit="event.preventDefault();window.submitted=amount.valueAsNumber">
       <input id=amount type=number step=any value=12 oninput="window.edited=true">
@@ -1567,6 +1667,28 @@ def test_number_field_rejects_a_comma_before_enter(
             "[amount.valueAsNumber, window.edited, window.submitted]"
         ) == [12, None, None]
         assert "FAILED:" in texts[1] and "decimal point" in texts[1]
+
+    run_script(
+        monkeypatch, [f"{command}{separator}50\nenter\n", "done"], check, content
+    )
+
+
+@pytest.mark.parametrize("command", ["type 12.50", "append .50"])
+def test_number_field_checks_the_amount_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """A page that swallowed the decimal point submitted 1250 instead of 12.50."""
+    content = """
+    <form onsubmit="event.preventDefault();window.submitted=true">
+      <input id=amount type=number step=any value=12 onbeforeinput="if(event.data==='.')event.preventDefault()">
+    </form>
+    <script>amount.focus()</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate("[amount.value, window.submitted]") == ["1250", None]
+        assert "FAILED:" in texts[1] and "amount" in texts[1]
 
     run_script(monkeypatch, [f"{command}\nenter\n", "done"], check, content)
 
@@ -2219,6 +2341,30 @@ def test_clicked_control_detects_controls_in_shadow_root_or_iframe(
             assert expected in texts[2]
 
     run_script(monkeypatch, [click, click, "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<input id=t type=file style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=color style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=reset value=Reset style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=image alt=Go src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<input id=t type=text readonly value=locked style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">',
+        '<textarea id=t readonly style="position:fixed;left:0;top:0;width:240px;height:40px;outline:0">locked</textarea>',
+    ],
+    ids=["file", "color", "reset", "image", "readonly_input", "readonly_textarea"],
+)
+def test_clicked_control_ignores_non_text_and_readonly_inputs(
+    monkeypatch: pytest.MonkeyPatch, html: str
+) -> None:
+    """Clicking a non-text input or readonly field must not tell the model it focused a text field."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "NO EFFECT" in texts[2]
+        assert all("that is the focused text field" not in text for text in texts)
+
+    run_script(monkeypatch, ["click 90 25\n", "click 90 25\n", "done"], check, html)
 
 
 @pytest.mark.parametrize("case", ["confirm_pay", "select_option", "clicked_control"])
@@ -5291,6 +5437,43 @@ def test_parse_action_scroll_rejects_invalid(line: str) -> None:
 def test_scroll_prompts_document_direction() -> None:
     assert "positive down, negative up" in executor_prompts.BROWSER_LINES
     assert "positive down, negative up" in executor_prompts.DESKTOP_LINES
+    assert "scroll X Y DY" in executor_prompts.BROWSER_LINES
+
+
+def test_scroll_switches_between_two_lists_without_clicking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both lists can still scroll when the model switches to the right one."""
+    content = """<!doctype html><style>
+    body { margin: 0; display: flex }
+    section { width: 50vw; height: 100vh; overflow: auto }
+    button { display: block; width: 100%; height: 2000px }
+    </style>
+    <section><button>Left</button></section><section><button>Right</button></section>
+    <script>window.clicks = 0; document.onclick = () => clicks++</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str, texts: list[str]
+    ) -> None:
+        assert answer == "ok"
+        assert await page.locator("section").evaluate_all(
+            "lists => lists.map(list => list.scrollTop)"
+        ) == [120, 200]
+        assert await page.evaluate("window.clicks") == 0
+
+    replies = ["scroll 250 500 120", "scroll 750 500 300", "scroll -100", "done ok"]
+    run_script(monkeypatch, replies, check, content)
+
+
+def test_browser_scroll_rejects_pixels_past_the_last_column() -> None:
+    """A wheel outside the viewport must not reach the previous list."""
+    page = Mock(mouse=AsyncMock())
+    runner = Executor("", "deepseek-chat", Tabs([page]), None, None)
+    runner.image_size = (1280, 800)
+    with pytest.raises(PlaywrightError, match="outside the captured display"):
+        asyncio.run(runner.execute(runner.read_action("scroll 1280 400 300")))
+    page.mouse.move.assert_not_called()
+    page.mouse.wheel.assert_not_called()
 
 
 @pytest.mark.parametrize(

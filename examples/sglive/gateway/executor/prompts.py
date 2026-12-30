@@ -48,13 +48,14 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll DY            scroll at the pointer by DY pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scroll a specific area at X Y by DY pixels without clicking first
 annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
-done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
+done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something, with each of several items on a new line)
 ignore               the user's words are not a request for the browser
 cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
@@ -75,7 +76,7 @@ scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negativ
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
 cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
@@ -89,7 +90,7 @@ click #N             click control N of the Controls list
 wait                 the screen is busy (loading, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
 cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
@@ -153,7 +154,10 @@ NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     request needs later. Scrolling loses what was on the screen too: when the request compares or searches
+                     many items, write one note above each scroll with the best item so far, even if it is still the same,
+                     and the last item you checked.
+                     Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # On the desktop, with only the line above, the model often left a window and noted nothing.
