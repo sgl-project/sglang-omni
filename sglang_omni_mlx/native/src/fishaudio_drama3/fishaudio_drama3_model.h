@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/gated_delta.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
 #include "common/layers.h"
@@ -58,8 +59,7 @@ struct ReferenceInput {
 // One layer's state: a gated delta layer's convolution tail and recurrent
 // state, or an attention layer's keys and values.
 struct LayerCache {
-  std::optional<mlx::core::array> convolution_state;
-  std::optional<mlx::core::array> recurrent_state;
+  std::optional<omni_common::GatedDeltaState> gated_delta;
   omni_common::KVCache attention;
 };
 
@@ -182,11 +182,7 @@ private:
   int head_dim_;
   int rotary_dims_;
   float rope_theta_;
-  int linear_key_head_count_;
-  int linear_value_head_count_;
-  int linear_key_head_dim_;
-  int linear_value_head_dim_;
-  int convolution_kernel_size_;
+  omni_common::GatedDeltaConfig gated_delta_;
   int expert_count_;
   int experts_per_token_;
   int semantic_begin_;
@@ -206,10 +202,5 @@ private:
   mlx::core::array candidate_ids_;
   omni_common::ReferenceCache<std::shared_ptr<Voice>> voices_{kVoiceCacheSize};
 };
-
-// x sliced to [begin, end) along its last axis, or along axis.
-mlx::core::array SliceLast(const mlx::core::array &x, int begin, int end);
-mlx::core::array SliceAxis(const mlx::core::array &x, int axis, int begin,
-                           int end);
 
 } // namespace fishaudio_drama3

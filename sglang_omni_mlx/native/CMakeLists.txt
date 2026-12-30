@@ -102,6 +102,7 @@ add_library(common STATIC
   src/common/dflash_draft.cpp
   src/common/fastconformer.cpp
   src/common/form.cpp
+  src/common/gated_delta.cpp
   src/common/gpu_clock.cpp
   src/common/gpu_turn_gate.cpp
   src/common/kaldi_fbank.cpp
