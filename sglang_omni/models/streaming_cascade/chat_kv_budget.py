@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import gc
+import importlib
 import logging
 from multiprocessing.connection import Connection
 from typing import Protocol
@@ -384,8 +385,8 @@ def install_launch_server_total_gpu_memory_fraction(
     total_gpu_memory_fraction: float,
 ) -> None:
     """Patch sglang.srt.entrypoints.http_server.launch_server lazily for chat_service."""
-    # note (0xtoward): import http_server lazily so importing chat_service or chat_kv_budget does not trigger SGLang's global uvloop event-loop policy side effect.
-    from sglang.srt.entrypoints import http_server
+    # note (0xtoward): load http_server lazily via importlib so importing chat_service or chat_kv_budget does not trigger SGLang's global uvloop event-loop policy side effect.
+    http_server = importlib.import_module("sglang.srt.entrypoints.http_server")
 
     original_launch_server = getattr(
         http_server.launch_server,
