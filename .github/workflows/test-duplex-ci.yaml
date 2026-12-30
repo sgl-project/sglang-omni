@@ -18,6 +18,11 @@ on:
         type: boolean
         required: false
         default: false
+      cascade_fdx_playback:
+        description: Explicit Cascade FDX calibration mode; empty disables its uncalibrated job.
+        type: string
+        required: false
+        default: ""
       exact_sha:
         description: Verified commit SHA to check out from the parent omni-ci preflight.
         type: string
@@ -44,8 +49,10 @@ env:
 # selection on one interaction strategy, judges it with Qwen3.8-27B and gates the
 # result on that strategy's own calibrated baseline. The jobs share the PR home's
 # FDB assets, so one per-run concurrency group serializes them. Strategy results
-# are independent, and queued execution order is unspecified. The fdx job keeps
-# its own directory and needs no judge, so it runs beside them.
+# are independent, and queued execution order is unspecified.
+
+# Native fdx runs alongside FDB. Cascade fdx shares the FDB model environment
+# and joins its queue only when a playback mode is selected.
 
 jobs:
   full-duplex:
@@ -297,3 +304,80 @@ jobs:
             */RESULTS.md
           artifact-upload-name: fdb-cascaded-results-attempt-${{ github.run_attempt }}
           artifact-upload-path: ${{ env.OMNI_CI_HOME }}/fdb/runs/ci-cascade/RESULTS.md
+
+  cascaded-fdx:
+    name: fdx - cascaded calibration (Inkling-2-Mini)
+    if: inputs.run_cascaded && inputs.cascade_fdx_playback != ''
+    concurrency: *fdb_serial
+    runs-on: [self-hosted, h100]
+    timeout-minutes: 45
+    env:
+      CUDA_VISIBLE_DEVICES: "0,1"
+    container:
+      image: zhaochenyang20/sglang-omni@sha256:7e99468253559e8759bb44e3dfc219b7ab770ea3c22942282f39132e1513c576
+      options: >-
+        --rm
+        -e NVIDIA_VISIBLE_DEVICES
+        -e OMNI_CI_CPUSET
+        --cap-add=SYS_PTRACE
+        -v /dev/shm:/dev/shm
+        -v /data/omni-ci:/data/omni-ci
+        -v /data/cache/huggingface:/github/home/.cache/huggingface
+        -v /data/cache/huggingface:/root/.cache/huggingface
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exact_sha || (github.event_name == 'pull_request_target' && 'MISSING_EXACT_SHA_UNDER_PULL_REQUEST_TARGET' || github.sha) }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+      - name: Verify checked-out commit SHA
+        id: verified_checkout
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.exact_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+
+      - uses: ./.github/actions/omni-setup
+        with:
+          venv-name: omni
+
+      - name: Run Cascade fdx calibration
+        shell: bash
+        run: |
+          source omni/bin/activate
+          export PYTHONPATH=$PWD
+          bash .github/scripts/run_flaky_pytest.sh \
+            pytest tests/test_model/test_fdx_cascade_ci.py -v -s -x
+        env:
+          OMNI_CI_MAX_ATTEMPTS: "1"
+          FDX_CASCADE_PLAYBACK: ${{ inputs.cascade_fdx_playback }}
+          FDX_CASCADE_RUN_NAME: ci-${{ github.run_id }}-${{ github.run_attempt }}
+          FDX_CASCADE_CONCURRENCY: "8"
+          # Cold Inkling graph capture can outlive the default ten-minute service deadline.
+          SGLANG_OMNI_STARTUP_TIMEOUT: "1500"
+          HF_ENDPOINT: https://huggingface.co
+          TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/fdx-cascade-cache/torchinductor
+
+      - name: Post-stage cleanup
+        if: always() && steps.verified_checkout.outcome == 'success'
+        uses: ./.github/actions/omni-post-stage
+        with:
+          stage-label: fdx cascaded calibration
+
+      - name: Upload Cascade fdx results
+        if: always() && steps.verified_checkout.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fdx-cascaded-results-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/receipts/ci-${{ github.run_id }}-${{ github.run_attempt }}/*.json
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/receipts/ci-${{ github.run_id }}-${{ github.run_attempt }}/*.log
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/*.json
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/*.jsonl
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/score.md
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/sessions/*/r*/trace.jsonl
+            ${{ env.OMNI_CI_HOME }}/fdx-cascade/runs/ci-${{ github.run_id }}-${{ github.run_attempt }}/sessions/*/r*/result.json

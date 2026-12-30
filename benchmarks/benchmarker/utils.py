@@ -22,6 +22,8 @@ from urllib.parse import urlsplit
 
 import requests as requests_lib
 
+from sglang_omni.utils.port_claim import owns_service_port
+
 logger = logging.getLogger(__name__)
 
 STARTUP_TIMEOUT = 600
@@ -154,16 +156,24 @@ def wait_healthy(
     health_body_contains: str | None = "healthy",
 ) -> None:
     """Wait for a server to report healthy, stopping it and raising on failure."""
+    require_fresh = os.environ.get("SGLANG_OMNI_REQUIRE_FRESH_SERVICES") == "1"
+    health_host = "127.0.0.1" if require_fresh else "localhost"
     try:
         with disable_proxy():
             wait_for_service(
-                f"http://localhost:{port}",
+                f"http://{health_host}:{port}",
                 timeout=timeout,
                 server_process=proc,
                 server_log_file=log_file,
                 health_path=health_path,
                 health_body_contains=health_body_contains,
             )
+        if require_fresh and not owns_service_port(proc.pid, port):
+            raise RuntimeError(
+                f"Server process {proc.pid} does not own the listener on :{port}"
+            )
+        else:
+            pass
     except Exception as exc:
         stop_server(proc)
         log_text = (

@@ -3,8 +3,10 @@
 
 import asyncio
 import logging
+import math
 import os
 import signal
+import socket
 import subprocess
 import time
 import urllib.error
@@ -15,6 +17,7 @@ from typing import Literal
 from sglang_omni.config.schema import ServiceConfig
 from sglang_omni.utils import gpu_compat
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
+from sglang_omni.utils.port_claim import owns_service_port
 
 logger = logging.getLogger(__name__)
 
@@ -267,7 +270,28 @@ class ServiceProcesses:
 
     async def start(self, service: ServiceConfig) -> None:
         service_start_seconds = time.monotonic()
-        if await asyncio.to_thread(is_serving, service.port):
+        require_fresh = os.environ.get("SGLANG_OMNI_REQUIRE_FRESH_SERVICES") == "1"
+        ready_timeout = READY_TIMEOUT_S
+        if require_fresh:
+            ready_timeout = float(
+                os.environ.get("SGLANG_OMNI_STARTUP_TIMEOUT", str(READY_TIMEOUT_S))
+            )
+            if not math.isfinite(ready_timeout) or ready_timeout <= 0:
+                raise ValueError(
+                    "SGLANG_OMNI_STARTUP_TIMEOUT must be positive and finite"
+                )
+            else:
+                pass
+            # A listener can become healthy while the new child is still loading.
+            try:
+                with socket.socket() as probe:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    probe.bind(("127.0.0.1", service.port))
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Cannot start {service.name!r} on :{service.port}: {exc}"
+                ) from exc
+        elif await asyncio.to_thread(is_serving, service.port):
             elapsed_seconds = time.monotonic() - service_start_seconds
             self.startup_timings[service.name] = ServiceStartupTiming(
                 name=service.name,
@@ -297,7 +321,7 @@ class ServiceProcesses:
             start_new_session=True,
         )
         self.started.append((service, process))
-        deadline = time.monotonic() + READY_TIMEOUT_S
+        deadline = time.monotonic() + ready_timeout
         while True:
             ready = await asyncio.to_thread(is_serving, service.port)
             if process.poll() is not None:
@@ -312,10 +336,18 @@ class ServiceProcesses:
                 pass
             if time.monotonic() >= deadline:
                 raise TimeoutError(
-                    f"service {service.name!r} did not answer on :{service.port} within {READY_TIMEOUT_S:g} s"
+                    f"service {service.name!r} did not answer on :{service.port} within {ready_timeout:g} s"
                 )
             else:
                 await asyncio.sleep(POLL_INTERVAL_S)
+        if require_fresh and not await asyncio.to_thread(
+            owns_service_port, process.pid, service.port
+        ):
+            raise RuntimeError(
+                f"service {service.name!r} does not own the listener on :{service.port}"
+            )
+        else:
+            pass
         self.ready_processes.add(process)
         elapsed_seconds = time.monotonic() - service_start_seconds
         self.startup_timings[service.name] = ServiceStartupTiming(

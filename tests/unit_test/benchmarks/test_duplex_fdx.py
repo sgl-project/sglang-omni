@@ -6,8 +6,12 @@ from __future__ import annotations
 import asyncio
 import json
 import selectors
+import sys
+import threading
 import time
 from collections.abc import AsyncIterator
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +22,7 @@ from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.http11 import Request, Response
 
+from benchmarks.benchmarker.utils import start_server_from_cmd
 from benchmarks.duplex.fdx import __main__ as cli
 from benchmarks.duplex.fdx.contrast_sets import (
     NEGATIVES,
@@ -1650,3 +1655,62 @@ def test_items_linked_from_a_hub_cache_find_their_audio(
     )
     args.func(args)
     assert [loaded[0].u1, loaded[0].u2] == [item.u1.resolve(), item.u2.resolve()]
+
+
+def test_cold_warmup_never_extends_the_scored_session_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_items(tmp_path / "items.jsonl", [tone_item(tmp_path, t_ms=300)])
+    timeouts: list[float] = []
+
+    async def observe(
+        items: list[Item], endpoint: EndpointSettings, *_: object
+    ) -> list[SessionResult]:
+        timeouts.append(endpoint.timeout_s)
+        return []
+
+    monkeypatch.setattr(cli, "run_items", observe)
+    args = cli.build_parser().parse_args(
+        [
+            "run",
+            "--items",
+            str(tmp_path / "items.jsonl"),
+            "-e",
+            "ws://unused",
+            "-p",
+            "minicpmo",
+            "-o",
+            str(tmp_path / "run"),
+            "--timeout-s",
+            "30",
+            "--warmup",
+            "1",
+            "--warmup-timeout-s",
+            "180",
+        ]
+    )
+    args.func(args)
+    assert timeouts == [180, 30]
+
+
+def test_calibration_rejects_health_from_another_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SGLANG_OMNI_REQUIRE_FRESH_SERVICES", "1")
+    (tmp_path / "health").write_text("ready")
+    handler = partial(SimpleHTTPRequestHandler, directory=str(tmp_path))
+    with HTTPServer(("127.0.0.1", 0), handler) as other:
+        thread = threading.Thread(target=other.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with pytest.raises(RuntimeError, match="does not own"):
+                start_server_from_cmd(
+                    [sys.executable, "-c", "import time; time.sleep(10)"],
+                    tmp_path / "aligner.log",
+                    other.server_port,
+                    timeout=5,
+                    health_body_contains="ready",
+                )
+        finally:
+            other.shutdown()
+            thread.join()

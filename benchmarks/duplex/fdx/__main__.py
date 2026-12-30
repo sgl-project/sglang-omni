@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +84,12 @@ def run_command(args: argparse.Namespace) -> None:
         raise SystemExit(
             "Cascade requires server-side VAD (--turn-detection type server_vad)"
         )
+    if args.warmup_timeout_s is not None and (
+        not math.isfinite(args.warmup_timeout_s) or args.warmup_timeout_s <= 0
+    ):
+        raise SystemExit("--warmup-timeout-s must be positive and finite")
+    else:
+        pass
     # note (luojiaxuan): audio paths are relative to the items file, and the Hub cache links that file into a directory without the audio.
     args.items = str(Path(args.items).absolute())
     items = load_items(Path(args.items))
@@ -168,7 +175,9 @@ def run_command(args: argparse.Namespace) -> None:
         warmup_results = asyncio.run(
             run_items(
                 items[:1],
-                endpoint_settings,
+                replace(
+                    endpoint_settings, timeout_s=args.warmup_timeout_s or args.timeout_s
+                ),
                 session_settings,
                 args.warmup,
                 args.concurrency,
@@ -304,6 +313,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="unscored sessions of the first item before the run",
+    )
+    run_parser.add_argument(
+        "--warmup-timeout-s",
+        type=float,
+        help="event timeout in seconds during unscored warmup only (defaults to --timeout-s)",
     )
     add_session_options(run_parser)
     run_parser.set_defaults(func=run_command)
