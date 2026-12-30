@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
@@ -229,7 +230,7 @@ func pillSessionFor(snapshot session.Snapshot, hideLiveText bool, noteID, noteTe
 		snapshot.Partial, snapshot.Draft, snapshot.Selection = "", "", ""
 	}
 	if snapshot.State == session.Recording {
-		snapshot.Partial = strings.TrimRight(snapshot.Partial, " \n。．.！!？?，,、；;：:…")
+		snapshot.Partial = strings.TrimRight(snapshot.Partial, " \n。．.！!？?，,、；;：:…"+lang.FullStops+lang.QuestionMarks+lang.Semicolons+lang.Commas)
 	}
 	if noteText != "" && noteID == snapshot.ID && snapshot.State == session.Recording {
 		snapshot.Partial = noteText

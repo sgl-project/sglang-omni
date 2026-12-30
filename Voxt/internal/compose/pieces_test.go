@@ -38,7 +38,10 @@ func TestPieces(t *testing.T) {
 		{"english of 99 words", strings.Repeat(en, 9), 1, 99, "."},
 		{"english of 407 words", strings.Repeat(en, 37), 2, PieceWords, "."},
 		{"mixed", strings.Repeat(en+zh, 12), 2, PieceWords, "。."},
+		{"hindi of 407 words", strings.Repeat("हम शुक्रवार को नया संस्करण जारी करेंगे, नहीं, गुरुवार की सुबह। ", 37), 2, PieceWords, "।"},
 		{"no stops", strings.Repeat("我们下周三下午三点开个会，", 50), 3, PieceWords, "，"},
+		{"arabic, no stops", strings.Repeat("سنطلق الإصدار يوم الجمعة أو صباح الخميس، ", 45), 2, PieceWords, "،"},
+		{"arabic, commas only in numbers", strings.Repeat("السعر 10،000 ريال ", 120), 2, PieceWords, "ر0ل"},
 		{"no punctuation", strings.Repeat("abcdefghi ", 400), 2, PieceWords, "i"},
 		{"one long word", strings.Repeat("会", 700), 3, PieceWords, "会"},
 	} {

@@ -129,6 +129,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Meeting summaries and follow-ups** (#4952): With Main language set to “Same as the app”, Voxt asks the model to use the meeting’s spoken language. If you haven’t set one, Voxt checks the transcript for English, Chinese, Japanese or Korean.
 - **Long recordings without speech** (#4695): streaming dictation no longer inserts text when the silence timeout passes without detecting any speech.
 - **Long dictation keeps its spaces**: Voxt cleans up a long dictation in parts. Where two parts met, the space between them was lost in Hindi, Urdu, Thai and other scripts, and after a curly closing quote, so two words ran together.
+- **Sentences end in Hindi, Urdu, Arabic, Burmese and other scripts**: Voxt now knows their full stops, question marks and commas (`।`, `۔`, `؟`, `။`, `።` and the like). A long dictation is cut for the clean-up between sentences instead of inside them, the clean-up can start while you speak, and the meeting card no longer joins a finished sentence with the next line. A closing `»` right after a full stop or question mark now stays with its sentence, and so does the comma in `"Are you coming?", he asked`.
 - **Streaming answers** (#4780): Voxt keeps a single answer even when the service numbers it after a thinking block. When you request several alternatives, Voxt shows only the first answer and its stop reason.
 - **Meetings on macOS 15** (#4939, #5275) record system audio. Before, every start showed “Could not record system audio. Try again, or record the microphone only.”, even with System Audio Recording allowed.
 - **Settings line up**: number fields and menus in Experimental and Audio start at the same place whatever the unit after them, and the buttons in Storage and About have one width. Reset, Erase, Save and Report no longer end in “…”, and the rows of What takes up space are evenly spaced.
@@ -260,6 +261,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **会议摘要和追问**（#4952）：主语言跟随 App 时，Voxt 会请模型用会议设置里指定的口语语言回答。没有指定时，Voxt 会根据转录稿判断会议用的是英语、中文、日语还是韩语。
 - **长时间录音未检测到语音**（#4695）：流式转录在静音超时后，如果始终没有检测到语音，就不会插入文字。
 - **长口述不再丢空格**：Voxt 会把长口述分段整理。以前在印地语、乌尔都语、泰语等文字里，或者前一段以弯引号结尾时，两段相接的地方会少一个空格，前后两个词连在一起。
+- **认得印地语、乌尔都语、阿拉伯语、缅甸语等文字的句末标点**：Voxt 现在认得它们自己的句号、问号和逗号（`।`、`۔`、`؟`、`။`、`።` 等）。长口述分段整理时在句子之间切开，不再切在句子中间；说话时就能开始整理；会议卡片不再把说完的一句和下一行接在一起。紧跟在句号或问号后面的 `»` 现在算在前一句里，`"Are you coming?", he asked` 里的逗号也一样。
 - **流式回答**（#4780）：即使服务把思考过程排在回答前面，Voxt 也能显示唯一的回答。请求多个候选时，Voxt 只显示第一个回答和对应的结束原因。
 - **macOS 15 上的会议**（#4939、#5275）可以录制系统音频了。此前即使已经授权，每次开始会议都会提示「没能录制系统音频。请重试，或只录制麦克风。」
 - **设置页面对齐了**：“实验功能”和“音频”里的数字框、下拉框不管后面的单位多长，都从同一位置开始；“存储”和“诊断与关于”里的按钮一样宽。“重置”“清除”“保存”“反馈”按钮去掉了后面的“…”，“空间占用”各行的间距也一致了。

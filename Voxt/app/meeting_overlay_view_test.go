@@ -81,6 +81,31 @@ func TestMeetingOverlayRows(t *testing.T) {
 	}
 }
 
+// TestMeetingOverlayRowsOfOtherScripts: a finished sentence is a row of its
+// own whatever its full stop; one that goes on takes the next with it.
+func TestMeetingOverlayRowsOfOtherScripts(t *testing.T) {
+	for _, c := range []struct{ first, second, want string }{
+		{"हम कल मिलेंगे।", "ठीक है।", "हम कल मिलेंगे।|ठीक है।"},
+		{"ہم کل ملیں گے۔", "ٹھیک ہے۔", "ہم کل ملیں گے۔|ٹھیک ہے۔"},
+		{"هل أنت هنا؟", "نعم.", "هل أنت هنا؟|نعم."},
+		{"قال: «هل أنت هنا؟»", "نعم.", "قال: «هل أنت هنا؟»|نعم."},
+		{"မနက်ဖြန် တွေ့မယ်။", "ဟုတ်ကဲ့။", "မနက်ဖြန် တွေ့မယ်။|ဟုတ်ကဲ့။"},
+		{"نعم،", "أنا هنا.", "نعم، أنا هنا."},
+	} {
+		rows := meetingOverlayRows(meeting.Snapshot{Segments: []meeting.Segment{
+			{ID: "a", Source: meeting.SourceSystem, End: time.Second, Text: c.first},
+			{ID: "b", Source: meeting.SourceSystem, Start: time.Second, End: 2 * time.Second, Text: c.second},
+		}})
+		var got []string
+		for _, r := range rows {
+			got = append(got, r.Text)
+		}
+		if strings.Join(got, "|") != c.want {
+			t.Errorf("rows %q, want %q", got, c.want)
+		}
+	}
+}
+
 // TestMeetingOverlayLiveSpeaker: in a merged stream, the live line shows
 // under its speaker label, like committed lines, not under "Others".
 func TestMeetingOverlayLiveSpeaker(t *testing.T) {

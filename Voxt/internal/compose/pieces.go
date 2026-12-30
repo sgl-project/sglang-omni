@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 )
 
@@ -164,11 +165,21 @@ func Space(prev, next, sep string) string {
 	return ""
 }
 
+// A sentence ends after its stops, wherever they stand, or after a full stop
+// before white space, and after the quotes and brackets that close there. More
+// marks stay with it up to the next white space ("Are you coming?", he asked);
+// » too, which opens a quote in Danish and German when a letter follows it.
+const (
+	stops   = `。！？!?；;…` + lang.QuestionMarks + lang.Semicolons
+	closers = `”’"'」』）)\]`
+	marks   = stops + closers + `».,:` + lang.FullStops + lang.Commas
+)
+
 // boundaries split a text, strongest first: after a sentence (its
 // closing quotes too) or a line, after a clause, at a space.
 var boundaries = []*regexp.Regexp{
-	regexp.MustCompile(`(?:[。！？!?；;…]+[”’"'」』）)\]]*|\.[”’"'」』）)\]]*(?:\s|$))\s*|\n\s*`),
-	regexp.MustCompile(`[，,、：:]\s*`),
+	regexp.MustCompile(`(?:[` + stops + `]+[` + closers + `]*(?:[` + marks + `]+(?:\s|$))?|[.` + lang.FullStops + `][»` + closers + `]*(?:\s|$))\s*|\n\s*`),
+	regexp.MustCompile(`[，,、：:]\s*|[` + lang.Commas + `]\s+`),
 	regexp.MustCompile(`\s+`),
 }
 

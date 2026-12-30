@@ -58,6 +58,8 @@ func TestLivePolishRedoKeepsTheSpace(t *testing.T) {
 	for _, c := range []struct{ said, cleaned, rest string }{
 		{`She said "go."`, "She said “go.”", " Then we left."},
 		{"我们周二见。", "我们周二见。", "然后回家。"},
+		{"हम मंगलवार को मिलते हैं।", "हम मंगलवार को मिलते हैं।", " नहीं, गुरुवार को मिलते हैं।"},
+		{"هل نلتقي يوم الثلاثاء؟", "هل نلتقي يوم الثلاثاء؟", " لا، يوم الخميس."},
 		{"เราพบกัน…", "เราพบกัน…", " แล้วกลับบ้าน"},
 		{"เราพบกัน…", "เราพบกัน…", "แล้วกลับบ้าน"},
 		{"We met on Tuesday.", "We met on Tuesday.", "\nThen we left."},
@@ -67,7 +69,7 @@ func TestLivePolishRedoKeepsTheSpace(t *testing.T) {
 	} {
 		model := &fakeLLM{text: c.cleaned}
 		r := newEarlyUnitRun(t, model, nil)
-		r.hearLive(c.said + strings.TrimRight(c.rest, ".。"))
+		r.hearLive(c.said + strings.TrimRight(c.rest, ".。।"))
 		waitLive(t, r, c.said)
 		if _, err := liveCleanUp(r, c.said+c.rest); err != nil {
 			t.Fatal(err)

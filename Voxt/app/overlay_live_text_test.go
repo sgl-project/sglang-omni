@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -32,5 +33,17 @@ func TestLiveTextOnlyGoesOn(t *testing.T) {
 	}
 	if got := pillSessionFor(session.Snapshot{ID: "s1", State: session.Recording}, false, "s1", "Muted.").Partial; got != "Muted." {
 		t.Errorf("a note shows as %q", got)
+	}
+}
+
+// TestLiveTextOfOtherScripts: nor is the mark that ends a phrase in a script
+// with marks of its own.
+func TestLiveTextOfOtherScripts(t *testing.T) {
+	for _, partial := range []string{"मुझे लगता है।", "ॐ शान्तिः॥", "مجھے لگتا ہے۔", "هل أنت هنا؟", "أنا هنا،", "أنا هنا؛", "ကောင်းတယ်။", "ဟုတ်ကဲ့၊", "ល្អ។", "អរគុណ៕", "ሰላም ነው።", "ደህና፧", "ሰላም፣", "Լավ է։"} {
+		_, mark := utf8.DecodeLastRuneInString(partial)
+		want := partial[:len(partial)-mark]
+		if got := pillSessionFor(session.Snapshot{State: session.Recording, Partial: partial}, false, "", "").Partial; got != want {
+			t.Errorf("%q shows as %q, want %q", partial, got, want)
+		}
 	}
 }

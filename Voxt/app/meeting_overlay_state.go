@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 )
 
@@ -131,8 +132,8 @@ func meetingOverlayOthersSpoke(snapshot meeting.Snapshot) bool {
 }
 
 func meetingOverlayEndsSentence(text string) bool {
-	runes := []rune(strings.TrimRight(text, " \"'”’)）"))
-	return len(runes) > 0 && strings.ContainsRune(".?!。？！…", runes[len(runes)-1])
+	runes := []rune(strings.TrimRight(text, " \"'”’)）»"))
+	return len(runes) > 0 && strings.ContainsRune(".?!。？！…"+lang.FullStops+lang.QuestionMarks, runes[len(runes)-1])
 }
 
 func joinMeetingOverlayText(first, second string) string {
