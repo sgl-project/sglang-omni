@@ -8,8 +8,10 @@ import codecs
 import json
 import re
 import runpy
+import sys
 from collections.abc import AsyncIterator, Sequence
 
+from sglang.srt.entrypoints import http_server
 from sglang.srt.entrypoints.openai import chat_encoding_adapters, serving_inkling
 from sglang.srt.entrypoints.openai.protocol import (
     ChatCompletionRequest,
@@ -30,6 +32,11 @@ from sglang.srt.parser.inkling_output import (  # noqa: leading-underscore  # th
     _DeltaBuilder,
 )
 from sglang.srt.parser.inkling_renderer import load_tml_renderers
+
+from sglang_omni.models.streaming_cascade.chat_kv_budget import (
+    build_launch_server_with_total_gpu_memory_fraction,
+    extract_total_gpu_memory_fraction_arg,
+)
 
 STRING_TYPES = frozenset({"string", "str", "text", "varchar", "char"})
 TOOL_CALL_START = "<tool_call>"
@@ -544,6 +551,17 @@ def main() -> None:
     # note (wenyao): With --reasoning-parser inkling, SGLang streams Inkling's output through these two classes, which read control tokens by ID, and not through a tool call parser.
     serving_inkling.InklingOutputParser = StreamingInklingOutputParser
     serving_inkling.InklingChatEncodingAdapter = StreamingInklingChatEncodingAdapter
+    filtered_argv, total_gpu_memory_fraction = extract_total_gpu_memory_fraction_arg(
+        sys.argv[1:]
+    )
+    sys.argv = [sys.argv[0], *filtered_argv]
+    if total_gpu_memory_fraction is not None:
+        # note (0xtoward): Pass a picklable module-level wrapper so spawned scheduler children size KV from total GPU memory minus this PID's NVML footprint.
+        http_server.launch_server = build_launch_server_with_total_gpu_memory_fraction(
+            total_gpu_memory_fraction
+        )
+    else:
+        pass
     runpy.run_module("sglang.launch_server", run_name="__main__", alter_sys=True)
 
 

@@ -893,3 +893,22 @@ def test_service_root_change_replaces_only_the_omni_jit_default(
     assert os.environ["SGLANG_JIT_CACHE_DIR"] == "parent/jit"
     assert environment["SGLANG_JIT_CACHE_DIR"] == expected_jit_directory
     assert environment["FLASHINFER_WORKSPACE_BASE"] == "parent"
+
+
+def test_parallel_policy_removes_dependencies_for_shared_gpu_services(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    services = [
+        fake_service("asr", 9200, env={"CUDA_VISIBLE_DEVICES": "0"}),
+        fake_service("tts", 9201, env={"CUDA_VISIBLE_DEVICES": "0"}),
+        fake_service("chat", 9202, env={"CUDA_VISIBLE_DEVICES": "0"}),
+    ]
+
+    manager = ServiceProcesses(services, service_startup_policy="parallel")
+
+    assert manager.startup_dependencies() == [
+        [],
+        [],
+        [],
+    ], "parallel policy does not serialize same-GPU services"

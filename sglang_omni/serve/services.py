@@ -50,7 +50,9 @@ class ServiceProcesses:
     def __init__(
         self,
         services: list[ServiceConfig],
-        service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential",
+        service_startup_policy: Literal[
+            "sequential", "gpu_aware", "parallel"
+        ] = "sequential",
     ) -> None:
         self.services = services
         self.service_startup_policy = service_startup_policy
@@ -199,7 +201,9 @@ class ServiceProcesses:
             [service_index - 1] if service_index else []
             for service_index in range(len(self.services))
         ]
-        if self.service_startup_policy == "sequential":
+        if self.service_startup_policy == "parallel":
+            return [[] for _ in self.services]
+        elif self.service_startup_policy == "sequential":
             return sequential
         else:
             pass

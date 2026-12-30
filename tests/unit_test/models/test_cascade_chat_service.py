@@ -2,17 +2,22 @@
 """The chat service's qwen3_coder parser: the calls of SGLang's detector, with a string argument released as it is written."""
 
 import json
+import pickle
 import random
 import runpy
+import sys
 from types import SimpleNamespace
 
 import pytest
+from sglang.srt.entrypoints import http_server
+from sglang.srt.entrypoints.openai import serving_inkling
 from sglang.srt.entrypoints.openai.chat_encoding_adapters import OPENAI_CHAT_WIRE
 from sglang.srt.entrypoints.openai.protocol import ChatCompletionRequest, Function, Tool
 from sglang.srt.entrypoints.openai.serving_chat import OpenAIServingChat
 from sglang.srt.function_call.function_call_parser import FunctionCallParser
 from sglang.srt.function_call.qwen3_coder_detector import Qwen3CoderDetector
 
+import sglang_omni.models.streaming_cascade.chat_kv_budget as chat_kv_budget
 from sglang_omni.models.streaming_cascade.chat_service import (
     StreamingQwen3CoderDetector,
     main,
@@ -204,6 +209,15 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
         "_process_tool_call_stream",
         OpenAIServingChat._process_tool_call_stream,  # noqa: leading-underscore
     )
+    monkeypatch.setattr(http_server, "launch_server", http_server.launch_server)
+    monkeypatch.setattr(
+        serving_inkling, "InklingOutputParser", serving_inkling.InklingOutputParser
+    )
+    monkeypatch.setattr(
+        serving_inkling,
+        "InklingChatEncodingAdapter",
+        serving_inkling.InklingChatEncodingAdapter,
+    )
     monkeypatch.setattr(
         runpy, "run_module", lambda module_name, run_name, alter_sys: None
     )
@@ -251,3 +265,300 @@ async def test_a_completion_continues_the_call_its_assistant_message_left_open(
     assert [
         (names[index], json.loads(arguments[index])) for index in sorted(names)
     ] == calls
+
+
+GIB_BYTES = 1 << 30
+TOTAL_GPU_BYTES = 140 * GIB_BYTES
+
+
+def make_kv_configurator(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    available_gpu_memory_gib: float,
+    process_memory_bytes: int | None,
+    total_memory_bytes: int | None = TOTAL_GPU_BYTES,
+    mambaish_config: object = None,
+    nvml_error: Exception | None = None,
+) -> SimpleNamespace:
+    configurator = SimpleNamespace(
+        device="cuda",
+        gpu_id=0,
+        model_config=SimpleNamespace(is_multimodal=False),
+        mambaish_config=mambaish_config,
+        _dflash_draft_kv_ring_bytes=lambda: 0,  # noqa: leading-underscore
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            launch_world_size=1, world_group=SimpleNamespace(cpu_group=None)
+        ),
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "get_mm",
+        lambda: SimpleNamespace(mm_feature_transport="default"),
+    )
+    monkeypatch.setattr(
+        chat_kv_budget.kv_cache_configurator,
+        "get_available_gpu_memory",
+        lambda device, gpu_id, distributed, cpu_group: available_gpu_memory_gib,
+    )
+    monkeypatch.setattr(
+        chat_kv_budget.kv_cache_configurator,
+        "mm_runtime_reservation_gb",
+        lambda **kwargs: 0.0,
+    )
+
+    def read_process_memory(gpu_id: int) -> int | None:
+        if nvml_error is not None:
+            raise nvml_error
+        else:
+            return process_memory_bytes
+
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "get_process_gpu_memory_bytes",
+        read_process_memory,
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "get_gpu_device_info",
+        lambda gpu_id: SimpleNamespace(total_memory_bytes=total_memory_bytes),
+    )
+    return configurator
+
+
+def test_extract_total_gpu_memory_fraction_arg_parses_and_validates() -> None:
+    filtered, fraction = chat_kv_budget.extract_total_gpu_memory_fraction_arg(
+        ["--port", "8000", "--total-gpu-memory-fraction", "0.30"]
+    )
+
+    assert fraction == 0.30, "flag parses float fraction"
+    assert filtered == [
+        "--port",
+        "8000",
+        "--mem-fraction-static",
+        "0.3",
+    ], "flag rewrites to --mem-fraction-static for SGLang metadata and fallback"
+
+    passthrough, none_fraction = chat_kv_budget.extract_total_gpu_memory_fraction_arg(
+        ["--port", "8000", "--mem-fraction-static", "0.70"]
+    )
+
+    assert none_fraction is None, "omitted flag keeps upstream mode"
+    assert passthrough == ["--port", "8000", "--mem-fraction-static", "0.70"]
+
+    with pytest.raises(ValueError, match="Cannot pass both"):
+        chat_kv_budget.extract_total_gpu_memory_fraction_arg(
+            ["--total-gpu-memory-fraction", "0.30", "--mem-fraction-static", "0.30"]
+        )
+    with pytest.raises(ValueError, match="must be in"):
+        chat_kv_budget.extract_total_gpu_memory_fraction_arg(
+            ["--total-gpu-memory-fraction=1.5"]
+        )
+
+
+def test_total_gpu_fraction_profiling_ignores_neighbors_before_and_during_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fraction = 0.30
+    process_gib = 8
+    pre_load_after_early_neighbors_gib = 126.5
+    available_after_more_neighbors_gib = 110.0
+    expected_bytes = int((140.0 * fraction - process_gib) * GIB_BYTES)
+    configurator = make_kv_configurator(
+        monkeypatch,
+        available_gpu_memory_gib=available_after_more_neighbors_gib,
+        process_memory_bytes=process_gib * GIB_BYTES,
+    )
+
+    actual_bytes = chat_kv_budget.profile_available_bytes_total_gpu_fraction(
+        configurator,
+        pre_model_load_memory=pre_load_after_early_neighbors_gib,
+        total_gpu_memory_fraction=fraction,
+    )
+
+    assert (
+        actual_bytes == expected_bytes
+    ), "neighbors allocating before or during model load do not shrink KV budget"
+
+
+def test_total_gpu_fraction_profiling_clamps_to_physical_free_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tight_available_gib = 10.0
+    reserve_gib = tight_available_gib * chat_kv_budget.MAX_PHYSICAL_CAP_RESERVE_FRACTION
+    expected_capped_bytes = int((tight_available_gib - reserve_gib) * GIB_BYTES)
+    capped_configurator = make_kv_configurator(
+        monkeypatch,
+        available_gpu_memory_gib=tight_available_gib,
+        process_memory_bytes=8 * GIB_BYTES,
+    )
+
+    capped_bytes = chat_kv_budget.profile_available_bytes_total_gpu_fraction(
+        capped_configurator,
+        pre_model_load_memory=140.0,
+        total_gpu_memory_fraction=0.55,
+    )
+
+    assert (
+        capped_bytes == expected_capped_bytes
+    ), "oversubscribed GPUs clamp KV to physical free memory minus reserve"
+
+
+@pytest.mark.parametrize(
+    ("mambaish_config", "process_memory_bytes", "nvml_error"),
+    [
+        (None, None, None),
+        (None, 8 * GIB_BYTES, RuntimeError("nvml query error")),
+        (SimpleNamespace(state_size=16), 8 * GIB_BYTES, None),
+    ],
+)
+def test_total_gpu_fraction_profiling_falls_back_on_unsupported_or_nvml_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    mambaish_config: object,
+    process_memory_bytes: int | None,
+    nvml_error: Exception | None,
+) -> None:
+    pre_load_gib = 99.0
+    fallback_calls: list[float] = []
+    configurator = make_kv_configurator(
+        monkeypatch,
+        available_gpu_memory_gib=80.0,
+        process_memory_bytes=process_memory_bytes,
+        mambaish_config=mambaish_config,
+        nvml_error=nvml_error,
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "SGLANG_PROFILE_AVAILABLE_BYTES",
+        lambda cfg, pre: (fallback_calls.append(pre), 12345)[1],
+    )
+
+    actual_bytes = chat_kv_budget.profile_available_bytes_total_gpu_fraction(
+        configurator,
+        pre_model_load_memory=pre_load_gib,
+        total_gpu_memory_fraction=0.30,
+    )
+
+    assert actual_bytes == 12345, "unsupported models or NVML failures use upstream"
+    assert fallback_calls == [pre_load_gib], "upstream fallback receives pre_load"
+
+
+def test_total_gpu_fraction_profiling_raises_when_weights_exceed_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configurator = make_kv_configurator(
+        monkeypatch,
+        available_gpu_memory_gib=65.0,
+        process_memory_bytes=45 * GIB_BYTES,
+    )
+
+    with pytest.raises(ValueError, match="no GPU memory for the KV cache"):
+        chat_kv_budget.profile_available_bytes_total_gpu_fraction(
+            configurator,
+            pre_model_load_memory=100.0,
+            total_gpu_memory_fraction=0.30,
+        )
+
+
+def test_total_gpu_fraction_profiling_synchronizes_nvml_errors_across_tp_ranks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_values: list[int] = []
+    fallback_calls: list[float] = []
+    configurator = make_kv_configurator(
+        monkeypatch,
+        available_gpu_memory_gib=80.0,
+        process_memory_bytes=None,
+        nvml_error=RuntimeError("rank 0 nvml lookup error"),
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "min_across_launch_ranks",
+        lambda value: (seen_values.append(value), 0)[1],
+    )
+    monkeypatch.setattr(
+        chat_kv_budget,
+        "SGLANG_PROFILE_AVAILABLE_BYTES",
+        lambda cfg, pre: (fallback_calls.append(pre), 6789)[1],
+    )
+
+    actual_bytes = chat_kv_budget.profile_available_bytes_total_gpu_fraction(
+        configurator,
+        pre_model_load_memory=100.0,
+        total_gpu_memory_fraction=0.30,
+    )
+
+    assert seen_values == [0], "local NVML exception participates in collective min"
+    assert actual_bytes == 6789, "all TP ranks fall back together on NVML error"
+    assert fallback_calls == [100.0], "fallback receives pre_model_load_memory"
+
+
+def test_chat_service_main_wires_total_gpu_fraction_only_when_flag_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_launch(
+        server_args: object,
+        init_tokenizer_manager_func: object = None,
+        run_scheduler_process_func: object = None,
+        run_detokenizer_process_func: object = None,
+        execute_warmup_func: object = None,
+        launch_callback: object = None,
+    ) -> None:
+        captured["server_args"] = server_args
+        captured["func"] = run_scheduler_process_func
+
+    original_launch = http_server.launch_server
+    monkeypatch.setattr(chat_kv_budget, "SGLANG_LAUNCH_SERVER", fake_launch)
+    monkeypatch.setattr(http_server, "launch_server", original_launch)
+    monkeypatch.setattr(
+        serving_inkling, "InklingOutputParser", serving_inkling.InklingOutputParser
+    )
+    monkeypatch.setattr(
+        serving_inkling,
+        "InklingChatEncodingAdapter",
+        serving_inkling.InklingChatEncodingAdapter,
+    )
+    monkeypatch.setitem(
+        FunctionCallParser.ToolCallParserEnum, "qwen3_coder", Qwen3CoderDetector
+    )
+    monkeypatch.setattr(
+        OpenAIServingChat,
+        "_process_tool_call_stream",
+        OpenAIServingChat._process_tool_call_stream,  # noqa: leading-underscore
+    )
+    monkeypatch.setattr(
+        runpy, "run_module", lambda module_name, run_name, alter_sys: None
+    )
+
+    monkeypatch.setattr(sys, "argv", ["chat_service", "--mem-fraction-static", "0.70"])
+    main()
+
+    assert (
+        http_server.launch_server is original_launch
+    ), "omitting --total-gpu-memory-fraction leaves upstream launch_server untouched"
+
+    monkeypatch.setattr(
+        sys, "argv", ["chat_service", "--total-gpu-memory-fraction", "0.30"]
+    )
+    main()
+    http_server.launch_server("args")
+    unpickled = pickle.loads(pickle.dumps(captured["func"]))
+
+    assert sys.argv == [
+        "chat_service",
+        "--mem-fraction-static",
+        "0.3",
+    ], "CLI rewrites total-gpu flag to --mem-fraction-static before runpy"
+    assert captured["server_args"] == "args", "patched launcher forwards server_args"
+    assert (
+        unpickled.func
+        is chat_kv_budget.run_scheduler_process_with_total_gpu_memory_fraction
+    ), "partial wrapper pickles cleanly by non-__main__ module path"
+    assert unpickled.keywords == {
+        "total_gpu_memory_fraction": 0.30
+    }, "pickled scheduler wrapper preserves requested total GPU fraction"

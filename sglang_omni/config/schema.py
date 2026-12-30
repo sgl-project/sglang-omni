@@ -856,8 +856,10 @@ class PipelineConfig(BaseModel):
     "Whether the server offers permessage-deflate to websocket clients."
     services: list[ServiceConfig] = Field(default_factory=list)
     "The services started before the pipeline, with readiness dependencies from the startup policy."
-    service_startup_policy: Literal["sequential", "gpu_aware"] = "sequential"
-    "Whether services may start concurrently when their GPU resources are disjoint."
+    service_startup_policy: Literal["sequential", "gpu_aware", "parallel"] = (
+        "sequential"
+    )
+    "Whether services start sequentially, concurrently across disjoint GPUs, or all in parallel."
 
     def model_dump(self, **kwargs: Unpack[ModelDumpOptions]) -> dict[str, object]:
         """Dump with each stage serialized by its runtime class.
