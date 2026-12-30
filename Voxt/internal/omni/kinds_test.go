@@ -404,6 +404,23 @@ func TestMossDiarizeTagsOnly(t *testing.T) {
 	}
 }
 
+// TestMossPlainTextDropsDigitLoop: an unbracketed digit/timestamp loop
+// stopped by the server's token-loop guard (#7123) is dropped instead of
+// returned as dictated text, while normal numbers stay intact.
+func TestMossPlainTextDropsDigitLoop(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"2.0.0.1.1.1.1.1.1.1.1.1.1", ""},
+		{"[0.00]1.0.0.1.0.0.0.1.0.0.0.1.", ""},
+		{"2.0.0.1", "2.0.0.1"},
+	} {
+		f := newFake(t, omnitest.Opts{Text: tc.raw}, withServers(t, "moss_transcribe_diarize_server"))
+		res, err := f.asr(t, ASRMoss).Transcribe(context.Background(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", Lang: "zh"})
+		if err != nil || res.Text != tc.want {
+			t.Fatalf("Transcribe(%q) = %q, %v, want %q", tc.raw, res.Text, err, tc.want)
+		}
+	}
+}
+
 // TestWithInstruction: a copy with another instruction sends it as the
 // prompt; the model's own Instruction is unchanged.
 func TestWithInstruction(t *testing.T) {

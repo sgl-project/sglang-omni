@@ -24,6 +24,7 @@
 
 #include "common/audio.h"
 #include "common/generation.h"
+#include "common/text.h"
 #include "common/worker.h"
 
 namespace {
@@ -562,9 +563,80 @@ void TestTagsOnly() {
   Require(!moss::IsTagsOnly(""), "no text is not a loop");
 }
 
+void TestFinalizeChunkText() {
+  const auto encode_ascii = [](std::string_view text) {
+    std::vector<int> ids;
+    ids.reserve(text.size());
+    for (const unsigned char byte : text) {
+      ids.push_back(static_cast<int>(byte));
+    }
+    return ids;
+  };
+  const auto decode_ascii = [](const std::vector<int> &ids) {
+    std::string text;
+    text.reserve(ids.size());
+    for (const int id : ids) {
+      text.push_back(static_cast<char>(id));
+    }
+    return text;
+  };
+
+  // Unbracketed digit loop stopped by IsTokenLoop (#7123) is dropped.
+  const std::vector<int> digit_loop = encode_ascii("2.0.0.1.1.1.1.1.1.1.1.1.1");
+  Require(omni_common::IsTokenLoop(digit_loop),
+          "the 25-token digit run trips IsTokenLoop");
+  Require(moss::FinalizeChunkText(digit_loop, true, false, decode_ascii) == "",
+          "a token-looped digit-only run is cleared");
+
+  // Normal numeric output that did not trip a loop guard stays intact.
+  Require(moss::FinalizeChunkText(encode_ascii("2.0.0.1"), false, false,
+                                  decode_ascii) == "2.0.0.1",
+          "normal numbers stay intact");
+
+  // Tag-only output stopped by IsTagLoop is cleared.
+  Require(
+      moss::FinalizeChunkText(
+          encode_ascii("[0.00][S01][0.12][0.12][S01][0.24][0.24][S01][0.36]"),
+          false, true, decode_ascii) == "",
+      "a tag-only loop is cleared");
+
+  // Speech followed by a trailing tag loop keeps the text for tag stripping.
+  Require(moss::FinalizeChunkText(
+              encode_ascii("[0.00][S01]Hello[1.20][1.20][S02][1.40]"), false,
+              true, decode_ascii) == "[0.00][S01]Hello[1.20][1.20][S02][1.40]",
+          "speech before a tag loop is preserved");
+
+  // Speech/hotword token loop collapses to one copy of the looping unit.
+  const std::vector<std::string> vocab = {"[0.00]", "Openai", ",", " Open",
+                                          "AI"};
+  const auto decode_vocab = [&](const std::vector<int> &ids) {
+    std::string text;
+    for (const int id : ids) {
+      text += vocab[static_cast<size_t>(id)];
+    }
+    return text;
+  };
+  std::vector<int> word_loop = {0, 1};
+  for (int i = 0; i < 8; ++i) {
+    word_loop.insert(word_loop.end(), {2, 3, 4});
+  }
+  Require(omni_common::IsTokenLoop(word_loop),
+          "the repeated hotword trips IsTokenLoop");
+  Require(moss::FinalizeChunkText(word_loop, true, false, decode_vocab) ==
+              "[0.00]Openai, OpenAI",
+          "a token loop with words collapses to one copy");
+
+  // Speech followed by a digit loop collapses the looped tail.
+  Require(moss::FinalizeChunkText(
+              encode_ascii("[0.00]MoSS: 1.0.0.1.1.1.1.1.1.1.1.1."), true, false,
+              decode_ascii) == "[0.00]MoSS: 1.0.0.1",
+          "a digit loop after text collapses to one copy");
+}
+
 int main() {
   try {
     TestTagsOnly();
+    TestFinalizeChunkText();
     TestFirstPreviewGate();
     TestShortStopPreemptsPreview();
     TestFullWindowSchedulesFinal();

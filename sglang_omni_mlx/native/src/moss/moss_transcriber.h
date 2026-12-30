@@ -97,6 +97,8 @@ private:
     std::vector<int> output_ids;
     omni_common::FinishReason finish_reason =
         omni_common::FinishReason::kLength;
+    bool stopped_on_token_loop = false;
+    bool stopped_on_tag_loop = false;
     int reused_prompt_token_count = 0;
   };
   // Whether the last kTagLoopTokens decode to tags alone, checked every
@@ -207,6 +209,13 @@ void ValidatePrompt(const std::optional<std::string> &prompt);
 // Whether text holds timestamp and speaker tags alone, whole or cut: the
 // decoder counting them up over sound that is not speech.
 bool IsTagsOnly(std::string_view text);
+// Finalizes a decoded chunk's raw text when stop_on_token_loop fired:
+// collapses a token loop to one copy and drops output made of tags or digits
+// alone.
+std::string FinalizeChunkText(
+    const std::vector<int> &output_ids, bool stopped_on_token_loop,
+    bool stopped_on_tag_loop,
+    const std::function<std::string(const std::vector<int> &)> &decode);
 // Timestamp tags [12.34] shifted by offset_seconds, printed with 2 decimals.
 std::string OffsetTimestampTags(const std::string &text, double offset_seconds);
 // [start][Sxx]text[end] segments; one unlabelled segment spanning the audio

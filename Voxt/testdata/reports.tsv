@@ -175,3 +175,4 @@ report	fix	symptom	level	check
 #6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu
 #5406	#6726	Choosing a non-default built-in microphone while macOS default input is Bluetooth stalls on noCallback and falls back to silent Bluetooth audio	M	testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth
 #6985	#6986	Setup and Settings keep showing Accessibility as allowed after macOS revokes access while the helper still reports it as trusted	L	TestPermissionsAccessibilityRevoked
+#7123	#7124	MOSS returns uncollapsed token loops and raw unbracketed digit loops such as 2.0.0.1.1.1.1.1.1.1.1.1.1 when stop_on_token_loop fires	L	TestMossPlainTextDropsDigitLoop

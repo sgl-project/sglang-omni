@@ -279,6 +279,44 @@ func (a *ASR) contextFor(context string, pcm []byte) string {
 // closed.
 var mossCut = regexp.MustCompile(`\[[S\d.,]*$`)
 
+// mossDigitLoop reports whether text is an unbracketed MOSS digit/timestamp
+// loop stopped by the server's token-loop guard (24 tokens, at most 3
+// distinct tokens, e.g. "2.0.0.1.1.1.1.1.1.1.1.1.1"). Normal numbers,
+// versions, IPv4 addresses and lists of distinct values are left alone.
+func mossDigitLoop(text string) bool {
+	const (
+		window      = 24
+		maxDistinct = 3
+		minSeps     = 6
+	)
+	s := strings.TrimSpace(text)
+	if len(s) < window {
+		return false
+	}
+	seps := 0
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c >= '0' && c <= '9', c == ' ', c == '\t':
+		case c == '.' || c == ',':
+			seps++
+		default:
+			return false
+		}
+	}
+	if seps < minSeps {
+		return false
+	}
+	var seen [128]bool
+	distinct := 0
+	for i := len(s) - window; i < len(s); i++ {
+		if !seen[s[i]] {
+			seen[s[i]] = true
+			distinct++
+		}
+	}
+	return distinct <= maxDistinct
+}
+
 // stripTags is text without MOSS's tags.
 func stripTags(text string) string {
 	var parts []string
@@ -289,7 +327,11 @@ func stripTags(text string) string {
 		chunk = mossCut.ReplaceAllString(mossTail.ReplaceAllString(chunk, ""), "")
 		parts = append(parts, mossTag.Split(chunk, -1)...)
 	}
-	return joinParts(parts)
+	out := joinParts(parts)
+	if mossDigitLoop(out) {
+		return ""
+	}
+	return out
 }
 
 func itoa(v int) string { return strconv.Itoa(v) }
