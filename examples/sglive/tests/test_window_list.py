@@ -151,7 +151,7 @@ NO_CONTROLS = "Controls:\nnone here; write click X Y NAME\n"
         ("deepseek-test", True, False, [SAVE], "#1 button Save\n"),
         ("deepseek-test", True, True, [], ""),
         ("deepseek-test", False, False, [], ""),
-        ("kimi-k3", True, False, [], ""),
+        ("anthropic/claude-sonnet-5-5", True, False, [], ""),
     ],
 )
 def test_a_kept_screen_without_controls_says_so(

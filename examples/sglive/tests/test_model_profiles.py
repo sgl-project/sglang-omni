@@ -37,7 +37,10 @@ def anthropic_profile(**params: object) -> ModelProfile:
         (
             "moonshotai/Kimi-K3",
             ModelProfile(
-                pixel_coordinates=True, custom_temperature=False, thinking_switch=False
+                pixel_coordinates=True,
+                custom_temperature=False,
+                thinking_switch=False,
+                kept_screens=12,
             ),
         ),
         (
