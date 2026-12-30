@@ -2,10 +2,18 @@
 """The Chinese text normalizer that every Talker stream shares, called from many synthesis threads."""
 
 from concurrent.futures import ThreadPoolExecutor
+from importlib.metadata import version
 
 import pytest
+from packaging.version import Version
 
-pytest.importorskip("wetext")
+wetext = pytest.importorskip("wetext")
+
+# The llada3-live extra pins wetext 0.1.7, which ships its FSTs; 0.0.4 downloads them at construction.
+pytestmark = pytest.mark.skipif(
+    Version(version("wetext")) < Version("0.1.7"),
+    reason="needs the wetext of the llada3-live extra",
+)
 
 from sglang_omni.models.llada3_live.talker.infer_reindex import (  # noqa: E402
     get_shared_wetext_zh,
