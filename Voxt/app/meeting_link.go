@@ -63,7 +63,7 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(func() { a.setSGLiveMic(false) }) }}, // sglive_run_gateway.go
+		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(a.meetingTurnsSGLiveMicOff) }}, // sglive_run_gateway.go
 		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
