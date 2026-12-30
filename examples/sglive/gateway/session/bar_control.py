@@ -123,7 +123,7 @@ class BarControl:
             self.tabs.page.monitor.composing = composing
         if composing:
             if self.executor:
-                self.executor.may_act.user_types()
+                self.executor.may_act.clear()
             else:
                 pass
             if self.pending_executor:
@@ -181,6 +181,10 @@ class BarControl:
         )
 
     def on_input(self, is_escape: bool, is_bar_input: bool = False) -> None:
+        if is_escape and self.bar is not None:
+            self.bar.send({"type": "clear_annotations"})
+        else:
+            pass
         if is_bar_input and not is_escape:
             return
         # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
@@ -311,6 +315,8 @@ class BarControl:
             pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
+            if self.dictation_turn is not None:
+                self.dictation_turn.cancelled = True
             if self.dictating:
                 self.mark_speech_consumed(
                     "Dictation ended when the microphone was muted."

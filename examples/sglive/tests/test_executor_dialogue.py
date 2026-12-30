@@ -531,7 +531,7 @@ def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
     assert len(typed) == 3
 
 
-def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
+def test_a_hold_that_begins_at_the_screenshot_before_a_send_drops_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, prompts, closed = line_executor(
@@ -539,15 +539,16 @@ def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
         ["type See you at ten\nclick 953 944 发送\n", "done 没有发送。\n"],
     )
     monkeypatch.setattr(executor, "DESKTOP", True)
-    pressed = []
+    pressed, held = [], []
 
     async def execute(action: dict) -> dict:
         pressed.append((action["action"], agent.may_act.is_set()))
         return {"execution_method": "pointer"}
 
     async def screenshot() -> bytes:
-        if pressed and agent.may_act.is_careful and agent.may_act.is_set():
-            agent.may_act.user_speaks()
+        if pressed and not held:
+            held.append(True)
+            agent.may_act.clear()
             asyncio.get_running_loop().call_later(0.2, agent.may_act.set)
         else:
             pass
@@ -1027,6 +1028,60 @@ def test_repeated_unopenable_website_does_not_reach_step_cap(
         assert len(prompts) < 25
         events = [call.args[0] for call in agent.emit.await_args_list]
         assert events[-1]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("screen_changes", [False, True])
+def test_progress_between_failed_navigations(
+    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+) -> None:
+    """A progress update reset the retry count even when the page stayed put."""
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate, "progress The guide has not opened yet.\n"] + [navigate] * 4,
+        )
+        agent.execute = AsyncMock(side_effect=PlaywrightError("net::ERR_ABORTED"))
+        image = io.BytesIO()
+        Image.new("RGB", (16, 10), "white").save(image, "PNG")
+        first = agent.screenshot.return_value
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: (
+                image.getvalue() if screen_changes and len(prompts) >= 2 else first
+            )
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") is None
+        assert agent.execute.await_count == (4 if screen_changes else 3)
+        assert agent.emit.await_args.args[0]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+def test_looking_again_does_not_repeat_a_navigation_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh look after two replies without actions counted the same failure twice."""
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate] * 3
+            + ["The guide is loading.", "Still waiting.", navigate, "done Finished\n"],
+        )
+        agent.execute = AsyncMock(
+            side_effect=[PlaywrightError("net::ERR_ABORTED")] * 3 + [None]
+        )
+        agent.read_page_lines = AsyncMock(
+            side_effect=lambda: ["Chapter 1"] if prompts else ["Course catalog"]
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") == "Finished"
+        assert agent.execute.await_count == 4
 
     asyncio.run(run())
 

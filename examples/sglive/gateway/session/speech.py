@@ -11,16 +11,18 @@ import time
 import wave
 from array import array
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 import httpx
 from gateway.config import settings
+from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
 from gateway.executor.executor import Executor, ScreenPrefill
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
+from gateway.session.failures import unheard_sentence
 from gateway.session.options import (
     ASR_MODEL,
     ASR_URL,
@@ -28,8 +30,9 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop, only_vocabulary
-from gateway.session.progress import CurrentProgress
+from gateway.session.phrases import is_stop, norm, only_vocabulary
+from gateway.session.progress import CurrentProgress, TaskProgress
+from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
 
 MIC_RATE = 16000
@@ -55,6 +58,19 @@ VAD_EARLY_S = 0.25
 # steady noise cannot grow it without end and a long sentence is kept.
 # Note (Jiaxin Deng): people pause inside long requests, and 12 s dropped what they said after that.
 MAX_CARRIED_BYTES = 60 * 16000 * 2
+# Note (Jiaxin Deng): people who talk on beside a task rarely pause, and one utterance of it all never got a verdict.
+# A part cut out of its sentence read as an order, so it ends at the first short pause, and only without one at SEGMENT_S.
+SEGMENT_FROM_S = 3.0
+SEGMENT_S = 8.0
+# Words shorter than this give the recognizer too little to hear a stop in.
+CAREFUL_WORDS_S = 0.6
+# During a task, a transcript or a verdict that takes longer is given up, so that it does not keep later words waiting.
+HEARD_LIMIT_S = 5.0
+# Note (Jiaxin Deng): how long words in doubt keep a send back. With 10 s a form went out 10.8 s after "等等，不对。".
+# Without a limit the Send of 8 of 24 tasks beside talk with no word for SGLive asked, with 30 s of 2, with 20 s of none.
+DOUBT_S = 20.0
+# What follows a verdict, such as an answer about the progress, may keep later words waiting this long.
+HEARD_JOB_LIMIT_S = 15.0
 # Prefill the screen while the user speaks.
 LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
@@ -69,6 +85,11 @@ def trace(line: str) -> None:
             file.write(f"{time.time():.3f} {line}\n")
     except OSError:
         pass
+
+
+def level(pcm: bytes) -> float:
+    samples = array("h", pcm)
+    return (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
 
 
 @dataclass(kw_only=True)
@@ -95,6 +116,57 @@ class TaskChange:
         return interrupted
 
 
+@dataclass(kw_only=True, eq=False)
+class Heard:
+    """A part of the speech, from its first sound until its words are routed."""
+
+    # What was open when it began: its words answer nothing that came up later.
+    progress: TaskProgress | None
+    confirmation_id: int
+    question_id: int | None
+    conversation_generation: int
+    # The bytes at its start that a job had already heard, before the user went on and cut that job off.
+    lead: int
+    # The line of the conversation that its final transcript writes or revises.
+    caption: int | None
+    # The part before it, when a long speech was cut between the two: these words go on from those.
+    before: Heard | None
+    audio: bytes = b""
+    since: float = 0.0
+    # When its first sound came, by time.monotonic().
+    begun: float = field(default_factory=time.monotonic)
+    text: str = ""
+    job: asyncio.Task | None = None
+    # The longest transcript of its beginning, which is judged when the transcript of all of it fails.
+    partial: str = ""
+    # The transcript of its words that began in a pause while older parts were still being judged, empty when it
+    # failed, and the check of those words for a stop.
+    ahead: asyncio.Task[str] | None = None
+    ahead_check: asyncio.Task[None] | None = None
+    # An order read in its words before all of it was judged, and those words, see Routing.route_during_task.
+    early: tuple[str, str] | None = None
+    # All of its words so far were judged to be talk.
+    is_talk: bool = False
+    # Its words were not read or judged, so nobody knows whether they were a stop.
+    is_lost: bool = False
+    # Someone who did not ask for the task said it, so nothing in it counts.
+    is_other_voice: bool = False
+
+    @property
+    def has_early_stop(self) -> bool:
+        return self.early is not None and self.early[0] == "stop"
+
+    def drop_ahead(self) -> None:
+        """Its words went on or are dropped, so what was read of them ahead stands for nothing."""
+        for task in (self.ahead, self.ahead_check):
+            # The check that stops the task drops the parts itself, and has to finish the stop.
+            if task is not None and task is not asyncio.current_task():
+                task.cancel()
+            else:
+                pass
+        self.ahead = self.ahead_check = None
+
+
 class Speech:
     """The part of the gateway that listens."""
 
@@ -103,16 +175,45 @@ class Speech:
     current_progress: CurrentProgress
     input_generation: int
     conversation_generation: int
-    is_unheard: bool
     paused_change: bool
+    speakers: Speakers
 
     def notify_speech_change(self) -> None:
         self.speech_event.set()
         self.speech_event = asyncio.Event()
 
+    def has_undecided_words(self) -> bool:
+        """Whether words that are over still wait for their transcript or verdict. They could be a stop."""
+        return bool(self.heard) or bool(
+            self.pending
+            and (self.pending_text is None or self.checking_stop)
+            and self.utterance_final is not None
+            and self.utterance_final.is_set()
+        )
+
+    def drop_heard(self) -> None:
+        """Forget the parts that wait for their turn. Nothing of them may act afterwards.
+
+        The words of a task that was stopped, read ahead and back late, took the hold of the next task from its
+        "stop" and let it go on their own ignore.
+        """
+        for part in self.heard:
+            part.drop_ahead()
+        self.heard.clear()
+
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         self.first_words.reset()
+        # Note (Jiaxin Deng): only of words still being said that no job reads. The job of a part awaits this
+        # transcript, and without it would end with no verdict on words that may be a stop.
+        if (
+            self.hearing is not None
+            and self.speech
+            and (self.hearing.job is None or self.hearing.job.done())
+        ):
+            self.hearing.drop_ahead()
+        else:
+            pass
         if len(self.speech) > NOISE_WINDOW_CHUNKS - NOISE_QUIETEST_CHUNKS:
             self.chunk_rms_levels.clear()
         else:
@@ -131,8 +232,31 @@ class Speech:
         else:
             pass
 
-    def finished_caption(self) -> dict[str, object] | None:
-        """Return the unsent transcript only if its own utterance reached silence."""
+    def note_input(self) -> None:
+        self.input_generation += 1
+        self.track_progress = (
+            settings.task_progress
+            and not settings.front_ws
+            and (not DESKTOP or (MACOS and settings.native_client))
+        )
+        if DESKTOP and not CLIENT:
+            self.input_target = self.tabs.page.foreground()
+            self.input_focus = (
+                self.tabs.page.focus(self.input_target) if MACOS else None
+            )
+
+    def hold_change(self) -> None:
+        if self.pending_change is not None:
+            # Note (rickymao-apple): neither executor can act while the judge decides whether the next words matter.
+            self.pending_change.executor.may_act.clear()
+            self.held_change, self.pending_change = self.pending_change, None
+            self.pending = self.pending_text = None
+            self.pending_audio = b""
+        else:
+            pass
+
+    def finished_caption(self) -> dict | None:
+        """The transcript still waiting for routing, if its own speech reached silence."""
         if (
             self.utterance_final is not None
             and self.utterance_final.is_set()
@@ -143,66 +267,55 @@ class Speech:
         else:
             return None
 
-    async def report_interrupted_text(self, text: str) -> None:
-        event = {"type": "ignored", "text": text, "reason": "interrupted_by_speech"}
-        if self.pending_request is not None:
-            event["request"] = self.pending_request
+    def cut_off_audio(self) -> bytes:
+        """The audio of a request that new sound cuts off before it became a task: the speech that begins leads with it."""
+        # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
+        # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
+        # Speech meant for one window must not be typed into another. Words to a running task belong to no window, and
+        # the task itself changes the window in front.
+        if not self.pending or self.pending_text is not None or self.heard:
+            return b""
         else:
             pass
-        await self.broadcast(event)
+        moved = (
+            DESKTOP
+            and not CLIENT
+            and (self.dictating or self.task is None or self.task.done())
+            and self.tabs.page.foreground() != self.input_target
+        )
+        if moved or self.held_confirmation_id != self.confirmation_id:
+            return b""
+        elif self.hearing is None or self.hearing.lead <= MAX_CARRIED_BYTES:
+            return self.pending_audio
+        else:
+            return self.pending_audio[: self.hearing.lead]
 
     def hold(
         self,
         *,
         keep_transcript: bool = False,
         source: Literal["text", "speech"] | None = None,
-        is_sound: bool = False,
     ) -> None:
-        self.input_generation += 1
-        self.track_progress = (
-            settings.task_progress
-            and not settings.front_ws
-            and (not DESKTOP or (MACOS and settings.native_client))
-        )
+        """Typing holds the task. Sound holds it only where no router judges the words against a task, see on_mic."""
+        self.note_input()
         # Note (Zihao Wang): an utterance begun before a confirmation appeared must not answer it after recognition.
         self.held_progress = self.current_progress()
         if source is None:
             self.cancel_held_change()
-        elif self.pending_change is not None:
-            # Note (rickymao-apple): neither executor can act while the judge decides whether the next words matter.
-            self.pending_change.executor.may_act.clear()
-            self.held_change, self.pending_change = self.pending_change, None
-            self.pending = self.pending_text = None
-            self.pending_audio = b""
         else:
-            pass
-        if self.pending and not keep_transcript:
-            # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
-            # followed by a cough or a game sound was never heard. Its audio now leads the next utterance.
-            # Speech meant for one window must not be typed into another. Words to a running task belong to no window, and
-            # the task itself changes the window in front.
-            moved = (
-                DESKTOP
-                and not CLIENT
-                and (self.dictating or self.task is None or self.task.done())
-                and self.tabs.page.foreground() != self.input_target
+            self.hold_change()
+        # Note (Jiaxin Deng): a typed request that is being routed used to be dropped by any sound.
+        if (
+            self.pending
+            and not keep_transcript
+            and not (
+                source == "speech" and (self.pending_text is not None or self.heard)
             )
-            if moved or self.held_confirmation_id != self.confirmation_id:
-                self.carried = b""
-            elif self.carried_bytes <= MAX_CARRIED_BYTES:
-                self.carried = self.pending_audio
-            else:
-                self.carried = self.pending_audio[: self.carried_bytes]
+        ):
             # Note (rickymao-apple): a cough carries the same words into the next verdict. Typing discards them.
-            if (
-                self.judging is self.pending
-                and (
-                    self.pending_text is not None
-                    or (self.utterance_final and self.utterance_final.is_set())
-                )
-                and not (
-                    source == "speech" and self.carried and self.pending_text is None
-                )
+            if self.judging is self.pending and (
+                self.pending_text is not None
+                or (self.utterance_final and self.utterance_final.is_set())
             ):
                 self.cancel_held_change()
                 self.paused_change = self.locked_task() is not None
@@ -216,45 +329,277 @@ class Speech:
             pass
         self.held_confirmation_id = self.confirmation_id
         self.checking_stop = keep_transcript
-        if DESKTOP and not CLIENT:
-            self.input_target = self.tabs.page.foreground()
-            self.input_focus = (
-                self.tabs.page.focus(self.input_target) if MACOS else None
-            )
         if self.executor is None:
             pass
-        elif (
-            source == "speech"
-            and self.locked_task() is not None
-            and self.held_change is None
-            and not self.paused_change
-            and not CLIENT
-        ):
-            # It may be a cough or talk to someone else, so steps that can be undone go on until the words are judged.
-            # A front that hears the user by itself gives no such verdict, so there the task waits for its decision.
-            self.executor.may_act.user_speaks()
         else:
-            if is_sound:
-                self.executor.may_act.clear()
-            else:
-                self.executor.may_act.user_types()
+            self.executor.may_act.clear()
             if MACOS:
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
                 pass
 
+    def hear(self, heard: Heard, final: asyncio.Event) -> None:
+        """Starts the job that transcribes and routes a part of the speech. Nothing of it takes effect before final."""
+        self.hold_change()
+        self.held_progress = heard.progress
+        self.held_confirmation_id = heard.confirmation_id
+        self.checking_stop = heard.progress is not None
+        self.utterance_final, self.pending_audio = final, heard.audio
+        self.pending = asyncio.create_task(
+            self.handle_utterance(
+                heard.audio,
+                heard.since,
+                final,
+                heard.lead,
+                question_id=heard.question_id,
+                conversation_generation=heard.conversation_generation,
+                heard=heard,
+            )
+        )
+        heard.job, heard.is_talk, heard.is_lost = self.pending, False, False
+        self.routed = heard
+        asyncio.get_running_loop().call_later(
+            HEARD_JOB_LIMIT_S, self.give_up, self.pending
+        )
+
+    def give_up(self, job: asyncio.Task) -> None:
+        """A job that is stuck during a task must not keep the words after it from being judged."""
+        if (
+            self.pending is job
+            and self.pending_change is None
+            and self.locked_task() not in (None, job)
+        ):
+            logging.warning("Words during a task were given up after a verdict")
+            job.cancel()
+            self.pending = None
+            self.hear_next()
+            self.release()
+        else:
+            pass
+
+    def hear_next(self) -> None:
+        """Parts that had to wait are judged one at a time, oldest first: self.pending is also the right to touch the task."""
+        if self.heard and (self.pending is None or self.pending_change is not None):
+            final = asyncio.Event()
+            final.set()
+            self.hear(self.heard.popleft(), final)
+        else:
+            pass
+
+    def end_part(self, since: float, is_heard: bool, *, is_cut: bool = False) -> None:
+        """The speech so far is over. The job begun in its last pause may take effect; without one it waits for its turn."""
+        part, speech, self.speech = self.hearing, self.speech, []
+        self.preroll.clear()
+        has_job = self.early is not None and self.early is self.pending
+        if has_job and is_cut:
+            # The job heard the part only up to its last pause.
+            self.pending.cancel()
+            self.pending = None
+            has_job = False
+        elif has_job:
+            self.utterance_final.set()
+        else:
+            pass
+        if self.pending and self.pending.done():
+            self.pending = None
+        else:
+            pass
+        self.early = None
+        if is_heard and not has_job:
+            part.since = since
+            # What was read ahead in its last pause stands for it, so it holds the audio up to there.
+            part.audio = part.audio if part.ahead else b"".join(speech)
+            self.heard.append(part)
+        else:
+            pass
+        if is_heard and self.locked_task() is not None:
+            # Note (Jiaxin Deng): the quiet chunks after the pause in which its job began were in no part, and a
+            # softly said "Stop" right after them lost its first 54 to 182 ms. They lead the next part.
+            unheard = sum(map(len, speech)) - len(part.audio)
+            tail = []
+            while len(tail) < self.preroll.maxlen and 0 < len(speech[-1]) <= unheard:
+                tail.append(speech.pop())
+                unheard -= len(tail[-1])
+            self.preroll.extend(reversed(tail))
+        else:
+            pass
+        self.hear_next()
+
+    def awaits_verdict(self, part: Heard) -> bool:
+        """Whether a part is still being spoken, waits for its turn or is being judged."""
+        return (
+            (part is self.hearing and bool(self.speech))
+            or part in self.heard
+            # Note (Jiaxin Deng): a change that was taken runs as its job, which has the verdict then. Its own Send
+            # waited for that job, so for itself, and never went out when nobody spoke after it.
+            or (
+                part.job is not None
+                and not part.job.done()
+                and part.job is not self.task
+            )
+        )
+
+    def read_early(self, part: Heard, verdict: str | None, words: str) -> None:
+        # Note (Jiaxin Deng): a later ignore of the growing words clears no order and nothing replaces a stop.
+        # Stop, then ignore, then an ignore of all of it sent a form without asking.
+        if verdict in ("stop", "change") and not part.has_early_stop:
+            part.early = verdict, words
+        else:
+            pass
+        if verdict == "stop":
+            # Note (Jiaxin Deng): from here on, not from the verdict on all of it. That one never came for a part
+            # read as empty, and the stop of a job cut off by more words was kept nowhere.
+            self.doubt(part)
+        elif verdict == "change" and part.is_talk and norm(words) == norm(part.text):
+            # Note (Jiaxin Deng): the same words were talk a moment before. With the change first the form was held,
+            # with the talk first it was sent, 4 times of 4.
+            self.doubt(part)
+            self.talk_before = None
+        else:
+            pass
+
+    def doubt(self, part: Heard) -> None:
+        """Its words keep a send back from now on, for DOUBT_S after they have been said and judged."""
+        self.doubted = [
+            *(doubted for doubted in self.doubted if doubted[0] is not part),
+            (part, time.monotonic()),
+        ]
+
+    def in_doubt(self, due: float) -> list[Heard]:
+        """The parts that keep back a step due at a time. Words that nobody read do so without a limit."""
+        return [
+            part
+            for part, since in self.doubted
+            if not part.is_other_voice
+            and (part.is_lost or self.awaits_verdict(part) or due - since < DOUBT_S)
+        ]
+
+    def hears_words(self, check: SpeechCheck) -> bool:
+        """Whether words that began after a time, by time.monotonic(), are being said or wait for their verdict."""
+        since = check.started_at
+        if check.limit_s is not None and time.monotonic() >= since + check.limit_s:
+            return False
+        parts = (self.hearing, self.routed, *self.heard)
+        # Note (Jiaxin Deng): "等等，不对。" said while a Send waited for talk was judged right after it, unsure, and
+        # was in no list of that wait: sent 2 of 3.
+        return self.locked_task() is not None and (
+            (check.limit_s is None and bool(self.in_doubt(since)))
+            or any(
+                part is not None and part.begun > since and self.awaits_verdict(part)
+                for part in parts
+            )
+        )
+
+    def is_held_by_words(self) -> bool:
+        """Whether first words hold the task, which they do until all of their part is judged or dropped."""
+        return any(map(self.awaits_verdict, self.first_words.holding))
+
+    async def hear_out(self, check: SpeechCheck) -> bool:
+        """Waits once for the verdict on what has been said up to now, before a step that cannot be undone.
+
+        A step that sends, deletes or pays waits for every part begun before it, however long its verdict takes: the
+        bounds are SEGMENT_S, HEARD_LIMIT_S and HEARD_JOB_LIMIT_S. Any other waits CAREFUL_WAIT_S at most. True when
+        the user was asked and has answered: the step is theirs then, and only a stop or a change holds it.
+        """
+        sensitive = check.limit_s is None
+        if self.locked_task() is None:
+            return False
+        elif sensitive:
+            # Note (Jiaxin Deng): words that begin later do not make it longer, or talk beside a task would never let it send.
+            parts = [part for part in (self.routed, *self.heard) if part]
+            due = time.monotonic()
+            # The part that was judged last stays the one being heard until the next sound.
+            if self.hearing and all(self.hearing is not part for part in parts):
+                parts.append(self.hearing)
+            else:
+                pass
+            for is_again in (False, True):
+                while self.pending_change is None and any(
+                    map(self.awaits_verdict, parts)
+                ):
+                    await asyncio.sleep(0.01)
+                # Note (Jiaxin Deng): of the whole task, not of the parts above. "等等，不对。" was unsure, "晚饭吃什么"
+                # after it was talk, and the Send that looked at the last part only went out.
+                doubted = self.in_doubt(due)
+                lost = [part for part in doubted if part.is_lost]
+                if not doubted or self.pending_change is not None:
+                    return False
+                elif is_again or not lost:
+                    break
+                else:
+                    self.doubted = [
+                        doubted for doubted in self.doubted if not doubted[0].is_lost
+                    ]
+                    parts = [*parts, *lost]
+                    self.heard.extend(lost)
+                    self.hear_next()
+            # Note (Jiaxin Deng): a remote router took 8 s for a verdict that was a stop. Without one the step does not
+            # go out: the task waits for the user as after a change that failed, and pause() keeps the step valid.
+            # Note (Jiaxin Deng): words that are known are not read again. A second reading came back empty and let
+            # the Send go, and the question takes the place of the mark.
+            self.doubted.clear()
+            self.paused_change = True
+            executor = self.executor
+            executor.may_act.pause()
+            await self.ask_resume_previous_task(unheard_sentence(self.chinese))
+            await executor.may_act.wait()
+            # Note (Jiaxin Deng): a video went on beside the task, the step was heard out again after the yes, waited
+            # 72 s for words that were lost and asked again. The answer is for this step, so what came before it is void.
+            answered = time.monotonic()
+            self.doubted = [
+                doubted for doubted in self.doubted if doubted[0].begun > answered
+            ]
+        else:
+            pass
+        # Note (Shichang Liao): only a user's explicit answer starts a fresh wait.
+        until = (
+            time.monotonic() + CAREFUL_WAIT_S
+            if check.limit_s is None
+            else check.started_at + check.limit_s
+        )
+        while (
+            self.speech
+            and sum(map(len, self.speech[self.preroll.maxlen :])) / 2 / MIC_RATE
+            - self.silence_s
+            < CAREFUL_WORDS_S
+            and time.monotonic() < until
+        ):
+            await asyncio.sleep(0.01)
+        first_words = (
+            asyncio.create_task(self.first_words.hear_now(b"".join(self.speech)))
+            if self.speech
+            else None
+        )
+        while time.monotonic() < until and (
+            (first_words is not None and not first_words.done())
+            or self.heard
+            or (
+                self.pending
+                and not self.pending.done()
+                and self.pending_text is None
+                and self.pending_change is None
+            )
+        ):
+            await asyncio.sleep(0.01)
+        return sensitive
+
     def release(self, *, answering: bool = False) -> None:
-        if self.speech or (self.pending and not answering):
+        if self.pending and not answering:
             return
-        elif self.partials:
-            # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
-            self.partials.reset()
-        else:
+        elif self.speech and self.locked_task() is None:
+            return
+        elif self.speech:
             pass
-        if not answering:
-            self.held_progress = None
         else:
-            pass
+            if self.partials:
+                # note (XinhhD): When speech ends without a route, a late partial "stop" could hold the task again.
+                self.partials.reset()
+            else:
+                pass
+            if not answering:
+                self.held_progress = None
+            else:
+                pass
         if self.held_change is not None and self.hooks.may_release():
             self.pending = self.held_change.planning
             self.pending_text = self.held_change.typed_text
@@ -268,32 +613,30 @@ class Speech:
             return
         else:
             pass
-        if self.executor and not self.composing:
+        if self.executor and not self.composing and not self.speech:
             # The words are judged or lost, also when the task still waits for something else.
             self.first_words.drop_verdict()
-            self.executor.may_act.understood.set()
         else:
             pass
-        if self.may_go_on():
+        if self.may_go_on() and not self.is_held_by_words():
             self.executor.may_act.set()
         else:
             pass
 
     def may_go_on(self) -> bool:
-        """Whether only the words being spoken, if any, may hold the task."""
+        """Whether only a verdict on words being spoken, if any, may hold the task."""
         return bool(
             self.executor
             and not self.composing
-            and not self.is_unheard
             and not self.paused_change
             and self.held_change is None
             and self.hooks.may_release()
         )
 
-    def resume_unheard(self) -> None:
-        """The user has been understood again, so a task that waited for them goes on."""
+    def resume_paused(self) -> None:
+        """The user has answered, so a task that was paused after a failed change goes on."""
         # A response to the pending confirmation or clarification is explicit.
-        self.is_unheard = self.paused_change = False
+        self.paused_change = False
         self.release()
 
     def open_screen(self) -> None:
@@ -477,8 +820,11 @@ class Speech:
             pass
         self.drop_speech()
         self.preroll.clear()
-        self.carried = self.pending_audio = b""
-        self.carried_bytes = 0
+        self.pending_audio = b""
+        if is_recognizing_discarded:
+            self.drop_heard()
+        else:
+            pass
         self.silence_s = 0.0
         if MACOS and had_speech:
             self.close_screen()
@@ -499,6 +845,7 @@ class Speech:
                 await self.broadcast(
                     {"type": "ignored", "text": "", "reason": "no_speech"}
                 )
+        self.hear_next()
         self.release()
         if had_speech:
             await self.broadcast(
@@ -528,8 +875,7 @@ class Speech:
         if self.microphone_held:
             return
         seconds = len(pcm) / 2 / MIC_RATE
-        samples = array("h", pcm)
-        rms = (sum(sample * sample for sample in samples) / max(1, len(samples))) ** 0.5
+        rms = level(pcm)
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
         if self.quiet_s >= VAD_SILENCE_S:
             self.chunk_rms_levels.clear()
@@ -588,45 +934,89 @@ class Speech:
         if VAD_TRACE:
             trace(f"rms {rms:.0f}")
         if is_speech:
+            is_judged = self.locked_task() is not None and not self.hooks.hears_user
+            before, rest, begun = None, [], None
+            spoken_s = len(self.speech) * seconds
+            if not is_judged or spoken_s < SEGMENT_FROM_S:
+                pass
+            elif self.silence_s >= VAD_EARLY_S:
+                # The job begun in this pause has heard all of the part, so it is not cut off.
+                before = self.hearing
+                self.end_part(time.perf_counter() - self.silence_s, True)
+            elif spoken_s >= SEGMENT_S:
+                # Note (Jiaxin Deng): sound that goes on without a pause began when the part cut off here began. As new
+                # words it made a Send that waited for the talk before it wait for a whole part more, 14.8 s.
+                before, begun = self.hearing, self.hearing.begun
+                first = round(SEGMENT_FROM_S / seconds)
+                levels = [level(chunk) for chunk in self.speech[first:]]
+                # The last of the quietest places, so steady sound is cut at its end and nothing waits for the next cut.
+                cut = first + max(range(len(levels)), key=lambda at: (-levels[at], at))
+                self.speech, rest = self.speech[: cut + 1], self.speech[cut + 1 :]
+                self.end_part(time.perf_counter(), True, is_cut=True)
+            else:
+                pass
             starting = not self.speech
             if starting:
                 start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
-                interrupted_text = self.pending_text
-                carried_caption = self.finished_caption()
-                self.hold(
-                    source=None if self.hooks.hears_user else "speech", is_sound=True
-                )
+                # Note (Jiaxin Deng): during a screen task the router judges the words, and only its verdict may hold
+                # the task. Elsewhere nothing judges them against a task, so there the sound still holds it.
+                previous_caption = None
+                if is_judged:
+                    lead = b""
+                    self.note_input()
+                else:
+                    lead = self.cut_off_audio()
+                    previous_caption = self.finished_caption() if lead else None
+                    self.hold(source=None if self.hooks.hears_user else "speech")
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
-                if self.carried and self.speech_question_id != question_id:
-                    self.carried = b""
+                if self.speech_question_id != question_id:
+                    lead = b""
+                else:
+                    pass
                 self.speech_question_id = question_id
                 # Only a transcript of the full previous audio can revise its conversation row.
-                if not self.carried or len(self.carried) != len(self.pending_audio):
-                    self.speech_caption = self.input_generation
-                    carried_caption = None
-                if not self.carried:
+                if not lead or len(lead) != len(self.pending_audio) or not self.hearing:
+                    caption = self.input_generation
+                else:
+                    caption = self.hearing.caption
+                if not lead:
                     self.speech_offer = self.offer
                 else:
                     pass
+                self.hearing = Heard(
+                    progress=self.current_progress(),
+                    confirmation_id=self.confirmation_id,
+                    question_id=question_id,
+                    conversation_generation=self.conversation_generation,
+                    lead=len(lead),
+                    caption=caption,
+                    before=before,
+                    begun=begun or time.monotonic(),
+                )
+                self.early = None
                 self.close_screen()
                 self.open_screen()
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 leading_audio = self.held_audio or list(self.preroll)
                 self.drop_held_audio()
-                self.speech = (
-                    [self.carried, *leading_audio] if self.carried else leading_audio
-                )
-                self.carried_bytes = len(self.carried)
-                self.carried = b""
+                self.speech = [lead, *leading_audio] if lead else leading_audio
+                self.speech.extend(rest)
                 self.start_connecting()
-            elif self.pending:
+            elif self.pending and (self.early is self.pending or self.hooks.hears_user):
                 # The user kept talking: what was computed from the partial utterance is discarded.
                 self.pending.cancel()
                 self.pending = None
+            else:
+                pass
+            # What was read ahead holds only the words up to the pause. A job that awaited it was cut off just above.
+            if self.hearing is not None:
+                self.hearing.drop_ahead()
+            else:
+                pass
             self.speech.append(pcm)
             self.speech_generation += 1
             if self.screen and not self.screen_task:
@@ -644,24 +1034,15 @@ class Speech:
                 self.first_words.reset()
             else:
                 pass
-            if (
-                self.locked_task() is not None
-                and not CLIENT
-                and not self.hooks.hears_user
-            ):
+            if is_judged:
                 self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass
             utterance = self.speech
-            if starting:
-                if interrupted_text is not None and self.held_change is None:
-                    await self.report_interrupted_text(interrupted_text)
-                elif carried_caption is not None:
-                    # The joined transcript revises this row only if the continuation finishes.
-                    await self.broadcast(carried_caption)
-                else:
-                    pass
-                if not utterance or self.speech is not utterance:
+            if starting and previous_caption is not None:
+                # The next transcript can revise this row, but its speech might be stopped halfway.
+                await self.broadcast(previous_caption)
+                if self.speech is not utterance or not utterance:
                     return
                 else:
                     pass
@@ -694,7 +1075,7 @@ class Speech:
                     pass
             else:
                 pass
-            if starting:
+            if starting and before is None:
                 await self.broadcast({"type": "speech_started"})
             else:
                 pass
@@ -723,34 +1104,41 @@ class Speech:
             elif (
                 needs_local_asr
                 and self.silence_s >= VAD_EARLY_S
-                and not self.pending
+                and (self.pending is None or self.pending_change is not None)
+                and not self.heard
                 and spoken_s >= 0.1
             ):
                 # Note (Jiaxin Deng): from here a capture or a new prefill would delay the router and step 0.
                 self.pause_screen()
                 self.first_words.pause()
-                self.utterance_final = asyncio.Event()
-                self.pending_audio = b"".join(self.speech)
-                self.checking_stop = self.held_progress is not None
                 # Latencies are measured from the true end of speech, not from the end of the silence.
-                self.pending = asyncio.create_task(
-                    self.handle_utterance(
-                        self.pending_audio,
-                        time.perf_counter() - self.silence_s,
-                        self.utterance_final,
-                        self.carried_bytes,
-                        question_id=self.speech_question_id,
-                        conversation_generation=self.conversation_generation,
-                    )
+                self.hearing.audio = b"".join(self.speech)
+                self.hearing.since = time.perf_counter() - self.silence_s
+                self.hear(self.hearing, asyncio.Event())
+                self.early = self.pending
+            elif (
+                self.early is None
+                and self.hearing.ahead is None
+                and self.silence_s >= VAD_EARLY_S
+                and spoken_s >= 0.1
+                and self.locked_task() is not None
+            ):
+                # Note (Jiaxin Deng): a stop said right after side talk waited 3 to 5 s for the verdict on that talk.
+                self.hearing.audio = b"".join(self.speech)
+                self.hearing.ahead = asyncio.create_task(
+                    self.read_ahead(self.hearing.audio)
                 )
+                self.hearing.ahead_check = asyncio.create_task(
+                    self.stop_ahead(self.hearing, self.hearing.ahead)
+                )
+            else:
+                pass
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
-                self.speech = []
-                self.preroll.clear()
-                if self.pending:
-                    self.utterance_final.set()
-                    if self.pending.done():
-                        self.pending = None
+                self.end_part(
+                    self.last_speech_end,
+                    needs_local_asr and spoken_s >= 0.1 and not self.hooks.hears_user,
+                )
                 self.hooks.on_speech_end()
                 self.release()
                 await self.broadcast(
