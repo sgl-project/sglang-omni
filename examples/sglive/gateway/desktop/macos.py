@@ -67,7 +67,7 @@ from gateway.executor.actions import (
     shortcut_tokens,
 )
 from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
-from gateway.executor.checks import Unanswered
+from gateway.executor.checks import Unanswered, is_bar_field
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
@@ -1090,6 +1090,9 @@ class DesktopPage:
     def is_text_field(self, element: AX.AXUIElementRef | None) -> bool:
         return ax.is_text_field(element)
 
+    def is_bar_field(self, element: AX.AXUIElementRef | None) -> bool:
+        return is_bar_field(element, ax.attribute)
+
     @staticmethod
     def pointer_location() -> tuple[float, float] | None:
         event = Q.CGEventCreate(None)
@@ -1815,7 +1818,8 @@ class DesktopPage:
                     if kind in ("click", "double_click")
                     else "Action interrupted by user input"
                 )
-            self.check(target)
+            # An app opens over any window.
+            self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
             if (
@@ -1893,7 +1897,7 @@ class DesktopPage:
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -1941,7 +1945,7 @@ class DesktopPage:
         async def drag_is_ours() -> None:
             """A page can answer after recovering but put a different control under the pointer."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -2001,7 +2005,7 @@ class DesktopPage:
 
         async def key_page_is_ours(record_press: bool, verb: str) -> ClickedPage | None:
             """Wait until a recently clicked Chromium web page with a known control has reacted."""
-            if not is_chromium(target.pid):
+            if not has_chromium_pages(target.pid):
                 return None
             else:
                 pass
@@ -2299,7 +2303,7 @@ class DesktopPage:
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
                 drag_origin = (
                     drag_control(ax.hit(start_x, start_y))
-                    if is_chromium(target.pid)
+                    if has_chromium_pages(target.pid)
                     else None
                 )
                 check_input()

@@ -56,6 +56,12 @@ rm -f "$stage"/DLLs/{_msi.pyd,_sqlite3.pyd,sqlite3.dll,_ctypes_test.pyd} "$stage
 
 rm -rf "$packages/comtypes/test"
 
+# Tests and model conversion, which SGLive does not use. They have hidden files and names too long for an installer.
+find "$packages/numpy" -type d -name tests -prune -exec rm -rf {} +
+rm -rf "$packages"/onnxruntime/{tools,transformers,quantization}
+# Its licence is not where the check looks for one.
+cp "$packages/onnxruntime/LICENSE" "$packages"/onnxruntime-*.dist-info/
+
 cp -R "$GATEWAY" "$packages/gateway"
 rm -f "$packages"/gateway/native_mic.*
 cp -R "$ROOT/LICENSES/sglive" "$stage/licenses"

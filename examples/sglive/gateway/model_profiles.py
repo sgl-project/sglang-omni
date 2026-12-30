@@ -22,6 +22,9 @@ class ModelProfile:
     # Whether it still works well with thinking off. Kimi K3 has only effort levels: without thinking it writes its
     # reasoning into the reply, often in place of the commands.
     thinking_switch: bool = True
+    # How many earlier screenshots a desktop request keeps, in one conversation that only grows; 0 sends every step as a
+    # new request with the newest screenshot.
+    kept_screens: int = 0
     # Whether a speech recognition model takes the vocabulary as its prompt.
     vocabulary_prompt: bool = False
 
@@ -55,16 +58,28 @@ PROFILES = (
             pixel_coordinates=True,
         ),
     ),
-    # DeepSeek, and Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
     (
-        r"(?i)\s*(.*/)?(claude-|deepseek)[^/]*$",
-        ModelProfile(pixel_coordinates=True),
+        r"(?i)\s*(.*/)?deepseek[^/]*$",
+        ModelProfile(pixel_coordinates=True, kept_screens=12),
     ),
+    # Claude behind another host's Chat Completions API, such as anthropic/claude-sonnet-5-5.
+    (r"(?i)\s*(.*/)?claude-[^/]*$", ModelProfile(pixel_coordinates=True)),
     (
         r"(?i)\s*(.*/)?kimi-k3[^/]*$",
         ModelProfile(
-            pixel_coordinates=True, custom_temperature=False, thinking_switch=False
+            pixel_coordinates=True,
+            custom_temperature=False,
+            thinking_switch=False,
+            kept_screens=12,
         ),
+    ),
+    (
+        r"(?i)\s*(.*/)?kimi-k2\.7[^/]*$",
+        ModelProfile(custom_temperature=False, thinking_switch=False),
+    ),
+    (
+        r"(?i)\s*(.*/)?kimi-k2\.[56][^/]*$",
+        ModelProfile(custom_temperature=False),
     ),
     (
         r"(?i)\s*(.*/)?gpt-6[^/]*$",
