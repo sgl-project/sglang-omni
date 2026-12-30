@@ -122,6 +122,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Library upgrades** (#5302) now include the latest saved changes in the pre-upgrade backup even if another connection has the library open. Full export uses the same backup API. Restore checks the staged file again on restart and keeps local device, privacy and provider preferences.
 - **Translate each line**: switching a voice memo or subtitles to Meeting no longer turns it off.
 - **Continue processing**: Clicking again while Voxt is finishing a meeting no longer starts a second transcription.
+- **Snippets and the dictionary in Hindi, Bengali, Tamil and other scripts**: Voxt now reads their vowel signs as part of the word. A snippet used to leave a sign behind (“221B Baker Streetा”) and to replace other words with the same letters, such as “मेरे पिता” (my father) for the trigger “मेरा पता” (my address). A dictionary alias also changed longer words that start with it. Exported recordings now keep the signs in their names.
 - **Retranscribing meetings with speaker labels**: Voxt keeps both original tracks if transcription fails or you change a speaker name or edit the text while it runs.
 - **Live meeting details**: Newly confirmed speakers appear in the transcript and the rename list without reopening the meeting.
 - **Meeting speaker labels**: Voxt no longer suggests downloading MOSS when the transcript has only speaker numbers above four.
@@ -254,6 +255,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
 - **逐句翻译**：把语音备忘或字幕切换成会议时，不再把它关掉。
 - **继续处理**：会议还在转录时，再点“继续处理”不会重复转录同一场会议。
+- **印地语、孟加拉语、泰米尔语等文字的片段和词典**：Voxt 现在把它们的元音符号算作词的一部分。以前换上片段后会留下一个符号（“221B Baker Streetा”），字母相同、元音不同的话也会被换掉，例如触发词“मेरा पता”（我的地址）会换掉“मेरे पिता”（我的父亲）。词典的替换词也会改到以它开头的更长的词。导出录音的文件名现在也保留这些符号。
 - **重新转录已标注说话人的会议**：如果转录失败，或你在转录期间改了姓名或正文，Voxt 会保留两条音轨原有的转录稿和你的修改。
 - **会议详情**：录制时，转录稿和改名列表会实时显示新确认的说话人，不用再关掉详情页重新打开。
 - **会议说话人标签**：转录稿里只有 5 号及以上的说话人时，Voxt 不再提示下载 MOSS。

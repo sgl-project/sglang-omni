@@ -64,6 +64,72 @@ func TestExpand(t *testing.T) {
 	}
 }
 
+// TestVowelSigns: the vowel signs of Hindi, Bengali, Burmese and other
+// scripts are Unicode marks, not letters, yet they spell the word.
+func TestVowelSigns(t *testing.T) {
+	const address = "221B Baker Street"
+	for _, tc := range []struct {
+		name, trigger, text, want string
+	}{
+		{"Hindi", "मेरा पता", "मेरा पता भेजो", address + " भेजो"},
+		{"Hindi, other vowels: my father comes tomorrow", "मेरा पता", "मेरे पिता कल आएंगे", "मेरे पिता कल आएंगे"},
+		{"Hindi, a longer word", "मेरा नाम", "मेरा नामांकन हुआ", "मेरा नामांकन हुआ"},
+		{"Hindi, a longer word that goes on with a letter", "मेरा पता", "मेरा पताका लाओ", "मेरा पताका लाओ"},
+		{"Hindi, a longer word before", "राम", "श्रीराम बोले", "श्रीराम बोले"},
+		{"Hindi, the nasal sign as speech models write it", "माँ का पता", "मां का पता", address},
+		{"Hindi, without the dot", "मेरा फ़ोन", "मेरा फोन दो", address + " दो"},
+		{"Hindi, with the dot", "मेरा फोन", "मेरा फ़ोन दो", address + " दो"},
+		{"Hindi, without the visarga", "मेरा दुःख", "मेरा दुख है", address + " है"},
+		{"Hindi, the dotted letter as one character", "मेरा फोन", "मेरा \u095eोन दो", address + " दो"},
+		{"Punjabi, with the dot", "ਮੇਰਾ ਫੋਨ", "ਮੇਰਾ ਫ਼ੋਨ ਦਿਓ", address + " ਦਿਓ"},
+		{"Bengali", "আমার ঠিকানা", "আমার ঠিকানা পাঠাও", address + " পাঠাও"},
+		{"Bengali, without the nasal sign", "পাঁচ তারিখ", "পাচ তারিখ দাও", address + " দাও"},
+		{"Bengali, a vowel sign as two characters", "আমার ফ\u09cbন", "আমার ফ\u09c7\u09beন দাও", address + " দাও"},
+		{"Bengali, a trigger with the sign as two characters", "আমার ফ\u09c7\u09beন", "আমার ফ\u09cbন দাও", address + " দাও"},
+		{"Tamil", "என் முகவரி", "என் முகவரி அனுப்பு", address + " அனுப்பு"},
+		{"Burmese", "လိပ်စာ", "လိပ်စာ ပို့ပါ", address + " ပို့ပါ"},
+		{"Thai, other vowels", "ที่บ้าน", "ที่บาน", "ที่บาน"},
+		{"Thai, after a word that ends in a tone mark", "บ้านผม", "ที่บ้านผม", "ที่" + address},
+		{"Thai, before a mark: how many came", "มาก", "มากี่คน", "มากี่คน"},
+		{"Thai, without the silent sign", "อีเมล์ของฉัน", "อีเมลของฉัน", address},
+		{"Thai, with the silent sign", "อีเมล", "อีเมล์ ครับ", address + " ครับ"},
+		{"Thai, no space after a mark", "ไลน์", "ไลน์มาหาผม", address + "มาหาผม"},
+		{"Thai, no space after a letter: a longer word", "บ้าน", "บ้านพัก", "บ้านพัก"},
+		{"Lao, no space after a mark", "ທີ່ຢູ່", "ທີ່ຢູ່ຂອງຂ້ອຍ", address + "ຂອງຂ້ອຍ"},
+		{"Khmer, no space after a mark", "ឈ្មោះ", "ឈ្មោះខ្ញុំ", address + "ខ្ញុំ"},
+		{"Burmese, no space after a mark", "လိပ်စာ", "လိပ်စာပို့ပါ", address + "ပို့ပါ"},
+		{"Arabic, a point left out", "شكرا", "شكراً لك", address + " لك"},
+		{"Hebrew, points left out", "שלום", "אמר שָׁלוֹם לכולם", "אמר " + address + " לכולם"},
+		{"Persian, a longer word", "نشانی", "نشانی\u200cها", "نشانی\u200cها"},
+		{"Korean, letters for tears after it", "이메일", "내 이메일ㅠㅠ 보내줘", "내 " + address + "ㅠㅠ 보내줘"},
+		{"Korean, a syllable in parts, a vowel too many", "가", "\u1100\u1161\u1161", "\u1100\u1161\u1161"},
+		{"Korean, only that vowel", "\u1161", "\u1100\u1161\u1161", "\u1100\u1161\u1161"},
+		{"French, the accents as characters of their own", "été", "cet e\u0301te\u0301 ici", "cet " + address + " ici"},
+	} {
+		s := []Snippet{{ID: "1", Trigger: tc.trigger, Text: address}}
+		if got := Expand(tc.text, s); got != tc.want {
+			t.Errorf("%s: Expand(%q) = %q; want %q", tc.name, tc.text, got, tc.want)
+		}
+		if _, whole := Whole(tc.text, s); whole != (tc.want == address) {
+			t.Errorf("%s: Whole(%q) = %v", tc.name, tc.text, whole)
+		}
+	}
+	l := List{Snippets: []Snippet{{ID: "1", Trigger: "मेरा पता", Text: address}}}
+	if got := Check(l, Snippet{Trigger: "मेरे पिता", Text: "x"}); got != "" {
+		t.Errorf("my father is taken by my address: %q", got)
+	}
+	// The rest of the text keeps its characters, also those that NFC changes.
+	for _, c := range [][3]string{{"手\ufa10さんに", "会社の住所", "を送る。"}, {"ফ\u09c7\u09beন ", "আমার ঠিকানা", " ফ\u09c7\u09beন"}} {
+		if got, want := Expand(c[0]+c[1]+c[2], []Snippet{{ID: "1", Trigger: c[1], Text: address}}), c[0]+address+c[2]; got != want {
+			t.Errorf("Expand(%+q) = %+q; want %+q", c[0]+c[1]+c[2], got, want)
+		}
+	}
+	// NFC writes a half note as a note head and a mark.
+	if _, whole := Whole("\U0001d15e", l.Snippets); whole {
+		t.Error("a half note is my address")
+	}
+}
+
 func TestCheck(t *testing.T) {
 	l := List{Snippets: list}
 	for _, tc := range []struct {
