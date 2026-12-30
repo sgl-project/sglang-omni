@@ -163,8 +163,9 @@ var spokenForms = []struct {
 	{regexp.MustCompile(`([一二两兩三四五六七八九十百]\p{Han})半`), "${1}五"}, // 一个半
 	{regexp.MustCompile(`百分之`), " "},
 	{regexp.MustCompile(`([0-9一二三四五六七八九十百]+)分[之の]([0-9一二三四五六七八九十百]+)`), "$2/$1"}, // 三分之二 is written 2/3
-	{regexp.MustCompile(`一下|\bone (?:sec|second|minute|moment)\b`), " "},         // no numbers
-	{regexp.MustCompile(`(?m)^\s*[0-9]{1,2}[.)、]($|[^0-9])`), "$1"},              // the mark of a list item is no number
+	{regexp.MustCompile(`(^|[^十百千零〇])一[下直些定般共旦切]`), "$1 "},                       // no numbers, but for 十一下
+	{regexp.MustCompile(`\bone (?:sec|second|moment)\b`), " "},
+	{regexp.MustCompile(`(?m)^\s*[0-9]{1,2}[.)、]($|[^0-9])`), "$1"}, // the mark of a list item is no number
 }
 
 // numbers is the numbers of text, each as its digits without the zeros: "twelve
