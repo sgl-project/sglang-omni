@@ -1669,3 +1669,132 @@ def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     assert not torch.equal(
         first_right, first_left
     ), "distinct padding modes must not share cached reference latents"
+
+
+@pytest.mark.parametrize(
+    ("step_counts", "expect_custom_replay"),
+    [([5], True), ([5, 10], False), ([7], False)],
+)
+def test_collect_step_async_uses_exact_custom_step_graph_or_falls_back(
+    runner: VoxCPMModelRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    step_counts: list[int],
+    expect_custom_replay: bool,
+) -> None:
+    """Uniform exact-bucket custom steps replay directly; mixed or uncaptured fall back."""
+    runner.set_stream_outbox(Queue(), threading.RLock(), set())
+    pool = VoxCPMRequestStatePool(
+        4, 4, 1, 1, device=torch.device("cpu"), dtype=torch.float32
+    )
+    core_model = runner.model.model
+    core_model.state_pool = pool
+    core_model.feat_decoder = SimpleNamespace(inference_timesteps=10)
+    core_model.patch_size = 1
+    core_model.feat_dim = 1
+    core_model.vae = SimpleNamespace(out_sample_rate=16000)
+
+    def make_diff_entry(bucket: int) -> SimpleNamespace:
+        return SimpleNamespace(
+            graph=Mock(),
+            hidden_states=torch.zeros(bucket, 4),
+            rows=torch.zeros(bucket, dtype=torch.long),
+            z_noise=torch.zeros(bucket, 1, 1),
+            latents_bct=torch.zeros(bucket, 1, 1),
+            next_token_ids=torch.zeros(bucket, dtype=torch.long),
+            stopped=torch.zeros(bucket, dtype=torch.bool),
+            reached_limit=torch.zeros(bucket, dtype=torch.bool),
+        )
+
+    default_entry = make_diff_entry(2)
+    custom_entry = make_diff_entry(1)
+    core_model.diffusion_step_graphs = {1: make_diff_entry(1), 2: default_entry}
+    core_model.custom_diffusion_step_graphs = {(5, 1): custom_entry}
+    vae_entry = SimpleNamespace(
+        graph=Mock(),
+        latents_bct=torch.zeros(2, 1, 1),
+        slot_indices=torch.zeros(2, dtype=torch.long),
+        pcm16_samples=torch.zeros(2, 1, dtype=torch.int16),
+    )
+    core_model.audio_vae_graphs = SimpleNamespace(
+        stream=Mock(),
+        entry_for=lambda _count: vae_entry,
+    )
+    runner.vae_decode_patch_count = 1
+    runner.diff_done_event = Mock()
+    runner.vae_inputs_copied_event = Mock()
+    runner.has_pending_vae_step = False
+    runner.rows_host = torch.zeros(4, dtype=torch.long)
+    runner.rows_device = torch.zeros(4, dtype=torch.long)
+    runner.ring_slot_index = 0
+    runner.ring_host_free = [threading.Event() for _ in range(2)]
+    for event in runner.ring_host_free:
+        event.set()
+    runner.ring_vae_done = [Mock(), Mock()]
+    runner.ring_latents_host = [torch.zeros(4, 1, 1), torch.zeros(4, 1, 1)]
+    runner.ring_stopped_host = [
+        torch.zeros(4, dtype=torch.bool),
+        torch.zeros(4, dtype=torch.bool),
+    ]
+    runner.ring_reached_limit_host = [
+        torch.zeros(4, dtype=torch.bool),
+        torch.zeros(4, dtype=torch.bool),
+    ]
+    runner.ring_audio_host = [
+        torch.zeros(4, 1, dtype=torch.int16),
+        torch.zeros(4, 1, dtype=torch.int16),
+    ]
+    runner.emit_queue = Queue()
+
+    requests = []
+    for index, steps in enumerate(step_counts):
+        request_id = f"req-{index}"
+        row = pool.acquire(request_id)
+        runner.request_states[request_id] = RequestRuntime(row=row)
+        data = SimpleNamespace(
+            state=SimpleNamespace(
+                generation_kwargs={"inference_timesteps": steps, "seed": 7 + index}
+            ),
+            generation_steps=0,
+            is_streaming=False,
+            decode_whole_utterance=False,
+            noise_generator=None,
+        )
+        requests.append(SimpleNamespace(request_id=request_id, data=data))
+
+    grouped_calls: list[list[int]] = []
+
+    def fake_generate_grouped(*, requests: list[SimpleNamespace], **_kwargs):
+        grouped_calls.append(
+            [
+                int(req.data.state.generation_kwargs["inference_timesteps"])
+                for req in requests
+            ]
+        )
+        count = len(requests)
+        return {
+            "latents": torch.zeros(count, 1, 1),
+            "stop_flag": torch.zeros(count, dtype=torch.long),
+        }
+
+    runner.generate_grouped = fake_generate_grouped
+    monkeypatch.setattr(
+        torch,
+        "get_device_module",
+        lambda _dev: SimpleNamespace(
+            current_stream=lambda _dev: None,
+            stream=lambda _stream: nullcontext(),
+        ),
+    )
+    result = SimpleNamespace(
+        logits_output=SimpleNamespace(hidden_states=torch.zeros(len(requests), 4)),
+        next_token_ids=None,
+    )
+    schedule_batch = SimpleNamespace(output_ids=None)
+    runner.collect_step_async(result, SimpleNamespace(), schedule_batch, requests)
+
+    if expect_custom_replay:
+        custom_entry.graph.replay.assert_called_once()
+        assert grouped_calls == []
+    else:
+        custom_entry.graph.replay.assert_not_called()
+        assert grouped_calls == [step_counts]

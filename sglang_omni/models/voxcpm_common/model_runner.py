@@ -506,8 +506,56 @@ class VoxCPMModelRunner(ModelRunner):
         else:
             pass
 
-        bucket = min(size for size in diff_graphs if size >= request_count)
-        diff_entry = diff_graphs[bucket]
+        default_steps = core_model.feat_decoder.inference_timesteps
+        request_entries: list[PendingRequestEmit] = []
+        batch_step_counts: list[int] = []
+        for sched_req in requests:
+            values = sched_req.data.state.generation_kwargs
+            runtime = self.request_states[sched_req.request_id]
+            step_count = (
+                max(int(runtime.launched_steps), int(sched_req.data.generation_steps))
+                + 1
+            )
+            runtime.launched_steps = step_count
+            batch_step_counts.append(int(values["inference_timesteps"]))
+            request_entries.append(
+                PendingRequestEmit(
+                    request_id=sched_req.request_id,
+                    request_data=sched_req.data,
+                    step_count=step_count,
+                    is_streaming=bool(sched_req.data.is_streaming),
+                )
+            )
+
+        unique_step_counts = set(batch_step_counts)
+        if len(unique_step_counts) == 1:
+            target_steps = batch_step_counts[0]
+            if target_steps == default_steps:
+                bucket = min(size for size in diff_graphs if size >= request_count)
+                diff_entry = diff_graphs[bucket]
+                use_diffusion_graph = True
+            else:
+                custom_graphs = getattr(
+                    core_model, "custom_diffusion_step_graphs", None
+                )
+                custom_entry = (
+                    None
+                    if not custom_graphs
+                    else custom_graphs.get((target_steps, request_count))
+                )
+                if custom_entry is not None:
+                    bucket = request_count
+                    diff_entry = custom_entry
+                    use_diffusion_graph = True
+                else:
+                    bucket = min(size for size in diff_graphs if size >= request_count)
+                    diff_entry = diff_graphs[bucket]
+                    use_diffusion_graph = False
+        else:
+            bucket = min(size for size in diff_graphs if size >= request_count)
+            diff_entry = diff_graphs[bucket]
+            use_diffusion_graph = False
+
         vae_entry = vae_graphs.entry_for(request_count)
         padding_row = int(core_model.state_pool.padding_row)
         device = hidden.device
@@ -525,30 +573,6 @@ class VoxCPMModelRunner(ModelRunner):
             diff_entry.rows[request_count:].fill_(padding_row)
         else:
             pass
-
-        default_steps = core_model.feat_decoder.inference_timesteps
-        use_diffusion_graph = True
-        request_entries: list[PendingRequestEmit] = []
-        for sched_req in requests:
-            values = sched_req.data.state.generation_kwargs
-            runtime = self.request_states[sched_req.request_id]
-            step_count = (
-                max(int(runtime.launched_steps), int(sched_req.data.generation_steps))
-                + 1
-            )
-            runtime.launched_steps = step_count
-            if values["inference_timesteps"] != default_steps:
-                use_diffusion_graph = False
-            else:
-                pass
-            request_entries.append(
-                PendingRequestEmit(
-                    request_id=sched_req.request_id,
-                    request_data=sched_req.data,
-                    step_count=step_count,
-                    is_streaming=bool(sched_req.data.is_streaming),
-                )
-            )
 
         self.fill_noise(diff_entry.z_noise, requests)
         if use_diffusion_graph:
@@ -585,8 +609,18 @@ class VoxCPMModelRunner(ModelRunner):
 
         with device_module.stream(vae_graphs.stream):
             vae_graphs.stream.wait_event(self.diff_done_event)
-            vae_entry.latents_bct.copy_(diff_entry.latents_bct)
-            vae_entry.slot_indices.copy_(diff_entry.rows)
+            vae_bucket = int(vae_entry.latents_bct.shape[0])
+            vae_entry.latents_bct[:request_count].copy_(
+                diff_entry.latents_bct[:request_count]
+            )
+            vae_entry.slot_indices[:request_count].copy_(
+                diff_entry.rows[:request_count]
+            )
+            if request_count < vae_bucket:
+                vae_entry.latents_bct[request_count:].zero_()
+                vae_entry.slot_indices[request_count:].fill_(padding_row)
+            else:
+                pass
             self.ring_latents_host[slot_index][:request_count].copy_(
                 diff_entry.latents_bct[:request_count].transpose(1, 2),
                 non_blocking=True,

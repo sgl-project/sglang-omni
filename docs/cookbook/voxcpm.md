@@ -20,7 +20,7 @@ sgl-omni serve --config examples/configs/voxcpm.yaml --host 127.0.0.1 --port 800
 sgl-omni serve --config examples/configs/voxcpm2.yaml --host 127.0.0.1 --port 8000
 ```
 
-Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. On CUDA, VoxCPM 1.5 and 2 compile the local encoder and diffusion decoder at startup. VoxCPM 1.0 uses the original unfused path to avoid repeated speech. Full prefill CUDA Graph and engine-wide torch.compile are not supported. Custom CFM step counts use eager execution when they differ from the captured default.
+Run one server at a time. To pin a checkpoint, set model_path in a copy of the configuration to the local snapshot directory. On CUDA, VoxCPM 1.5 and 2 compile the local encoder and diffusion decoder at startup. VoxCPM 1.0 uses the original unfused path to avoid repeated speech. Full prefill CUDA Graph and engine-wide torch.compile are not supported. By default, custom CFM step counts use eager execution when they differ from the captured default; you can optionally pre-capture up to four additional step counts through `diffusion_graph_step_counts`.
 
 ## Speech requests
 
@@ -64,7 +64,7 @@ curl --no-buffer http://127.0.0.1:8000/v1/audio/speech \
 
 | Parameter | Meaning | Constraints |
 | --- | --- | --- |
-| `inference_timesteps` | Number of CFM solver steps | Counts other than the captured default run eagerly. |
+| `inference_timesteps` | Number of CFM solver steps | Counts other than captured step counts run eagerly. |
 | `cfg_value` | Classifier-free guidance strength | Zero is valid. |
 | `max_new_tokens` | Maximum acoustic patches, not text tokens or milliseconds | Defaults to 4,096. Generation is also capped at `6 * target_token_count + 10`. |
 | `min_len` | Stopping requires a zero-based patch index greater than this value | Must be below `max_new_tokens`. Omit it for one- or two-patch previews. |
@@ -72,6 +72,19 @@ curl --no-buffer http://127.0.0.1:8000/v1/audio/speech \
 The batch speech endpoint accepts `cfg_value`, `inference_timesteps`, `min_len` and `streaming_prefix_len` as shared defaults or per-item overrides. The speech WebSocket accepts the same controls in `session.config` and applies them to each sentence. Send numeric values, not booleans. Use integers for seeds, step counts and patch counts.
 
 Pass `seed` to repeat the noise sequence for a request. If omitted, the engine chooses a random seed. The same seed does not guarantee identical audio across attention backends, batches or hardware.
+
+### Custom diffusion step graphs
+
+When CUDA or device graphs are enabled, VoxCPM captures its model default `inference_timesteps` at startup. To also replay selected custom step counts without falling back to eager diffusion, configure up to four additional positive step counts on the `tts_engine` stage factory:
+
+```yaml
+stages:
+  tts_engine:
+    factory:
+      diffusion_graph_step_counts: [5]
+```
+
+Mixed-step batches group rows by step count and replay each cached group independently; uncaptured step counts and custom or mixed groups without an exact captured batch bucket run eagerly so custom diffusion numerics are never altered by batch padding. Only the uniform default-step path uses padded bucket replay. Each additional step count adds startup capture time and device memory.
 
 ## Intel XPU
 
