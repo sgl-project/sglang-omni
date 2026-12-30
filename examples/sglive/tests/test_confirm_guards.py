@@ -14,7 +14,9 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
+    is_deletion_key,
     is_harmless_button,
+    is_risky_key,
     parse_action,
     presses_enter,
     presses_focused,
@@ -2069,6 +2071,199 @@ def test_presses_focused_and_enter_recognize_modified_activation_shortcuts(
     """Modified Space and Enter shortcuts must classify as activating without matching literal plus."""
     assert presses_focused(action) is expected_focused
     assert presses_enter(action) is expected_enter
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_deletion",
+    [
+        ("Delete", True),
+        ("Backspace", True),
+        ("ForwardDelete", True),
+        ("NumpadDecimal", True),
+        ("Shift+ForwardDelete", True),
+        ("Command+NumpadDecimal", True),
+        ("++NumpadDecimal", True),
+        ("++ForwardDelete", True),
+        ("Control+ForwardDelete", True),
+        ("Numpad0", False),
+        ("NumpadAdd", False),
+        ("NumpadEnter", False),
+        ("Enter", False),
+        ("Escape", False),
+        ("KeyW", False),
+        ("Space", False),
+        ("+", False),
+        ("", False),
+    ],
+)
+def test_is_deletion_key_recognizes_forward_delete_and_numpad_decimal(
+    shortcut: str, expected_deletion: bool
+) -> None:
+    """ForwardDelete and Playwright NumpadDecimal count as deletion keys alongside Delete and Backspace."""
+    assert is_deletion_key(shortcut) is expected_deletion
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_risky",
+    [
+        ("Shift+ForwardDelete", True),
+        ("ShiftLeft+Delete", True),
+        ("ShiftRight+Delete", True),
+        ("ShiftLeft+ForwardDelete", True),
+        ("ShiftRight+ForwardDelete", True),
+        ("Shift+NumpadDecimal", True),
+        ("ShiftLeft+NumpadDecimal", True),
+        ("ShiftRight+NumpadDecimal", True),
+        ("ShiftLeft+++Delete", True),
+        ("++ShiftLeft+Delete", True),
+        ("Command+Shift+ForwardDelete", True),
+        ("Command+Shift+NumpadDecimal", True),
+        ("Command+ShiftLeft+Backspace", True),
+        ("Command+ShiftRight+Delete", True),
+        ("ControlOrMeta+ShiftLeft+Backspace", True),
+        ("ControlOrMeta+ShiftRight+NumpadDecimal", True),
+        ("MetaLeft+Shift+Backspace", True),
+        ("MetaRight+Shift+Delete", True),
+        ("MetaLeft+ShiftLeft+Backspace", True),
+        ("MetaRight+ShiftRight+Delete", True),
+        ("MetaLeft+ShiftLeft+ForwardDelete", True),
+        ("MetaRight+ShiftRight+NumpadDecimal", True),
+        ("Command+Option+ForwardDelete", True),
+        ("Command+Option+NumpadDecimal", True),
+        ("Command+AltLeft+Backspace", True),
+        ("Command+AltRight+Delete", True),
+        ("ControlOrMeta+AltLeft+Backspace", True),
+        ("ControlOrMeta+AltRight+NumpadDecimal", True),
+        ("MetaLeft+Option+Backspace", True),
+        ("MetaRight+Alt+Delete", True),
+        ("MetaLeft+AltLeft+Backspace", True),
+        ("MetaRight+AltRight+Delete", True),
+        ("MetaLeft+AltLeft+ForwardDelete", True),
+        ("MetaRight+AltRight+NumpadDecimal", True),
+        ("MetaLeft+++AltLeft+++Backspace", True),
+        ("Delete", False),
+        ("ForwardDelete", False),
+        ("NumpadDecimal", False),
+        ("Backspace", False),
+        ("Shift+Backspace", False),
+        ("ShiftLeft+Backspace", False),
+        ("ShiftRight+Backspace", False),
+        ("AltLeft+Backspace", False),
+        ("AltRight+Backspace", False),
+        ("AltLeft+Delete", False),
+        ("AltRight+NumpadDecimal", False),
+        ("Control+Delete", False),
+        ("ControlLeft+Delete", False),
+        ("ControlRight+Backspace", False),
+        ("ControlLeft+NumpadDecimal", False),
+        ("MetaLeft+Backspace", False),
+        ("MetaRight+Delete", False),
+        ("MetaLeft+NumpadDecimal", False),
+        ("MetaLeft+ShiftLeft+Escape", False),
+        ("MetaLeft+AltLeft+Escape", False),
+        ("MetaLeft+KeyW", False),
+        ("AltLeft+F4", False),
+        ("ShiftLeft+Numpad0", False),
+        ("MetaLeft+ShiftLeft+a", False),
+        ("", False),
+    ],
+)
+def test_is_risky_key_recognizes_permanent_deletion_codes_and_sided_modifiers(
+    shortcut: str, expected_risky: bool
+) -> None:
+    """Permanent deletion shortcuts using ForwardDelete, NumpadDecimal, or sided modifiers must ask."""
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_asks",
+    [
+        ("NumpadDecimal", True),
+        ("ForwardDelete", True),
+        ("Numpad0", False),
+    ],
+)
+def test_marked_forward_delete_and_numpad_decimal_keep_ask_confirmation(
+    shortcut: str, expected_asks: bool
+) -> None:
+    """An explicit ask mark on ForwardDelete or NumpadDecimal must not be dropped as needless."""
+    page_html = "<input id=box value=hello>"
+
+    async def check(page: Page) -> None:
+        await page.focus("#box")
+        await page.eval_on_selector("#box", "e=>e.setSelectionRange(1,1)")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed(
+            {"action": "key", "key": shortcut, "ask": True}, None
+        )
+        assert allowed is (not expected_asks)
+        assert confirm.await_count == int(expected_asks)
+        if shortcut == "NumpadDecimal":
+            await executor_browser.press_shortcut(page, shortcut)
+            assert await page.eval_on_selector("#box", "e=>e.value") == "hllo"
+        else:
+            pass
+
+    run_on_page(page_html, check)
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_key, expected_code, expected_meta, expected_alt, expected_shift",
+    [
+        ("ShiftLeft+Delete", "Delete", "Delete", False, False, True),
+        ("ShiftRight+Delete", "Delete", "Delete", False, False, True),
+        ("ShiftLeft+++Delete", "Delete", "Delete", False, False, True),
+        ("MetaLeft+ShiftLeft+Backspace", "Backspace", "Backspace", True, False, True),
+        ("MetaRight+ShiftRight+Delete", "Delete", "Delete", True, False, True),
+        ("MetaLeft+AltLeft+Backspace", "Backspace", "Backspace", True, True, False),
+        (
+            "MetaRight+AltRight+NumpadDecimal",
+            "Delete",
+            "NumpadDecimal",
+            True,
+            True,
+            False,
+        ),
+    ],
+)
+def test_playwright_permanent_deletion_shortcuts_ask_before_dispatch(
+    shortcut: str,
+    expected_key: str,
+    expected_code: str,
+    expected_meta: bool,
+    expected_alt: bool,
+    expected_shift: bool,
+) -> None:
+    """Sided-modifier and NumpadDecimal permanent deletion shortcuts ask first and dispatch matching browser events."""
+    page_html = (
+        "<input id=box value=hello>"
+        "<script>window.events=[];addEventListener('keydown',e=>window.events.push("
+        "{key:e.key,code:e.code,meta:e.metaKey,alt:e.altKey,shift:e.shiftKey}));</script>"
+    )
+
+    async def check(page: Page) -> None:
+        await page.focus("#box")
+        await page.eval_on_selector("#box", "e=>e.setSelectionRange(1,1)")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": shortcut}, None)
+        assert confirm.await_count == 1
+        assert await page.eval_on_selector("#box", "e=>e.value") == "hello"
+
+        await executor_browser.press_shortcut(page, shortcut)
+        events = await page.evaluate("window.events")
+        assert events[-1] == {
+            "key": expected_key,
+            "code": expected_code,
+            "meta": expected_meta,
+            "alt": expected_alt,
+            "shift": expected_shift,
+        }
+
+    run_on_page(page_html, check)
 
 
 @pytest.mark.parametrize(

@@ -703,20 +703,30 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 
 
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
+FORWARD_DELETE_KEYS = frozenset(("delete", "forwarddelete", "numpaddecimal"))
+DELETION_KEYS = frozenset(("backspace", *FORWARD_DELETE_KEYS))
+COMMAND_MODIFIERS = frozenset(
+    ("cmd", "command", "meta", "metaleft", "metaright", "controlormeta")
+)
+SHIFT_MODIFIERS = frozenset(("shift", "shiftleft", "shiftright"))
+OPTION_MODIFIERS = frozenset(("option", "alt", "altleft", "altright"))
 
 
 def is_deletion_key(combo: str) -> bool:
-    return bool({"delete", "backspace"} & set(shortcut_tokens(combo)))
+    return bool(DELETION_KEYS & set(shortcut_tokens(combo)))
 
 
 def is_risky_key(combo: str) -> bool:
     """Whether a shortcut deletes for good: Shift+Delete on Windows, or past or out of the Trash in the Finder."""
     # Note (Jiaxin Deng): Delete alone goes to the Trash, and an app asks itself before it closes with unsaved work.
     tokens = set(shortcut_tokens(combo))
-    has_command = bool(tokens & {"cmd", "command", "meta", "controlormeta"})
-    return is_deletion_key(combo) and (
-        ("shift" in tokens and (has_command or "delete" in tokens))
-        or (has_command and bool(tokens & {"option", "alt"}))
+    has_command = bool(tokens & COMMAND_MODIFIERS)
+    has_shift = bool(tokens & SHIFT_MODIFIERS)
+    has_option = bool(tokens & OPTION_MODIFIERS)
+    has_forward_delete = bool(tokens & FORWARD_DELETE_KEYS)
+    return bool(tokens & DELETION_KEYS) and (
+        (has_shift and (has_command or has_forward_delete))
+        or (has_command and has_option)
     )
 
 
