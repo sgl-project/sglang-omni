@@ -6,12 +6,14 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import httpx
+from gateway.executor.requests import request_options_kwargs
 from gateway.router import judge_for_task
 from gateway.session.listen_ahead import AsrPartials
 from gateway.session.options import (
-    EXECUTOR_MODEL,
-    EXECUTOR_REASONING,
-    EXECUTOR_URL,
+    DECISION_MODEL,
+    DECISION_REASONING,
+    DECISION_REQUEST_OPTIONS,
+    DECISION_URL,
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop
@@ -116,14 +118,15 @@ class FirstWords(AsrPartials):
         try:
             verdict = await judge_for_task(
                 gateway.http,
-                EXECUTOR_URL,
-                EXECUTOR_MODEL,
+                DECISION_URL,
+                DECISION_MODEL,
                 text,
                 gateway.task_words,
                 gateway.task_actions,
                 await gateway.tabs.describe(),
                 VOCABULARY,
-                EXECUTOR_REASONING,
+                DECISION_REASONING,
+                **request_options_kwargs(DECISION_REQUEST_OPTIONS),
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None
