@@ -95,12 +95,14 @@ def ignored_reasons(gateway: Gateway) -> list[str | None]:
 @pytest.mark.parametrize(
     ("sound", "words", "is_stopped"),
     [
-        ([BYSTANDER] * LONG_CHUNKS, "停下来", False),
-        ([BYSTANDER] * LONG_CHUNKS, "小助手，停下来", True),
-        ([BYSTANDER] * SHORT_CHUNKS, "停下来", True),
-        ([USER] * LONG_CHUNKS, "停下来", True),
-        ([USER] * EDGE_CHUNKS + [BYSTANDER] * EDGE_CHUNKS, "停下来", True),
-        ([BYSTANDER] * EDGE_CHUNKS + [USER] * EDGE_CHUNKS, "停下来", True),
+        ([BYSTANDER] * LONG_CHUNKS, "先别买这个", False),
+        ([BYSTANDER] * LONG_CHUNKS, "小助手，先别买这个", True),
+        # The voice of the user can be taken for someone else's, and then a clear stop must not be lost.
+        ([BYSTANDER] * LONG_CHUNKS, "停下来，别发了", True),
+        ([BYSTANDER] * SHORT_CHUNKS, "先别买这个", True),
+        ([USER] * LONG_CHUNKS, "先别买这个", True),
+        ([USER] * EDGE_CHUNKS + [BYSTANDER] * EDGE_CHUNKS, "先别买这个", True),
+        ([BYSTANDER] * EDGE_CHUNKS + [USER] * EDGE_CHUNKS, "先别买这个", True),
     ],
 )
 def test_only_the_person_who_asked_for_a_task_stops_it(
@@ -148,20 +150,20 @@ def test_a_stop_before_a_delegated_task_is_heard(
     asyncio.run(run())
 
 
-def test_a_stop_of_someone_else_is_not_read_ahead(
+def test_an_order_of_someone_else_is_not_read_ahead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """While earlier words still wait for their verdict, a stop after them ends the task before its own turn comes."""
+    """While earlier words still wait for their verdict, words after them that the router takes for a stop end the task before their own turn comes."""
 
     async def run() -> None:
         async with (
             asyncio.timeout(5),
-            room(monkeypatch, {USER: "晚饭吃什么", BYSTANDER: "停下来"}) as gateway,
+            room(monkeypatch, {USER: "晚饭吃什么", BYSTANDER: "先别买这个"}) as gateway,
         ):
             decided = asyncio.Event()
 
             async def judge(http, url, model, text, *context, **options) -> str:
-                if text == "停下来":
+                if text == "先别买这个":
                     return "stop"
                 else:
                     await decided.wait()
@@ -178,6 +180,29 @@ def test_a_stop_of_someone_else_is_not_read_ahead(
             decided.set()
             await settle(gateway)
             assert not task.done()
+
+    asyncio.run(run())
+
+
+def test_the_voice_is_not_awaited_after_the_recognizer_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        async with asyncio.timeout(5), room(monkeypatch, {}) as gateway:
+            await run_task(gateway)
+            ended = asyncio.Event()
+
+            async def voice_in(pcm: bytes) -> list[np.ndarray]:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    ended.set()
+
+            gateway.speakers.voice_in = voice_in
+            gateway.transcribe = AsyncMock(side_effect=httpx.ReadTimeout("no answer"))
+            await say(gateway, *[USER] * LONG_CHUNKS)
+            await settle(gateway)
+            await asyncio.wait_for(ended.wait(), 1)
 
     asyncio.run(run())
 

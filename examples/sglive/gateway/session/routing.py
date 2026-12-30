@@ -955,6 +955,10 @@ class Routing:
                 }
             )
         finally:
+            if voice is not None:
+                voice.cancel()
+            else:
+                pass
             self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
@@ -1069,11 +1073,13 @@ class Routing:
             return None
 
     def is_other_voice(self, voice: list[np.ndarray], words: str) -> bool:
-        """Whether words during a task are of someone who did not ask for it. They still count when they name SGLive."""
+        """Whether words during a task are of someone who did not ask for it. They still count when they name SGLive or are a stop."""
         return (
             self.locked_task() is not None
             and self.speakers.is_someone_else(voice)
             and not names_sglive(words)
+            # The voice of the user is taken for someone else's in 1% of their sentences, and a lost stop can send.
+            and not is_stop(words)
         )
 
     async def read_ahead(self, audio: bytes) -> str:
