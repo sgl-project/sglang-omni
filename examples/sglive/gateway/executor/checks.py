@@ -732,9 +732,11 @@ class PageChecks:
             try:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
-                    f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
-                    "b.form.matches('form[method=post i]'));"
+                    # note (shichangs): An ARIA role can change the label we inspect without changing which button submits the form.
+                    f"const control=label?.control||e,b=up(control,'{PLAIN_BUTTONS}');"
+                    f"const submitter=up(control,'{SUBMITS},a[href],input[type=checkbox],input[type=radio]');"
+                    f"const posts=submitter?.matches('{SUBMITS}')&&!!submitter.form&&(submitter.hasAttribute('formmethod')?"
+                    "submitter.formMethod==='post':submitter.form.matches('form[method=post i]'));"
                     f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
