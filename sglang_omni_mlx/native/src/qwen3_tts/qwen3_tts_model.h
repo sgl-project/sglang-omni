@@ -16,22 +16,16 @@
 #include "common/generation.h"
 #include "common/layers.h"
 #include "common/qwen3_decoder.h"
+#include "common/sampling.h"
 #include "common/tokenizer.h"
 #include "mlx/mlx.h"
 #include "qwen3_tts/qwen3_tts_codec.h"
 
 namespace qwen3_tts {
 
-// One sampler's settings; temperature 0 or below is greedy.
-struct SamplerConfig {
-  float temperature = 0.9f;
-  int top_k = 50;
-  float top_p = 1.0f;
-};
-
 struct SamplingConfig {
-  SamplerConfig talker;
-  SamplerConfig code_predictor;
+  omni_common::SamplerConfig talker = {0.9f, 50, 1.0f};
+  omni_common::SamplerConfig code_predictor = {0.9f, 50, 1.0f};
   // On the talker's first codes, over the last repetition_window_frames
   // frames, or every frame when 0.
   float repetition_penalty = 1.05f;
@@ -99,7 +93,7 @@ private:
   // [1, 1, hidden] and its first code [1, 1].
   mlx::core::array PredictCodes(const mlx::core::array &hidden,
                                 const mlx::core::array &first_code,
-                                const SamplerConfig &sampler,
+                                const omni_common::SamplerConfig &sampler,
                                 mlx::core::random::KeySequence &keys) const;
   // The talker's next input: the sum of a frame's codebook embeddings.
   mlx::core::array EmbedFrame(const mlx::core::array &codes) const;

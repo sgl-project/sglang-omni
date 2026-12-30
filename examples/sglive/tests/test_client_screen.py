@@ -26,6 +26,7 @@ from gateway.executor import actions, browser, checks, executor, model, tabs
 from gateway.executor.tabs import Tabs
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
+from pydantic import JsonValue
 
 FOLDER = Path(__file__).resolve().parents[1]
 RECORDINGS = sorted(
@@ -129,7 +130,13 @@ def test_the_gateway_still_does_what_voxt_is_tested_with(
     asyncio.run(play())
 
 
-@pytest.mark.parametrize("replies", [("click #3", "done Sent."), ("done Sent.",)])
+@pytest.mark.parametrize(
+    "replies",
+    [
+        ("click #3", "done Sent."),
+        ("done Sent.", "done 还没有，当前没有发送。"),
+    ],
+)
 def test_a_real_gateway_names_the_models_that_are_still_loading(
     tmp_path: Path, replies: tuple[str, ...]
 ) -> None:
@@ -159,7 +166,7 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
                 assert time.monotonic() - started < 10
                 await asyncio.sleep(0.01)
             loaded.set()
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             while (await receive())["type"] != "ended":
                 if events[-1]["type"] == "call":
                     output, image = screen.output(events[-1])
@@ -187,10 +194,13 @@ def test_a_real_gateway_names_the_models_that_are_still_loading(
     # Each model stops loading before the first event that its reply brings.
     assert events.index(reports[-2]) < kinds.index("task")
     # A reply that only ends the task counts as well.
-    first = "action" if len(replies) == 2 else "done"
+    first = "action" if replies[0].startswith("click") else "done"
     assert events.index(reports[-1]) < kinds.index(first)
-    assert ("action" in kinds) == (len(replies) == 2)
-    assert [event["answer"] for event in events if event["type"] == "done"] == ["Sent."]
+    assert ("action" in kinds) == replies[0].startswith("click")
+    expected = "Sent." if replies[0].startswith("click") else "还没有，当前没有发送。"
+    assert [event["answer"] for event in events if event["type"] == "done"] == [
+        expected
+    ]
 
 
 async def greet(client: Client) -> None:
@@ -325,6 +335,7 @@ CONTROLS = [
     {"role": "group", "name": "Send later", "state": "", "rect": [90, 190, 600, 300]},
     {"role": "button", "name": "Don't Save", "state": "", "rect": [300, 200, 380, 230]},
     {"role": "button", "name": "Yes", "state": "", "rect": [400, 200, 480, 230]},
+    {"role": "button", "name": "发 送", "state": "", "rect": [500, 200, 580, 230]},
 ]
 
 
@@ -474,7 +485,7 @@ def scripted_model(
         server.shutdown()
 
 
-@pytest.mark.parametrize("control, noted", [("#3", True), ("#2", False)])
+@pytest.mark.parametrize("control, noted", [("#3", True), ("#7", True), ("#2", False)])
 def test_a_send_the_client_did_not_ask_about_is_noted(
     monkeypatch: pytest.MonkeyPatch, control: str, noted: bool
 ) -> None:
@@ -489,7 +500,7 @@ def test_a_real_gateway_works_on_the_clients_screen(tmp_path: Path) -> None:
             client = Client(connection)
             await greet(client)
             await client.send(type="text", id="r1", text="Send the form", app="Mail")
-            screen = Voxt({"result": "done", "confirmed": True})
+            screen = Voxt({"result": "done", "confirmed": True, "change": "seen"})
             events = []
 
             async def reply(call_id: str, output: dict, image: str | None) -> None:
@@ -578,6 +589,16 @@ def test_the_model_looks_again_after_a_click_that_was_not_done(
     assert len(voxt.acts) == 1 and voxt.looks == 2
     assert told in asked[1]
     assert status in [event.get("status") for event in events]
+
+
+def test_a_partial_control_number_cannot_click_send(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A malformed control number used to click the button named by its integer prefix."""
+    voxt = Voxt({"result": "done", "change": "seen"})
+    _, events, _ = asyncio.run(work(monkeypatch, voxt, "click #3.5", "done ok"))
+    assert not voxt.acts
+    assert "failed" in [event.get("status") for event in events]
 
 
 def test_counted_clicks_count_although_no_change_was_seen(
@@ -744,6 +765,24 @@ def test_a_look_that_failed_says_why(
 ) -> None:
     with pytest.raises(PlaywrightError, match=error):
         remote.read_look(output, image)
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"size": [0, 500]},
+        {"image_size": [64, 0]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, 500]}]},
+        {"controls": [{**CONTROLS[0], "rect": [100, 100, "NaN", 130]}]},
+    ],
+)
+def test_a_look_with_unusable_geometry_is_rejected(
+    geometry: dict[str, JsonValue],
+) -> None:
+    """Invalid geometry used to reach click targeting and crash the running task."""
+    output, image = Voxt().output({"name": "look"})
+    with pytest.raises(PlaywrightError, match="cannot be read"):
+        remote.read_look(output | geometry, image)
 
 
 def test_a_client_that_does_not_show_its_screen_is_given_up(

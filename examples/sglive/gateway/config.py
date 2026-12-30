@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from typing import Literal, get_args, get_origin
@@ -89,6 +90,12 @@ class Settings(BaseModel):
     vision_reasoning: str | None = option(
         None, "models", "reasoning_effort of the screenshot executor, for example low"
     )
+    tick_base_url: str = option(
+        "http://127.0.0.1:28904/v1", "models", "tick policy endpoint, in tick style"
+    )
+    tick_model: str = option(
+        "gui-duplex-agent-tick", "models", "tick policy model, in tick style"
+    )
     asr_base_url: str = option(
         "http://127.0.0.1:28902/v1", "models", "speech recognition endpoint"
     )
@@ -110,6 +117,11 @@ class Settings(BaseModel):
     front_hooks: str = option(
         "", "models", "module:Class of hooks for a front that does more than talk"
     )
+    front_frames_on_change: bool = option(
+        False,
+        "models",
+        "send the front a screen frame soon after the screen changes instead of every 4 s",
+    )
 
     vocabulary: str = option(
         "SGLang, SGLive, vLLM", "voice", "names the recognizer tends to mangle"
@@ -119,12 +131,20 @@ class Settings(BaseModel):
         description="answer progress questions during native macOS and browser screen tasks",
         json_schema_extra={"group": "voice"},
     )
+    polish_requests: bool = option(
+        False,
+        "voice",
+        "have the server of --asr-base-url clean up what the user says, at its /polish, and use that text for the request",
+    )
     vad_rms: float = option(
         500,
         "voice",
         "how loud a chunk must be to count as speech",
         gt=0,
         allow_inf_nan=False,
+    )
+    tts_progress: bool = option(
+        True, "voice", "read automatic task progress updates aloud"
     )
     tts_barge_in: bool = option(True, "voice", "let speech interrupt a spoken reply")
     tts_barge_in_min_seconds: float = option(
@@ -135,10 +155,17 @@ class Settings(BaseModel):
         allow_inf_nan=False,
     )
 
-    executor_style: Literal["line", "tools"] = option(
-        "line", "executor", "action lines or streamed function calls"
+    executor_style: Literal["line", "tools", "tick"] = option(
+        "line",
+        "executor",
+        "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1)
+    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=100)
+    approve_all: bool = option(
+        False,
+        "executor",
+        "ask only before a payment, an order, a transfer or a permanent deletion that the screen names",
+    )
     speculate: bool = option(
         True, "executor", "start the first step while the router decides"
     )
@@ -147,11 +174,21 @@ class Settings(BaseModel):
         "executor",
         "write the next reply while a click settles",
     )
+    executor_check: bool = option(
+        False,
+        "executor",
+        "compare the request with the page before a task counts as done, in line style",
+    )
     executor_notes: bool = option(
-        False, "executor", "keep notes across pages or windows, in line style"
+        True, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
+    annotate: bool = option(
+        False,
+        "screen",
+        "let the model draw on-screen highlights, circles and arrows in desktop mode",
+    )
     client_screen: bool = option(
         False,
         "screen",
@@ -165,6 +202,22 @@ class Settings(BaseModel):
         None, "screen", "pages to open, comma-separated (default: testpage/form.html)"
     )
     status_bar: bool = option(True, "screen", "status bar above every window")
+    large_bar: bool = option(False, "screen", "larger macOS controls and captions")
+    bar_theme: Literal["light", "dark", "black"] = option(
+        "dark",
+        "screen",
+        "colors of the status bar: light, dark or black (default dark)",
+    )
+    bar_color: str | None = option(
+        None,
+        "screen",
+        "accent color of the status bar as #rrggbb (default: the green of Voxt)",
+    )
+    bar_font: Literal["serif", "system", "mono"] = option(
+        "serif",
+        "screen",
+        "font of the status bar on macOS: serif, system or mono (default serif)",
+    )
     reply_seconds: float | None = option(
         None,
         "screen",
@@ -204,11 +257,23 @@ class Settings(BaseModel):
     )
 
     @field_validator(
-        "executor_base_url", "vision_base_url", "asr_base_url", "tts_base_url"
+        "executor_base_url",
+        "vision_base_url",
+        "tick_base_url",
+        "asr_base_url",
+        "tts_base_url",
     )
     @classmethod
     def strip_trailing_slashes(cls, value: str) -> str:
         return value.rstrip("/")
+
+    @field_validator("bar_color")
+    @classmethod
+    def is_hex_color(cls, value: str | None) -> str | None:
+        if value is None or re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+            return value
+        else:
+            raise ValueError("Input should be a color as #rrggbb")
 
     @field_validator("front_ws", "tts_base_url", mode="before")
     @classmethod
@@ -232,7 +297,15 @@ class Settings(BaseModel):
             )
         return values
 
-    @field_validator("port", "cdp_port", "max_steps", "vad_rms", mode="before")
+    @field_validator(
+        "port",
+        "cdp_port",
+        "max_steps",
+        "vad_rms",
+        "reply_seconds",
+        "tts_barge_in_min_seconds",
+        mode="before",
+    )
     @classmethod
     def reject_bool_number(cls, value: object) -> object:
         # YAML reads bare on/yes as booleans, which Python treats as 1.
@@ -250,9 +323,18 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_client_screen(self) -> Settings:
-        if self.client_screen and self.executor_style == "tools":
-            # Tool calls neither get the list of controls nor can name one of its numbers.
+        if self.client_screen and self.executor_style != "line":
+            # Tool calls neither get the list of controls nor can name one of its numbers, and the tick policy sees only a phone page.
             raise ValueError("--client-screen requires --executor-style line")
+        else:
+            return self
+
+    @model_validator(mode="after")
+    def validate_tick(self) -> Settings:
+        if self.desktop and self.executor_style == "tick":
+            raise ValueError(
+                "--executor-style tick drives a phone-sized browser page; leave out --desktop"
+            )
         else:
             return self
 

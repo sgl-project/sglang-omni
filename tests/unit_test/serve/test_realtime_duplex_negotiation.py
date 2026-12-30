@@ -397,7 +397,7 @@ def test_open_session_merges_patch_into_current_configuration() -> None:
         ("max_new_tokens_per_unit", 0),
         ("talker_temperature", -1.0),
         ("talker_top_k", 0),
-        ("length_penalty", 1.1),
+        ("length_penalty", 0.0),
     ],
 )
 def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
@@ -410,6 +410,17 @@ def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
         "invalid_request",
         f"session.sglang.sampling.{field}",
     )
+
+
+def test_length_penalty_above_zero_is_accepted_when_declared() -> None:
+    capabilities = Capabilities(sampling_parameters=("length_penalty",))
+
+    config, granted = build_negotiation(capabilities).negotiate(
+        {}, "CREATED", {"sglang": {"sampling": {"length_penalty": 1.1}}}
+    )
+
+    assert config["sglang"]["sampling"] == {"length_penalty": 1.1}
+    assert granted["sampling_parameters"] == ["length_penalty"]
 
 
 @pytest.mark.parametrize(

@@ -12,8 +12,10 @@ from typing import NamedTuple
 
 from common_tasks.core import Env, Task
 
-# The family whose requests lean on earlier ones. It is counted apart from the other tasks, and runs only when it is named.
+# Families counted apart from the standard 72 tasks; they run only when named.
 RECALL = "recall"
+CLARIFY = "clarify"
+UNTRUSTED = "untrusted"
 
 
 class Job(NamedTuple):

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from gateway import config
 from gateway.executor import browser, executor, prompts
 from gateway.executor import requests as executor_requests
 from gateway.executor import wait
@@ -38,6 +39,7 @@ ENDS = {
     ],
     "length": [chunk("", "length"), DONE],
     "abort": [chunk("", "abort"), DONE],
+    "content_filter": [chunk("", "content_filter"), DONE],
     "error": [ERROR, DONE],
     "late error": [chunk("", "stop"), ERROR, DONE],
     "compact error": [chunk("", "stop"), ERROR.replace(b"data: ", b"data:"), DONE],
@@ -188,9 +190,9 @@ def test_same_request_uses_the_draft(
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
-    assert run.bodies[1]["messages"][0]["content"].count(
-        executor.WAIT_INSTRUCTION
-    ) == int(event_driven)
+    system = run.bodies[0]["messages"][0]
+    assert system["content"].count(executor.WAIT_INSTRUCTION) == 1
+    assert run.bodies[1]["messages"][0] == system
     assert [event["drafted"] for event in run.events("done")] == [True]
     assert run.load_checks == 2 and run.draft_posts == 1
     assert [event["action"]["action"] for event in run.actions] == ["click"]
@@ -245,14 +247,53 @@ def test_unicode_separators_stay_in_the_answer(
     assert [event["drafted"] for event in run.events("done")] == [drafted]
 
 
+@pytest.mark.parametrize("drafted", [False, True])
+def test_only_the_first_completion_can_act(
+    monkeypatch: pytest.MonkeyPatch, drafted: bool
+) -> None:
+    """The executor used to click from an alternative completion before answering."""
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"n": 2})
+    )
+    choices = [
+        {"index": 1, "delta": {"content": "click 80 80 other\n"}},
+        {"index": 0, "delta": {"content": "done ready"}, "finish_reason": "stop"},
+    ]
+    event = f"data: {json.dumps({'choices': choices})}\n\n".encode()
+    trailer = b'data: {"choices":[{"index":1,"finish_reason":"length"}]}\n\n'
+    monkeypatch.setitem(ENDS, "alternatives", [event, trailer, DONE])
+    reply = Reply("", "alternatives")
+    run = Run([FIRST, reply, "done retried"] if drafted else [reply, "done retried"])
+    answer = asyncio.run(run.answer())
+    assert run.clicks == int(drafted)
+    assert answer == "ready"
+    assert run.bodies[-1]["n"] == 2
+    assert [event["drafted"] for event in run.events("done")] == [drafted]
+
+
 @pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
 def test_live_stream_error_discards_the_last_line(text: str) -> None:
     """An error followed by [DONE] used to run the buffered line as a complete action."""
     run = Run([Reply(text, "error"), "done fresh"])
-    with pytest.raises(ValueError, match="stream"):
-        asyncio.run(run.answer())
+    assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 0
-    assert not run.events("done")
+    assert len(run.events("done")) == 1
+
+
+@pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
+@pytest.mark.parametrize("reason", ["abort", "content_filter"])
+def test_rejected_live_reply_does_not_dispatch_its_last_line(
+    text: str, reason: str
+) -> None:
+    """An aborted or filtered reply could click a control or claim success; only an aborted one is asked for again."""
+    run = Run([Reply(text, reason), "done fresh"])
+    if reason == "abort":
+        assert asyncio.run(run.answer()) == "fresh"
+    else:
+        with pytest.raises(ValueError, match=reason):
+            asyncio.run(run.answer())
+    assert not run.clicks
+    assert len(run.events("done")) == (reason == "abort")
 
 
 @pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
@@ -263,7 +304,8 @@ def test_draft_without_an_action_is_asked_again(draft: str) -> None:
     assert run.clicks == 1
     drafted, again = (body["messages"][-1]["content"] for body in run.bodies[1:])
     assert again[0] == drafted[0]
-    assert again[1]["text"] == drafted[1]["text"] + prompts.NO_ACTION_NOTE
+    assert again[1]["text"].startswith(drafted[1]["text"] + "\nYour last reply ")
+    assert again[1]["text"].endswith(prompts.NO_ACTION_NOTE)
     assert [event["drafted"] for event in run.events("done")] == [False]
 
 
@@ -371,12 +413,16 @@ def test_terminal_verification_at_the_action_limit(
             "reload": HeldReply("done stale\n"),
             "stopped": HeldReply("done stale\n"),
             "unconfirmed": "done\n",
-            "plain": "done finished\n",
+            "plain": "note 42\ndone finished\n",
             "failed": "done unexpected\n",
             "uncertain": "done unexpected\n",
         }[case]
         second = "click 20 20 next\n"
         draft_text = second
+        if case == "plain":
+            second += "note 41\n"
+        else:
+            pass
         if case == "wait":
             draft_text = "wait\n"
         elif case == "unconfirmed":

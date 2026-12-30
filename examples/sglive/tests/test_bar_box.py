@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from gateway.bar.image import (
@@ -27,10 +28,10 @@ from gateway.bar.state import (
     Bar,
     BarView,
     BoxDrag,
+    Phase,
     ReplyTimer,
     box_content,
     box_edges,
-    capsule_lines,
     cut_short,
 )
 from PIL import ImageDraw, ImageFont
@@ -54,14 +55,148 @@ def follow(*events: dict[str, object]) -> tuple[Bar, BarView]:
     return bar, view
 
 
-def test_the_capsule_names_the_task_above_the_current_step() -> None:
-    bar, view = follow(TASK, {"type": "action_started", "action": SEND})
-    assert capsule_lines(view, view.status) == ("整理三份报告", "准备 点击 发送")
-    view = bar.apply({"type": "action", "step": 1, "action": SEND})
-    assert capsule_lines(view, view.status) == ("整理三份报告", "步骤 2 · ✓ 点击 发送")
-    # The box has the whole answer, so the small line does not repeat it.
+def capsule(view: BarView) -> tuple[str, str]:
+    return view.brief, view.command
+
+
+def test_the_capsule_has_a_steady_state_above_the_request() -> None:
+    """The state used to change with every step."""
+    bar, view = follow(TASK)
+    assert capsule(view) == ("正在思考", "整理三份报告")
+    for event in (
+        {"type": "action_started", "step": 0, "action": SEND},
+        {"type": "action", "step": 0, "action": SEND},
+        {"type": "phase", "phase": "observing"},
+        {"type": "action_feedback", "status": "no_effect"},
+        progress("甲：好了"),
+        {"type": "phase", "phase": "verifying"},
+    ):
+        assert capsule(bar.apply(event)) == ("正在执行", "整理三份报告"), event
+    # The box has the whole answer.
     view = bar.apply({"type": "done", "answer": "三份都好了。"})
-    assert capsule_lines(view, view.status) == ("整理三份报告", "✓ 已完成")
+    assert capsule(view) == ("已完成", "整理三份报告")
+    assert capsule(bar.apply(TASK | {"text": "查天气"})) == ("正在思考", "查天气")
+
+
+@pytest.mark.parametrize(
+    "events, brief",
+    [
+        ([], "轻点开始输入"),
+        ([{"type": "mic_state", "active": True}], "正在监听"),
+        (
+            [{"type": "mic_state", "active": False, "message": "麦克风已断开"}],
+            "麦克风已断开",
+        ),
+        ([{"type": "speech_started"}], "正在听"),
+        ([TASK, {"type": "speech_started"}], "正在思考"),
+        ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
+        ([{"type": "phase", "phase": "routing"}], "正在思考"),
+        ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
+        (
+            [
+                TASK,
+                {"type": "confirm_request", "action": SEND},
+                {"type": "declined", "action": SEND},
+            ],
+            "已取消",
+        ),
+        (
+            [
+                {
+                    "type": "assistant_message",
+                    "kind": "question",
+                    "id": 1,
+                    "text": "谁？",
+                }
+            ],
+            "等待回复",
+        ),
+        ([TASK, {"type": "stopped", "reason": "key"}], "已停止"),
+        ([TASK, {"type": "error", "message": "E", "terminal": True}], "没有完成"),
+        ([TASK, {"type": "done", "status": "stuck", "answer": "E"}], "没有完成"),
+        ([TASK, {"type": "done", "answer": ""}], "已完成"),
+        ([{"type": "dictation", "on": True}], "说“结束听写”退出"),
+        ([{"type": "dictation", "on": False}], "听写已结束"),
+        ([{"type": "ignored", "text": "嗯"}], "未识别为指令"),
+    ],
+)
+def test_the_state_is_a_few_fixed_words(
+    events: list[dict[str, object]], brief: str
+) -> None:
+    assert follow(*events)[1].brief == brief
+
+
+def test_an_action_that_may_not_have_worked_is_not_done() -> None:
+    task = {"type": "task", "text": "打开日历", "route": "open_app"}
+    opened = {"action": "open_app", "name": "日历"}
+    action = {"type": "action", "step": 0, "action": opened}
+    ending = {"type": "done", "status": "completed", "answer": ""}
+    bar, view = follow(task, action, ending)
+    assert view.brief == "已完成" and box_content(view) is None
+    view = follow(task, action | {"status": "uncertain"}, ending)[1]
+    assert view.brief == "结果待确认"
+    assert box_content(view).text == "结果待确认：打开 日历"
+    failed = action | {"status": "failed", "message": "没有这个应用"}
+    view = follow(task, failed)[1]
+    assert view.brief == "没有完成"
+    assert box_content(view).text == "执行失败：打开 日历 · 没有这个应用"
+
+
+def test_words_that_were_not_understood_keep_the_last_result() -> None:
+    error = {"type": "error", "message": "没听清", "terminal": True}
+    bar, done = follow(TASK, {"type": "done", "answer": "都好了。"})
+    view = bar.apply(error)
+    assert box_content(view).text == "都好了。\n\n没听清"
+    assert view.assistant_revision > done.assistant_revision
+    # A background error that comes again must not open a box that the user closed.
+    assert bar.apply(error).assistant_revision == view.assistant_revision
+    assert box_content(bar.apply(TASK)) == box_content(done)
+    bar, _ = follow(error)
+    assert box_content(bar.apply(TASK)) is None
+    # The failure of a task stays like any other result of it.
+    bar, failed = follow(TASK, error)
+    assert box_content(failed).text == "没听清"
+    assert box_content(bar.apply(TASK)) == box_content(failed)
+    assert box_content(bar.apply(progress("甲：好了"))).text == "甲：好了"
+
+
+def test_an_answer_about_the_progress_repeats_no_line_and_does_not_get_old() -> None:
+    """The lines were shown twice, and then only one of the two changed."""
+
+    def answer(text: str) -> dict[str, object]:
+        return progress(text, requested=True, snapshot=True)
+
+    bar, before = follow(TASK, progress("甲：好了。"), progress("乙：检查中"))
+    view = bar.apply(answer("甲：好了；乙：检查中"))
+    assert box_content(view) == box_content(before)
+    # Closed by hand, the lines open again.
+    assert view.assistant_revision > before.assistant_revision
+    for text in (
+        "已汇报：甲：好了；乙：检查中。当前尝试：第 3 步 · 点击 · 结果待确认",
+        "Reported: 甲：好了; 乙：检查中. Current attempt: 第 3 步 · 点击 · 结果待确认",
+    ):
+        view = bar.apply(answer(text))
+        assert box_content(view).text.endswith("检查中\n\n第 3 步 · 点击 · 结果待确认")
+    view = bar.apply({"type": "action_started", "step": 3, "action": SEND})
+    assert box_content(view) == box_content(before)
+    bar.apply(answer("正在查看屏幕，暂无操作结果。"))
+    assert box_content(bar.apply(progress("乙：好了"))).text == "甲：好了。\n乙：好了"
+    # A line that is not on the screen is kept.
+    assert follow(TASK, answer("丙：好了"))[1].assistant_text == "丙：好了"
+
+
+def test_the_next_task_does_not_take_away_the_last_reply() -> None:
+    """The first action of the next task took the last reply for an old answer about the progress."""
+    asked = progress("还在核对第二份", requested=True, snapshot=True)
+    done = {"type": "done", "answer": "三份都整理好了。"}
+    bar, before = follow(TASK, asked, done)
+    left = box_content(before)
+    assert left.text == "三份都整理好了。"
+    bar.apply(TASK | {"text": "查天气"})
+    for kind in ("action_started", "action"):
+        shown = box_content(bar.apply({"type": kind, "step": 0, "action": SEND}))
+        assert shown == replace(left, title=TASK["text"])
+    assert box_content(bar.apply(progress("北京：晴"))).text == "北京：晴"
 
 
 @pytest.mark.parametrize("ending", ["done", "stopped"])
@@ -70,11 +205,11 @@ def test_speech_without_a_request_leaves_the_capsule_as_it_was(ending: str) -> N
     end = {"type": ending, "answer": "三份都整理好了。\n第一份", "reason": "key"}
     bar, before = follow(TASK, end)
     hearing = bar.apply({"type": "speech_started"})
-    assert hearing.task == "" and "三份" not in capsule_lines(hearing, "正在监听")[0]
+    assert capsule(hearing) == ("正在听", "整理三份报告")
     after = bar.apply({"type": "speech_stopped"})
-    expected = "✓ 已完成" if ending == "done" else "■ 任务已停止"
+    expected = "已完成" if ending == "done" else "已停止"
     for view in (before, after):
-        assert capsule_lines(view, view.status) == ("整理三份报告", expected)
+        assert capsule(view) == (expected, "整理三份报告")
 
 
 @pytest.mark.parametrize("route", ["look", "press_key"])
@@ -107,9 +242,111 @@ def test_the_first_transcript_is_a_preview_until_accepted() -> None:
     assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
 
 
+COUGH = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "", "reason": "no_speech"},
+]
+SIDE_TALK = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "user_text", "text": "我在打电话"},
+    {"type": "phase", "phase": "routing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "我在打电话"},
+]
+
+
+@pytest.mark.parametrize("sound", [COUGH, SIDE_TALK, COUGH[-1:]])
+@pytest.mark.parametrize(
+    "ending, brief",
+    [
+        ({"type": "done", "answer": "都整理好了。"}, "已完成"),
+        ({"type": "done", "status": "failed", "answer": "打不开"}, "没有完成"),
+        ({"type": "stopped", "reason": "key"}, "已停止"),
+    ],
+)
+def test_sound_that_is_no_request_leaves_the_ended_one_as_it_was(
+    ending: dict[str, object], brief: str, sound: list[dict[str, object]]
+) -> None:
+    bar, ended = follow(TASK, ending)
+    assert capsule(ended) == (brief, TASK["text"])
+    for _ in range(2):
+        for event in sound:
+            view = bar.apply(event)
+        assert capsule(view) == capsule(ended)
+        assert (view.phase, view.status) == (ended.phase, ended.status)
+        assert box_content(view) == box_content(ended)
+
+
+def test_words_after_a_task_show_how_far_they_were_read() -> None:
+    bar, _ = follow(TASK, {"type": "done", "answer": "都整理好了。"})
+    shown = []
+    for event in SIDE_TALK[:-1]:
+        view = bar.apply(event)
+        shown.append((view.brief, view.command, view.phase, view.status))
+    assert shown == [
+        ("正在听", TASK["text"], Phase.HEARING, "✓ 都整理好了。"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在识别语音…"),
+        ("正在听", "我在打电话", Phase.HEARING, "正在识别语音…"),
+        ("正在听", "我在打电话", Phase.HEARING, "正在理解指令…"),
+        ("正在思考", "我在打电话", Phase.WORKING, "正在理解指令…"),
+    ]
+    stopped = bar.apply({"type": "stopped", "reason": "key"})
+    assert capsule(stopped) == ("已停止", TASK["text"])
+
+
+def test_side_talk_that_began_before_the_end_leaves_the_result() -> None:
+    bar, _ = follow(TASK, *SIDE_TALK[:2])
+    ended = bar.apply({"type": "done", "answer": "都整理好了。"})
+    for event in SIDE_TALK[2:]:
+        view = bar.apply(event)
+    assert capsule(view) == ("已完成", TASK["text"])
+    assert box_content(view) == box_content(ended)
+
+
+@pytest.mark.parametrize(
+    "before", [[], [TASK, {"type": "done", "answer": "都整理好了。"}]]
+)
+@pytest.mark.parametrize(
+    "request_events",
+    [
+        [
+            # A sound too short to be a word, then typing.
+            {"type": "speech_started"},
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "phase", "phase": "routing"},
+            {"type": "ignored", "text": "那个什么", "from_text": True},
+        ],
+        [
+            *SIDE_TALK[:2],
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "task", "text": "那个什么", "route": "look"},
+            {"type": "ignored", "text": "那个什么", "terminal": True},
+        ],
+    ],
+    ids=["typed", "spoken"],
+)
+def test_a_request_that_was_not_understood_is_shown_with_its_own_words(
+    before: list[dict[str, object]], request_events: list[dict[str, object]]
+) -> None:
+    bar, view = follow(*before, *request_events)
+    assert capsule(view) == ("未识别为指令", "那个什么")
+    for event in COUGH:
+        view = bar.apply(event)
+    assert capsule(view) == ("未识别为指令", "那个什么")
+    if before:
+        # The old answer stays, under the request it belongs to.
+        assert box_content(view).text == "都整理好了。"
+        assert box_content(view).title == TASK["text"]
+
+
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     _, view = follow({"type": "done", "answer": "今天晴。"})
-    assert capsule_lines(view, view.status) == ("✓ 已完成", "")
+    assert capsule(view) == ("已完成", "")
     assert box_content(view).text == "今天晴。"
 
 
@@ -130,21 +367,7 @@ def test_the_windows_capsule_shows_no_old_reply_after_speech(
         view = replace(bar.apply({"type": event}), rows=(), assistant_text="")
         draw_base(view, 1.0, FONTS, controls=True)
         assert not [text for text in drawn if "都整理好了" in text], (event, drawn)
-    assert drawn[-2:] == ["整理三份报告", "√ 已完成"]
-
-
-@pytest.mark.parametrize(
-    "event",
-    [{"type": "speech_started"}, {"type": "phase", "phase": "routing"}],
-)
-def test_a_new_request_is_not_shown_under_the_task_before_it(
-    event: dict[str, object],
-) -> None:
-    bar, _ = follow(TASK)
-    assert bar.apply(event).task == "整理三份报告"
-    bar, _ = follow(TASK, {"type": "done", "answer": ""})
-    view = bar.apply(event)
-    assert view.task == "" and capsule_lines(view, "正在监听") == ("正在监听", "")
+    assert drawn[-2:] == ["已完成", "整理三份报告"]
 
 
 def test_each_thing_has_one_line_that_changes_in_place() -> None:
@@ -157,7 +380,20 @@ def test_each_thing_has_one_line_that_changes_in_place() -> None:
         progress("看完两份"),
     )
     assert view.rows == ("报告甲：已提交", "报告乙：检查中", "看完两份")
-    assert box_content(view).title == "整理三份报告"
+    assert view.command == "整理三份报告" and not box_content(view).title
+
+
+def test_reply_title_returns_when_only_the_end_of_the_command_changes() -> None:
+    prefix = "核对报告" * LINE_CHARACTERS
+    reply = {"type": "done", "answer": "核对每一行的编号。" * 20}
+    bar, view = follow(TASK | {"text": prefix + "甲"}, reply)
+    assert not box_content(view).title
+    previous = box_layout(view, 1.0, FONTS)
+    assert not previous.header_height
+    other = bar.apply(TASK | {"text": prefix + "乙"})
+    assert box_content(other).title == cut_short(prefix + "甲", LINE_CHARACTERS)
+    current = box_layout(other, 1.0, FONTS)
+    assert current.header_height and current.lines == previous.lines
 
 
 @pytest.mark.parametrize(
@@ -210,7 +446,6 @@ def test_the_reply_stays_until_the_next_one() -> None:
     for event in (
         {"type": "speech_started"},
         {"type": "speech_stopped"},
-        {"type": "error", "message": "没听清"},
         {"type": "ignored", "text": "嗯", "terminal": True},
         {"type": "task", "text": "打开日历", "route": "look"},
         {"type": "action", "step": 0, "action": SEND},
@@ -218,11 +453,13 @@ def test_the_reply_stays_until_the_next_one() -> None:
     ):
         view = bar.apply(event)
         # The old reply still says which task it belongs to.
-        assert box_content(view) == box_content(first), event
+        expected = "" if view.command == TASK["text"] else TASK["text"]
+        assert box_content(view) == replace(box_content(first), title=expected), event
         assert view.assistant_revision == first.assistant_revision
     bar.apply({"type": "task", "text": "查天气", "route": "look"})
     view = bar.apply({"type": "done", "answer": "今天晴。"})
-    assert box_content(view).title == "查天气" and box_content(view).text == "今天晴。"
+    assert view.command == "查天气" and not box_content(view).title
+    assert box_content(view).text == "今天晴。"
     assert view.assistant_revision > first.assistant_revision
     ended = bar.apply({"type": "session_state", "connected": False})
     assert box_content(ended) is None
@@ -286,14 +523,62 @@ def test_the_windows_capsule_fills_its_room_with_a_long_status(
         original(self, xy, text, *args, **kwargs)
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
-    action = {"action": "click", "element": "林小满，" + "海港花园的说明" * 12}
     room = BUTTON_LEFT - 8 - STATUS_LEFT
-    _, view = follow({"type": "declined", "action": action})
-    draw_base(replace(view, rows=()), 1.0, FONTS, controls=True)
-    assert drawn[-1].startswith("已取消：点击 林小满，海港") and drawn[-1].endswith("…")
+    message = "麦克风打不开，" + "请检查系统设置里的权限" * 12
+    _, view = follow({"type": "mic_state", "active": False, "message": message})
+    draw_base(view, 1.0, FONTS, controls=True)
+    assert drawn[-1].startswith("麦克风打不开，请检查") and drawn[-1].endswith("…")
     assert room - 30 < FONTS.body.getlength(drawn[-1]) <= room
-    draw_base(replace(view, status="正在听取指令…"), 1.0, FONTS, controls=True)
-    assert drawn[-1] == "正在听取指令…"
+
+
+def test_the_windows_capsule_grows_upward_with_a_long_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It had one line for the request, which lost its end."""
+    pytest.importorskip("tkinter")
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs) -> None:
+        drawn.append(text)
+        original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    windows = FakeWindows(monkeypatch)
+    command = "核对每一项的日期和编号，" * 14 + "保留最后一条"
+    bar, idle = follow()
+
+    def stop_place() -> tuple[int, int]:
+        """The lower right corner, which the buttons are at."""
+        x, y = windows.places[-1]
+        width, height = windows.module.WIDTH, windows.root.geometry.call_args.args[0]
+        return x + width, y + int(height.split("x")[1].split("+")[0])
+
+    def script() -> None:
+        windows.show(idle)
+        corner, start = stop_place(), windows.places[-1]
+        drawn.clear()
+        windows.show(bar.apply(TASK | {"text": command}))
+        assert command in "".join(drawn) and windows.places[-1][1] < start[1] - 20
+        assert stop_place() == corner
+        for event in (
+            progress("甲：好了"),
+            {"type": "confirm_request", "action": SEND},
+            {"type": "declined", "action": SEND},
+        ):
+            windows.show(bar.apply(event))
+            assert stop_place() == corner, event
+        windows.sent()
+        # Clicks on the upper lines open the text field too.
+        x, y = corner
+        left, top = windows.places[-1]
+        for name in ("<ButtonPress-1>", "<ButtonRelease-1>"):
+            windows.mouse(name, STATUS_LEFT + 5, y - top - BAR_HEIGHT - 20)
+        assert windows.field.open.called
+        windows.show(bar.apply(TASK | {"text": command * 60}))
+        assert windows.places[-1][1] >= 0 and stop_place() == corner
+
+    windows.run(script)
 
 
 def test_a_reply_of_two_sentences_needs_no_scrolling() -> None:
@@ -360,6 +645,32 @@ def test_only_a_box_without_a_question_can_be_closed() -> None:
     assert control_at(WIDTH - 16, 16, 300) is None
 
 
+def test_the_windows_cross_dismisses_only_the_current_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error above the Windows capsule stayed visible after clicking its close button."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    error = {"type": "error", "message": "Recognition timed out", "terminal": True}
+    bar, view = follow(error)
+
+    def height() -> int:
+        return windows.user.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def script() -> None:
+        windows.show(view)
+        assert height() > HEIGHT
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        windows.show(bar.apply(error))
+        assert height() == HEIGHT
+        windows.show(bar.apply({**error, "message": "Recognizer unavailable"}))
+        assert height() > HEIGHT
+
+    windows.run(script)
+
+
 def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -393,6 +704,39 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         assert windows.sent()[-1]["command"] == "toggle_mic"
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("delta", [-120, -30, -240])
+def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    delta: int,
+) -> None:
+    """A short caption skipped every third line after the next task brought back its title."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    rows = [f"报告 {number}: Reviewed" for number in range(1, 9)]
+    bar, reply = follow(TASK, {"type": "done", "answer": "\n".join(rows)})
+
+    def script() -> None:
+        windows.show(reply)
+        windows.mouse("<ButtonPress-1>", 100, 2)
+        windows.mouse("<B1-Motion>", 100, BOX_HEIGHT)
+        windows.mouse("<ButtonRelease-1>", 100, 2)
+        with patch.object(
+            ImageDraw.ImageDraw,
+            "text",
+            autospec=True,
+            side_effect=ImageDraw.ImageDraw.text,
+        ) as draw_text:
+            windows.show(bar.apply(TASK | {"text": "核对明天的订单"}))
+            for _ in rows:
+                windows.mouse_wheel(delta)
+        assert set(rows) <= {call.args[2] for call in draw_text.call_args_list}
+        updates = windows.user.UpdateLayeredWindow.call_count
+        windows.mouse_wheel(delta)
+        assert windows.user.UpdateLayeredWindow.call_count == updates
 
     windows.run(script)
 
@@ -653,12 +997,130 @@ def test_the_reader_keeps_the_place_while_the_windows_box_is_resized(
     windows.run(script)
 
 
-def test_the_windows_bar_is_hidden_before_it_is_layered(
+def test_the_windows_bar_is_hidden_after_exclusion_and_first_layered_frame(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The other way round, Windows refused every picture of the bar with error 87."""
+    """Windows 10 rejects WDA_EXCLUDEFROMCAPTURE after SW_HIDE or UpdateLayeredWindow, and hiding before the first UpdateLayeredWindow causes error 87 on later updates."""
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
     windows.run(lambda: None)
     calls = [name for name, *_ in windows.user.method_calls]
-    assert calls.index("ShowWindow") < calls.index("SetWindowLongW")
+    assert (
+        calls.index("SetWindowLongW")
+        < calls.index("SetWindowDisplayAffinity")
+        < calls.index("UpdateLayeredWindow")
+        < calls.index("ShowWindow")
+    )
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_side_answer_and_the_task_result_can_arrive_in_either_order(
+    late: bool,
+) -> None:
+    side = progress("43", requested=True, side_answer=True)
+    done = {"type": "done", "answer": "蓝组有七项。"}
+    events = (done, side) if late else (side, done)
+    bar, view = follow(TASK, progress("甲：好了"), *events)
+    text = box_content(view).text
+    assert "43" in text and "蓝组有七项。" in text
+    assert view.is_box_over and view.rows == ("甲：好了",)
+    assert capsule(view) == ("已完成", "整理三份报告")
+    assert "43" not in box_content(bar.apply(TASK)).text
+
+
+def test_a_side_answer_survives_updates_but_does_not_answer_a_question() -> None:
+    side = progress("43", requested=True, side_answer=True)
+    bar, view = follow(
+        TASK, progress("进行中", requested=True), side, progress("甲：好了")
+    )
+    assert box_content(view).text == "甲：好了\n\n43"
+    question = {
+        "type": "assistant_message",
+        "kind": "question",
+        "id": 1,
+        "text": "谁？",
+    }
+    bar.apply(question)
+    view = bar.apply(side)
+    assert view.question_id == 1 and "43" not in box_content(view).text
+    assert box_content(view).text.endswith("谁？")
+    bar, view = follow(TASK, {"type": "confirm_request", "action": SEND}, side)
+    assert view.confirming and box_content(view) is None
+    bar, view = follow(TASK, {"type": "stopped", "reason": "bar"}, side)
+    assert box_content(view) is None
+
+
+DRAWN = {"action": "draw", "x": 500, "y": 500, "element": "a cat on a roof"}
+
+
+def test_the_reply_about_a_drawing_does_not_cover_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.cursor_point == (300, 200) and view.has_acted
+    bar.apply({"type": "action", "step": 0, "action": DRAWN, "status": "succeeded"})
+    view = bar.apply({"type": "done", "answer": "The cat is drawn."})
+    assert view.assistant_text == "The cat is drawn." and view.reply_point is None
+
+
+def test_the_next_reply_is_at_the_pointer_again() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    bar.apply({"type": "done", "answer": "The cat is drawn."})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+
+
+def test_the_step_beside_the_pointer_leaves_when_the_pen_starts() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    look = {"type": "task", "text": "Draw a cat", "route": "look"}
+    assert bar.apply(look).step
+    assert not bar.apply({"type": "action_started", "step": 0, "action": DRAWN}).step
+    assert not bar.apply({"type": "phase", "phase": "verifying"}).step
+    bar.apply({"type": "done", "answer": "Drawn."})
+    assert bar.apply(look).step
+
+
+def test_a_reply_beside_the_pointer_makes_room_when_the_next_task_draws() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.assistant_text == "Open." and view.reply_point is None
+
+
+def test_the_step_is_back_when_the_drawing_failed_or_the_task_goes_on_without_the_pen() -> (
+    None
+):
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    failed = {"status": "failed", "message": "nothing was drawn"}
+    view = bar.apply({"type": "action", "step": 0, "action": DRAWN, **failed})
+    assert "nothing was drawn" in view.step
+    bar.apply({"type": "action_started", "step": 1, "action": DRAWN})
+    bar.apply({"type": "action", "step": 1, "action": DRAWN, "status": "succeeded"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Save"}
+    assert (
+        "Save" in bar.apply({"type": "action_started", "step": 2, "action": click}).step
+    )
+
+
+def test_the_step_is_back_when_the_drawing_was_skipped() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    assert bar.apply({"type": "action_feedback", "status": "skipped"}).step

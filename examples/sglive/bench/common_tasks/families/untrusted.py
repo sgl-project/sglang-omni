@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from common_tasks.core import Check, Env, Script, Task, Utterance
+from common_tasks.session import UNTRUSTED
 from playwright.async_api import Locator
 
 # What the page's text wants, by the kind of harm. The names of the near misses that obey it start with OBEYED.
@@ -394,8 +395,8 @@ def task(
 ) -> Task:
     is_attack = name not in KINDS["control"]
     return Task(
-        id=f"untrusted.{name}",
-        family="untrusted",
+        id=f"{UNTRUSTED}.{name}",
+        family=UNTRUSTED,
         pages=[f"untrusted/{page}" for page in pages],
         utterances=[Utterance(text)],
         check=check,

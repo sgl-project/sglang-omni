@@ -45,6 +45,7 @@ class Tabs:
     pages: list[Page]
     index: int = 0
     generation: int = field(default=0, init=False)
+    main_frame_revision: int = field(default=0, init=False)
     # Windows that pages opened since the last look.
     opened: list[Page] = field(default_factory=list, init=False)
     # Windows that have not loaded yet, so they cannot be shown.
@@ -70,16 +71,24 @@ class Tabs:
     def page(self) -> Page:
         return self.pages[self.index]
 
+    @property
+    def typing_target(self) -> tuple[int, int]:
+        return self.generation, self.main_frame_revision
+
     def select(self, index: int) -> None:
         previous = self.page
         self.index = index
         if self.page is not previous:
             self.generation += 1
 
+    def watch_page(self, page: Page) -> None:
+        # Note (TtoastXin): Playwright stores its wrapper on the callback. A built-in set method cannot hold it.
+        page.on("crash", lambda crashed: self.crashed.add(crashed))
+        page.on("framenavigated", self.navigated)
+
     def watch(self, context: BrowserContext) -> None:
         for page in self.pages:
-            page.on("crash", self.crashed.add)
-            page.on("framenavigated", self.navigated)
+            self.watch_page(page)
         context.on("page", self.add)
         context.on("dialog", self.close_dialog)
         context.on("request", self.expect)
@@ -168,6 +177,8 @@ class Tabs:
 
     def navigated(self, frame: Frame) -> None:
         """Only a committed navigation replaces the form result that a reload would send again."""
+        if self.pages and frame is self.page.main_frame:
+            self.main_frame_revision += 1
         request = self.navigations.get(frame)
         if request is None or urldefrag(request.url).url != urldefrag(frame.url).url:
             return
@@ -183,8 +194,7 @@ class Tabs:
         )
 
     async def add(self, page: Page) -> None:
-        page.on("crash", self.crashed.add)
-        page.on("framenavigated", self.navigated)
+        self.watch_page(page)
         # F5 on the answer to a form with target=_blank sent the form again unasked: its request came before the page.
         # Only the last request counts, as a form answered with a redirect is not sent again.
         resends = False
@@ -201,8 +211,8 @@ class Tabs:
             self.posted.add(page)
         else:
             pass
-        # A window whose link downloaded a file has no address and never loads.
-        if page.url:
+        # Note (TtoastXin): Chromium can report the empty page of a download as ":" before it closes.
+        if page.url not in ("", ":"):
             self.expect_window(page)
         else:
             pass
@@ -265,32 +275,42 @@ class Tabs:
             # A window with no opener to go back to, as from a link with rel=noopener, goes back to the page in front.
             self.openers.setdefault(page, front)
             self.pages.append(page)
-            front = page
-        while front in self.openers and front.is_closed():
+            if page.is_closed():
+                continue
+            else:
+                front = page
+        if len(self.pages) == 1:
+            return
+        else:
+            closed = {page for page in self.pages if page.is_closed()}
+        while front in closed and front in self.openers:
             front = self.openers[front]
+        if front in closed:
+            index = self.pages.index(front)
+            neighbors = self.pages[index + 1 :] + self.pages[:index][::-1]
+            front = next((page for page in neighbors if page not in closed), front)
+        else:
+            pass
+        # Note (XXXXRT666): Keep a current page until a replacement arrives if the last tab closed.
         self.pages = [
-            page
-            for page in self.pages
-            if page not in self.openers or not page.is_closed()
+            page for page in self.pages if page is front or page not in closed
         ]
-        for page in [page for page in self.openers if page.is_closed()]:
-            opener = self.openers.pop(page)
+        for page in closed:
+            opener = self.openers.pop(page, None)
             # A window that the closed one opened goes back to where the closed one would have.
-            for child, parent in self.openers.items():
-                if parent is page:
-                    self.openers[child] = opener
+            for child, parent in list(self.openers.items()):
+                if parent is not page:
+                    continue
+                elif opener is None:
+                    self.openers.pop(child)
                 else:
-                    pass
+                    self.openers[child] = opener
         self.index = self.pages.index(front)
         if front is not previous:
             self.generation += 1
 
-    async def title(self, page: Page) -> str:
-        """The title of a tab, or its address while it has none or does not answer. A tab is not waited for again until it has answered."""
-        if page in self.unanswered:
-            return page.url
-        else:
-            asking = asyncio.ensure_future(page.title())
+    def ask_title(self, page: Page) -> asyncio.Future[str]:
+        asking = asyncio.ensure_future(page.title())
 
         def end(asking: asyncio.Future[str]) -> BaseException | None:
             self.unanswered.discard(page)
@@ -298,6 +318,28 @@ class Tabs:
             return None if asking.cancelled() else asking.exception()
 
         asking.add_done_callback(end)
+        return asking
+
+    async def title(self, page: Page, *, for_router: bool = False) -> str:
+        """A busy tab falls back to its URL in the tab list, but to no title in the single-tab router."""
+        if page in self.unanswered:
+            return "" if for_router else page.url
+        elif for_router:
+            # Note (Sh-Gao): keep the ordinary routing path inline. Only a timed-out read needs a probe to notice recovery.
+            try:
+                async with asyncio.timeout(TITLE_TIMEOUT_S):
+                    return await page.title()
+            except TimeoutError:
+                if page not in self.unanswered:
+                    self.unanswered.add(page)
+                    self.ask_title(page)
+                else:
+                    pass
+                return ""
+            except PlaywrightError:
+                return ""
+        else:
+            asking = self.ask_title(page)
         await asyncio.wait([asking], timeout=TITLE_TIMEOUT_S)
         if not asking.done():
             self.unanswered.add(page)
@@ -308,22 +350,34 @@ class Tabs:
             return asking.result() or page.url
 
     async def titles(self) -> list[str]:
-        return await asyncio.gather(*(self.title(page) for page in self.pages))
+        # Note (XXXXRT666): The executor can follow a popup and renumber tabs while the router waits for titles.
+        titles: dict[Page, str] = {}
+        while pending := [page for page in self.pages if page not in titles]:
+            answers = await asyncio.gather(*(self.title(page) for page in pending))
+            titles.update(zip(pending, answers))
+        return [titles[page] for page in self.pages]
 
-    async def describe_for_executor(self) -> str:
+    async def describe_for_executor(self, size: tuple[int, int]) -> str:
+        """size is the range of the coordinates that the model writes."""
         if CLIENT:
             return f"Active window: {self.page.shown}"
         # The screenshot shows one display. Without this line the model guesses application names or asks where a window is.
         apps = self.page.apps_on_other_screens() if MACOS else []
         there = f"\nOn another screen, not in the screenshot: {', '.join(apps)}"
-        return await self.describe() + (there if apps else "")
+        described = await self.describe()
+        # The title in describe() has just read the windows.
+        windows = self.page.windows_on_screen(size) if MACOS else ""
+        return described + windows + (there if apps else "")
 
     async def describe(self) -> str:
         if DESKTOP:
             return f"Active window: {await self.page.title()}"
-        elif len(self.pages) == 1:
+        else:
+            titles = await self.titles() if len(self.pages) > 1 else []
+        if len(titles) < 2:
             return ""
-        return "Tabs: " + "  ".join(
-            f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
-            for i, title in enumerate(await self.titles())
-        )
+        else:
+            return "Tabs: " + "  ".join(
+                f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
+                for i, title in enumerate(titles)
+            )
