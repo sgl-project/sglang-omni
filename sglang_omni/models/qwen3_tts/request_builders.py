@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypedDict, overload
 
+import librosa
 import numpy as np
 import numpy.typing as npt
 import torch
@@ -1267,15 +1268,21 @@ class Qwen3TTSRefCodeBatcher:
                 else contextlib.nullcontext()
             )
             with torch.inference_mode(), encode_stream_ctx:
-                for index, (waveform, sample_rate, _) in enumerate(batch):
+                for index, (waveform, sample_rate, future) in enumerate(batch):
+                    if not future.set_running_or_notify_cancel():
+                        continue
+                    else:
+                        pass
                     try:
                         outcomes[index] = self.encode_waveform(waveform, sample_rate)
                     except Exception as exc:
                         outcomes[index] = exc
             self.synchronize_outcomes(outcomes)
             for index, (_, _, future) in enumerate(batch):
-                outcome = outcomes[index]
-                if isinstance(outcome, Exception):
+                outcome = outcomes.get(index)
+                if outcome is None:
+                    continue
+                elif isinstance(outcome, Exception):
                     future.set_exception(outcome)
                 else:
                     future.set_result(outcome)
@@ -1368,22 +1375,27 @@ class Qwen3TTSAdhocReferenceHook(
                 ref_code_future = self.ref_code_batcher.submit(waveform, sample_rate)
             else:
                 pass
-            speaker_waveform = waveform
-            speaker_sample_rate = self.model.speaker_encoder_sample_rate
-            if sample_rate != speaker_sample_rate:
-                import librosa
-
-                speaker_waveform = librosa.resample(
-                    y=speaker_waveform.astype("float32"),
-                    orig_sr=int(sample_rate),
-                    target_sr=speaker_sample_rate,
+            try:
+                speaker_waveform = waveform
+                speaker_sample_rate = self.model.speaker_encoder_sample_rate
+                if sample_rate != speaker_sample_rate:
+                    speaker_waveform = librosa.resample(
+                        y=speaker_waveform.astype("float32"),
+                        orig_sr=int(sample_rate),
+                        target_sr=speaker_sample_rate,
+                    )
+                else:
+                    pass
+                speaker_embedding = self.model.extract_speaker_embedding(
+                    audio=speaker_waveform,
+                    sr=speaker_sample_rate,
                 )
-            else:
-                pass
-            speaker_embedding = self.model.extract_speaker_embedding(
-                audio=speaker_waveform,
-                sr=speaker_sample_rate,
-            )
+            except BaseException:
+                if ref_code_future is not None:
+                    ref_code_future.cancel()
+                else:
+                    pass
+                raise
             ref_code = (
                 record_ref_code_consumer_stream(ref_code_future.result(timeout=130.0))
                 if ref_code_future is not None

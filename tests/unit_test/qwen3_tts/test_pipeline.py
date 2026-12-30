@@ -20,6 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -2216,6 +2217,50 @@ def test_qwen3_tts_reference_code_overlaps_speaker_embedding() -> None:
 
     assert ref_text == "reference"
     assert prompt["icl_mode"] == [True]
+
+
+def test_qwen3_tts_speaker_failure_cancels_queued_reference_code() -> None:
+    """The codec still encoded a queued reference after the speaker encoder rejected it."""
+    started = threading.Event()
+    release = threading.Event()
+    encoded_samples: list[int] = []
+
+    def encode(values: torch.Tensor) -> torch.Tensor:
+        encoded_samples.append(values.shape[-1])
+        started.set()
+        assert release.wait(timeout=5)
+        return torch.ones((1, 2, values.shape[-1] // 8), dtype=torch.long)
+
+    model = SimpleNamespace(
+        speech_tokenizer=fake_speech_tokenizer(encode),
+        speaker_encoder_sample_rate=24000,
+        extract_speaker_embedding=Mock(side_effect=ValueError("short reference")),
+    )
+    wrapper = SimpleNamespace(
+        _normalize_audio_inputs=Mock(
+            return_value=[(np.zeros(8, dtype=np.float32), 24000)]
+        )
+    )
+    hook = qwen3_request_builders.Qwen3TTSAdhocReferenceHook(
+        model=model, wrapper=wrapper
+    )
+    reference = qwen3_request_builders.Qwen3TTSAdhocReferenceInput(
+        ref_audio="short.wav", ref_text="reference", x_vector_only_mode=False
+    )
+    batcher = hook.ref_code_batcher
+    try:
+        first = batcher.submit(np.zeros(16, dtype=np.float32), 24000)
+        assert started.wait(timeout=5)
+        with pytest.raises(ValueError, match="short reference"):
+            hook.encode_one(reference)
+        last = batcher.submit(np.zeros(32, dtype=np.float32), 24000)
+        release.set()
+        assert first.result(timeout=5).shape == (2, 2)
+        assert last.result(timeout=5).shape == (4, 2)
+        assert encoded_samples == [16, 32]
+    finally:
+        release.set()
+        hook.close()
 
 
 def test_qwen3_tts_x_vector_reference_runs_only_the_speaker_encoder() -> None:
