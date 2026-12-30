@@ -1237,20 +1237,13 @@ async def route_request(
     calls = message.get("tool_calls")
     if calls is None or calls == []:
         content = message.get("content") or ""
+        answer = answer_after_thinking(content) if isinstance(content, str) else ""
         # Note (Jiaxin Deng): Kimi K3 often writes this tool's name instead of calling it, and a remark became a task.
-        if (
-            "ignore" in active_parameters
-            and isinstance(content, str)
-            and WRITTEN_IGNORE.fullmatch(content)
-        ):
+        if "ignore" in active_parameters and WRITTEN_IGNORE.fullmatch(answer):
             return {"action": "ignore"}
         else:
             pass
-        xml_calls = (
-            TOOL_CALL.findall(content.split("</think>")[-1])
-            if isinstance(content, str)
-            else []
-        )
+        xml_calls = TOOL_CALL.findall(answer)
         if len(xml_calls) != 1:
             return {"action": "look"}
         else:

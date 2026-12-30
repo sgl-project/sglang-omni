@@ -946,6 +946,27 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(route, {"action": "ignore"})
 
+    async def test_router_does_not_act_on_a_tool_in_reasoning(self) -> None:
+        example = "<function=press_key><parameter=key>Enter</parameter></function>"
+        actual = "<function=press_key><parameter=key>Escape</parameter></function>"
+        for opening, closing in (
+            ("<think>", "</think>"),
+            ("<|open|>think<|sep|>", "<|close|>think<|sep|>"),
+        ):
+            for suffix, expected in (
+                ("", {"action": "look"}),
+                (closing + actual, {"action": "press_key", "key": "Escape"}),
+                (closing + "ignore", {"action": "ignore"}),
+                (closing + '{"tool": "ignore"}', {"action": "ignore"}),
+            ):
+                with self.subTest(opening=opening, suffix=suffix):
+                    self.assertEqual(
+                        await self.route(
+                            {"content": opening + example + suffix}, "stop"
+                        ),
+                        expected,
+                    )
+
     async def test_xml_route_validation_matches_structured_tool_calls(self) -> None:
         """XML routing calls must obey active tool schemas, optional skip, and multi-call fallback."""
         invalid_xml_calls = (

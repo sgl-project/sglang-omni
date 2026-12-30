@@ -712,7 +712,7 @@ def fallback_reason(reply: dict | None) -> str | None:
         if not isinstance(content, str):
             return "missing_tool_call"
         else:
-            xml_calls = TOOL_CALL.findall(content.split("</think>")[-1])
+            xml_calls = TOOL_CALL.findall(router.answer_after_thinking(content))
         if len(xml_calls) > 1:
             return "multiple_tool_calls"
         elif len(xml_calls) != 1:
