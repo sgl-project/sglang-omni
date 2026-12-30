@@ -666,6 +666,37 @@ def reply_runtime(sessions: SessionGraphRunner) -> SessionGraphRuntime:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reopened", [False, True])
+async def test_disappearing_control_node_preserves_rejection(
+    monkeypatch: pytest.MonkeyPatch, reopened: bool
+) -> None:
+    runner = SessionGraphRunner()
+    graph = reply_runtime(runner)
+    runner.graphs[graph.session_identity.id] = graph
+    node = graph.nodes["reply"]
+    rejection = QueueFullError()
+
+    async def reject(session: Session, operation: str, **kwargs: object) -> None:
+        assert operation == "control"
+        runner.sessions.pop(node.id)
+        if reopened:
+            runner.sessions[node.id] = replace(
+                session, session_identity=replace(node, open_index=node.open_index + 1)
+            )
+        else:
+            pass
+        raise rejection
+
+    monkeypatch.setattr(runner, "session_operation", reject)
+    with pytest.raises(QueueFullError) as caught:
+        await runner.control_session(graph.session_identity, control_chunk("interrupt"))
+    assert caught.value is rejection
+    assert graph.is_closing
+    await runner.close_graph(graph)
+    assert (node.id in runner.sessions) == reopened
+
+
 def reply_output(output_format: str, payload: dict, turn: int) -> OutputChunk:
     modality = "control" if output_format == "session" else "text"
     return OutputChunk(

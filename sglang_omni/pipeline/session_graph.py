@@ -490,8 +490,13 @@ class SessionGraphRunner(CoordinatorSessions):
                     )
             except QueueFullError:
                 # note (shichangs): Even the first node may have delivered to one of its owners.
+                identity = graph.nodes[target]
+                node = self.sessions.get(identity.id)
                 if not graph.is_closing and (
-                    target_index > 0 or self.get_session(graph.nodes[target]).is_closing
+                    target_index > 0
+                    or node is None
+                    or node.session_identity != identity
+                    or node.is_closing
                 ):
                     self.begin_graph_close(graph)
                 else:
