@@ -267,7 +267,7 @@ def parse_action(line: str) -> dict:
             return {"action": kind.removesuffix("_json"), "text": text}
     else:
         pass
-    lines = cleaned.splitlines()
+    lines = re.split(r"\r\n|[\r\n]", cleaned)
     line = next(part for part in lines if part.strip()).strip()
     if held := HELD_CLICK_LINE.match(line):
         return {

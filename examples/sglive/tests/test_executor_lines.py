@@ -2455,6 +2455,23 @@ def test_done_keeps_the_full_stop_of_its_answer() -> None:
     assert executor_actions.parse_action("done Paris.")["answer"] == "Paris."
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_a_unicode_line_separator_stays_in_the_text(separator: str) -> None:
+    """The answer or the typed text ended at the separator, and the rest was lost."""
+    text = f"First item.{separator}Second item."
+    assert executor_actions.parse_action(f"done {text}")["answer"] == text
+    assert executor_actions.parse_action(f"type {text}")["text"] == text
+
+
+def test_an_answer_with_a_unicode_line_separator_reaches_the_user_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "First item.\u2028Second item."
+
+    run_script(monkeypatch, ["done First item.\u2028Second item."], check)
+
+
 @pytest.mark.parametrize("line", ["scroll 3,000", "tab two", "tab 2.5"])
 def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
     with pytest.raises(ValueError):
