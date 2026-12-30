@@ -115,6 +115,27 @@ sgl-omni serve \
 
 A 45 s recording took 26 s over HTTP, and 29 s as the first request after startup.
 
+### XPU memory and settings
+
+The KV cache takes what `mem_fraction_static` leaves after the weights, and its size limits the length of a conversation, at 12.5 positions per second:
+
+| `mem_fraction_static` on a 24 GB card | KV cache | Longest conversation |
+|---|---|---|
+| 0.3 (default) | none | The server does not start |
+| 0.70 | 4437 positions | About 5.9 minutes |
+| 0.80 | The whole context, 8192 positions | About 10.9 minutes |
+
+At 0.80 the live server holds about 21 GiB of the card.
+
+Every stage of a live frame replays an XPU graph: Mimi encode, the backbone, the Depformer and Mimi decode.
+
+| Setting | Default | On XPU |
+|---|---|---|
+| `--lm.engine.disable_cuda_graph` | `false` | Keep it: it also controls the XPU graphs. With `true` a frame takes about 95 ms and the conversation falls behind |
+| `--lm.engine.quantization` | unset (BF16) | `fp8` saves 4 to 6 ms per frame; see [the comparison](#realtime-capacity-on-intel-xpu) |
+| `--max_sessions` | 1 | Keep it: one card does not keep up with two conversations |
+| `--warmup_units` | 4 | A short silent conversation before the server reports ready; `0` skips it, and the first caller then starts up to 1 s behind |
+
 ### Realtime capacity on Intel XPU
 
 A conversation is live while the server takes in frames faster than one per 80 ms. On XPU the server encodes the next frame while the model still answers the last one, so a late conversation catches up sooner; at most two frames are in the pipeline, and a frame that arrives on time does not wait for another.
