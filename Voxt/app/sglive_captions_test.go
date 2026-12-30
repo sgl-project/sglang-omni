@@ -1,13 +1,35 @@
 package main
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func TestSGLiveSystemCaptions(t *testing.T) {
+func captionTestSpace(t *testing.T, free int64) {
+	t.Helper()
+	old := diskFree
+	diskFree = func(string) int64 { return free }
+	t.Cleanup(func() { diskFree = old })
+}
+
+func TestSGLiveCaptionsLowDisk(t *testing.T) {
+	captionTestSpace(t, meeting.DiskMinStartBytes()-1)
+	s := newSessionApp(t, "", func(*settings.Settings) {}, readyLocal())
+	s.bar.view.Phase = sgliveOpen
+	s.sgliveCaptions(s.bar.start, "show")
+	s.pump("caption start declined", func() bool { return !s.captionStarting })
+	if s.meetingActive() || s.meetMgr.Current().ID != "" || s.notice == nil || !strings.Contains(s.notice.text, "not enough disk space") {
+		t.Fatalf("low disk should leave captions off and report the reason: %+v", s.notice)
+	}
+}
+
+func systemCaptionSession(t *testing.T) *sessionApp {
+	t.Helper()
+	captionTestSpace(t, 2*meeting.DiskMinStartBytes())
 	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) {
 		m := &p.Features.Meeting
 		m.OnlyTranslation, m.CaptionsTop = true, true
@@ -15,6 +37,11 @@ func TestSGLiveSystemCaptions(t *testing.T) {
 	}, withChat(&fakeLocal{ASRP: fakeStreamer{partial: meetingWords, final: meetingWords}}, &fakeChat{text: "你好", texts: []string{"Hello", "你好"}}))
 	s.bar.start = 5
 	s.bar.view.Phase = sgliveOpen
+	return s
+}
+
+func TestSGLiveSystemCaptions(t *testing.T) {
+	s := systemCaptionSession(t)
 	s.sgliveCaptions(4, "show")
 	if s.captionStarting {
 		t.Fatal("stale bar")
@@ -65,6 +92,7 @@ func TestSGLiveSystemCaptions(t *testing.T) {
 }
 
 func TestSGLiveCaptionsLeaveMeetingsAlone(t *testing.T) {
+	captionTestSpace(t, 2*meeting.DiskMinStartBytes())
 	s := stoppableMeeting(t)
 	s.bar.view.Phase = sgliveOpen
 	id := s.meetSnap.ID
@@ -75,4 +103,55 @@ func TestSGLiveCaptionsLeaveMeetingsAlone(t *testing.T) {
 		t.Fatal("changed a running meeting")
 	}
 	s.meetingFinish()
+}
+
+// The pause completion is posted back to the UI queue. A last hide that
+// arrives before it must withdraw a queued resume.
+func TestSGLiveCaptionsHideDuringQueuedResume(t *testing.T) {
+
+	s := systemCaptionSession(t)
+
+	s.sgliveCaptions(5, "show")
+	s.pump("enough speech", func() bool { return !s.captionStarting && len(s.meetSnap.Segments) > 0 && !s.meetMgr.AsksAtEnd() })
+	id := s.meetSnap.ID
+	s.sgliveCaptions(5, "hide")
+	s.sgliveCaptions(5, "show")
+	if s.meetStop.id != id || s.meetStop.ready || s.meetStop.next == nil || s.meetOvPending != meeting.StateRecording {
+		t.Fatal("resume was not queued")
+	}
+	s.sgliveCaptions(5, "hide")
+	if s.meetStop.next != nil || s.meetOvPending != "" {
+		t.Fatal("last hide left an active resume")
+	}
+	s.pump("stayed paused", func() bool { return s.meetStop.ready && s.meetSnap.State == meeting.StatePaused })
+	s.sgliveCaptions(5, "show")
+	s.pump("explicit resume", func() bool { return s.meetSnap.State == meeting.StateRecording && s.meetOvPending == "" })
+	if s.meetSnap.ID != id || !s.meetOvView.OnlyTranslation || s.meetSnap.Translate != "zh-Hans" {
+		t.Fatal("lost session or translation settings")
+	}
+	s.sgliveCaptions(5, "hide")
+	s.pump("stop", func() bool { return s.meetSnap.State == meeting.StatePaused })
+}
+
+func TestSGLiveCaptionsHideAfterResumeDeadline(t *testing.T) {
+	s := systemCaptionSession(t)
+	s.sgliveCaptions(5, "show")
+	s.pump("enough speech", func() bool { return !s.captionStarting && len(s.meetSnap.Segments) > 0 && !s.meetMgr.AsksAtEnd() })
+	var expire func()
+	s.laterHook = func(d time.Duration, fn func()) {
+		if d == meetingResumeFor {
+			expire = fn
+		}
+	}
+	s.sgliveCaptions(5, "hide")
+	s.sgliveCaptions(5, "show")
+	if expire == nil || s.meetOvPending != meeting.StateRecording {
+		t.Fatal("no queued resume or timer")
+	}
+	expire()
+	s.sgliveCaptions(5, "hide")
+	s.pump("ended", func() bool { return !s.meetingActive() })
+	if s.meetOvPending != "" {
+		t.Fatal("pending resume after stop")
+	}
 }

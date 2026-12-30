@@ -528,7 +528,13 @@ def test_the_exit_code_tells_the_user_from_a_failure(
 
 
 @pytest.mark.parametrize(
-    "modes", ["", "microphone-hangs", "bar-hangs microphone-hangs"]
+    "modes",
+    [
+        "",
+        "microphone-hangs",
+        "bar-hangs microphone-hangs",
+        "bar-hangs microphone-hangs audio-reader-closed",
+    ],
 )
 @pytest.mark.parametrize("ending", ["input", "signal"])
 def test_the_end_releases_keys_and_closes_the_bar_and_the_microphone(

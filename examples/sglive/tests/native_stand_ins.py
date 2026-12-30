@@ -148,6 +148,14 @@ def replace_the_mac() -> None:
 
     macos_input.post = lambda event: log("events", str(Q.CGEventGetType(event)))
     native_client.NativeDesktopClient.microphone_executable = microphone_executable
+    if "audio-reader-closed" in MODES:
+        # A disconnected socket ends read_audio before the microphone stops.
+        async def disconnected(client: native_client.NativeDesktopClient) -> None:
+            return
+
+        native_client.NativeDesktopClient.read_audio = disconnected
+    else:
+        pass
     server.InputMonitor, server.DesktopPage = Monitor, Page
     locale = SimpleNamespace(preferredLanguages=lambda: ["zh-Hans-US"])
     server.Foundation = SimpleNamespace(NSLocale=locale)

@@ -339,6 +339,7 @@ def test_permissions_only_reads_them(
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(sys, "argv", ["gateway", "--permissions"])
     monkeypatch.setattr(config, "settings", config.settings)
+    monkeypatch.delitem(sys.modules, "gateway.__main__", raising=False)
     runpy.run_module("gateway", run_name="__main__")
     monkeypatch.delitem(sys.modules, "gateway.desktop.permissions")
     assert json.loads(capsys.readouterr().out) == {

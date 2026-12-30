@@ -18,15 +18,21 @@ func (a *app) sgliveCaptions(start int, action string) {
 	if action == "hide" {
 		if a.captionStarting {
 			a.captionCancel = true
-			if s.State == meeting.StateStarting && s.Mode == meeting.ModeSubtitles && s.Presenting {
-				a.requestMeetingFinish()
-			}
+			a.cancelCaptionStart(s)
 			return
 		}
 		if !s.Presenting {
 			return
 		}
 		if s.Mode == meeting.ModeSubtitles {
+			// A show queued before Pause completed must not restart capture
+			// after a later hide. Keep the original stop deadline.
+			if a.meetStop.id != "" && a.meetStop.id == s.ID && a.meetOvPending == meeting.StateRecording && !a.meetStop.ready {
+				a.meetStop.next, a.meetOvPending = nil, ""
+				if a.meetStop.expired {
+					a.afterMeetingStop(a.endStoppedMeeting)
+				}
+			}
 			a.requestMeetingFinish()
 		} else {
 			a.setMeetingOverlayCollapsed(true)
@@ -59,7 +65,7 @@ func (a *app) sgliveCaptions(start int, action string) {
 	target, main := a.meetingTranslateTarget()
 	req := meeting.StartRequest{Mode: meeting.ModeSubtitles, CaptionTarget: target, CaptionMain: main}
 	a.captionStarting = true
-	a.captionCancel = false
+	a.captionCancel, a.captionAborted = false, false
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -70,6 +76,12 @@ func (a *app) sgliveCaptions(start int, action string) {
 				if a.captionCancel {
 					return
 				}
+				// A newer show cannot revive the cancelled model context.
+				// Wait for Start to release the old capture before retrying.
+				if a.captionAborted {
+					a.sgliveCaptions(start, "show")
+					return
+				}
 				a.showNotice(sessionNotice{text: meetingStartProblem(err), action: meetingStartAction(err)})
 				return
 			}
@@ -78,4 +90,10 @@ func (a *app) sgliveCaptions(start int, action string) {
 			}
 		})
 	})
+}
+
+func (a *app) cancelCaptionStart(s meeting.Snapshot) {
+	if !a.captionAborted && s.State == meeting.StateStarting && s.Mode == meeting.ModeSubtitles && s.Presenting {
+		a.captionAborted = a.meetMgr.CancelSubtitleStart(s.ID)
+	}
 }

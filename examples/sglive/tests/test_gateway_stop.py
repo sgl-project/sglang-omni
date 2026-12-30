@@ -39,6 +39,8 @@ def test_caption_tool_scope(
         assert any(t["function"]["name"] == "voxt_captions" for t in body["tools"]) == (
             allowed and not dictating
         )
+        if allowed and dictating:
+            assert "把字幕关了 → dictate" in body["messages"][0]["content"]
         assert "挡住脸了" in body["messages"][-1]["content"]
         call = {
             "function": {"name": "voxt_captions", "arguments": {"operation": operation}}

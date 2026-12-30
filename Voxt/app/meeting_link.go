@@ -172,8 +172,8 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
 	// A voice stop can reach the bar before Start posts its first snapshot.
-	if a.captionStarting && a.captionCancel && s.State == meeting.StateStarting && s.Mode == meeting.ModeSubtitles && s.Presenting && s.ID != prev.ID {
-		a.requestMeetingFinish()
+	if a.captionStarting && a.captionCancel && s.ID != prev.ID {
+		a.cancelCaptionStart(s)
 	}
 	if s.ID != prev.ID {
 		a.meetAction = nil // another meeting's failure is not this card's

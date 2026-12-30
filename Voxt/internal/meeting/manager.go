@@ -109,6 +109,18 @@ func NewManager(cfg Config) *Manager {
 	return m
 }
 
+// CancelSubtitleStart cancels only the specified opening capture. Once it has
+// started, the caller must stop it through the normal recording controls.
+func (m *Manager) CancelSubtitleStart(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.id != id || m.state != StateStarting || m.mode != ModeSubtitles {
+		return false
+	}
+	m.cancel()
+	return true
+}
+
 // Start opens a meeting and begins capture on every track mode needs.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	if req.Mode == "" {

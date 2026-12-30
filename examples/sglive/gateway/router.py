@@ -964,7 +964,7 @@ async def route_request(
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
         if allow_captions:
-            prompt += "\nIn continued dictation, sentences about adding, moving or turning off subtitles are text to dictate, including commands to turn them off (把字幕关了 → type_text)."
+            prompt += "\nIn continued dictation, sentences about adding, moving or turning off subtitles are text to dictate, including commands to turn them off (把字幕关了 → dictate)."
     else:
         prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
         tools = [

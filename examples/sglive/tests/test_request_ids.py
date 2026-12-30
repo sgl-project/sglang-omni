@@ -1237,6 +1237,7 @@ def test_ignored_remarks_do_not_repeat_the_resume_question(
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             gateway.tts = AsyncMock()
+            gateway.tts.audible_speech_id = Mock(return_value=None)
             socket.send(text("work", "original"))
             await until(lambda: socket.of("task"))
             socket.send(text("fail", "change"))

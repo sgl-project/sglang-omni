@@ -1319,3 +1319,50 @@ def test_capture_error_during_session_teardown_emits_no_mic_state(
             await asyncio.gather(session, return_exceptions=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX SIGTERM")
+@pytest.mark.parametrize("descriptor", [1, 2])
+def test_shutdown_reaps_a_capture_with_an_unread_pipe(
+    monkeypatch: pytest.MonkeyPatch, descriptor: int
+) -> None:
+    """A disconnected client no longer reads audio, even if a helper keeps writing."""
+
+    async def run() -> None:
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 0.2)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import os, signal, sys\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "os.write(3 - int(sys.argv[1]), b'ready\\n')\n"
+            "while True: os.write(int(sys.argv[1]), bytes(4096))\n",
+            str(descriptor),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=4096,
+        )
+        client.process = child
+        pipe = child.stdout if descriptor == 1 else child.stderr
+        ready = child.stderr if descriptor == 1 else child.stdout
+        assert ready is not None and pipe is not None
+        stopping = None
+        try:
+            assert await asyncio.wait_for(ready.readline(), 3) == b"ready\n"
+            stopping = asyncio.create_task(client.stop_capture())
+            done, _ = await asyncio.wait({stopping}, timeout=2)
+            assert stopping in done, "capture cleanup hung on an unread pipe"
+            await stopping
+            assert child.returncode == -signal.SIGKILL
+            assert client.process is None
+        finally:
+            if child.returncode is None:
+                child.kill()
+            if stopping is None or not stopping.done():
+                await pipe.read()
+            if stopping is not None:
+                await stopping
+            await child.wait()
+
+    asyncio.run(run())
