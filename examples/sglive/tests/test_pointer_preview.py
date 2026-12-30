@@ -40,8 +40,10 @@ class FakeWebSocket {
   close(code = 1000) { this.readyState = 3; this.onclose({ code }); }
 }
 const sandbox = {
-  document: { getElementById: element, createElement: () => element(Symbol()) },
+  document: { documentElement: {}, getElementById: element, createElement: () => element(Symbol()), querySelectorAll: () => [] },
+  navigator: { language: "zh-CN" },
   location: { host: "localhost:8900" },
+  localStorage: {},
   WebSocket: FakeWebSocket,
   addEventListener() {},
   requestAnimationFrame(callback) { nextFrame = callback; },
@@ -168,7 +170,7 @@ socket.close(4001);
 paint();
 assert.equal(tip(), undefined);
 assert.equal(element("mic").disabled, true);
-assert.ok(element("status").textContent.includes("另一个 SGLive 页面正在使用"));
+assert.ok(element("status").textContent.includes("SGLive 正在另一个页面中使用"));
 """
 
 

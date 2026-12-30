@@ -30,6 +30,7 @@ from sglang_omni.scheduling.engine_factory import (
     TtsEngineBuilder,
 )
 from sglang_omni.scheduling.generation_batch_policy import CudaGraphBackend
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
 
@@ -115,6 +116,16 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         return defaults
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "MOSS-TTS Local on CPU requires a bfloat16 backbone because "
+                "SGLang's CPU RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            pass
         if not current_platform.is_xpu():
             return
         else:
@@ -137,6 +148,19 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             pass
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if current_platform.is_cpu():
+            if (
+                overrides.get("max_total_tokens") is None
+                and peek_stage_kv_cache_bytes() is None
+            ):
+                overrides["max_total_tokens"] = (
+                    overrides["max_running_requests"] * self.context_length
+                )
+            else:
+                pass
+            return
+        else:
+            pass
         self.memory_budget = moss_local_stages.apply_colocated_ar_memory_budget(
             overrides,
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,

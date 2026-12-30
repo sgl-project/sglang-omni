@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Darwin
 import Foundation
 
@@ -7,9 +8,61 @@ let frameBytes = 2_048 * MemoryLayout<Int16>.size
 let tapFrames: AVAudioFrameCount = 1_024
 let maximumQueuedBuffers = 8
 let startupTimeoutSeconds: Double = 4
+let restartDelaySeconds: Double = 0.1
+let maximumRestarts = 5
+let restartWindowSeconds: Double = 10
+
+func shouldEnableVoiceProcessing(requested: Bool, inputTransportType: UInt32?) -> Bool {
+    // VPIO's virtual-device uplink is silent; physical inputs retain echo cancellation.
+    requested && inputTransportType != kAudioDeviceTransportTypeVirtual
+}
+
+func defaultInputTransportType() -> UInt32? {
+    var defaultInputAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultInputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var input = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &defaultInputAddress, 0, nil, &size, &input
+    ) == noErr else { return nil }
+    var transportAddress = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyTransportType,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var transport = UInt32(0)
+    size = UInt32(MemoryLayout<UInt32>.size)
+    guard AudioObjectGetPropertyData(input, &transportAddress, 0, nil, &size, &transport) == noErr else {
+        return nil
+    }
+    return transport
+}
+
+func inputNeedsVoiceProcessing() -> Bool {
+    shouldEnableVoiceProcessing(
+        requested: !CommandLine.arguments.contains("--no-voice-processing"),
+        inputTransportType: defaultInputTransportType()
+    )
+}
+
+let voiceProcessingEnabled = inputNeedsVoiceProcessing()
 
 func report(_ message: String) {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    _ = try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
+}
+
+func configureMicrophoneConverter(_ converter: AVAudioConverter, voiceProcessing: Bool) {
+    if voiceProcessing {
+        // Note (Jinyan): VPIO needs explicit uplink selection because downmixing its extra channels can be silent.
+        converter.downmix = false
+        converter.channelMap = [0]
+    } else {
+        converter.downmix = true
+    }
+    converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
 }
 
 final class NativeMicrophone {
@@ -25,8 +78,67 @@ final class NativeMicrophone {
     private var outputFormat: AVAudioFormat?
     private var pending = Data()
     private var configurationObserver: NSObjectProtocol?
+    private var restarts: [DispatchTime] = []
+    private var restartPending = false
+    private var attempt = 0
 
     func start() {
+        let input = engine.inputNode
+        if voiceProcessingEnabled {
+            do {
+                try input.setVoiceProcessingEnabled(true)
+                guard input.isVoiceProcessingEnabled else {
+                    finish("ERROR voice processing unavailable", code: 3)
+                    return
+                }
+                var ducking = AVAudioVoiceProcessingOtherAudioDuckingConfiguration()
+                ducking.enableAdvancedDucking = true
+                ducking.duckingLevel = .min
+                input.voiceProcessingOtherAudioDuckingConfiguration = ducking
+            } catch {
+                finish("ERROR voice processing unavailable", code: 3)
+                return
+            }
+        }
+        // Note (Jiaxin Deng): the notification's poster waits for this block, so stopping the engine in it could deadlock.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.restart() }
+        }
+        listen()
+    }
+
+    // Note (Jiaxin Deng): macOS stops the engine when the audio route changes, and turning on voice processing can do that too.
+    private func restart() {
+        stateLock.lock()
+        let active = !stopped
+        stateLock.unlock()
+        guard active, !restartPending else { return }
+        let now = DispatchTime.now()
+        restarts = restarts.filter { now < $0 + restartWindowSeconds }
+        guard restarts.count < maximumRestarts else {
+            finish("ERROR microphone configuration keeps changing; start listening again", code: 3)
+            return
+        }
+        restarts.append(now)
+        restartPending = true
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        installedTap = false
+        DispatchQueue.main.asyncAfter(deadline: now + restartDelaySeconds) { [weak self] in
+            guard let self else { return }
+            self.restartPending = false
+            // Note (Jiaxin Deng): between a virtual and a physical input the uplink would be silent or lose echo cancellation.
+            guard inputNeedsVoiceProcessing() == voiceProcessingEnabled else {
+                self.finish("ERROR microphone configuration changed; start listening again", code: 3)
+                return
+            }
+            self.listen()
+        }
+    }
+
+    private func listen() {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
@@ -42,15 +154,17 @@ final class NativeMicrophone {
             finish("ERROR microphone format cannot be converted", code: 3)
             return
         }
-        converter.downmix = true
-        converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
-        self.converter = converter
-        outputFormat = output
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            self?.finish("ERROR microphone configuration changed; start listening again", code: 3)
+        configureMicrophoneConverter(converter, voiceProcessing: voiceProcessingEnabled)
+        // Audio recorded before a restart is still converted from its own format first.
+        queue.async { [weak self] in
+            self?.converter = converter
+            self?.outputFormat = output
+            self?.stateLock.lock()
+            self?.receivedAudio = false
+            self?.stateLock.unlock()
         }
+        attempt += 1
+        let current = attempt
         input.installTap(onBus: 0, bufferSize: tapFrames, format: format) { [weak self] buffer, _ in
             self?.receive(buffer)
         }
@@ -63,7 +177,7 @@ final class NativeMicrophone {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + startupTimeoutSeconds) { [weak self] in
-            guard let self else { return }
+            guard let self, self.attempt == current, !self.restartPending else { return }
             self.stateLock.lock()
             let missingAudio = !self.receivedAudio && !self.stopped
             self.stateLock.unlock()
@@ -186,6 +300,9 @@ final class NativeMicrophone {
     }
 }
 
+#if NATIVE_MIC_CONVERTER_TEST
+try ConverterFixture.main()
+#else
 let microphone = NativeMicrophone()
 signal(SIGPIPE, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
@@ -222,3 +339,4 @@ case .denied, .restricted:
 }
 
 dispatchMain()
+#endif

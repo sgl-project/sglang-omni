@@ -1,8 +1,11 @@
 package main
 
 type appEnhancementActions interface {
-	setAppEnhancementEnabled(on bool)
+	// addAppEnhancementGroup opens a new rule's sheet, and
+	// saveAppEnhancementGroup keeps what the sheet has.
 	addAppEnhancementGroup()
+	saveAppEnhancementGroup()
+	duplicateAppEnhancementGroup(id string)
 	deleteAppEnhancementGroup(id string)
 	openAppEnhancementApps()
 	openAppEnhancementBrowsers()
@@ -11,7 +14,6 @@ type appEnhancementActions interface {
 	setAppEnhancementGroupFeature(id, feature string, on bool)
 	setAppEnhancementGroupTranscribeCleanup(id, value string)
 	setAppEnhancementGroupPrompt(id, prompt string)
-	copyAppEnhancementVariable(token string)
 	toggleAppEnhancementApp(bundleID string)
 	removeAppEnhancementApp(id, bundleID string)
 	addAppEnhancementBundle(id, bundleID string)
@@ -21,7 +23,4 @@ type appEnhancementActions interface {
 	commitAppEnhancementCustomAutoKey(id, keys string)
 	addAppEnhancementBrowser(bundleID, name string)
 	removeAppEnhancementBrowser(bundleID string)
-	refreshAppEnhancementPreview()
-	addAppEnhancementPreviewApp()
-	addAppEnhancementPreviewSite()
 }

@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import itertools
 import os
 import threading
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
+from time import monotonic_ns
 from typing import Protocol
 
 import AppKit
 import Quartz as Q
+from gateway.config import settings
+from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
 
@@ -43,6 +49,9 @@ KEYS = {
         )
     },
 }
+PRINTING_KEY_CODES = [key_code for name, key_code in KEYS.items() if len(name) == 1]
+# Symbols typed with Shift on the ANSI keyboard, each with the key it shares.
+SHIFTED_KEYS = dict(zip('~!@#$%^&*()_+{}|:"<>?', "\u00601234567890-=[]\\;',./"))
 MODIFIERS = {
     "cmd": Q.kCGEventFlagMaskCommand,
     "command": Q.kCGEventFlagMaskCommand,
@@ -52,6 +61,12 @@ MODIFIERS = {
     "option": Q.kCGEventFlagMaskAlternate,
     "alt": Q.kCGEventFlagMaskAlternate,
     "shift": Q.kCGEventFlagMaskShift,
+}
+MODIFIER_KEY_CODES = {
+    Q.kCGEventFlagMaskCommand: 55,
+    Q.kCGEventFlagMaskShift: 56,
+    Q.kCGEventFlagMaskAlternate: 58,
+    Q.kCGEventFlagMaskControl: 59,
 }
 EVENT_MASK = sum(
     1 << kind
@@ -63,49 +78,180 @@ EVENT_MASK = sum(
         Q.kCGEventScrollWheel,
     )
 )
+MODIFIER_FLAGS = Q.kCGEventFlagMaskSecondaryFn | sum(MODIFIER_KEY_CODES)
 MARKER = int.from_bytes(b"SGLive", "big")
+# The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
+VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
+# How often a hold checks that it still has the window.
+HOLD_CHECK_S = 0.1
+# Let a queued Stop cross the socket and focus changes land between typing chunks.
+TYPE_CHUNK_SLEEP_S = 0.05
+NATIVE_DISPATCH: ContextVar[list[int] | None] = ContextVar(
+    "native_dispatch", default=None
+)
+
+
+def mark_dispatch() -> None:
+    times = NATIVE_DISPATCH.get()
+    if times is not None and not times:
+        times.append(monotonic_ns())
 
 
 def post(event: Q.CGEventRef) -> None:
     Q.CGEventSetIntegerValueField(event, Q.kCGEventSourceUserData, MARKER)
+    if Q.CGEventGetType(event) in (
+        Q.kCGEventLeftMouseDown,
+        Q.kCGEventRightMouseDown,
+        Q.kCGEventKeyDown,
+        Q.kCGEventScrollWheel,
+    ):
+        mark_dispatch()
     Q.CGEventPost(Q.kCGHIDEventTap, event)
+
+
+def create_key_downs(
+    names: list[str], flags: int, can_move: bool
+) -> list[Q.CGEventRef]:
+    """A key-down for each name, all checked before any is posted. The review read the names, so with Command a key that gives another letter is refused; a named key such as Left only when it gives q or w."""
+    events = [Q.CGEventCreateKeyboardEvent(None, KEYS[name], True) for name in names]
+    if not flags & Q.kCGEventFlagMaskCommand:
+        return events
+    else:
+        keyboard_type = Q.CGEventGetIntegerValueField(
+            events[0], Q.kCGKeyboardEventKeyboardType
+        )
+        key_codes = [*PRINTING_KEY_CODES, *(KEYS[name] for name in names)]
+        # Read once, so that one layout judges every name.
+        characters = characters_with_command(key_codes, keyboard_type)
+    for index, name in enumerate(names):
+        character = characters[KEYS[name]]
+        if len(name) > 1:
+            # Left or Space means the key itself, so it is never moved to another one.
+            is_refused = character in ("q", "w")
+        elif character == name:
+            is_refused = False
+        elif can_move and name in characters.values():
+            key_code = next(
+                key_code for key_code in characters if characters[key_code] == name
+            )
+            events[index] = Q.CGEventCreateKeyboardEvent(None, key_code, True)
+            is_refused = False
+        else:
+            # A symbol falls back to its place: on a French keyboard no key gives 1 with Command, and its place gives &.
+            is_refused = (
+                name.isalpha()
+                or not character
+                or (character.isascii() and character.isalpha())
+            )
+        if is_refused:
+            raise PlaywrightError(
+                f"Command+{name} was not pressed: its key gives {character!r} in the keyboard layout in use"
+            )
+        else:
+            pass
+    # Apple does not promise that every new event has the same keyboard type.
+    if any(
+        Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeyboardType)
+        != keyboard_type
+        for event in events
+    ):
+        raise PlaywrightError("The keyboard type changed; nothing was pressed")
+    else:
+        return events
 
 
 def keypress(combo: str) -> None:
     modifiers, key = split_shortcut(combo)
     flags = 0
-    if key == "+":
-        key = "="
+    if key in SHIFTED_KEYS:
+        key = SHIFTED_KEYS[key]
         flags |= Q.kCGEventFlagMaskShift
+    else:
+        pass
     if key not in KEYS or any(name not in MODIFIERS for name in modifiers):
         raise PlaywrightError(f"Unknown macOS shortcut {combo!r}")
-    for name in modifiers:
-        flags |= MODIFIERS[name]
-    for down in (True, False):
-        event = Q.CGEventCreateKeyboardEvent(None, KEYS[key], down)
+    flags |= modifier_flags(modifiers)
+    [key_down] = create_key_downs([key], flags, can_move=True)
+    key_code = Q.CGEventGetIntegerValueField(key_down, Q.kCGKeyboardEventKeycode)
+    key_up = Q.CGEventCreateKeyboardEvent(None, key_code, False)
+    for event, held_flags in ((key_down, flags), (key_up, 0)):
         # Note (Shuo Huang): macOS keeps the modifiers of the last key event as held. A key-up that still carries Command
         # turns every later click into a Command-click, which neither activates a window nor moves the caret.
-        Q.CGEventSetFlags(event, flags if down else 0)
+        Q.CGEventSetFlags(event, held_flags)
         post(event)
 
 
-def type_characters(text: str) -> None:
-    """Press one key per character, whatever the keyboard layout."""
-    for character in text:
-        for down in (True, False):
-            event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) -> None:
+    """Keep the keys of a combo down together. check_target runs during the hold and may raise to end it."""
+    names = [part.strip().lower() for part in combo.split("+")]
+    # Modifiers come first, as in keypress: the confirmation does not see the Command of w+Command.
+    keys = list(itertools.dropwhile(MODIFIERS.__contains__, names))
+    if not keys or any(name not in KEYS for name in keys):
+        raise PlaywrightError(f"Unknown macOS keys to hold {combo!r}")
+    flags = 0
+    for name in names[: -len(keys)]:
+        flags |= MODIFIERS[name]
+    # hold is for games, so a key keeps its place on the ANSI keyboard, whatever letter it has.
+    key_downs = create_key_downs(keys, flags, can_move=False)
+    clock = asyncio.get_running_loop().time
+    pressed: list[str] = []
+    try:
+        for name, event in zip(keys, key_downs):
+            Q.CGEventSetFlags(event, flags)
+            pressed.append(name)
+            post(event)
+        deadline = clock() + milliseconds / 1000
+        while (remaining_s := deadline - clock()) > 0:
+            check_target()
+            await asyncio.sleep(min(HOLD_CHECK_S, remaining_s))
+    finally:
+        # A stop, an error or a changed window must not leave a key down, nor a modifier held as in keypress.
+        for name in pressed:
+            event = Q.CGEventCreateKeyboardEvent(None, KEYS[name], False)
             Q.CGEventSetFlags(event, 0)
-            Q.CGEventKeyboardSetUnicodeString(event, len(character), character)
             post(event)
 
 
+async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
+    """Type in small chunks, yielding so a queued Stop can run between them."""
+    if "\n" in text or "\r" in text:
+        raise PlaywrightError(
+            "The clipboard could not be backed up, so typing newlines is refused"
+        )
+    for start in range(0, len(text), 16):
+        if check is not None:
+            result = check()
+            if inspect.isawaitable(result):
+                await result
+        for character in text[start : start + 16]:
+            for down in (True, False):
+                event = Q.CGEventCreateKeyboardEvent(None, 0, down)
+                Q.CGEventSetFlags(event, 0)
+                length = len(character.encode("utf-16-le")) // 2
+                Q.CGEventKeyboardSetUnicodeString(event, length, character)
+                post(event)
+        if start + 16 < len(text):
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
+
+
+def modifier_flags(names: list[str]) -> int:
+    flags = 0
+    for name in names:
+        flags |= MODIFIERS[name]
+    return flags
+
+
 async def click(
-    x: float, y: float, double: bool, before_press: Callable[[], Awaitable[None]]
+    x: float,
+    y: float,
+    double: bool,
+    before_press: Callable[[], Awaitable[None]],
+    flags: int = 0,
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -121,15 +267,25 @@ async def click(
     def button(kind: int, count: int) -> None:
         event = Q.CGEventCreateMouseEvent(None, kind, (x, y), Q.kCGMouseButtonLeft)
         Q.CGEventSetIntegerValueField(event, Q.kCGMouseEventClickState, count)
+        if flags:
+            Q.CGEventSetFlags(event, flags)
         post(event)
 
-    for count in range(1, 3 if double else 2):
-        button(Q.kCGEventLeftMouseDown, count)
-        try:
-            await asyncio.sleep(HOLD_S)
-        finally:
-            # A task cancelled during the hold must not leave the button down.
-            button(Q.kCGEventLeftMouseUp, count)
+    try:
+        for count in range(1, 3 if double else 2):
+            button(Q.kCGEventLeftMouseDown, count)
+            try:
+                await asyncio.sleep(HOLD_S)
+            finally:
+                # A task cancelled during the hold must not leave the button down.
+                button(Q.kCGEventLeftMouseUp, count)
+    finally:
+        # Note (Shuo Huang): macOS keeps the modifiers of the last event as held, so every later click would extend the selection.
+        for flag, key_code in MODIFIER_KEY_CODES.items():
+            if flags & flag:
+                event = Q.CGEventCreateKeyboardEvent(None, key_code, False)
+                Q.CGEventSetFlags(event, 0)
+                post(event)
 
 
 async def drag(
@@ -178,8 +334,20 @@ async def drag(
         post(up_event)
 
 
+async def hover(x: float, y: float) -> None:
+    post(
+        Q.CGEventCreateMouseEvent(
+            None, Q.kCGEventMouseMoved, (x, y), Q.kCGMouseButtonLeft
+        )
+    )
+    await asyncio.sleep(HOVER_S)
+
+
 def scroll(pixels: int) -> None:
-    post(Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels))
+    event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
+    # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
+    Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    post(event)
 
 
 def window_frames(
@@ -196,9 +364,10 @@ def window_frames(
     )
     frames = []
     for window in windows or []:
-        if window.get("kCGWindowOwnerPID") == pid and window.get(
-            "kCGWindowName"
-        ) not in ("SGLive Agent Pointer", "SGLive Agent Subtitle"):
+        if (
+            window.get("kCGWindowOwnerPID") == pid
+            and window.get("kCGWindowName") != "SGLive Agent Pointer"
+        ):
             rect = window["kCGWindowBounds"]
             frames.append(
                 (
@@ -231,6 +400,9 @@ class OnInput(Protocol):
 class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
+    # False while the user has another shortcut for stopping.
+    escape_stops = True
+
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
         self.generation = 0
@@ -245,7 +417,13 @@ class InputMonitor:
         existing = {tap.eventTapID for tap in current}
         self.tap = Q.CGEventTapCreate(
             Q.kCGSessionEventTap,
-            Q.kCGHeadInsertEventTap,
+            # Voxt's tap swallows the shortcuts to Voxt, SGLive's own among them. At the tail they do not arrive here, so
+            # they do not count as the user taking over. Voxt passes on an Esc that it swallows.
+            (
+                Q.kCGTailAppendEventTap
+                if settings.supervised
+                else Q.kCGHeadInsertEventTap
+            ),
             Q.kCGEventTapOptionListenOnly,
             EVENT_MASK,
             self.receive,
@@ -277,15 +455,31 @@ class InputMonitor:
             raise RuntimeError("Could not start the input monitor")
 
     def receive(self, proxy, kind: int, event: Q.CGEventRef, context) -> None:
-        if kind in (Q.kCGEventTapDisabledByTimeout, Q.kCGEventTapDisabledByUserInput):
+        if kind == Q.kCGEventTapDisabledByTimeout:
+            # Note (Zihao Wang): macOS disables a tap whose callback ran slowly and expects the callback to re-enable it.
+            Q.CGEventTapEnable(self.tap, True)
             self.generation += 1
             self.callback(True)
-        elif Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData) != MARKER:
+        elif kind == Q.kCGEventTapDisabledByUserInput:
+            self.generation += 1
+            self.callback(True)
+        elif (
+            mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
+        ) != MARKER:
             is_escape = (
                 kind == Q.kCGEventKeyDown
                 and Q.CGEventGetIntegerValueField(event, Q.kCGKeyboardEventKeycode)
                 == KEYS["escape"]
             )
+            if is_escape and not self.escape_stops:
+                if not Q.CGEventGetFlags(event) & MODIFIER_FLAGS:
+                    # It may close something on the screen, but it is for the app in front.
+                    self.generation += 1
+                    return
+                else:
+                    is_escape = False
+            else:
+                pass
             is_bar_input = False
             if self.ignored_process_id is not None and not is_escape:
                 target_pid = Q.CGEventGetIntegerValueField(
@@ -317,6 +511,20 @@ class InputMonitor:
                 is_bar_input = process == self.client_process_id
             if not is_bar_input:
                 self.generation += 1
+            # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,
+            # but no finger is on the trackpad, so the task goes on.
+            if kind == Q.kCGEventScrollWheel and Q.CGEventGetIntegerValueField(
+                event, Q.kCGScrollWheelEventMomentumPhase
+            ):
+                return
+            # A key Voxt posts, such as the Command+V of a dictation, changes the screen, but the user did not take over.
+            if (
+                mark == VOXT_MARKER
+                and kind == Q.kCGEventKeyDown
+                and not is_escape
+                and not is_bar_input
+            ):
+                return
             self.callback(is_escape, is_bar_input)
 
     def run(self) -> None:

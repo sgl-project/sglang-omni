@@ -5,7 +5,7 @@ first unit, the streaming Mimi encoder and the streaming Mimi decoder."""
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import numpy as np
@@ -18,7 +18,12 @@ from sglang_omni.models.personaplex.architecture import (
 )
 from sglang_omni.models.personaplex.components.mimi import MimiCodec, MimiEncodeState
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.mimi_encode_graph import CapturedMimiEncoder
+from sglang_omni.models.personaplex.payload_types import (
+    INPUT_END_FORMAT,
+    UNIT_FORMAT,
+    PersonaPlexState,
+)
 from sglang_omni.models.personaplex.timeline import no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -37,6 +42,10 @@ PCM16_BYTES_PER_FRAME = SAMPLES_PER_FRAME * PCM16_BYTES_PER_SAMPLE
 # prompt's last among them, and every later unit one.
 FRAMES_PER_UNIT = (2, 1)
 PERSONAPLEX_REPLY = "personaplex_reply"
+# A unit whose payload is a dict holds its PCM16 under pcm; with silences_agent set the agent's frame is silent.
+SILENCES_AGENT = "silences_agent"
+# A caller unit's Mimi codes on their way to the LM's Session node, as a PersonaPlexState dict.
+CALLER_FRAMES = "personaplex_caller_frames"
 SPEECH_TOKENS = "speech_tokens"
 # Note (Junnan Li): Per agent frame of a unit, its text token, its Mimi codes and the sum of squares of its decoded samples.
 AGENT_FRAMES = "personaplex_agent_frames"
@@ -46,10 +55,14 @@ def is_empty_end_of_input(chunk: TimedChunk) -> bool:
     return chunk.eos and chunk.duration_ms == 0
 
 
+def silences_agent(chunk: TimedChunk) -> bool:
+    return isinstance(chunk.payload, dict) and chunk.payload.get(SILENCES_AGENT) is True
+
+
 def pcm16_to_waveform(chunk: TimedChunk) -> torch.Tensor:
     """A unit's PCM16 payload as float32 samples: whole 80 ms frames, at least
     one unless the unit is an empty end of input."""
-    payload = chunk.payload
+    payload = chunk.payload.get("pcm") if silences_agent(chunk) else chunk.payload
     if chunk.format != PCM16 or not isinstance(payload, bytes):
         raise ValueError(f"PersonaPlex sessions take {PCM16} audio units")
     elif len(payload) % PCM16_BYTES_PER_FRAME or (
@@ -96,6 +109,7 @@ class PreprocessingHooks(SessionHooks):
     ) -> StagePayload:
         state = self.states.pop(context.session_identity, None) or PersonaPlexState()
         state.waveform = pcm16_to_waveform(chunk)
+        state.silences_agent = silences_agent(chunk)
         payload.data = state.to_dict()
         return payload
 
@@ -106,11 +120,30 @@ class PreprocessingHooks(SessionHooks):
 
 
 class MimiEncodeHooks(SessionHooks):
-    """Encodes each unit with the session's streaming encoder state."""
+    """Encodes each unit with the session's streaming encoder state, replaying the
+    session's encode graph for a one-frame unit when captured_encoders holds one.
 
-    def __init__(self, codec: MimiCodec, device: torch.device) -> None:
+    With overlaps_units the LM is another Session node, so a unit leaves as a chunk
+    and the number of units goes straight to code2wav when the input ends. With
+    emits_caller_frames the LM and code2wav share the other node: every unit leaves as
+    a chunk, the end of the input with the last."""
+
+    def __init__(
+        self,
+        codec: MimiCodec,
+        device: torch.device,
+        captured_encoders: list[CapturedMimiEncoder] | None = None,
+        *,
+        overlaps_units: bool = False,
+        emits_caller_frames: bool = False,
+    ) -> None:
+        self.emits_caller_frames = emits_caller_frames
         self.codec = codec
         self.device = device
+        self.free_encoders = list(captured_encoders or [])
+        self.session_encoders: dict[SessionIdentity, CapturedMimiEncoder] = {}
+        self.overlaps_units = overlaps_units
+        self.unit_counts: dict[SessionIdentity, int] = {}
         self.states: dict[SessionIdentity, MimiEncodeState] = {}
 
     @torch.inference_mode()
@@ -121,9 +154,19 @@ class MimiEncodeHooks(SessionHooks):
             torch.zeros(1, 1, SAMPLES_PER_FRAME, device=self.device),
             self.codec.init_encode_state(batch_size=1),
         )
+        for encoder in self.free_encoders:
+            encoder.encode_frame(torch.zeros(1, 1, SAMPLES_PER_FRAME))
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
-        self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
+        self.unit_counts[session_identity] = 0
+        if self.free_encoders:
+            encoder = self.free_encoders.pop()
+            with torch.inference_mode():
+                encoder.state.reset()
+            self.session_encoders[session_identity] = encoder
+            self.states[session_identity] = encoder.state
+        else:
+            self.states[session_identity] = self.codec.init_encode_state(batch_size=1)
 
     @torch.inference_mode()
     def append(
@@ -137,28 +180,73 @@ class MimiEncodeHooks(SessionHooks):
             state.voice_waveform = None
         else:
             pass
-        if is_empty_end_of_input(chunk):
+        waveform = state.waveform
+        if state.moshi:
+            # note (Chen Cheng): Moshi never reads the first frame, and the
+            # reference server restarts its encoder after it.
+            waveform = waveform[SAMPLES_PER_FRAME:]
+        else:
+            pass
+        if is_empty_end_of_input(chunk) or waveform.numel() == 0:
             state.user_codes = no_codes()
         else:
-            codes = self.codec.encode_step(
-                state.waveform.to(device=self.device, dtype=torch.float32).view(
-                    1, 1, -1
-                ),
-                self.states[context.session_identity],
+            waveform_B1T = waveform.to(device=self.device, dtype=torch.float32).view(
+                1, 1, -1
             )
+            encoder = self.session_encoders.get(context.session_identity)
+            if encoder is not None and waveform.numel() == SAMPLES_PER_FRAME:
+                codes = encoder.encode_frame(waveform_B1T)
+            else:
+                codes = self.codec.encode_step(
+                    waveform_B1T, self.states[context.session_identity]
+                )
             state.user_codes = codes[0].T.cpu()
         state.waveform = None
-        payload.data = state.to_dict()
+        if self.overlaps_units:
+            self.emit_unit(chunk, state, context)
+            payload.data = {}
+        elif self.emits_caller_frames:
+            context.emit(replace(chunk, payload=state.to_dict(), format=CALLER_FRAMES))
+            payload.data = {}
+        else:
+            payload.data = state.to_dict()
         return payload
+
+    def emit_unit(
+        self, chunk: TimedChunk, state: PersonaPlexState, context: SessionContext
+    ) -> None:
+        if not is_empty_end_of_input(chunk):
+            self.unit_counts[context.session_identity] += 1
+            context.emit(
+                replace(chunk, payload=state.to_dict(), format=UNIT_FORMAT, eos=False)
+            )
+        else:
+            pass
+        if chunk.eos:
+            input_end = {"unit_count": self.unit_counts[context.session_identity]}
+            context.emit(
+                replace(chunk, payload=input_end, format=INPUT_END_FORMAT, eos=False)
+            )
+        else:
+            pass
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity)
+        self.unit_counts.pop(session_identity)
+        encoder = self.session_encoders.pop(session_identity, None)
+        if encoder is not None:
+            self.free_encoders.append(encoder)
+        else:
+            pass
 
 
 @dataclass(kw_only=True)
 class Code2WavState:
     slot_index: int
     num_samples: int = 0
+    unit_count: int = 0
+    # Known once the input ends, when code2wav is a Session node of its own.
+    final_unit_count: int | None = None
 
 
 class Code2WavHooks(BatchedSessionHooks):
@@ -192,8 +280,20 @@ class Code2WavHooks(BatchedSessionHooks):
             slot_index=self.decode_slots.acquire()
         )
 
+    def take_unit(self, append: SessionAppend) -> PersonaPlexState:
+        session = self.states[append.context.session_identity]
+        chunk = append.chunk
+        if chunk.format == INPUT_END_FORMAT:
+            session.final_unit_count = chunk.payload["unit_count"]
+            return PersonaPlexState(codes=no_codes())
+        elif chunk.format == UNIT_FORMAT:
+            session.unit_count += 1
+            return PersonaPlexState.from_dict(chunk.payload)
+        else:
+            return PersonaPlexState.from_dict(append.payload.data)
+
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
-        units = [PersonaPlexState.from_dict(append.payload.data) for append in appends]
+        units = [self.take_unit(append) for append in appends]
         pcm = [b""] * len(appends)
         audio_energies: list[list[float]] = [[] for _ in appends]
         rows_by_width: dict[int, list[int]] = defaultdict(list)
@@ -230,6 +330,7 @@ class Code2WavHooks(BatchedSessionHooks):
             appends, units, pcm, audio_energies, strict=True
         ):
             session = self.states[append.context.session_identity]
+            eos = append.chunk.eos or session.unit_count == session.final_unit_count
             num_samples = len(unit_pcm) // PCM16_BYTES_PER_SAMPLE
             t_start_ms = samples_to_ms(session.num_samples, SAMPLE_RATE)
             duration_ms = samples_to_ms(num_samples, SAMPLE_RATE)
@@ -241,7 +342,7 @@ class Code2WavHooks(BatchedSessionHooks):
                     append.chunk.seq,
                     {"text": unit.text, "pcm": unit_pcm},
                     format=PERSONAPLEX_REPLY,
-                    eos=append.chunk.eos,
+                    eos=eos,
                 )
             )
             if self.relays_agent_frames:
@@ -257,7 +358,7 @@ class Code2WavHooks(BatchedSessionHooks):
                             "audio_energy": energies,
                         },
                         format=AGENT_FRAMES,
-                        eos=append.chunk.eos,
+                        eos=eos,
                     )
                 )
             else:
@@ -272,7 +373,9 @@ class Code2WavHooks(BatchedSessionHooks):
 
 __all__ = [
     "AGENT_FRAMES",
+    "CALLER_FRAMES",
     "PERSONAPLEX_REPLY",
+    "SILENCES_AGENT",
     "SPEECH_TOKENS",
     "Code2WavHooks",
     "MimiEncodeHooks",
@@ -280,5 +383,6 @@ __all__ = [
     "PreprocessingHooks",
     "encode_waveform",
     "pcm16_to_waveform",
+    "silences_agent",
     "waveform_to_pcm16",
 ]

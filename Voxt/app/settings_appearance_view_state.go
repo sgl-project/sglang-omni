@@ -2,98 +2,96 @@ package main
 
 import (
 	"slices"
-	"strconv"
+	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-const (
-	settingsSidebarAutomatic = "automatic"
-	settingsSidebarNames     = "names"
-	settingsSidebarIcons     = "icons"
-)
+type sidebarSetting struct {
+	Path    string `json:"path"`
+	Title   string `json:"title"`
+	Visible bool   `json:"visible"`
+}
 
 type settingsAppearanceViewState struct {
-	Theme          int       `json:"theme"`
-	ThemeOptions   []string  `json:"theme_options"`
-	ThemeValues    []string  `json:"theme_values"`
-	Scale          int       `json:"scale"`
-	ScaleOptions   []string  `json:"scale_options"`
-	ScaleValues    []float64 `json:"scale_values"`
-	Font           int       `json:"font"`
-	FontOptions    []string  `json:"font_options"`
-	FontValues     []string  `json:"font_values"`
-	Sidebar        int       `json:"sidebar"`
-	SidebarOptions []string  `json:"sidebar_options"`
-	SidebarValues  []string  `json:"sidebar_values"`
-	ReduceMotion   bool      `json:"reduce_motion"`
-	// Opening is what the opening's switch shows: off while Reduce motion,
-	// which skips the opening, is on; the saved choice is kept for after.
-	Opening bool `json:"opening"`
-	// OpeningLength is the speed slider's stop: the length's index in
-	// OpeningLengthValues (milliseconds, slow to fast), and
-	// OpeningLengthOptions says each in seconds; its row shows only while
-	// Opening is on.
-	OpeningLength        int      `json:"opening_length"`
-	OpeningLengthOptions []string `json:"opening_length_options"`
-	OpeningLengthValues  []int    `json:"opening_length_values"`
+	Theme        int                                  `json:"theme"`
+	ThemeOptions []string                             `json:"theme_options"`
+	ThemeValues  []string                             `json:"theme_values"`
+	Scale        int                                  `json:"scale"`
+	ScaleOptions []string                             `json:"scale_options"`
+	ScaleValues  []float64                            `json:"scale_values"`
+	Font         int                                  `json:"font"`
+	FontOptions  []string                             `json:"font_options"`
+	FontValues   []string                             `json:"font_values"`
+	ReduceMotion bool                                 `json:"reduce_motion"`
+	Features     []settingsAppearanceFeatureViewState `json:"features,omitempty"`
+	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
+	CardTint       string `json:"card_tint,omitempty"`
 	Palette        string `json:"palette"`
 	DefaultPalette string `json:"default_palette"`
-	// Transparent shows the Window transparency slider, from
-	// MinTransparency to MaxTransparency percent.
-	Transparent     bool    `json:"transparent"`
-	MinTransparency float64 `json:"min_transparency"`
-	MaxTransparency float64 `json:"max_transparency"`
 }
+
+// themeOrder is settings.Themes in the picker's order.
+var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 
-func openingLengthLabels(translator *i18n.Translator) []string {
-	labels := make([]string, len(settings.OpeningLengths))
-	for i, ms := range settings.OpeningLengths {
-		n := 2 // "seconds" but for exactly one
-		if ms == 1000 {
-			n = 1
+type settingsAppearanceFeatureViewState struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	On    bool   `json:"on"`
+}
+
+func sidebarFeatureStates(translator *i18n.Translator, features settings.Features) []settingsAppearanceFeatureViewState {
+	var out []settingsAppearanceFeatureViewState
+	for _, group := range navGroups {
+		if group.id != "Features" {
+			continue
 		}
-		labels[i] = translator.N(n, "%s second", "%s seconds", strconv.FormatFloat(float64(ms)/1000, 'f', -1, 64))
+		for _, page := range group.pages {
+			id := strings.TrimPrefix(page.path, "/")
+			if page.path == tasksPath && !tasksRunHere() {
+				continue // tasks_platform.go: nothing to show or turn on
+			}
+			on := !features.IsHidden(id)
+			if id == "sglive" {
+				on = features.SGLive.On
+			}
+			out = append(out, settingsAppearanceFeatureViewState{ID: id, Title: pageTitleFor(translator, page.path), On: on})
+		}
 	}
-	return labels
+	return out
 }
 
-func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance) settingsAppearanceViewState {
+func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance settings.Appearance, features settings.Features) settingsAppearanceViewState {
+	var sidebar []sidebarSetting
+	for _, group := range navGroups {
+		for _, page := range group.pages {
+			path := page.path
+			if !sidebarOptional(path) {
+				continue
+			}
+			sidebar = append(sidebar, sidebarSetting{
+				Path: path, Title: pageTitleFor(translator, path),
+				Visible: !features.IsHidden(path[1:]) && !slices.Contains(appearance.SidebarHidden, path[1:]),
+			})
+		}
+	}
 	return settingsAppearanceViewState{
-		Theme:        max(0, slices.Index(settings.Themes, appearance.Theme)),
-		ThemeOptions: []string{translator.T("System"), translator.T("Dark"), translator.T("Light"), translator.T("Transparent")},
-		ThemeValues:  slices.Clone(settings.Themes),
+		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
+		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
+		ThemeValues:  slices.Clone(themeOrder),
 		Scale:        max(0, slices.Index(settings.Scales, appearance.Scale)), ScaleOptions: slices.Clone(scaleLabels),
-		ScaleValues:          slices.Clone(settings.Scales),
-		Font:                 max(0, slices.Index(settings.FontPresets, appearance.Font)),
-		FontOptions:          []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
-		FontValues:           slices.Clone(settings.FontPresets),
-		Sidebar:              sidebarChoice(appearance),
-		SidebarOptions:       []string{translator.T("Automatic"), translator.T("Names and icons"), translator.T("Icons only")},
-		SidebarValues:        []string{settingsSidebarAutomatic, settingsSidebarNames, settingsSidebarIcons},
-		ReduceMotion:         appearance.ReduceMotion,
-		Opening:              appearance.Opening && !appearance.ReduceMotion,
-		OpeningLength:        max(0, slices.Index(settings.OpeningLengths, appearance.OpeningMillis)),
-		OpeningLengthOptions: openingLengthLabels(translator), OpeningLengthValues: slices.Clone(settings.OpeningLengths),
-		Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
-		Transparent:     appearance.Theme == settings.ThemeTransparent,
-		MinTransparency: settings.MinWindowTransparency, MaxTransparency: settings.MaxWindowTransparency,
+		ScaleValues:  slices.Clone(settings.Scales),
+		Font:         max(0, slices.Index(settings.FontPresets, appearance.Font)),
+		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},
+		FontValues:   slices.Clone(settings.FontPresets),
+		ReduceMotion: appearance.ReduceMotion,
+		Sidebar:      sidebar,
+		Features:     sidebarFeatureStates(translator, features),
+		CardTint:     appearance.CardTint, Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
 	}
-}
-
-// sidebarChoice chooses the sidebar's layout: automatic, names and icons,
-// icons only.
-func sidebarChoice(appearance settings.Appearance) int {
-	switch {
-	case appearance.Rail:
-		return 2
-	case appearance.RailChosen:
-		return 1
-	}
-	return 0
 }

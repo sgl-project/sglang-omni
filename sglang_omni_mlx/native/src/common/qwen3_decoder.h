@@ -35,6 +35,9 @@ struct Qwen3DecoderConfig {
   // float32 residual stream still multiplies in the weights' dtype (AuK's
   // conditioner).
   std::optional<mlx::core::Dtype> projection_dtype = std::nullopt;
+  // Positions each layer attends to, its own included; -1 for all. Batched
+  // decoding (DecodeBatch) does not take a window.
+  int sliding_window = -1;
 
   static Qwen3DecoderConfig FromJson(const nlohmann::json &text_config);
 };
@@ -114,6 +117,8 @@ public:
       const mlx::core::array &hidden_states,
       const std::vector<int> &row_lengths,
       const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // Applies the decoder's final RMS norm to hidden_states.
+  mlx::core::array Normalize(const mlx::core::array &hidden_states) const;
   // Logits of the last position of the hidden states, [vocab].
   mlx::core::array LastLogits(const mlx::core::array &hidden_states) const;
   // Logits of every position of the hidden states, [length, vocab].
@@ -167,10 +172,13 @@ private:
   // Logits of normalized hidden states x.
   mlx::core::array OutputProjection(const mlx::core::array &x) const;
   // One layer over x laid out as ForwardRows takes its embeddings; a single
-  // row is a plain sequence of any batch.
-  mlx::core::array Layer(
-      const mlx::core::array &x, int layer, const std::vector<int> &row_lengths,
-      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // row is a plain sequence of any batch. row_masks starts empty and is kept
+  // from layer to layer of one pass.
+  mlx::core::array
+  Layer(const mlx::core::array &x, int layer,
+        const std::vector<int> &row_lengths,
+        const std::vector<std::vector<omni_common::KVCache> *> &row_caches,
+        std::vector<std::optional<mlx::core::array>> &row_masks) const;
   // Queries of the normed input, [batch, heads, length, head_dim], before
   // rotation.
   mlx::core::array Queries(const mlx::core::array &normed,

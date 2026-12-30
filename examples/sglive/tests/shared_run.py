@@ -19,12 +19,13 @@ from playwright.async_api import Browser, async_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gateway import server
+from gateway.executor import browser as executor_browser
 from gateway.executor import executor
 from gateway.executor import prefill as executor_prefill
 from gateway.executor import requests as executor_requests
 from gateway.executor.options import VIEWPORT
 from gateway.executor.tabs import Tabs
-from gateway.session import options, routing, speech
+from gateway.session import listen_ahead, options, routing
 from gateway.session.gateway import Gateway
 from patching import patched_all
 
@@ -278,7 +279,7 @@ async def main() -> None:
         or args.timeout <= 0
     ):
         parser.error("sessions, rounds and timeout must be positive")
-    if server.DESKTOP or speech.LISTEN_AHEAD:
+    if server.DESKTOP or listen_ahead.LISTEN_AHEAD:
         parser.error("use browser mode with LISTEN_AHEAD disabled")
     endpoint = args.base_url.rstrip("/")
     async with async_playwright() as playwright, AsyncExitStack() as stack:
@@ -304,7 +305,7 @@ async def main() -> None:
                         patch.object(
                             routing, "SPECULATE", mode in ("speculate", "both")
                         ),
-                        patched_all("executor", PREFILL=draft, DRAFT=draft),
+                        patch.object(executor_browser, "DRAFT_STEPS", draft),
                     ):
                         rows = await batch(
                             browser, count, args.timeout, args.late_change, load

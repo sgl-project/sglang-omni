@@ -1,0 +1,54 @@
+{
+  "name": "notes-empty-unset",
+  "kind": "notes",
+  "notes": {
+    "read": true,
+    "loading": false,
+    "error": "",
+    "count_label": "",
+    "rows": [],
+    "edit": {
+      "id": "",
+      "draft": "",
+      "saving": false
+    },
+    "shortcut": {
+      "page_hint": "在任意应用里说出想法，Voxt 会记到这里",
+      "keys": "",
+      "problems": null,
+      "problem_codes": null,
+      "system_codes": null,
+      "empty_hint": "选一个键，开始记笔记"
+    },
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "note",
+          "index": 0,
+          "while_recording": false,
+          "title": "快捷键",
+          "icon": "note",
+          "key_text": "未设置",
+          "trigger_text": "",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "快捷键",
+            "text": "未设置"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "快捷键 1: 保存笔记",
+            "text": "未设置"
+          },
+          "has_shortcut": false,
+          "needs_accessibility": false,
+          "problems": null
+        }
+      ]
+    }
+  }
+}

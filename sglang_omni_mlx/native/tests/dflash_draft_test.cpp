@@ -33,6 +33,7 @@ using omni_test::FormatTokens;
 using omni_test::NormWeights;
 using omni_test::RandomMatrix;
 using omni_test::Require;
+using omni_test::RequireClose;
 using omni_test::RequireTokensEqual;
 
 constexpr int kTargetLayers = 2;
@@ -48,23 +49,6 @@ constexpr int kMaskTokenId = 0;
 constexpr float kRmsNormEps = 1e-6f;
 constexpr float kRopeTheta = 10000.0f;
 constexpr float kMinLogitGap = 0.02f;
-
-void RequireClose(const mx::array &actual, const mx::array &expected,
-                  float atol, std::string_view label) {
-  if (actual.shape() != expected.shape()) {
-    throw std::runtime_error(std::string(label) + ": shape mismatch");
-  } else {
-  }
-  const mx::array diff = mx::max(mx::abs(mx::subtract(actual, expected)));
-  mx::eval(diff);
-  const float max_diff = diff.item<float>();
-  if (!(max_diff <= atol)) {
-    throw std::runtime_error(std::string(label) + ": max abs diff " +
-                             std::to_string(max_diff) + " exceeds " +
-                             std::to_string(atol));
-  } else {
-  }
-}
 
 void AddQwen3Layers(omni_common::WeightMap &weights, std::mt19937 &rng,
                     int num_layers, float weight_scale) {

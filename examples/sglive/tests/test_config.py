@@ -37,10 +37,84 @@ def test_model_base_urls_ignore_trailing_slashes(tmp_path: Path) -> None:
 
 def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     loaded = config.from_command_line(["--executor-model", "m"])
-    assert loaded.front_ws == ""
+    assert loaded.front_ws == loaded.tts_base_url == ""
     assert loaded.vision_model == "m"
     assert loaded.vision_base_url == loaded.executor_base_url
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
+
+
+def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--client-screen", "--executor-style", "tools"])
+    assert "--client-screen requires --executor-style line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
+@pytest.mark.parametrize(
+    ("file_value", "argument", "enabled"),
+    [
+        ("true", "--no-native-mic-voice-processing", False),
+        ("false", "--native-mic-voice-processing", True),
+    ],
+)
+def test_native_voice_processing_argument_overrides_the_file(
+    tmp_path: Path, file_value: str, argument: str, enabled: bool
+) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text(f"native_mic_voice_processing: {file_value}\n")
+    loaded = config.from_command_line(["--config", str(file), argument])
+    assert loaded.native_mic_voice_processing is enabled
+
+
+def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text(
+        "tts_base_url: http://speech/v1//\ntts_voice: original\n"
+        "tts_model: clone\ntts_ref_audio: voice.wav\ntts_progress: false\n"
+    )
+    loaded = config.from_command_line(
+        ["--config", str(file), "--tts-voice", "speaker", "--tts-ref-text", "Hello"]
+    )
+    assert loaded.tts_base_url == "http://speech/v1"
+    assert (loaded.tts_model, loaded.tts_voice) == ("clone", "speaker")
+    assert (loaded.tts_ref_audio, loaded.tts_ref_text) == ("voice.wav", "Hello")
+    assert not loaded.tts_progress
+    assert config.from_command_line(
+        ["--config", str(file), "--tts-progress"]
+    ).tts_progress
+    disabled = config.from_command_line(
+        [
+            "--config",
+            str(file),
+            "--tts-base-url",
+            " Off ",
+            "--desktop",
+            "--native-client",
+        ]
+    )
+    assert disabled.tts_base_url == ""
+
+
+@pytest.mark.parametrize("yaml_value", ["off", "false", '"OFF"'])
+def test_yaml_can_disable_tts(tmp_path: Path, yaml_value: str) -> None:
+    file = tmp_path / "sglive.yaml"
+    file.write_text(f"tts_base_url: {yaml_value}\n")
+    assert config.from_command_line(["--config", str(file)]).tts_base_url == ""
+
+
+def test_tts_requires_audio_for_a_reference_transcript(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--tts-ref-text", "private transcript"])
+    error = capsys.readouterr().err
+    assert "--tts-ref-text requires --tts-ref-audio" in error
+    assert "private transcript" not in error
 
 
 @pytest.mark.parametrize(
@@ -54,6 +128,7 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
         "executor_api_key: hunter2: invalid",
         "executor_api_key: !hunter2 value",
         "executor_api_key: hunter2\x00",
+        "tts_api_key: hunter2",
     ],
 )
 def test_a_bad_file_stops_the_start_without_showing_values(
@@ -72,6 +147,7 @@ def test_a_bad_file_stops_the_start_without_showing_values(
         (["--max-step", "3"], "--max-step"),
         (["--executor-api-key", "hunter2"], "--executor-api-key"),
         (["--executor-api-key=hunter2"], "--executor-api-key"),
+        (["--tts-api-key", "hunter2"], "--tts-api-key"),
         (["hunter2"], "extra values"),
     ],
 )
@@ -102,9 +178,10 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         "import runpy, sys, uvicorn\n"
         "def run(app, **options):\n"
         "    from gateway.executor import executor\n"
-        "    print(app, options['port'], executor.MAX_STEPS)\n"
+        "    from gateway import native_client\n"
+        "    print(app, options['port'], executor.MAX_STEPS, native_client.NATIVE_MIC_VOICE_PROCESSING)\n"
         "uvicorn.run = run\n"
-        "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7']\n"
+        "sys.argv = ['gateway', '--port', '9000', '--max-steps', '7', '--no-native-mic-voice-processing']\n"
         "runpy.run_module('gateway', run_name='__main__')\n"
     )
     shown = subprocess.run(
@@ -113,7 +190,12 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         capture_output=True,
         text=True,
     )
-    assert shown.stdout.split() == ["gateway.server:app", "9000", "7"], shown.stderr
+    assert shown.stdout.split() == [
+        "gateway.server:app",
+        "9000",
+        "7",
+        "False",
+    ], shown.stderr
 
 
 @pytest.mark.parametrize(
@@ -126,6 +208,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "65536"], "cdp_port"),
         (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
+        (["--max-steps", "101"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
         (["--vad-rms", "-10"], "vad_rms"),
         (["--vad-rms", "nan"], "vad_rms"),
@@ -156,6 +239,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
+        ("max_steps: 101", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
         ("vad_rms: 0", "vad_rms"),
@@ -164,6 +248,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
+        ("reply_seconds: true", "reply_seconds"),
+        ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -186,14 +272,18 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\n")
-    assert config.from_command_line(["--config", str(file)]).port == 0
+    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded.port == 0
+    assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
     assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
-    high = config.from_command_line(["--port", "65535", "--cdp-port", "1"])
-    assert (high.port, high.cdp_port) == (65535, 1)
+    high = config.from_command_line(
+        ["--port", "65535", "--cdp-port", "1", "--max-steps", "100"]
+    )
+    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 100)
 
 
 @pytest.mark.parametrize(
@@ -225,6 +315,24 @@ def test_front_ws_off_is_case_insensitive(
     assert loaded.front_ws == ""
 
 
+def test_reply_seconds_is_unset_or_a_positive_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert config.from_command_line([]).reply_seconds is None
+    assert config.from_command_line(["--reply-seconds", "20"]).reply_seconds == 20
+    for value in ("0", "-1", "inf"):
+        with pytest.raises(SystemExit):
+            config.from_command_line([f"--reply-seconds={value}"])
+        assert "reply_seconds" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("color", ["pink", "#e0559", "#e0559aff", "e0559a", "#e0559g"])
+def test_bar_color_is_six_hex_digits(color: str) -> None:
+    assert config.from_command_line(["--bar-color", "#E0559a"]).bar_color == "#E0559a"
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--bar-color", color])
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
@@ -243,21 +351,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
-        (
-            [
-                "--desktop",
-                "--native-client",
-                "--front-ws",
-                "ws://hunter2@127.0.0.1:28900/v1/realtime",
-            ],
-            None,
-            "--front-ws off",
-        ),
-        (
-            ["--desktop", "--native-client"],
-            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
-            "--front-ws off",
-        ),
     ],
 )
 def test_native_client_rejects_incompatible_settings(
@@ -284,6 +377,28 @@ def test_native_client_rejects_incompatible_settings(
 
 
 @pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--desktop"], True),
+        (["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ([], False),
+        (["--desktop", "--no-native-client"], False),
+        (["--desktop", "--client-screen"], False),
+        (["--desktop", "--supervised"], False),
+        (["--desktop", "--no-status-bar"], False),
+        (["--desktop", "--port", "0"], False),
+        (["--desktop", "--host", "192.168.1.5"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], True),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], True),
+    ],
+)
+def test_desktop_needs_no_web_page_unless_a_setting_does(
+    arguments: list[str], expected: bool
+) -> None:
+    assert config.from_command_line(arguments).native_client is expected
+
+
+@pytest.mark.parametrize(
     ("host", "front_ws"),
     [
         ("127.0.0.1", "off"),
@@ -302,6 +417,29 @@ def test_native_client_accepts_desktop_loopback_hosts_and_off_front(
     )
     assert (loaded.desktop, loaded.native_client, loaded.front_ws) == (True, True, "")
     assert NativeDesktopClient(loaded.native_client_url).url == loaded.native_client_url
+
+
+@pytest.mark.parametrize(
+    ("host", "is_allowed"),
+    [
+        ("127.0.0.1", True),
+        ("LOCALHOST", True),
+        ("::1", True),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("192.168.1.5", False),
+    ],
+)
+def test_a_browser_profile_is_only_served_to_this_machine(
+    capsys: pytest.CaptureFixture[str], host: str, is_allowed: bool
+) -> None:
+    arguments = ["--browser-profile", "profile", "--host", host]
+    if is_allowed:
+        assert config.from_command_line(arguments).browser_profile == "profile"
+    else:
+        with pytest.raises(SystemExit):
+            config.from_command_line(arguments)
+        assert "--browser-profile requires a loopback --host" in capsys.readouterr().err
 
 
 def test_non_native_modes_keep_accepting_remote_host_and_front_ws() -> None:

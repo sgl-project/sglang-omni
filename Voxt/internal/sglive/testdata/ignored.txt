@@ -1,5 +1,7 @@
+< {"type": "ready", "screen": "browser"}
 > {"pid":1,"type":"hello"}
-> {"text":"what is the weather like","type":"text"}
-< {"type": "user_text", "text": "what is the weather like", "partial": false}
-< {"type": "phase", "phase": "routing"}
-< {"type": "ignored", "text": "what is the weather like"}
+> {"id":"r1","text":"what is the weather like","type":"text"}
+< {"request": "r1", "type": "user_text", "text": "what is the weather like", "partial": false}
+< {"request": "r1", "type": "phase", "phase": "routing"}
+< {"request": "r1", "type": "ignored", "text": "what is the weather like"}
+< {"type": "ended", "request": "r1"}

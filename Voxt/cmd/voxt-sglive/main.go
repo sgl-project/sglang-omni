@@ -5,7 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"errors"
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"io"
@@ -19,7 +19,7 @@ import (
 func main() {
 	url := flag.String("url", "ws://127.0.0.1:8900/ws", "the gateway's WebSocket")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "voxt-sglive [-url ws://127.0.0.1:8900/ws]\nOne request a line. y or n answers a confirmation, stop or Ctrl-C stops the task.")
+		fmt.Fprintln(flag.CommandLine.Output(), "voxt-sglive [-url ws://127.0.0.1:8900/ws]\nOne request a line. y or n answers the confirmation of your request, a line answers a question, stop or Ctrl-C stops the task.")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -35,7 +35,7 @@ func main() {
 // request sent while a task runs replaces it. An interrupt stops the task and
 // quits.
 func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupts <-chan os.Signal) error {
-	client, err := sglive.Dial(ctx, url)
+	client, err := sglive.Dial(ctx, url, false)
 	if err != nil {
 		return err
 	}
@@ -53,16 +53,22 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 			}
 		}
 	}()
-	quitting, ended := false, 0 // ended: the last request whose end was printed
+	quitting := false
+	var turn sglive.Turn
 	for {
-		state := client.State()
-		if lines == nil && state.Phase == sglive.Confirming { // nobody is left to answer
-			if err := client.Confirm(ctx, state.ConfirmID, false); err != nil {
+		if (lines == nil || quitting) && turn.Over() {
+			return nil
+		}
+		if ask := turn.Ask; lines == nil && ask.ID != 0 { // nobody is left to answer
+			turn.Ask = sglive.Ask{}
+			if ask.Question {
+				err = client.Stop(ctx)
+			} else {
+				err = client.Confirm(ctx, ask.ID, false)
+			}
+			if err != nil {
 				return err
 			}
-		}
-		if lines == nil && state.Request == ended {
-			return nil
 		}
 		select {
 		case line, ok := <-lines:
@@ -70,9 +76,13 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 				lines = nil
 				continue
 			}
-			if err := command(ctx, client, line); errors.Is(err, sglive.ErrConfirming) {
+			if turn.Ask.Confirms() && line != "" && line != "y" && line != "n" && line != "stop" {
+				// A request would decline the action.
 				fmt.Fprintln(out, "answer y or n, or stop")
-			} else if err != nil {
+			} else if turn.Ask.ID == 0 && (line == "y" || line == "n") {
+				// Note (Jiaxin Deng): as a request it would decline the confirmation of another client.
+				fmt.Fprintln(out, "no confirmation of your request is open")
+			} else if err := command(ctx, client, &turn, line); err != nil {
 				return err
 			}
 		case <-interrupts:
@@ -80,37 +90,47 @@ func run(ctx context.Context, url string, in io.Reader, out io.Writer, interrupt
 			if err := client.Stop(ctx); err != nil {
 				return err
 			}
-		case update, ok := <-client.Updates():
+		case e, ok := <-client.Events():
 			if !ok {
 				return fmt.Errorf("the gateway closed the connection: %w", client.Err())
 			}
-			print(out, update)
-			if update.Ended {
-				ended = update.State.Request
-			}
-			if quitting && update.Event.Type == "stopped" {
-				return nil
+			own := turn.Live(e.Request)
+			turn.Apply(e)
+			print(out, e, own)
+			if own && e.Type == "ended" {
+				fmt.Fprintln(out, "-- ended")
 			}
 		}
 	}
 }
 
-func command(ctx context.Context, client *sglive.Client, line string) error {
-	state := client.State()
+func command(ctx context.Context, client *sglive.Client, turn *sglive.Turn, line string) error {
+	ask := turn.Ask
 	switch {
 	case line == "":
 		return nil
 	case line == "stop":
 		return client.Stop(ctx)
-	case state.Phase == sglive.Confirming && (line == "y" || line == "n"):
-		return client.Confirm(ctx, state.ConfirmID, line == "y")
+	case ask.Confirms():
+		turn.Ask = sglive.Ask{} // one answer is enough
+		return client.Confirm(ctx, ask.ID, line == "y")
+	case ask.Question:
+		turn.Ask = sglive.Ask{}
+		id := rand.Text()
+		turn.Answered(id)
+		return client.Answer(ctx, ask.ID, id, line)
 	default:
-		return client.SendText(ctx, line)
+		if turn.Over() {
+			*turn = sglive.Turn{}
+		}
+		id := rand.Text()
+		turn.Sent(id)
+		return client.SendText(ctx, id, line, "", "")
 	}
 }
 
-func print(out io.Writer, u sglive.Update) {
-	e := u.Event
+// print shows one event. own: it belongs to a request of this program.
+func print(out io.Writer, e sglive.Event, own bool) {
 	var detail string
 	switch e.Type {
 	case "task":
@@ -118,7 +138,9 @@ func print(out io.Writer, u sglive.Update) {
 	case "action", "declined":
 		detail = e.ActionText()
 	case "confirm_request":
-		detail = e.ActionText() + "? y or n"
+		if detail = e.ActionText(); own {
+			detail += "? y or n"
+		}
 	case "done":
 		detail = e.Answer
 	case "error":
@@ -128,13 +150,10 @@ func print(out io.Writer, u sglive.Update) {
 	case "dictation":
 		detail = map[bool]string{true: "on", false: "off"}[e.On]
 	default:
-		if e.Text == "" && !u.Ended {
+		if e.Text == "" {
 			return // for the page: phase, action_started and others
 		}
 		detail = e.Text
 	}
 	fmt.Fprintf(out, "%s %s\n", e.Type, detail)
-	if u.Ended {
-		fmt.Fprintln(out, "-- ended")
-	}
 }

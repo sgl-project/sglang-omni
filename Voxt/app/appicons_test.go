@@ -71,7 +71,7 @@ func TestAppIcons(t *testing.T) {
 	r := sampleRules()
 	r.Groups[0].Apps = append(r.Groups[0].Apps, appctx.App{BundleID: "com.example.removed", Name: "Removed"})
 	a.setRules(r)
-	a.aeUI.sel = "g-chat"
+	a.aeUI.sel, a.aeUI.editing, a.aeUI.appsOpen = "g-chat", true, true
 	frames(tt)
 	if b, st := a.appIconBitmap(proto.AppRef{BundleID: "com.tinyspeck.slackmacgap"}, false); b == nil || st != appicons.Ready {
 		t.Fatalf("slack: %v %v; asked %v", b, st, *asked)
@@ -79,16 +79,13 @@ func TestAppIcons(t *testing.T) {
 	if b, st := a.appIconBitmap(proto.AppRef{BundleID: "com.example.removed"}, false); b != nil || st != appicons.Missing {
 		t.Errorf("removed: %v %v", b, st)
 	}
+	a.aeUI.appsOpen = false
+	frames(tt)
 	// A long list: the first rows at once, the rest only as they show,
 	// never more than a batch a request.
 	manyApps(fs, 200)
 	*asked = nil
-	add, ok := tt.Find("Add apps…")
-	if !ok {
-		t.Fatal("Add apps button is missing")
-	}
-	tt.Scroll(float32(windowWidth)*0.8, float32(windowHeight)*0.5, 0, add.Y-float32(windowHeight)*0.5)
-	click(t, tt, "Add apps…")
+	click(t, tt, "Add apps and websites")
 	if !a.aeUI.appsOpen {
 		t.Fatal("Add apps dialog did not open")
 	}
@@ -128,7 +125,7 @@ func TestAppIconsNoHelper(t *testing.T) {
 	frames(tt)
 	asked := snapshotIcons(fs, "")
 	a.setRules(sampleRules())
-	a.aeUI.sel = "g-chat"
+	a.aeUI.sel, a.aeUI.editing, a.aeUI.appsOpen = "g-chat", true, true
 	frames(tt)
 	if b, st := a.appIconBitmap(proto.AppRef{BundleID: "com.tinyspeck.slackmacgap"}, false); b == nil || st != appicons.Ready {
 		t.Errorf("slack from disk: %v %v", b, st)

@@ -11,6 +11,9 @@ func appEnhancementFixtureScenarios() []meetingFixtureScenario {
 	add := func(name string, change func(*appEnhancementViewStateInput)) {
 		input := appEnhancementFixtureInput()
 		change(&input)
+		if group, ok := input.Rules.Group(input.SelectedID); ok && input.AppsOpen {
+			input.Draft = &appRuleDraft{group: group}
+		}
 		scenarios = append(scenarios, meetingFixtureScenario{name: "appenhance-" + name, kind: "appenhance", appEnhancement: input})
 	}
 	add("empty", func(input *appEnhancementViewStateInput) {
@@ -29,6 +32,7 @@ func appEnhancementFixtureScenarios() []meetingFixtureScenario {
 	add("preview-url", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePreview(input, "https://github.com/sgl-project/sglang-omni")
 		input.SelectedID = "g-code"
+		input.AppsOpen = true
 	})
 	add("preview-browser", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePreview(input, "https://example.com/")
@@ -72,23 +76,29 @@ func appEnhancementFixtureScenarios() []meetingFixtureScenario {
 	add("group-url-canonical", func(input *appEnhancementViewStateInput) {
 		input.SelectedID = "g-code"
 		input.Rules.Groups[1].URLs = []string{"HTTPS://GitHub.com/"}
+		input.AppsOpen = true
 	})
 	add("url-error-empty", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePattern(input, "")
+		input.AppsOpen = true
 	})
 	add("url-error-space", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePattern(input, "bad host")
+		input.AppsOpen = true
 	})
 	add("url-error-scheme", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePattern(input, "ftp://example.com")
+		input.AppsOpen = true
 	})
 	add("url-error-host", func(input *appEnhancementViewStateInput) {
 		appEnhancementFixturePattern(input, "*")
+		input.AppsOpen = true
 	})
 	add("url-duplicate", func(input *appEnhancementViewStateInput) {
 		input.SelectedID = "g-code"
 		input.EditorGroupID = "g-code"
 		input.URLInput = "GitHub.com/"
+		input.AppsOpen = true
 	})
 	scenarios[len(scenarios)-1].appEnhancementURLCheck = true
 	add("key-custom-existing", func(input *appEnhancementViewStateInput) {

@@ -5,16 +5,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// The context written for the next meeting, even just before Start, goes
-// into the meeting that starts, and the setting is cleared for the one after.
+// The context written for the next meeting goes into the meeting that starts, and the setting is cleared for the one after.
 func TestNextMeetingContextMovesIntoTheMeeting(t *testing.T) {
 	s := meetingOfWords(t, "let us begin the weekly meeting now")
-	s.mvUI.next.text = "Roadmap review with Priya \n"
-	s.autosaveNextMeetingContext(true, true) // typed; the typing timer has not saved it yet
+	s.setNextMeetingContext("Roadmap review with Priya \n")
 	s.startMeeting()
 	s.pump("the meeting", func() bool { return s.meetSnap.State == meeting.StateRecording })
 	mt, _, err := s.lib.store.Meetings().Meeting(context.Background(), s.meetSnap.ID)
@@ -35,8 +34,7 @@ func TestNextMeetingContextMovesIntoTheMeeting(t *testing.T) {
 	s.pump("the second meeting", func() bool {
 		return s.meetSnap.State == meeting.StateRecording && s.prefs.Features.Meeting.NextContext == ""
 	})
-	s.mvUI.next.text = "Budget, Q3"
-	s.saveNextMeetingContext()
+	s.setNextMeetingContext("Budget, Q3")
 	s.meetingDiscard()
 	s.pump("discarded again", func() bool { return s.meetSnap.State == meeting.StateIdle })
 	s.drain(300 * time.Millisecond) // the discard's own post
@@ -45,9 +43,8 @@ func TestNextMeetingContextMovesIntoTheMeeting(t *testing.T) {
 	}
 }
 
-// The Meetings page has the next meeting's context, saved when the field
-// loses the focus; a meeting's page shows its own in a folded row, the
-// field when unfolded, and saves an edit to the meeting when the page closes.
+// The Meetings page has a row for the next meeting's context, a meeting's
+// page one for its own; each opens the sheet that edits it.
 func TestMeetingContextFields(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	repo := a.lib.store.Meetings()
@@ -59,36 +56,28 @@ func TestMeetingContextFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.SetSize(windowWidth, 900)
+	edit := func(row, sub, text string) {
+		t.Helper()
+		frames(tt)
+		clickControl(t, tt, row)
+		frames(tt)
+		if !hasExact(tt, sub) {
+			t.Fatalf("no sheet %q (%q)", sub, firstTexts(tt))
+		}
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Type(text)
+		frames(tt)
+		clickControl(t, tt, "Save")
+		frames(tt)
+	}
 	a.navigate("/meetings")
-	frames(tt)
-	title, ok := tt.Find("Context for the next meeting")
-	if !ok {
-		t.Fatalf("no context for the next meeting (%q)", firstTexts(tt))
-	}
-	tt.ClickAt(title.X+20, title.Y+title.H+20) // the field under its title
-	frames(tt)
-	tt.Type("Budget, Q3")
-	frames(tt)
-	if err := tt.Click("Weekly sync"); err != nil { // the field loses the focus
-		t.Fatalf("%v (%q)", err, firstTexts(tt))
-	}
-	frames(tt)
-	if got := a.lib.settings.Get().Features.Meeting.NextContext; got != "Budget, Q3" {
+	edit("Context for the next meeting", "Topic, names and terms. The next meeting takes it, then this is cleared", "Budget, Q3")
+	if got := a.lib.settings.Get().Features.Meeting.NextContext; got != "Budget, Q3" || !hasExact(tt, "Budget, Q3") {
 		t.Fatalf("the next meeting's context saved as %q", got)
 	}
-	if _, ok := tt.Find("Roadmap review with Priya"); !ok {
-		t.Fatalf("the folded row does not show the meeting's context (%q)", firstTexts(tt))
-	}
-	if err := tt.ClickControl("Context for this meeting"); err != nil {
-		t.Fatalf("%v (%q)", err, tt.AccessLabels())
-	}
-	frames(tt)
-	if _, ok := tt.Find("Reprocess or correct the transcript to apply a change."); !ok || a.mvUI.detail.context.text != "Roadmap review with Priya" {
-		t.Fatalf("the meeting's context is not shown unfolded: field %q (%q)", a.mvUI.detail.context.text, firstTexts(tt))
-	}
-	a.mvUI.detail.context.text = "Roadmap review with Priya and Chen"
-	a.autosaveMeetingContext("m-ctx", true, true)
-	a.closeMeetingDetail() // before the typing timer
+	a.openMeetingDetail("m-ctx")
+	waitFor(t, func() { frames(tt) }, func() bool { return hasExact(tt, "Roadmap review with Priya") })
+	edit("Context for this meeting", "Topic, names and terms. Reprocess or correct the transcript to use a change", "Roadmap review with Priya and Chen")
 	waitFor(t, func() { frames(tt) }, func() bool {
 		mt, _, err := repo.Meeting(ctx, "m-ctx")
 		return err == nil && mt.Context == "Roadmap review with Priya and Chen"

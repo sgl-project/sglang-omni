@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -20,9 +21,11 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 	case errors.Is(err, meeting.ErrCaptionModel):
 		return meetingStartViewState{Code: "meeting.captions.model", Text: translator.T("Set up a language model for meetings or turn off presentation captions.")}
 	case errors.Is(err, local.ErrNotInstalled):
-		return meetingStartViewState{Code: "meeting.model.not_downloaded", Text: translator.T("The speech model for meetings is not downloaded. Download it in Settings → Meetings.")}
+		return meetingStartViewState{Code: "meeting.model.not_downloaded", Text: translator.T("The speech model for meetings is not downloaded. Download it in Settings › Models.")}
 	case errors.Is(err, meeting.ErrBusy):
 		return meetingStartViewState{Code: "meeting.busy", Text: translator.T("A meeting is already recording.")}
+	case errors.Is(err, asr.ErrNoGPU):
+		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("This computer has no graphics card the local speech models can run on. On Windows they need an NVIDIA GeForce RTX 20 series or newer, with a current driver.")}
 	case errors.As(err, &startError) && startError.Guidance == meeting.GuidanceModel:
 		return meetingStartViewState{Code: meeting.GuidanceModel, Text: translator.T("Could not load the speech model for meetings: %v", startError.Err)}
 	case errors.As(err, &startError) && startError.Source == meeting.SourceSystem:
@@ -31,7 +34,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 			code = meeting.GuidanceSystem
 		}
 		if errors.Is(startError.Err, &proto.Error{Code: proto.CodePermissionDenied}) {
-			return meetingStartViewState{Code: code, Text: translator.T("Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.")}
+			return meetingStartViewState{Code: code, Text: i18n.PlatformFor(translator, "Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.", "Could not record system audio. Check Settings → System → Sound in Windows, or record the microphone only.")}
 		}
 		return meetingStartViewState{Code: code, Text: translator.T("Could not record system audio. Try again, or record the microphone only.")}
 	case errors.As(err, &startError):
@@ -40,7 +43,7 @@ func buildMeetingStartViewState(translator *i18n.Translator, err error) meetingS
 			code = meeting.GuidanceMic
 		}
 		if errors.Is(startError.Err, &proto.Error{Code: proto.CodePermissionDenied}) {
-			return meetingStartViewState{Code: code, Text: translator.T("Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.")}
+			return meetingStartViewState{Code: code, Text: i18n.PlatformFor(translator, "Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.", "Could not record the microphone. Check Settings → Privacy & security → Microphone in Windows.")}
 		}
 		return meetingStartViewState{Code: code, Text: translator.T("Could not record the microphone. Check your input device and try again.")}
 	default:

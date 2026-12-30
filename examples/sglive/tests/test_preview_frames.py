@@ -14,6 +14,8 @@ from gateway.session import gateway
 from gateway.session.gateway import Gateway
 from patching import patched
 
+SILENCE_100_MS = bytes(1600 * 2)
+
 
 class PreviewTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -93,18 +95,26 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
-            with patched("session", "time", Mock(monotonic=Mock(return_value=100))):
+            self.gateway.mic_ms = 100
+            with patched(
+                "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
+            ):
                 await self.tick(2)
             self.page.screenshot.assert_awaited_once()
             self.page.title.assert_not_awaited()
             self.gateway.front.send.assert_awaited_once()
-            self.socket.send_text.assert_not_awaited()
+            events = [json.loads(c.args[0]) for c in self.socket.send_text.mock_calls]
+            upload = {"type": "screen_upload", "id": events[0]["id"]}
+            self.assertEqual(
+                events, [{**upload, "state": "start"}, {**upload, "state": "end"}]
+            )
 
         await self.connect(messages())
 
     async def test_tab_switch_while_reading_titles_drops_the_old_frame(self) -> None:
         """Two tabs can share a URL while showing different content."""
-        other = AsyncMock(url=self.page.url)
+        self.page.is_closed = Mock(return_value=False)
+        other = AsyncMock(url=self.page.url, is_closed=Mock(return_value=False))
         other.title.return_value = "Draft"
         other.screenshot.return_value = b"draft"
         self.gateway.tabs.pages.append(other)
@@ -127,18 +137,61 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.clients.add(self.socket)
         self.gateway.without_frames.add(self.socket)
         self.gateway.front = AsyncMock()
+        self.gateway.mic_ms = 100
 
         async def navigate(*, type: str, quality: int, timeout: int) -> bytes:
+            self.gateway.mic_ms += 200
             self.page.url = "https://example.org/inbox"
             self.page.screenshot.side_effect = None
             return b"stale"
 
         self.page.screenshot.side_effect = navigate
-        with patched("session", "time", Mock(monotonic=Mock(return_value=100))):
+        with patched("session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)):
             await self.tick(2)
         self.gateway.front.send.assert_awaited_once()
         frame = json.loads(self.gateway.front.send.await_args.args[0])
         self.assertEqual(base64.b64decode(frame["image"]), b"image")
+
+    async def check_new_front_clock(self, replacement: AsyncMock) -> None:
+        self.gateway.clients.add(self.socket)
+        await self.gateway.on_mic(SILENCE_100_MS)
+        with patched("session", "FRONT_FRAME_PERIOD_S", 0):
+            await self.tick()
+        audio, frame = [
+            json.loads(call.args[0]) for call in replacement.send.await_args_list
+        ]
+        self.assertEqual(audio["type"], "input_audio_buffer.append")
+        self.assertEqual(frame["type"], "sglang.input_image.append")
+        self.assertEqual((audio["sglang"]["seq"], frame["sglang"]["t_ms"]), (0, 100))
+
+    async def test_disconnected_audio_does_not_advance_the_new_front_clock(
+        self,
+    ) -> None:
+        self.gateway.front = AsyncMock()
+        await self.gateway.on_mic(SILENCE_100_MS)
+        self.gateway.reset_front()
+        for _ in range(20):
+            await self.gateway.on_mic(SILENCE_100_MS)
+        self.gateway.front = AsyncMock()
+        await self.check_new_front_clock(self.gateway.front)
+
+    async def test_late_audio_send_does_not_advance_the_new_front_clock(self) -> None:
+        for send_fails in (True, False):
+            with self.subTest(send_fails=send_fails):
+                replacement = AsyncMock()
+
+                async def reconnect(message: str) -> None:
+                    self.gateway.reset_front()
+                    self.gateway.front = replacement
+                    if send_fails:
+                        raise OSError("old connection closed")
+                    else:
+                        pass
+
+                self.gateway.front = AsyncMock()
+                self.gateway.front.send.side_effect = reconnect
+                await self.gateway.on_mic(SILENCE_100_MS)
+                await self.check_new_front_clock(replacement)
 
     async def test_only_boolean_preferences_change_the_subscription(self) -> None:
         async def messages():
