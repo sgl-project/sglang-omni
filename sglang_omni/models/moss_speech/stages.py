@@ -34,13 +34,14 @@ def create_preprocessing_executor(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
+    concrete_device = resolve_concrete_device(device, gpu_id)
     ensure_moss_speech_config_registered()
     config = MossSpeechConfig.from_pretrained(model_path)
     config.validate_token_ids()
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=False)
     codec = MossSpeechCodec(
         resolve_codec_directory(codec_path),
-        resolve_concrete_device(device, gpu_id),
+        concrete_device,
         load_decoder=False,
     )
     return SimpleScheduler(
@@ -89,9 +90,10 @@ def create_audio_vocoder_executor(
     gpu_id: int | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """The codec has its own checkpoint; model_path is part of the factory interface."""
+    concrete_device = resolve_concrete_device(device, gpu_id)
     codec = MossSpeechCodec(
         resolve_codec_directory(codec_path),
-        resolve_concrete_device(device, gpu_id),
+        concrete_device,
         load_decoder=True,
     )
     return SimpleScheduler(codec.decode, shutdown_callback=codec.close)
