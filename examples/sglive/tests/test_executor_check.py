@@ -61,6 +61,21 @@ def test_a_done_after_actions_is_compared_in_the_look_that_follows(
     )
 
 
+def test_lines_from_before_the_guess_do_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert answer == "It is saved."
+
+    run_script(
+        monkeypatch,
+        [UNSAVED + "\ndone It is saved.", "done It is saved."],
+        check,
+        PLAIN,
+    )
+
+
 def test_a_missing_part_is_done_and_stays_in_the_history(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -216,6 +231,7 @@ def test_a_check_can_echo_the_headings(monkeypatch: pytest.MonkeyPatch) -> None:
         ["- send it | no receipt | no\n"],
         ["- send it | no receipt | no\n", "", "- title | Draft | yes\n", ""],
         ["- Request | Observation | Answer\nsend it | no receipt | no\n", ""],
+        ["- send it | no receipt | no\nnote Draft\n", ""],
     ],
 )
 def test_a_negative_check_does_not_confirm_the_guess(
@@ -235,6 +251,24 @@ def test_a_negative_check_does_not_confirm_the_guess(
         check,
         PAGE,
         events=events,
+    )
+
+
+def test_a_later_line_replaces_the_one_written_with_a_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert answer == "It is saved."
+
+    run_script(
+        monkeypatch,
+        [
+            "done It is saved.",
+            "- save it | still saving | no\nnote Draft\n",
+            "-  save it| Saved 1 | yes\ndone",
+        ],
+        check,
+        PLAIN,
     )
 
 
@@ -402,8 +436,9 @@ def test_what_the_page_does_not_say_counts_once_the_user_is_told(
     "first, report",
     [("done Sent.", "Not confirmed: Sent."), ("done", "Not confirmed.")],
 )
+@pytest.mark.parametrize("noted", [[], ["- title | Draft | yes\nnote Draft\n"]])
 def test_a_bare_done_without_a_list_cannot_confirm_a_guess(
-    monkeypatch: pytest.MonkeyPatch, first: str, report: str
+    monkeypatch: pytest.MonkeyPatch, noted: list[str], first: str, report: str
 ) -> None:
     events: list[dict] = []
 
@@ -412,11 +447,11 @@ def test_a_bare_done_without_a_list_cannot_confirm_a_guess(
         assert events[-1]["status"] == "stuck"
         assert answer is None
         assert events[-1]["answer"] == report
-        assert "had no such lines" in texts[2]
+        assert "had no such lines" in texts[-1]
 
     run_script(
         monkeypatch,
-        [first, "done", "done"],
+        [first, *noted, "done", "done"],
         check,
         PAGE,
         events=events,

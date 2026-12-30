@@ -56,6 +56,7 @@ from gateway.executor.model import (
     RejectedLine,
     list_rows,
     missing_rows,
+    newest_rows,
     progress_report,
     wait_after,
 )
@@ -485,6 +486,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         checks = 0
         # The history line of the done that this step compares with the screen.
         checked_done: int | None = None
+        # note (Yanchuan Tang): what a check found missing in replies that only wrote notes, or the next done would pass without it.
+        noted_rows: list[str] = []
         # The lines of the last check that went on with actions; empty while no done was rejected.
         rows: list[str] = []
         list_asked_again = False
@@ -1577,6 +1580,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pass
                         if checked_done is not None and action["action"] != "note":
                             listed = list_rows(self.last_reply)
+                            if action["action"] == "done":
+                                listed = newest_rows(noted_rows, listed)
+                            else:
+                                pass
                             if action["action"] == "done" and (
                                 action.get("answer") or listed
                             ):
@@ -1855,6 +1862,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "do it now. If this screenshot shows them all done, write done again"
                             )
                             checked_done = len(history) - 1 if can_check else None
+                            noted_rows = []
                             checks += can_check
                             list_asked_again = False
                             unconfirmed_done = True
@@ -2838,6 +2846,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if self.lost_reply is not None:
                         raise self.lost_reply
                     break
+                # The done that asked for the check may follow lines from before its own actions.
+                if checked_done is not None and not (
+                    calls and action["action"] == "done"
+                ):
+                    noted_rows = missing_rows(
+                        newest_rows(noted_rows, list_rows(self.last_reply))
+                    )
+                else:
+                    pass
                 if self.lost_reply is None:
                     lost_replies = 0
                 else:
