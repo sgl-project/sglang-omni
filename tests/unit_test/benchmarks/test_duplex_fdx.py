@@ -61,6 +61,7 @@ from benchmarks.duplex.fdx.session import (
     collect_outputs,
     run_item,
     stream_item,
+    write_audio,
 )
 from benchmarks.duplex.fdx.trace import Trace
 
@@ -252,6 +253,31 @@ def test_cascade_scoring_uses_actual_u2_start(actual: bool) -> None:
         assert not record["exposed"] and not record["stalled_in_window"]
 
 
+def test_cascade_wav_covers_observation_window(tmp_path: Path) -> None:
+    input_samples = np.arange(SAMPLE_RATE_HZ // 2, dtype=np.int16)
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+    tone = sine_tone(SAMPLE_RATE_HZ // 10, 220, SAMPLE_RATE_HZ, 8000)
+    playback.add(1.0, tone.astype("<i2").tobytes(), SAMPLE_RATE_HZ, "r1", "i1")
+    for name, observation_end_s, expected_s in (
+        ("nominal", None, 0.5),
+        ("long", 0.75, 0.75),
+        ("short", 0.25, 0.5),
+    ):
+        output_dir = tmp_path / name
+        output_dir.mkdir()
+        if observation_end_s is None:
+            write_audio(output_dir, input_samples, playback, 1.0)
+        else:
+            write_audio(output_dir, input_samples, playback, 1.0, observation_end_s)
+        written_input, input_rate = sf.read(output_dir / "input.wav", dtype="int16")
+        output, output_rate = sf.read(output_dir / "output.wav", dtype="int16")
+        assert input_rate == output_rate == SAMPLE_RATE_HZ
+        np.testing.assert_array_equal(written_input, input_samples)
+        assert len(output) == round(expected_s * SAMPLE_RATE_HZ)
+        assert np.any(output[: SAMPLE_RATE_HZ // 10])
+        assert not np.any(output[SAMPLE_RATE_HZ // 10 :])
+
+
 def test_cascade_pause_resume_preserves_samples_and_excludes_hold() -> None:
     playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.05)
     first = np.arange(1600, dtype="<i2") + 3000
@@ -430,9 +456,14 @@ def test_cascade_replacement_reports_queued_cut_once(
 
     with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
         playback, endpoint, heard, events = runner.run(collect())
-    assert any(
-        event["command"] == "replaced" and event["response_id"] == "r1"
+    replacements = [
+        event
         for event in events
+        if event["command"] == "replaced" and event["response_id"] == "r1"
+    ]
+    assert len(replacements) == 1
+    assert replacements[0]["discarded_samples"] == (
+        1800 if replacement == "queued" else 0
     )
     if replacement == "queued":
         assert endpoint.heard_reports == [("i1", pytest.approx(25))]
@@ -658,6 +689,25 @@ def test_cascade_episode_boundaries_and_version_denominators() -> None:
     record = cascade_diagnostic(result, metadata, True)
     assert record["outcome"] == "censored"
     assert record["confirmed_latency_s"] is None
+    completed = dict(
+        command="terminal", response_id="r1", t_s=0.7, status="completed", reason="stop"
+    )
+    for replacement_event, outcome, latency in (
+        (dict(t_s=0.9, discarded_samples=1800), "interrupted", 0.7),
+        (dict(t_s=0.9, discarded_samples=0), "completed", None),
+        (dict(t_s=1.3, discarded_samples=1800), "completed", None),
+        (dict(t_s=0.9), "censored", None),
+    ):
+        diagnostics["events"] = [
+            completed,
+            dict(command="replaced", response_id="r1") | replacement_event,
+        ]
+        record = cascade_diagnostic(result, metadata, True)
+        assert record["outcome"] == outcome
+        if latency is None:
+            assert record["confirmed_latency_s"] is None
+        else:
+            assert record["confirmed_latency_s"] == pytest.approx(latency)
 
 
 @pytest.mark.parametrize("mode", ["legacy", "priority", "tentative"])

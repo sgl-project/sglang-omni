@@ -82,7 +82,7 @@ async def cut_cascade_response(
     fallback_item_id: str = "",
     *,
     replacement: bool = False,
-) -> None:
+) -> int | None:
     pending_segments = [
         segment
         for segment in playback.segments
@@ -90,7 +90,7 @@ async def cut_cascade_response(
     ] + playback.held.get(response_id, [])
     dropped = playback.stop_response(response_id, now_s)
     if dropped is None or (replacement and dropped == 0):
-        return
+        return dropped
     heard_segments = [
         segment
         for segment in playback.segments
@@ -126,6 +126,7 @@ async def cut_cascade_response(
     )
     if not replacement or (item_id and cut_segment is not None):
         await endpoint.report_heard(item_id, item_heard_ms, content_index)
+    return dropped
 
 
 async def collect_outputs(
@@ -141,13 +142,14 @@ async def collect_outputs(
         response_id = output_event.response_id
         if output_event.kind == "created":
             previous = playback.active_response_id
+            dropped = None
             if (
                 response_id
                 and response_id not in playback.retired
                 and response_id != previous
             ):
                 if previous:
-                    await cut_cascade_response(
+                    dropped = await cut_cascade_response(
                         endpoint,
                         playback,
                         trace,
@@ -161,7 +163,12 @@ async def collect_outputs(
                 previous = None
             if previous and control_events is not None:
                 control_events.append(
-                    dict(command="replaced", response_id=previous, t_s=now_s)
+                    dict(
+                        command="replaced",
+                        response_id=previous,
+                        t_s=now_s,
+                        discarded_samples=dropped,
+                    )
                 )
             trace.record(
                 "output_control",
@@ -300,11 +307,7 @@ async def collect_outputs(
                 heard_ms=heard_ms_by_response[response_id],
                 item_heard_ms=item_heard_ms,
             )
-            if endpoint.endpoint_settings.profile_name == "cascade":
-                content_index = cut_segment.content_index if cut_segment else 0
-                await endpoint.report_heard(cut_item_id, item_heard_ms, content_index)
-            else:
-                await endpoint.report_heard(cut_item_id, item_heard_ms)
+            await endpoint.report_heard(cut_item_id, item_heard_ms)
 
 
 async def stream_item(
@@ -517,12 +520,19 @@ def write_audio(
     input_samples: NDArray[np.int16],
     playback: Playback,
     origin_s: float,
+    observation_end_s: float | None = None,
 ) -> None:
     """What was sent and what the listener heard, on the same clock."""
+    nominal_duration_s = len(input_samples) / SAMPLE_RATE_HZ
+    output_duration_s = (
+        nominal_duration_s
+        if observation_end_s is None
+        else max(nominal_duration_s, observation_end_s)
+    )
     sf.write(output_dir / "input.wav", input_samples, SAMPLE_RATE_HZ, subtype="PCM_16")
     sf.write(
         output_dir / "output.wav",
-        playback.render(origin_s, len(input_samples) / SAMPLE_RATE_HZ),
+        playback.render(origin_s, output_duration_s),
         SAMPLE_RATE_HZ,
         subtype="PCM_16",
     )
@@ -589,9 +599,19 @@ async def run_item(
             output_packets=playback.packets,
         )
         # note (luojiaxuan): resampling the output here would hold up the input of the sessions running beside this one.
-        await asyncio.to_thread(
-            write_audio, output_dir, input_samples, playback, origin_s
-        )
+        if control_events is not None:
+            await asyncio.to_thread(
+                write_audio,
+                output_dir,
+                input_samples,
+                playback,
+                origin_s,
+                observation_end_s,
+            )
+        else:
+            await asyncio.to_thread(
+                write_audio, output_dir, input_samples, playback, origin_s
+            )
     except Exception as exc:
         result.update(status="error", error=f"{type(exc).__name__}: {exc}")
         if isinstance(exc, ResponseFailure):
