@@ -1,7 +1,7 @@
 package main
 
-// Keep speech models loaded, in Settings → Models. Runtime idle timers
-// and the saved setting are owned by models_controller.go.
+// Keep speech models loaded and Stay fast when memory is short, in
+// Settings → Models. Runtime idle timers and the saved settings are owned by models_controller.go.
 
 import (
 	"github.com/egoist/mygo/ui"
@@ -29,6 +29,19 @@ func keepModelsLoaded(c *ui.Context, state *modelsAdvancedViewState, actions mod
 					break
 				}
 			}
+		}
+	})
+}
+
+func keepModelsResident(c *ui.Context, state *modelsAdvancedViewState, actions modelsActions) {
+	if !state.OffersKeepResident {
+		return
+	}
+	title := i18n.T("Stay fast when memory is short")
+	help := i18n.T("When memory is short, macOS can swap out a loaded speech model, and the next dictation waits for it. This keeps Qwen3-ASR in memory until Voxt unloads it, so other apps have less memory. A change applies the next time the model loads.")
+	settingRowNoteTip(c, "models-keep-resident-row", title, help, i18n.T("For Qwen3-ASR. Other apps may run slower"), func() {
+		if toggle(c.Key("models-keep-resident"), &state.KeepResident).Label(title).Changed() {
+			actions.setModelsKeepResident(state.KeepResident)
 		}
 	})
 }

@@ -34,6 +34,9 @@ if "anthropic" not in sys.modules:
         sys.modules["anthropic"] = types.ModuleType("anthropic")
 
 
+from gateway.session.routing import WaitingRequest
+
+
 class FakeFront:
     def __init__(self) -> None:
         self.sent: list[dict] = []
@@ -218,7 +221,7 @@ async def test_done_with_waiting_request_injects_offer_to_front() -> None:
     front = FakeFront()
     gw.front = front
     gw.front_supports_inject = True
-    gw.waiting.append("open calendar")
+    gw.waiting.append(WaitingRequest("open calendar", from_text=False))
     broadcasts: list[dict] = []
 
     async def capture(event: dict) -> None:
@@ -235,4 +238,4 @@ async def test_done_with_waiting_request_injects_offer_to_front() -> None:
     assert "Finished." in injected
     assert "open calendar" in injected
     assert broadcasts[-1]["answer"].endswith("Say yes to start.")
-    assert gw.offer is not None and gw.offer[0] == "open calendar"
+    assert gw.offer is not None and gw.offer[0].text == "open calendar"
