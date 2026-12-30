@@ -35,7 +35,51 @@ def test_vocoder_platform_default_keeps_npu_opt_in(
     expected["max_in_flight"] = 128
     expected["codec_state_slots"] = 128
     expected["shares_engine_speech_tokenizer"] = True
+    expected["prewarm_flashinfer_sampling"] = not use_npu
     assert config.stage_factory_kwargs("vocoder") == expected
+
+
+@pytest.mark.parametrize(
+    ("platform", "sampling_backend", "vocoder_process", "expected"),
+    [
+        (CUDAOmniPlatform(), None, "pipeline", True),
+        (CUDAOmniPlatform(), "flashinfer", "pipeline", True),
+        (CUDAOmniPlatform(), "pytorch", "pipeline", False),
+        (CUDAOmniPlatform(), None, "vocoder", False),
+        (NPUOmniPlatform(), None, "pipeline", False),
+        (ROCMOmniPlatform(), None, "pipeline", False),
+    ],
+    ids=[
+        "cuda_default_colocated",
+        "cuda_flashinfer_colocated",
+        "cuda_pytorch_colocated",
+        "cuda_split_vocoder_process",
+        "npu_colocated",
+        "rocm_colocated",
+    ],
+)
+def test_vocoder_prewarms_flashinfer_only_for_colocated_cuda_flashinfer_engine(
+    monkeypatch: pytest.MonkeyPatch,
+    platform: object,
+    sampling_backend: str | None,
+    vocoder_process: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(qwen3_tts_config, "current_platform", platform)
+    config = Qwen3TTSPipelineConfig(model_path="model")
+    config.stage_named("vocoder").process = vocoder_process
+    if sampling_backend is not None:
+        config.stage_named("tts_engine").engine = EngineArgs(
+            sampling_backend=sampling_backend
+        )
+    else:
+        pass
+
+    kwargs = config.stage_factory_kwargs("vocoder")
+
+    assert (
+        kwargs["prewarm_flashinfer_sampling"] is expected
+    ), f"expected prewarm_flashinfer_sampling={expected} for {sampling_backend!r}"
 
 
 @pytest.mark.parametrize(

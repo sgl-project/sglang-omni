@@ -46,6 +46,7 @@ from sglang_omni.profiler.event_recorder import (
     get_recorder,
 )
 from sglang_omni.proto import AbortMessage, AdminResultMessage
+from sglang_omni.sampling.flashinfer_prewarm import defer_flashinfer_sampling_load
 from sglang_omni.scheduling.message import StageScheduler
 from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 from sglang_omni.utils.cpu import LAUNCHER_CPUS_ENV
@@ -968,22 +969,28 @@ def run_process(
 
     try:
         prewarm_cuda_ipc_export(spec, log)
-        for stage_spec in spec.stage_specs:
-            stages.append(
-                construct_stage(
-                    stage_spec,
-                    log,
-                    local_dispatcher=local_dispatcher,
-                    process_failure_callback=(
-                        spec.failure_event.set
-                        if spec.failure_event is not None
-                        else None
-                    ),
-                    startup_lock_wait_callback=on_startup_lock_wait,
-                    process_cache_owner=spec.stage_specs[0].stage_name,
+        defer_scope = (
+            defer_flashinfer_sampling_load()
+            if current_platform.is_cuda()
+            else nullcontext()
+        )
+        with defer_scope:
+            for stage_spec in spec.stage_specs:
+                stages.append(
+                    construct_stage(
+                        stage_spec,
+                        log,
+                        local_dispatcher=local_dispatcher,
+                        process_failure_callback=(
+                            spec.failure_event.set
+                            if spec.failure_event is not None
+                            else None
+                        ),
+                        startup_lock_wait_callback=on_startup_lock_wait,
+                        process_cache_owner=spec.stage_specs[0].stage_name,
+                    )
                 )
-            )
-            report_startup_progress(spec)
+                report_startup_progress(spec)
         local_dispatcher.register_many(stages)
         asyncio.run(_start_and_run())
     except BaseException as exc:
