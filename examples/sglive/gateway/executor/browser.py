@@ -1639,9 +1639,12 @@ class BrowserActions:
         elif kind == "long_press":
             if not 0 < action["ms"] <= MAX_MOUSE_HOLD_MS:
                 raise PlaywrightError(f"hold takes 1 to {MAX_MOUSE_HOLD_MS} ms")
-            await self.page.mouse.move(*self.pixel(action))
-            async with self.button_down():
-                await asyncio.sleep(action["ms"] / 1000)
+            elif DESKTOP:
+                await self.page.mouse.long_press(*self.pixel(action), action["ms"])
+            else:
+                await self.page.mouse.move(*self.pixel(action))
+                async with self.button_down():
+                    await asyncio.sleep(action["ms"] / 1000)
         elif kind == "type" and not DESKTOP and not action["text"]:
             raise PlaywrightError(
                 f"{NOT_TYPED}, empty text does not clear the field. "

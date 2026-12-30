@@ -10,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
-from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES
+from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, MACOS, NOTES
 from gateway.executor.prompts import TOOLS
 from gateway.executor.screen import MOUSE_HOLD_LINE
 from gateway.tool_calls import tool_parameters, validate_tool_call
@@ -227,8 +227,10 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
         arguments = rest.strip()
-        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
-            return True
+        if MOUSE_HOLD_LINE.match(arguments):
+            return not (CLIENT or MACOS)
+        else:
+            pass
         return not CLIENT and bool(HOLD_LINE.match(arguments))
     else:
         return kind in LINE_COMMANDS

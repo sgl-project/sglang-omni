@@ -9,11 +9,11 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.executor import browser, executor
-from gateway.executor.actions import parse_action
+from gateway.executor import actions, browser, executor
+from gateway.executor.actions import is_command, parse_action
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from playwright.async_api import Error as PlaywrightError
@@ -26,7 +26,7 @@ ON_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason="Windows desktop
 
 
 def patch_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
-    for module in (browser, executor):
+    for module in (actions, browser, executor):
         monkeypatch.setattr(module, "DESKTOP", True)
         monkeypatch.setattr(module, "MACOS", False)
         monkeypatch.setattr(module, "CLIENT", False)
@@ -392,6 +392,7 @@ def test_windows_desktop_prompts_and_tools_offer_hold_and_held_click() -> None:
     assert "Windows computer" in desktop_data["prompt"]
     assert "hold ArrowRight+d 800" in desktop_data["prompt"]
     assert "click Control X Y NAME" in desktop_data["prompt"]
+    assert "hold X Y MS NAME" in desktop_data["prompt"]
     assert "hold" in desktop_data["tools"]
 
     client_out = subprocess.check_output(
@@ -403,4 +404,112 @@ def test_windows_desktop_prompts_and_tools_offer_hold_and_held_click() -> None:
     assert "hold ArrowRight+d 800" not in client_data["prompt"]
     assert "click Control X Y NAME" not in client_data["prompt"]
     assert "click Command X Y NAME" not in client_data["prompt"]
+    assert "hold X Y MS NAME" not in client_data["prompt"]
     assert "hold" not in client_data["tools"]
+
+
+@pytest.mark.parametrize("line", ["hold 500 500 800 Record", "hold 500 500 800"])
+def test_a_desktop_holds_the_mouse_button(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """The line was refused in desktop mode, and four refusals in a row ended the task."""
+    patch_windows_desktop(monkeypatch)
+    page = SimpleNamespace(mouse=SimpleNamespace(long_press=AsyncMock()))
+
+    async def run() -> None:
+        agent = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+        await agent.execute(parse_action(line))
+        with pytest.raises(PlaywrightError, match="hold takes 1 to"):
+            await agent.execute(parse_action("hold 500 500 60000 Record"))
+
+    assert is_command(line)
+    asyncio.run(run())
+    page.mouse.long_press.assert_awaited_once()
+    assert page.mouse.long_press.await_args.args[2] == 800
+
+
+@pytest.mark.parametrize("name", ["MACOS", "CLIENT"])
+def test_a_desktop_without_a_long_press_refuses_the_line(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    patch_windows_desktop(monkeypatch)
+    monkeypatch.setattr(actions, name, True)
+    assert not is_command("hold 500 500 800 Record")
+
+
+@ON_WINDOWS
+@pytest.mark.parametrize(
+    "ending, error",
+    [
+        ("time", None),
+        ("pointer trembled", None),
+        ("stop", asyncio.CancelledError),
+        ("system prompt", PlaywrightError),
+        ("pointer moved", PlaywrightError),
+    ],
+)
+def test_windows_long_press_always_releases_the_button(
+    monkeypatch: pytest.MonkeyPatch, ending: str, error: type[BaseException] | None
+) -> None:
+    times_s: list[float] = []
+    controller = Mock()
+    controller.press.side_effect = lambda _: times_s.append(time.monotonic())
+    controller.release.side_effect = lambda _: times_s.append(time.monotonic())
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+    )
+
+    def guard() -> None:
+        if ending == "system prompt" and times_s:
+            raise PlaywrightError("A system prompt is open")
+        else:
+            pass
+
+    async def run() -> None:
+        mouse = windows_desktop.DesktopMouse(guard=guard)
+        press = asyncio.create_task(mouse.long_press(100, 100, 300))
+        while not times_s:
+            await asyncio.sleep(0.01)
+        if ending == "stop":
+            press.cancel()
+        elif ending == "pointer moved":
+            controller.position = (500, 500)
+        elif ending == "pointer trembled":
+            x, y = controller.position
+            controller.position = (x + 2, y - 2)
+        else:
+            pass
+        if error is None:
+            await press
+        else:
+            with pytest.raises(error):
+                await press
+        assert not mouse.is_held
+
+    asyncio.run(run())
+    pressed_at_s, released_at_s = times_s
+    assert (released_at_s - pressed_at_s >= 0.3) == (error is None)
+
+
+@ON_WINDOWS
+def test_a_long_press_does_not_start_where_the_user_moved_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller = Mock()
+    monkeypatch.setattr(windows_desktop.mouse, "Controller", lambda: controller)
+    monkeypatch.setattr(
+        windows_desktop.ImageGrab, "grab", lambda: Mock(size=(1280, 720))
+    )
+
+    async def run() -> None:
+        press = asyncio.create_task(
+            windows_desktop.DesktopMouse().long_press(100, 100, 300)
+        )
+        await asyncio.sleep(0.05)
+        controller.position = (500, 500)
+        with pytest.raises(PlaywrightError, match="pointer moved"):
+            await press
+
+    asyncio.run(run())
+    controller.press.assert_not_called()

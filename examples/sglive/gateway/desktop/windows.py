@@ -843,6 +843,7 @@ HOLD_S = 0.08
 CLICK_SETTLE_S = 0.05
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
+DRAG_START_PIXELS = 4
 SCROLL_PIXELS_PER_STEP = 100
 
 
@@ -915,6 +916,34 @@ class DesktopMouse:
         finally:
             self.let_go()
         await asyncio.sleep(CLICK_SETTLE_S)
+
+    async def long_press(self, x: float, y: float, milliseconds: int) -> None:
+        """Keep the left button down in place, releasing it on a stop, an error or a system prompt."""
+        self.move(x, y)
+        start_x, start_y = self.controller.position
+
+        def check_in_place() -> None:
+            self.check_guard()
+            x_now, y_now = self.controller.position
+            if max(abs(x_now - start_x), abs(y_now - start_y)) >= DRAG_START_PIXELS:
+                # Note (Jiaxin Deng): the user's hand on the mouse would drag what is held.
+                raise PlaywrightError("The pointer moved during the hold")
+            else:
+                pass
+
+        async with self.bar_out_of_the_way():
+            await asyncio.sleep(HOVER_S)
+            check_in_place()
+            clock = asyncio.get_running_loop().time
+            deadline = clock() + milliseconds / 1000
+            self.hold()
+            try:
+                while (remaining_s := deadline - clock()) > 0:
+                    check_in_place()
+                    await asyncio.sleep(min(HOLD_CHECK_S, remaining_s))
+            finally:
+                self.let_go()
+            await asyncio.sleep(CLICK_SETTLE_S)
 
     async def dblclick(self, x: float, y: float) -> None:
         self.move(x, y)
@@ -1375,7 +1404,7 @@ class DesktopPage:
     ) -> tuple[tuple[WindowsHit, str] | None, ...]:
         """Inspect the Windows UIA controls an action will press before confirmation or dispatch."""
         kind = action["action"]
-        if kind in ("click", "double_click"):
+        if kind in ("click", "double_click", "long_press"):
             return (await self.hit_point(action.get("x"), action.get("y")),)
         if kind == "drag":
             start = await self.hit_point(action.get("x"), action.get("y"))

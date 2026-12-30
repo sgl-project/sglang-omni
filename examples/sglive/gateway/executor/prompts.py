@@ -215,6 +215,12 @@ MOUSE_HOLD_HELP = (
     "click Control X Y NAME, click Shift X Y NAME or click Control+Shift X Y NAME. "
     "A modifier click needs no separate hold or key command."
 )
+# Note (Jiaxin Deng): among the commands, as a rule about clicks that are too short made DeepSeek hold buttons that
+# only needed a click.
+DESKTOP_HOLD_LINE = (
+    "\nhold X Y MS NAME     keeps the mouse button down for MS milliseconds (at most "
+    f"{MAX_MOUSE_HOLD_MS}), only for a control that has to be held or long-pressed"
+)
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
 DESKTOP_ANNOTATE_RULE = (
     " When asked to point out, highlight, circle, annotate, or visually explain something on screen without clicking it, "
@@ -252,6 +258,10 @@ SYSTEM_PROMPT = (
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)
 )
+if DESKTOP and not (CLIENT or MACOS):
+    SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+        "\ntype TEXT", f"{DESKTOP_HOLD_LINE}\ntype TEXT", 1
+    )
 # Sent while the pictures are still in the conversation; the answer then stands in for them.
 SCREEN_NOTES_PROMPT = (
     "Do not act now. The screenshots above are about to be removed, and you will not see them again. Write "
