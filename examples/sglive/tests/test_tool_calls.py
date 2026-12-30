@@ -26,6 +26,7 @@ from gateway.session.gateway import Gateway
 from gateway.tool_calls import tool_action
 from patching import FakeObservation, patched, patched_all, unfocused_page
 from PIL import Image
+from playwright.async_api import Error as PlaywrightError
 from pydantic import JsonValue
 
 
@@ -1709,6 +1710,50 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(event["status"], "uncertain")
                         self.assertEqual(last["type"], "done")
                     page.act.assert_awaited_once()
+                finally:
+                    await gateway.http.aclose()
+
+    async def test_an_app_opens_although_another_window_came_to_the_front(
+        self,
+    ) -> None:
+        """ "Open the clock" said while the calculator was opening was cancelled, as the calculator came to the front."""
+        for action, is_cancelled in (
+            ({"action": "open_app", "name": "Clock"}, False),
+            ({"action": "set_system_mute", "state": "muted"}, False),
+            ({"action": "press_key", "key": "Enter"}, True),
+        ):
+            with self.subTest(action=action["action"]):
+                gateway = Gateway()
+                page = MagicMock()
+                page.act = AsyncMock()
+                page.page_ready = AsyncMock(return_value=False)
+                page.action_hits = AsyncMock(return_value=())
+                page.foreground.return_value = "calculator"
+                page.security_switch.return_value = None
+                page.set_system_mute = lambda muted: muted
+                gateway.tabs = Tabs([page])
+                gateway.task_target = ("finder", None)
+                gateway.executor = agent = executor.Executor(
+                    "", "local", gateway.tabs, AsyncMock(), AsyncMock(return_value=True)
+                )
+                agent.may_act.set()
+                agent.is_risky = AsyncMock(return_value=False)
+                gateway.on_executor_event = AsyncMock()
+                gateway.broadcast = AsyncMock()
+                try:
+                    with (
+                        patched("session", "MACOS", True),
+                        patched("session", "DESKTOP", True),
+                        patched("session", "CLIENT", False),
+                        patched("executor", "MACOS", True),
+                        patched("executor", "DESKTOP", True),
+                    ):
+                        if is_cancelled:
+                            with self.assertRaisesRegex(PlaywrightError, "Foreground"):
+                                await gateway.fast(action, 0)
+                            page.act.assert_not_awaited()
+                        else:
+                            self.assertTrue(await gateway.fast(action, 0))
                 finally:
                     await gateway.http.aclose()
 
