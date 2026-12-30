@@ -280,8 +280,19 @@ class MossTranscribeDiarizeEngineBuilder(
             raise ValueError(
                 "speculative_algorithm=DFLASH needs speculative_draft_model_path"
             )
-        elif not (current_platform.is_cuda() or current_platform.is_xpu()):
-            raise ValueError(f"{self.model_name} DFLASH needs a CUDA GPU or Intel XPU")
+        elif not (
+            current_platform.is_cuda()
+            or current_platform.is_rocm()
+            or current_platform.is_xpu()
+        ):
+            raise ValueError(
+                f"{self.model_name} DFLASH needs a CUDA GPU, AMD ROCm GPU "
+                "or Intel XPU"
+            )
+        elif current_platform.is_rocm() and overrides.get("tp_size", 1) != 1:
+            raise ValueError(
+                f"{self.model_name} DFLASH on AMD ROCm currently requires tp_size=1"
+            )
         else:
             # note (wilsonzheng0327): hosts without a draft never load its kernels.
             from sglang_omni.speculative.dflash_draft import prepare_dflash_draft
@@ -326,10 +337,14 @@ class MossTranscribeDiarizeEngineBuilder(
     ) -> ModelRunner[MossTranscribeDiarizeRequestData]:
         model_runner = MossTranscribeDiarizeModelRunner(model_worker, output_proc)
         model_runner.speculative_ignores_request_seed = True
-        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA and Intel XPU, where MOSS-TD's draft runs.
+        # note (wilsonzheng0327, siju-samuel): the shared verify penalty is validated on CUDA, AMD ROCm and Intel XPU, where MOSS-TD's draft runs.
         model_runner.speculative_repetition_penalty_owner = (
             "verify_logits"
-            if current_platform.is_cuda() or current_platform.is_xpu()
+            if (
+                current_platform.is_cuda()
+                or current_platform.is_rocm()
+                or current_platform.is_xpu()
+            )
             else None
         )
         return model_runner
