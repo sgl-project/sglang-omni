@@ -270,11 +270,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         if compile_local or (self.variant == "voxcpm2" and device.startswith("npu")):
             # note (koppx): The 16 kHz VoxCPM 1.0 checkpoint repeats short prompts with fused inference.
             if self.variant == "voxcpm2" or self.vae.out_sample_rate != 16000:
-                # note (Codex): Fused transformer preprocessing can cause repeated speech on Ascend.
-                if compile_local:
-                    model.model.prepare_for_inference(compile_local=True)
-                else:
-                    pass
+                model.model.prepare_for_inference(compile_local=compile_local)
                 self.vae.optimize_for_inference(
                     cast_decoder_bf16=self.variant == "voxcpm2"
                 )

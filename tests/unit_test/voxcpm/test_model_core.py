@@ -12,7 +12,12 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from torch import nn
 
 from sglang_omni.models.voxcpm_common import core, model
-from sglang_omni.models.voxcpm_common.audio_vae import AudioVAE, AudioVAEV2
+from sglang_omni.models.voxcpm_common.audio_vae import (
+    AudioVAE,
+    AudioVAEV2,
+    Snake1d,
+    snake,
+)
 from sglang_omni.models.voxcpm_common.audio_vae_arena import (
     AudioVAEGraphRunner,
     AudioVAEStateArena,
@@ -784,6 +789,91 @@ def test_rope_cache_rounds_to_model_construction_precision() -> None:
         torch.set_default_dtype(default_dtype)
     assert actual.dtype == torch.bfloat16
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+def test_npu_rotary_preserves_packed_values() -> None:
+    """LongRoPE must gather nonmonotonic positions without rotating V or mutating QKV."""
+    device = voxcpm_graph_device()
+    if device.type != "npu":
+        pytest.skip("Ascend rotary embedding requires NPU")
+    else:
+        pass
+    torch.manual_seed(73)
+    rotary = MiniCPMLongRoPE(
+        dict(num_attention_heads=16, kv_channels=128, max_position_embeddings=128),
+        version="v2",
+    ).to(device=device, dtype=torch.bfloat16)
+    positions = torch.tensor([53, 0, 53, 1], device=device)
+    packed = torch.randn(4, 2560, device=device, dtype=torch.bfloat16)
+    original = packed.clone()
+    query, key, _ = packed.split((2048, 256, 256), dim=-1)
+    expected = rotary(positions, query, key)
+    rotary.prepare_fused_cache()
+    actual = rotary(positions, query, key)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert torch.equal(packed, original)
+
+
+@pytest.mark.accelerator
+@pytest.mark.parametrize(
+    ("batch_size", "token_count"),
+    [(8, 5), (16, 11), (1, 65), (999, 5), (1000, 5)],
+)
+@torch.no_grad()
+def test_npu_packed_local_transformer(batch_size: int, token_count: int) -> None:
+    """Check grouped attention and residual propagation at encoder, solver and uncached lengths."""
+    device = voxcpm_graph_device()
+    if device.type != "npu":
+        pytest.skip("Ascend local transformer requires NPU")
+    else:
+        pass
+    torch.manual_seed(73)
+    transformer = (
+        core.LocalMiniCPMModel(
+            dict(
+                hidden_size=1024,
+                intermediate_size=4096,
+                num_hidden_layers=2,
+                num_attention_heads=16,
+                num_key_value_heads=2,
+                kv_channels=128,
+                max_position_embeddings=128,
+            ),
+            version="v2",
+        )
+        .to(device=device, dtype=torch.bfloat16)
+        .eval()
+    )
+    inputs = torch.randn(
+        batch_size, token_count, 1024, device=device, dtype=torch.bfloat16
+    )
+    expected = transformer(inputs)
+    transformer.pack_projections()
+    actual = transformer(inputs)
+    assert actual.shape == expected.shape and actual.dtype == expected.dtype
+    error_norm = (actual.float() - expected.float()).norm()
+    assert error_norm <= torch.finfo(actual.dtype).eps * expected.float().norm()
+
+
+@pytest.mark.accelerator
+@torch.no_grad()
+def test_npu_snake_uses_channel_weights_across_partial_tiles() -> None:
+    device = voxcpm_graph_device()
+    if device.type != "npu":
+        pytest.skip("Ascend Snake1d requires NPU")
+    else:
+        pass
+    torch.manual_seed(73)
+    activation = Snake1d(32).to(device=device, dtype=torch.bfloat16)
+    activation.alpha.uniform_(0.01, 2)
+    inputs = torch.randn(2, 2049, 32, device=device, dtype=torch.bfloat16).transpose(
+        1, 2
+    )
+    expected = snake(inputs.float(), activation.alpha.float()).to(inputs.dtype)
+    activation.fuse_parameters()
+    torch.testing.assert_close(activation(inputs), expected)
 
 
 def test_long_rope_version_shapes_and_bounds():
