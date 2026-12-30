@@ -209,7 +209,7 @@ def test_a_check_can_echo_the_headings(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-@pytest.mark.parametrize("last", ["done", "done Sent."])
+@pytest.mark.parametrize("last", ["done", "done Sent.", "note Draft\ndone Sent."])
 @pytest.mark.parametrize(
     "parts",
     [

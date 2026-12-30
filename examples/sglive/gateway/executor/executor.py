@@ -539,6 +539,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.used_draft = False
                     pending_frame = None
                     review = None
+                elif self.noted and not action_id:
+                    # note (Yanchuan Tang): so far only notes or a held switch, and a run started ahead of the router may still be dropped.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        pass
+                else:
+                    pass
                 terminal_eligible = False
                 terminal_result_count: int | None = None
                 if step and self.may_act.is_set():
@@ -1231,8 +1240,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
                 if NOTES:
                     left_page, left_label = noted_page, label
-                    title = look.title if CLIENT else await self.page.title()
-                    title = title or self.page.url
+                    if CLIENT:
+                        title = look.title or self.page.url
+                    elif DESKTOP:
+                        title = await self.page.title() or self.page.url
+                    else:
+                        # note (Yanchuan Tang): page.title() never returns on a page that hangs, and a URL can hold private data.
+                        title = await self.tabs.title(self.page, for_router=True)
                     # Two pages or windows often share a title, so it only labels the note.
                     if DESKTOP:
                         window = fence.window if MACOS else fence
@@ -1253,7 +1267,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         # A link to a section only changes the fragment.
                         noted_page = (self.page, self.page.url.partition("#")[0])
-                        label = f"tab {self.tabs.index + 1}: {title}"
+                        label = f"tab {self.tabs.index + 1}: {title}".removesuffix(": ")
                     self.remind_before_leaving = held_for_note == noted_page
                     held_for_note = None
                     if (
@@ -1374,7 +1388,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         action_origin = (
                             sample if len(results) == communication_results else None
                         )
-                        if terminal_only:
+                        if terminal_only and action["action"] != "note":
                             if self.stopped.is_set():
                                 return None
                             self.tabs.follow()
@@ -1561,7 +1575,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_attempted()
                         else:
                             pass
-                        if checked_done is not None:
+                        if checked_done is not None and action["action"] != "note":
                             listed = list_rows(self.last_reply)
                             if action["action"] == "done" and (
                                 action.get("answer") or listed
@@ -1639,14 +1653,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             DESKTOP
                             and not (MACOS or CLIENT)
                             and action["action"] == "click"
-                            and (label := action.get("element", "")).startswith(
+                            and (taskbar_name := action.get("element", "")).startswith(
                                 "Taskbar: "
                             )
                         ):
                             matches = [
                                 control
                                 for control in self.table
-                                if control["name"] == label
+                                if control["name"] == taskbar_name
                             ]
                             if len(matches) == 1 and "taskbar_runtime_id" in matches[0]:
                                 (entry,) = matches
@@ -1706,6 +1720,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 # Without this line the next prompt could be the same, and so could the reply.
                                 history.append("note   already under Notes")
                                 communication_history_count += 1
+                            if terminal_result_count == len(results):
+                                # A note after the last action does not take away the final look.
+                                terminal_result_count += 1
+                            else:
+                                pass
                             results.append("note   saved under Notes")
                             communication_results += 1
                             continue
