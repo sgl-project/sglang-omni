@@ -753,7 +753,10 @@ class RealtimeTranscriptionSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await self.send_error("server_error", "transcription_failed", str(exc))
+            if is_final or self.active_segment is segment:
+                await self.send_error("server_error", "transcription_failed", str(exc))
+            else:
+                pass
             return
         finally:
             if self.inflight_request_id == request_id:

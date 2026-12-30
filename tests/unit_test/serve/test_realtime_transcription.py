@@ -116,6 +116,17 @@ class BlockingClient(FakeClient):
         )
 
 
+class FailingFirstClient(BlockingClient):
+    async def completion(
+        self, request: GenerateRequest, *, request_id: str
+    ) -> CompletionResult:
+        result = await super().completion(request, request_id=request_id)
+        if len(self.calls) == 1:
+            raise RuntimeError("queue full")
+        else:
+            return result
+
+
 class BlockingSecondClient(FakeClient):
     def __init__(self) -> None:
         super().__init__([])
@@ -255,6 +266,60 @@ async def test_audio_during_decode_coalesces_to_one_followup_refresh(
         (0, 4000),
     ]
     await session.teardown()
+
+
+@pytest.mark.asyncio
+async def test_commit_supersedes_a_failing_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A late partial error made clients abandon the successful final transcript."""
+    session, websocket, _client = await make_session(monkeypatch)
+    client = FailingFirstClient()
+    session.client = client  # type: ignore[assignment]
+
+    await session.dispatch(audio_event(make_pcm(2.0)))
+    await client.started.wait()
+    await session.dispatch(audio_event(make_pcm(0.5)))
+    await session.dispatch({"type": "input_audio_buffer.commit"})
+    client.release.set()
+    await session.dispatch({"type": "transcription.done"})
+
+    assert not [event for event in websocket.events if event["type"] == "error"]
+    final, completed = websocket.events[-2:]
+    assert final["type"] == "transcription.segment"
+    assert final["is_final"] and final["audio_end_ms"] == 2500
+    assert completed["type"] == "transcription.completed"
+    assert final["text"] == completed["text"] == "text-2"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_final", [False, True])
+async def test_active_partial_and_final_failures_reach_the_client(
+    monkeypatch: pytest.MonkeyPatch, is_final: bool
+) -> None:
+    """Clients must still see errors from active partials and committed finals."""
+    session, websocket, _client = await make_session(monkeypatch)
+    client = FailingFirstClient()
+    session.client = client  # type: ignore[assignment]
+
+    if is_final:
+        await session.dispatch(audio_event(make_pcm(0.5)))
+        await session.dispatch({"type": "input_audio_buffer.commit"})
+    else:
+        await session.dispatch(audio_event(make_pcm(2.0)))
+    await client.started.wait()
+    client.release.set()
+    for _ in range(10):
+        await asyncio.sleep(0)
+        if websocket.events[-1]["type"] == "error":
+            break
+        else:
+            pass
+    await session.teardown()
+
+    assert websocket.events[-1]["type"] == "error"
+    assert websocket.events[-1]["error"]["code"] == "transcription_failed"
+    assert websocket.events[-1]["error"]["message"] == "queue full"
 
 
 @pytest.mark.asyncio
