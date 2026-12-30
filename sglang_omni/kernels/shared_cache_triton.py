@@ -923,6 +923,168 @@ def _fused_multi_seg_decode_neox_kernel(
     )
 
 
+@triton.jit
+def _fused_multi_seg_decode_partial_neox_kernel(
+    q_ptr,
+    cos_sin_ptr,
+    k_cache_ptr,
+    v_cache_ptr,
+    slots_ptr,
+    seg_q_pos_ptr,
+    seg_offsets_ptr,
+    seg_lens_ptr,
+    out_ptr,
+    stride_qw,
+    stride_qh,
+    stride_qd,
+    stride_cn,
+    stride_cd,
+    stride_ks,
+    stride_kh,
+    stride_kd,
+    stride_vs,
+    stride_vh,
+    stride_vd,
+    stride_ow,
+    stride_oh,
+    stride_od,
+    sm_scale: float,
+    max_pos: int,
+    max_segments: tl.constexpr,
+    group_size: tl.constexpr,
+    head_dim: tl.constexpr,
+    rotary_dim: tl.constexpr,
+    half_rot: tl.constexpr,
+    pass_dim: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_HALF_ROT: tl.constexpr,
+    BLOCK_PASS: tl.constexpr,
+):
+    """Single-kernel multi-segment decode with Partial NeoX RoPE (e.g. Qwen4 d=256, r=64)."""
+    w = tl.program_id(0)
+    qh = tl.program_id(1)
+    kvh = qh // group_size
+
+    r_offs = tl.arange(0, BLOCK_HALF_ROT)
+    r_mask = r_offs < half_rot
+    p_offs = tl.arange(0, BLOCK_PASS)
+    p_mask = p_offs < pass_dim
+
+    q_base = q_ptr + w * stride_qw + qh * stride_qh
+    q_r1 = tl.load(q_base + r_offs * stride_qd, mask=r_mask, other=0.0).to(tl.float32)
+    q_r2 = tl.load(
+        q_base + (r_offs + half_rot) * stride_qd, mask=r_mask, other=0.0
+    ).to(tl.float32)
+    q_p = tl.load(
+        q_base + (p_offs + rotary_dim) * stride_qd, mask=p_mask, other=0.0
+    ).to(tl.float32)
+
+    m_i = -float("inf")
+    l_i = 0.0
+    acc_r1 = tl.zeros([BLOCK_HALF_ROT], dtype=tl.float32)
+    acc_r2 = tl.zeros([BLOCK_HALF_ROT], dtype=tl.float32)
+    acc_p = tl.zeros([BLOCK_PASS], dtype=tl.float32)
+
+    for seg in range(0, max_segments):
+        flat = w * max_segments + seg
+        kv_len = tl.load(seg_lens_ptr + flat).to(tl.int32)
+        if kv_len > 0:
+            kv_start = tl.load(seg_offsets_ptr + flat).to(tl.int32)
+            q_off = tl.load(seg_q_pos_ptr + flat).to(tl.int32)
+            is_neg = q_off < 0
+            abs_off = tl.where(is_neg, -q_off, q_off)
+            abs_off = tl.minimum(abs_off, max_pos - 1)
+
+            c_base = cos_sin_ptr + abs_off * stride_cn
+            cos = tl.load(c_base + r_offs * stride_cd, mask=r_mask, other=1.0).to(
+                tl.float32
+            )
+            sin = tl.load(
+                c_base + (r_offs + half_rot) * stride_cd, mask=r_mask, other=0.0
+            ).to(tl.float32)
+            sin = tl.where(is_neg, -sin, sin)
+
+            qr1 = q_r1 * cos - q_r2 * sin
+            qr2 = q_r2 * cos + q_r1 * sin
+
+            for block_start in range(0, kv_len, BLOCK_N):
+                n_offs = block_start + tl.arange(0, BLOCK_N)
+                n_mask = n_offs < kv_len
+                phys_slots = tl.load(
+                    slots_ptr + kv_start + n_offs, mask=n_mask, other=0
+                ).to(tl.int64)
+
+                k_base = k_cache_ptr + phys_slots[:, None] * stride_ks + kvh * stride_kh
+                k_r1 = tl.load(
+                    k_base + r_offs[None, :] * stride_kd,
+                    mask=n_mask[:, None] & r_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                k_r2 = tl.load(
+                    k_base + (r_offs[None, :] + half_rot) * stride_kd,
+                    mask=n_mask[:, None] & r_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                k_p = tl.load(
+                    k_base + (p_offs[None, :] + rotary_dim) * stride_kd,
+                    mask=n_mask[:, None] & p_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+
+                scores = (
+                    tl.sum(k_r1 * qr1[None, :], axis=1)
+                    + tl.sum(k_r2 * qr2[None, :], axis=1)
+                    + tl.sum(k_p * q_p[None, :], axis=1)
+                ) * sm_scale
+                scores = tl.where(n_mask, scores, -float("inf"))
+
+                m_ij = tl.max(scores, axis=0)
+                m_new = tl.maximum(m_i, m_ij)
+                alpha = tl.where(m_i > -1e30, tl.exp(m_i - m_new), 0.0)
+                p = tl.where(n_mask, tl.exp(scores - m_new), 0.0)
+                l_i = l_i * alpha + tl.sum(p, axis=0)
+
+                v_base = v_cache_ptr + phys_slots[:, None] * stride_vs + kvh * stride_vh
+                v_r1 = tl.load(
+                    v_base + r_offs[None, :] * stride_vd,
+                    mask=n_mask[:, None] & r_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                v_r2 = tl.load(
+                    v_base + (r_offs[None, :] + half_rot) * stride_vd,
+                    mask=n_mask[:, None] & r_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+                v_p = tl.load(
+                    v_base + (p_offs[None, :] + rotary_dim) * stride_vd,
+                    mask=n_mask[:, None] & p_mask[None, :],
+                    other=0.0,
+                ).to(tl.float32)
+
+                acc_r1 = acc_r1 * alpha + tl.sum(v_r1 * p[:, None], axis=0)
+                acc_r2 = acc_r2 * alpha + tl.sum(v_r2 * p[:, None], axis=0)
+                acc_p = acc_p * alpha + tl.sum(v_p * p[:, None], axis=0)
+                m_i = m_new
+
+    safe_l = tl.where(l_i > 0.0, l_i, 1.0)
+    o_base = out_ptr + w * stride_ow + qh * stride_oh
+    tl.store(
+        o_base + r_offs * stride_od,
+        (acc_r1 / safe_l).to(out_ptr.dtype.element_ty),
+        mask=r_mask,
+    )
+    tl.store(
+        o_base + (r_offs + half_rot) * stride_od,
+        (acc_r2 / safe_l).to(out_ptr.dtype.element_ty),
+        mask=r_mask,
+    )
+    tl.store(
+        o_base + (p_offs + rotary_dim) * stride_od,
+        (acc_p / safe_l).to(out_ptr.dtype.element_ty),
+        mask=p_mask,
+    )
+
+
 def fused_multi_seg_decode(
     q: torch.Tensor,
     cos_sin_cache: torch.Tensor,
@@ -936,12 +1098,16 @@ def fused_multi_seg_decode(
     sm_scale: float,
     is_neox_style: bool = True,
     block_n: int = 64,
+    rotary_dim: Optional[int] = None,
 ) -> torch.Tensor:
     """Fused multi-segment decode attention with in-register NeoX Q rotation.
 
+    Supports both full RoPE (``rotary_dim == head_dim``) and partial RoPE
+    (``rotary_dim < head_dim``, e.g., Qwen4 ``head_dim=256, rotary_dim=64``).
+
     Args:
         q: ``[W, Hq, D]`` (RMS-normalized, unrotated!)
-        cos_sin_cache: ``[max_pos, D]``
+        cos_sin_cache: ``[max_pos, rotary_dim]``
         k_cache, v_cache: ``[num_slots, Hkv, D]``
         slots: ``[total_slot_refs]`` int32
         seg_q_pos: ``[W * max_segments]`` int32 (segment-relative Q RoPE offset)
@@ -949,13 +1115,18 @@ def fused_multi_seg_decode(
         seg_lens: ``[W * max_segments]`` int32 (0 for padded segments)
     """
     w_dim, n_q_heads, head_dim = q.shape
+    r_dim = head_dim if rotary_dim is None else int(rotary_dim)
     if _DISABLE_TRITON or not is_neox_style or q.device.type == "cpu":
         # Fallback to unfused 3-step path
         sub_q_row = torch.arange(w_dim, dtype=torch.long, device=q.device).repeat_interleave(
             max_segments
         )
         q_sub_rot = apply_rope_offset(
-            q[sub_q_row], seg_q_pos, cos_sin_cache, is_neox_style=is_neox_style
+            q[sub_q_row],
+            seg_q_pos,
+            cos_sin_cache,
+            is_neox_style=is_neox_style,
+            rotary_dim=r_dim,
         )
         seg_out, seg_lse = segment_attn_lse(
             q_sub_rot, k_cache, v_cache, slots, seg_offsets, seg_lens, sm_scale, block_n
@@ -967,12 +1138,53 @@ def fused_multi_seg_decode(
 
     n_kv_heads = k_cache.shape[1]
     group_size = n_q_heads // n_kv_heads
-    half_dim = head_dim // 2
-    block_half = triton.next_power_of_2(half_dim)
     q_c = q.contiguous()
     csc_c = cos_sin_cache.contiguous()
     out = torch.empty_like(q_c)
 
+    if r_dim < head_dim:
+        half_rot = r_dim // 2
+        pass_dim = head_dim - r_dim
+        _fused_multi_seg_decode_partial_neox_kernel[(w_dim, n_q_heads)](
+            q_c,
+            csc_c,
+            k_cache,
+            v_cache,
+            slots.contiguous(),
+            seg_q_pos.contiguous(),
+            seg_offsets.contiguous(),
+            seg_lens.contiguous(),
+            out,
+            q_c.stride(0),
+            q_c.stride(1),
+            q_c.stride(2),
+            csc_c.stride(0),
+            csc_c.stride(1),
+            k_cache.stride(0),
+            k_cache.stride(1),
+            k_cache.stride(2),
+            v_cache.stride(0),
+            v_cache.stride(1),
+            v_cache.stride(2),
+            out.stride(0),
+            out.stride(1),
+            out.stride(2),
+            sm_scale=float(sm_scale),
+            max_pos=csc_c.shape[0],
+            max_segments=max_segments,
+            group_size=group_size,
+            head_dim=head_dim,
+            rotary_dim=r_dim,
+            half_rot=half_rot,
+            pass_dim=pass_dim,
+            BLOCK_N=block_n,
+            BLOCK_HALF_ROT=triton.next_power_of_2(half_rot),
+            BLOCK_PASS=triton.next_power_of_2(pass_dim),
+        )
+        return out
+
+    half_dim = head_dim // 2
+    block_half = triton.next_power_of_2(half_dim)
     _fused_multi_seg_decode_neox_kernel[(w_dim, n_q_heads)](
         q_c,
         csc_c,

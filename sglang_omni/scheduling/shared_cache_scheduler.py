@@ -37,7 +37,9 @@ from sglang_omni.kernels.shared_cache_triton import (
 from sglang_omni.scheduling.shared_cache_gdn import (
     GDNStateCache,
     GDNStateDict,
+    fold_gdn_affine_chain,
     merge_gdn_block_states,
+    run_gdn_decode_step_static,
     run_shared_cache_gdn_step,
 )
 
@@ -413,6 +415,10 @@ class _SharedCacheStepPlan:
         Tuple[int, int, Tuple[SharedCacheBlock, ...], SharedCacheBlock], ...
     ] = ()
 
+    # Optional static GDN state buffers for graph-capturable batched decode
+    static_gdn_states: Optional[Dict[int, torch.Tensor]] = None
+    static_gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
+
 
 @dataclass
 class _PrefillGraphBucket:
@@ -446,6 +452,11 @@ class _DecodeGraphBucket:
     host_sub_q_rope_pos: torch.Tensor
     host_slot_offsets: torch.Tensor
     host_slot_lens: torch.Tensor
+    # Optional static GDN / PLE graph state buffers for hybrid Qwen3.5 / Qwen4
+    gdn_states: Optional[Dict[int, torch.Tensor]] = None
+    gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
+    gdn_worker_sigs: Optional[List[Optional[Tuple[Any, ...]]]] = None
+    ple_stub_backend: Any = None
 
 
 def _apply_rmsnorm(
@@ -524,6 +535,8 @@ class SharedCacheScheduler:
 
         self.full_attn_layer_ids: List[int] = []
         self.has_linear_attn: bool = False
+        # (layer_id, num_v_heads, head_v_dim, head_k_dim, conv_dim, conv_kernel, conv_dtype)
+        self._gdn_layer_specs: List[Tuple[int, int, int, int, int, int, torch.dtype]] = []
         first_attn_mod: Any = None
         for idx, layer in enumerate(self.model.model.layers):
             if hasattr(layer, "self_attn"):
@@ -539,6 +552,21 @@ class SharedCacheScheduler:
                     first_attn_mod = layer
             if hasattr(layer, "linear_attn"):
                 self.has_linear_attn = True
+                la_attn = getattr(layer.linear_attn, "attn", None)
+                if la_attn is not None and hasattr(la_attn, "conv_weights"):
+                    cw = la_attn.conv_weights
+                    lid = int(getattr(la_attn, "layer_id", idx))
+                    self._gdn_layer_specs.append(
+                        (
+                            lid,
+                            int(la_attn.num_v_heads),
+                            int(la_attn.head_v_dim),
+                            int(la_attn.head_k_dim),
+                            int(cw.shape[0]),
+                            int(cw.shape[1]),
+                            cw.dtype,
+                        )
+                    )
 
         if not self.full_attn_layer_ids:
             raise ValueError("Model contains no supported full-attention layers")
@@ -955,12 +983,8 @@ class SharedCacheScheduler:
             )
 
         # Decode mode: fused single-kernel Q-RoPE + multi-seg attn + LSE merge
-        # (fused kernel assumes full-dim NeoX RoPE; partial RoPE uses apply_rope_offset).
-        if (
-            plan.static_out_pad is not None
-            and self.is_neox_style
-            and self.rotary_dim == head_dim
-        ):
+        # (supports both full and partial NeoX RoPE).
+        if plan.static_out_pad is not None and self.is_neox_style:
             return fused_multi_seg_decode(
                 q,
                 cos_sin_cache,
@@ -973,6 +997,7 @@ class SharedCacheScheduler:
                 max_segments=plan.max_segments,
                 sm_scale=scaling,
                 is_neox_style=self.is_neox_style,
+                rotary_dim=self.rotary_dim,
             )
 
         q_sub = q[plan.sub_q_row]
@@ -1130,6 +1155,23 @@ class SharedCacheScheduler:
                 def _make_gdn_forward(mod, fallback_lid: int):
                     def _gdn_fwd(self_mod, forward_batch, mixed_qkv, a, b):
                         lid = int(getattr(mod, "layer_id", fallback_lid))
+                        if plan.static_gdn_states is not None and plan.static_gdn_conv_states is not None:
+                            return run_gdn_decode_step_static(
+                                mixed_qkv,
+                                a,
+                                b,
+                                conv_weights=mod.conv_weights,
+                                conv_bias=getattr(mod, "bias", None),
+                                activation=getattr(mod, "activation", "silu"),
+                                a_log=mod.A_log,
+                                dt_bias=mod.dt_bias,
+                                num_k_heads=int(mod.num_k_heads),
+                                num_v_heads=int(mod.num_v_heads),
+                                head_k_dim=int(mod.head_k_dim),
+                                head_v_dim=int(mod.head_v_dim),
+                                gdn_state=plan.static_gdn_states[lid],
+                                conv_state=plan.static_gdn_conv_states[lid],
+                            )
                         return run_shared_cache_gdn_step(
                             mixed_qkv,
                             a,
@@ -1373,6 +1415,17 @@ class SharedCacheScheduler:
             input_ids = torch.zeros((w,), dtype=torch.int64, device=self.device)
             positions = torch.zeros((w,), dtype=torch.int64, device=self.device)
             dummy_slot = 0  # SGLang slot 0 is reserved padding slot
+            gdn_states: Optional[Dict[int, torch.Tensor]] = None
+            gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
+            if self.has_linear_attn and self._gdn_layer_specs:
+                gdn_states = {
+                    lid: torch.zeros((w, hv, dv, dk), dtype=torch.float32, device=self.device)
+                    for lid, hv, dv, dk, _, _, _ in self._gdn_layer_specs
+                }
+                gdn_conv_states = {
+                    lid: torch.zeros((w, cdim, ck), dtype=cdtype, device=self.device)
+                    for lid, _, _, _, cdim, ck, cdtype in self._gdn_layer_specs
+                }
             plan = _SharedCacheStepPlan(
                 out_cache_loc=torch.full((w,), dummy_slot, dtype=torch.long, device=self.device),
                 key_rope_pos=torch.zeros((w,), dtype=torch.int32, device=self.device),
@@ -1388,17 +1441,68 @@ class SharedCacheScheduler:
                 # Sentinel tensors enable the zero-allocation merge fast path in graph mode
                 static_out_pad=torch.empty((0,), device=self.device),
                 static_lse_pad=torch.empty((0,), dtype=torch.float32, device=self.device),
+                static_gdn_states=gdn_states,
+                static_gdn_conv_states=gdn_conv_states,
             )
-            fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, w)
+            has_ple = bool(getattr(self.model.model, "has_ple", False))
+            ple_stub_backend: Any = None
+            ple_ctx_cm: Any = contextlib.nullcontext()
+            if has_ple:
+                from sglang.srt.mem_cache.ple_state_pool import NGRAM_PART, SHORT_CONV_PART
+                from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+                from sglang.srt.model_executor.forward_mode import ForwardMode
+                from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+
+                static_working = torch.arange(1, w + 1, dtype=torch.int32, device=self.device)
+                ple_stub_backend = types.SimpleNamespace(
+                    token_to_kv_pool=self.kv_pool,
+                    req_to_token_pool=self.req_to_token_pool,
+                    forward_state_slots=lambda seq_count, _=None, _w=static_working: types.SimpleNamespace(
+                        working=_w[:seq_count]
+                    ),
+                )
+                router = self.kv_pool.layer_router
+                ngram_pool = router.part_view(NGRAM_PART)
+                conv_pool = router.part_view(SHORT_CONV_PART)
+                reset_idx = torch.arange(1, w + 1, dtype=torch.long, device=self.device)
+                if ngram_pool.enabled:
+                    ngram_pool.reset_slots(reset_idx)
+                if conv_pool.enabled:
+                    conv_pool.reset_slots(reset_idx)
+                fb = ForwardBatch(
+                    forward_mode=ForwardMode.DECODE,
+                    batch_size=w,
+                    input_ids=input_ids,
+                    req_pool_indices=torch.arange(1, w + 1, dtype=torch.int64, device=self.device),
+                    seq_lens=torch.ones((w,), dtype=torch.int64, device=self.device),
+                    out_cache_loc=torch.ones((w,), dtype=torch.long, device=self.device),
+                    seq_lens_sum=w,
+                    global_num_tokens_cpu=[w],
+                    global_num_tokens_for_logprob_cpu=[w],
+                    is_extend_in_batch=False,
+                    seq_lens_cpu=torch.ones((w,), dtype=torch.int64),
+                    positions=positions,
+                    num_token_non_padded=torch.tensor([w], dtype=torch.int32, device=self.device),
+                )
+                ple_ctx_cm = forward_context(ForwardContext(attn_backend=ple_stub_backend), forward_batch=fb)
+            else:
+                fb = self._make_forward_batch(input_ids, positions, plan.out_cache_loc, w)
 
             # Warmup run in eager mode
-            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan):
+            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan), ple_ctx_cm:
                 hs = self.model.model(input_ids=input_ids, positions=positions, forward_batch=fb)
                 logits_out = self._compute_logits(hs[plan.last_indices])
             sync()
 
+            if has_ple:
+                from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
+
+                ple_ctx_cm = forward_context(ForwardContext(attn_backend=ple_stub_backend), forward_batch=fb)
+            else:
+                ple_ctx_cm = contextlib.nullcontext()
+
             g = graph_cls()
-            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan), graph_ctx(g):
+            with torch.inference_mode(), self._hook_qwen3_moe_attention(plan), ple_ctx_cm, graph_ctx(g):
                 hs = self.model.model(input_ids=input_ids, positions=positions, forward_batch=fb)
                 captured_logits = self._compute_logits(hs[plan.last_indices])
             sync()
@@ -1419,6 +1523,10 @@ class SharedCacheScheduler:
                 host_sub_q_rope_pos=torch.zeros((n_sub,), dtype=torch.int32),
                 host_slot_offsets=torch.zeros((n_sub,), dtype=torch.int32),
                 host_slot_lens=torch.zeros((n_sub,), dtype=torch.int32),
+                gdn_states=gdn_states,
+                gdn_conv_states=gdn_conv_states,
+                gdn_worker_sigs=[None] * w if (gdn_states is not None or has_ple) else None,
+                ple_stub_backend=ple_stub_backend,
             )
 
     def enable_auto_decode_graphs(
@@ -1797,12 +1905,105 @@ class SharedCacheScheduler:
                 for i, req in enumerate(reqs)
             )
             n_w = len(reqs)
-            bucket = (
-                None
-                if self.has_linear_attn
-                else self._find_decode_graph(n_w, max_segments, len(all_slots))
-            )
+            bucket = self._find_decode_graph(n_w, max_segments, len(all_slots))
             if bucket is not None:
+                # Seed GDN & PLE states ONLY on worker context change; steady-state decode is zero-copy!
+                if bucket.gdn_worker_sigs is not None:
+                    has_ple = bucket.ple_stub_backend is not None
+                    if has_ple:
+                        from sglang.srt.mem_cache.ple_state_pool import NGRAM_PART, SHORT_CONV_PART
+
+                        router = self.kv_pool.layer_router
+                        ngram_pool = router.part_view(NGRAM_PART)
+                        conv_pool = router.part_view(SHORT_CONV_PART)
+                    for w_i, (_, _, ctx_blocks, out_blk) in enumerate(gdn_requests):
+                        # Note: out_blk.num_tokens was already incremented by 1 before replay
+                        expected_sig = (
+                            tuple(id(b) for b in ctx_blocks),
+                            id(out_blk),
+                            out_blk.num_tokens - 1,
+                        )
+                        if bucket.gdn_worker_sigs[w_i] != expected_sig:
+                            write_in_ctx = any(b is out_blk for b in ctx_blocks)
+                            if bucket.gdn_states is not None and bucket.gdn_conv_states is not None:
+                                for lid, hv, dv, dk, cdim, ck, cdtype in self._gdn_layer_specs:
+                                    chain = [
+                                        (
+                                            b.linear_affine[lid][0].to(self.device),
+                                            b.linear_affine[lid][1].to(self.device),
+                                        )
+                                        for b in ctx_blocks
+                                        if lid in b.linear_affine
+                                    ]
+                                    if not write_in_ctx and lid in out_blk.linear_affine:
+                                        wa, wb = out_blk.linear_affine[lid]
+                                        chain.append((wa.to(self.device), wb.to(self.device)))
+                                    if chain:
+                                        bucket.gdn_states[lid][w_i].copy_(
+                                            fold_gdn_affine_chain(chain).squeeze(0)
+                                        )
+                                    else:
+                                        bucket.gdn_states[lid][w_i].zero_()
+                                    c_src = None
+                                    if out_blk.linear_conv_state.get(lid) is not None and (
+                                        write_in_ctx or out_blk.num_tokens > 1
+                                    ):
+                                        c_src = out_blk.linear_conv_state[lid]
+                                    else:
+                                        for b in reversed(ctx_blocks):
+                                            cv = b.linear_conv_state.get(lid)
+                                            if cv is not None:
+                                                c_src = cv
+                                                break
+                                    if c_src is not None:
+                                        bucket.gdn_conv_states[lid][w_i].copy_(
+                                            c_src.to(device=self.device, dtype=cdtype)
+                                        )
+                                    else:
+                                        bucket.gdn_conv_states[lid][w_i].zero_()
+                            if has_ple:
+                                slot_idx = torch.tensor([w_i + 1], dtype=torch.long, device=self.device)
+                                if ngram_pool.enabled:
+                                    src_ng = None
+                                    if out_blk.ple_ngram_state is not None and (
+                                        write_in_ctx or out_blk.num_tokens > 1
+                                    ):
+                                        src_ng = out_blk.ple_ngram_state
+                                    else:
+                                        for b in reversed(ctx_blocks):
+                                            if b.ple_ngram_state is not None:
+                                                src_ng = b.ple_ngram_state
+                                                break
+                                    if src_ng is not None:
+                                        ngram_pool.set_context(slot_idx, src_ng.unsqueeze(0))
+                                    else:
+                                        ngram_pool.reset_slots(slot_idx)
+                                if conv_pool.enabled:
+                                    src_cv = None
+                                    if out_blk.ple_short_conv_state is not None and (
+                                        write_in_ctx or out_blk.num_tokens > 1
+                                    ):
+                                        src_cv = out_blk.ple_short_conv_state
+                                    else:
+                                        for b in reversed(ctx_blocks):
+                                            if b.ple_short_conv_state is not None:
+                                                src_cv = b.ple_short_conv_state
+                                                break
+                                    if src_cv is not None:
+                                        conv_pool.conv_state[:, w_i + 1].copy_(
+                                            src_cv.to(
+                                                device=conv_pool.conv_state.device,
+                                                dtype=conv_pool.conv_state.dtype,
+                                            )
+                                        )
+                                    else:
+                                        conv_pool.reset_slots(slot_idx)
+                        bucket.gdn_worker_sigs[w_i] = (
+                            tuple(id(b) for b in ctx_blocks),
+                            id(out_blk),
+                            out_blk.num_tokens,
+                        )
+
                 # Vectorized host staging -> bulk H2D copy (zero scalar NPU writes!)
                 m = bucket.max_segments
                 h_ids = bucket.host_input_ids.tolist()

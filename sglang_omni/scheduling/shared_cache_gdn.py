@@ -180,6 +180,112 @@ def update_rolling_conv_state(
     return torch.cat([conv_state[:, t:], new_cols], dim=-1).contiguous()
 
 
+def update_gdn_affine_rank1(
+    a_blk: torch.Tensor,
+    b_blk: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    beta: torch.Tensor,
+    decay: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compose ``(a_blk, b_blk)`` with a single rank-1 GDN step in ``O(d^2)``.
+
+    Exact algebraic equivalent of
+    ``compose_gdn_affine((a_blk, b_blk), gdn_step_affine(k, v, beta, decay))``
+    without forming ``torch.eye`` or ``[d, d] @ [d, d]`` matrix products:
+      ``A_next = decay * (A - beta * (A @ k) k^T)``
+      ``B_next = decay * (B - beta * (B @ k) k^T) + beta * v k^T``
+    """
+    kf = k.to(torch.float32)  # [..., H, d_k]
+    vf = v.to(torch.float32)  # [..., H, d_v]
+    bf = beta.to(torch.float32).unsqueeze(-1).unsqueeze(-1)
+    df = decay.to(torch.float32).unsqueeze(-1).unsqueeze(-1)
+    k_col = kf.unsqueeze(-1)  # [..., H, d_k, 1]
+    k_row = kf.unsqueeze(-2)  # [..., H, 1, d_k]
+    ak = torch.matmul(a_blk.to(torch.float32), k_col)
+    bk = torch.matmul(b_blk.to(torch.float32), k_col)
+    a_next = df * (a_blk.to(torch.float32) - bf * ak * k_row)
+    b_next = df * (b_blk.to(torch.float32) - bf * bk * k_row) + bf * (
+        vf.unsqueeze(-1) * k_row
+    )
+    return a_next, b_next
+
+
+def run_gdn_decode_step_static(
+    mixed_qkv: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    conv_weights: torch.Tensor,
+    conv_bias: Optional[torch.Tensor],
+    activation: Optional[str],
+    a_log: torch.Tensor,
+    dt_bias: torch.Tensor,
+    num_k_heads: int,
+    num_v_heads: int,
+    head_k_dim: int,
+    head_v_dim: int,
+    gdn_state: torch.Tensor,
+    conv_state: torch.Tensor,
+) -> torch.Tensor:
+    """Batched, zero-loop, graph-capturable GDN decode step updating states in place.
+
+    Args:
+        mixed_qkv: ``[W, 2 * key_dim + value_dim]``
+        a, b: ``[W, num_v_heads]``
+        gdn_state: ``[W, num_v_heads, head_v_dim, head_k_dim]`` fp32 (updated in place)
+        conv_state: ``[W, conv_dim, K]`` (updated in place)
+    """
+    orig_dtype = mixed_qkv.dtype
+    key_dim = num_k_heads * head_k_dim
+    value_dim = num_v_heads * head_v_dim
+    conv_kernel = int(conv_weights.shape[1])
+
+    # 1. Rolling causal depthwise conv1d update (pure tensor ops, static shapes)
+    x_col = mixed_qkv.to(conv_state.dtype).unsqueeze(-1)  # [W, conv_dim, 1]
+    if conv_kernel > 1:
+        new_conv = torch.cat([conv_state[:, :, 1:], x_col], dim=-1)
+    else:
+        new_conv = x_col
+    conv_state.copy_(new_conv)
+
+    conv_out = (
+        new_conv.to(torch.float32) * conv_weights.to(torch.float32).unsqueeze(0)
+    ).sum(dim=-1)  # [W, conv_dim]
+    if conv_bias is not None:
+        conv_out = conv_out + conv_bias.to(torch.float32).unsqueeze(0)
+    if activation == "silu":
+        conv_out = F.silu(conv_out)
+
+    # 2. Split Q/K/V, L2-normalize Q and K, apply GQA repeat
+    w_dim = mixed_qkv.shape[0]
+    q_raw, k_raw, v_raw = conv_out.split([key_dim, key_dim, value_dim], dim=-1)
+    q = F.normalize(
+        q_raw.view(w_dim, num_k_heads, head_k_dim), p=2, dim=-1, eps=1e-6
+    ) * (head_k_dim ** -0.5)
+    k = F.normalize(k_raw.view(w_dim, num_k_heads, head_k_dim), p=2, dim=-1, eps=1e-6)
+    v = v_raw.view(w_dim, num_v_heads, head_v_dim)
+    if num_v_heads != num_k_heads:
+        rep = num_v_heads // num_k_heads
+        q = q.repeat_interleave(rep, dim=1)
+        k = k.repeat_interleave(rep, dim=1)
+
+    # 3. Gates & in-place rank-1 delta-rule recurrence
+    beta = torch.sigmoid(b.to(torch.float32)).unsqueeze(-1)  # [W, H_v, 1]
+    g = -torch.exp(a_log.to(torch.float32)).unsqueeze(0) * F.softplus(
+        a.to(torch.float32) + dt_bias.to(torch.float32).unsqueeze(0)
+    )
+    decay = torch.exp(g).unsqueeze(-1).unsqueeze(-1)  # [W, H_v, 1, 1]
+
+    gdn_state.mul_(decay)
+    # Match S_next = decay * S @ (I - beta * k k^T) + beta * v k^T
+    v_hat = torch.matmul(gdn_state, k.unsqueeze(-1)).squeeze(-1)  # [W, H_v, d_v]
+    delta = beta * (v - v_hat)
+    gdn_state.add_(delta.unsqueeze(-1) * k.unsqueeze(-2))
+    out = torch.matmul(gdn_state, q.unsqueeze(-1)).squeeze(-1)  # [W, H_v, d_v]
+    return out.to(orig_dtype)
+
+
 def run_shared_cache_gdn_step(
     mixed_qkv: torch.Tensor,
     a: torch.Tensor,
@@ -322,17 +428,24 @@ def run_shared_cache_gdn_step(
 
         req_outs = []
         for t in range(t_req):
-            a_step, b_step = gdn_step_affine(
-                k[t : t + 1], v[t : t + 1], beta[t : t + 1], decay[t : t + 1]
-            )
-            state = torch.matmul(state, a_step) + b_step
+            kt = k[t : t + 1]
+            vt = v[t : t + 1]
+            bt = beta[t : t + 1]
+            dt = decay[t : t + 1]
+            bt4 = bt.unsqueeze(-1).unsqueeze(-1)
+            dt4 = dt.unsqueeze(-1).unsqueeze(-1)
+            # O(d^2) rank-1 delta-rule state update (no d x d matmul)
+            state = state * dt4
+            v_hat = torch.matmul(state, kt.unsqueeze(-1)).squeeze(-1)
+            state = state + (bt.unsqueeze(-1) * (vt - v_hat)).unsqueeze(-1) * kt.unsqueeze(-2)
             out_t = torch.matmul(state, q[t : t + 1].unsqueeze(-1)).squeeze(-1)
             req_outs.append(out_t)
-            blk_affine = (
-                (a_step, b_step)
-                if blk_affine is None
-                else compose_gdn_affine(blk_affine, (a_step, b_step))
-            )
+            if blk_affine is None:
+                blk_affine = gdn_step_affine(kt, vt, bt, dt)
+            else:
+                blk_affine = update_gdn_affine_rank1(
+                    blk_affine[0], blk_affine[1], kt, vt, bt, dt
+                )
 
         if blk_affine is not None:
             write_to.linear_affine[layer_id] = blk_affine

@@ -1071,3 +1071,108 @@ def test_hybrid_qwen4_merge_and_append_blocks():
 
     assert torch.allclose(fut_m.result()[1], ref_logits, atol=1e-4, rtol=1e-4)
     assert torch.allclose(fut_a.result()[1], ref_logits, atol=1e-4, rtol=1e-4)
+
+
+def test_triton_fused_multi_seg_decode_partial_rope():
+    dev = _get_test_device()
+    torch.manual_seed(42)
+    w, hq, hkv, d, r_dim = 2, 8, 1, 256, 64
+    max_segs = 3
+    q = torch.randn(w, hq, d, device=dev, dtype=torch.bfloat16)
+    csc = torch.randn(128, r_dim, device=dev, dtype=torch.bfloat16)
+    k_cache = torch.randn(128, hkv, d, device=dev, dtype=torch.bfloat16)
+    v_cache = torch.randn(128, hkv, d, device=dev, dtype=torch.bfloat16)
+
+    slots_list = []
+    offsets = []
+    lens = []
+    q_pos = []
+    for wi in range(w):
+        seg_lens_w = [10, 5, 0] if wi == 0 else [7, 4, 3]
+        total = sum(seg_lens_w)
+        start = 0
+        for sl in seg_lens_w:
+            offsets.append(len(slots_list))
+            lens.append(sl)
+            q_pos.append((total - 1 - start) if sl > 0 else 0)
+            slots_list.extend(range(1 + len(slots_list), 1 + len(slots_list) + sl))
+            start += sl
+
+    slots = torch.tensor(slots_list, dtype=torch.int32, device=dev)
+    seg_offsets = torch.tensor(offsets, dtype=torch.int32, device=dev)
+    seg_lens = torch.tensor(lens, dtype=torch.int32, device=dev)
+    seg_q_pos = torch.tensor(q_pos, dtype=torch.int32, device=dev)
+
+    out_fused = fused_multi_seg_decode(
+        q, csc, k_cache, v_cache, slots, seg_q_pos, seg_offsets, seg_lens,
+        max_segments=max_segs, sm_scale=d ** -0.5, is_neox_style=True, rotary_dim=r_dim,
+    )
+
+    sub_q_row = torch.arange(w, dtype=torch.long, device=dev).repeat_interleave(max_segs)
+    q_rot = apply_rope_offset(q[sub_q_row], seg_q_pos, csc, is_neox_style=True, rotary_dim=r_dim)
+    seg_out, seg_lse = segment_attn_lse(
+        q_rot, k_cache, v_cache, slots, seg_offsets, seg_lens, sm_scale=d ** -0.5
+    )
+    out_ref = merge_attn_states(
+        seg_out.view(w, max_segs, hq, d), seg_lse.view(w, max_segs, hq)
+    )
+    assert torch.allclose(out_fused.float(), out_ref.float(), atol=2e-2, rtol=2e-2)
+
+
+def test_gdn_rank1_and_static_decode_equivalence():
+    from sglang_omni.scheduling.shared_cache_gdn import (
+        compose_gdn_affine,
+        gdn_step_affine,
+        run_gdn_decode_step_static,
+        run_shared_cache_gdn_step,
+        update_gdn_affine_rank1,
+    )
+
+    torch.manual_seed(99)
+    nk, nv, dk, dv, ck = 2, 4, 8, 8, 4
+    conv_dim = 2 * nk * dk + nv * dv
+    k = torch.nn.functional.normalize(torch.randn(1, nv, dk), p=2, dim=-1)
+    v = torch.randn(1, nv, dv)
+    beta = torch.sigmoid(torch.randn(1, nv))
+    decay = torch.exp(-torch.rand(1, nv) * 0.5)
+
+    a0, b0 = gdn_step_affine(k, v, beta, decay)
+    k2 = torch.nn.functional.normalize(torch.randn(1, nv, dk), p=2, dim=-1)
+    v2 = torch.randn(1, nv, dv)
+    b2 = torch.sigmoid(torch.randn(1, nv))
+    d2 = torch.exp(-torch.rand(1, nv) * 0.5)
+
+    a_ref, b_ref = compose_gdn_affine((a0, b0), gdn_step_affine(k2, v2, b2, d2))
+    a_r1, b_r1 = update_gdn_affine_rank1(a0, b0, k2, v2, b2, d2)
+    assert torch.allclose(a_r1, a_ref, atol=1e-5, rtol=1e-5)
+    assert torch.allclose(b_r1, b_ref, atol=1e-5, rtol=1e-5)
+
+    # Compare run_gdn_decode_step_static against run_shared_cache_gdn_step
+    cw = torch.randn(conv_dim, ck) * 0.1
+    a_log = torch.full((nv,), -0.5)
+    dt_bias = torch.zeros(nv)
+    qkv = torch.randn(2, conv_dim)
+    aa = torch.randn(2, nv)
+    bb = torch.randn(2, nv)
+
+    blks = [SharedCacheBlock(device=torch.device("cpu")), SharedCacheBlock(device=torch.device("cpu"))]
+    out_dyn = run_shared_cache_gdn_step(
+        qkv, aa, bb,
+        conv_weights=cw, conv_bias=None, activation="silu",
+        a_log=a_log, dt_bias=dt_bias,
+        num_k_heads=nk, num_v_heads=nv, head_k_dim=dk, head_v_dim=dv,
+        layer_id=0, gdn_requests=[(0, 1, (), blks[0]), (1, 2, (), blks[1])],
+    )
+    gdn_state = torch.zeros(2, nv, dv, dk, dtype=torch.float32)
+    conv_state = torch.zeros(2, conv_dim, ck, dtype=torch.float32)
+    out_st = run_gdn_decode_step_static(
+        qkv, aa, bb,
+        conv_weights=cw, conv_bias=None, activation="silu",
+        a_log=a_log, dt_bias=dt_bias,
+        num_k_heads=nk, num_v_heads=nv, head_k_dim=dk, head_v_dim=dv,
+        gdn_state=gdn_state, conv_state=conv_state,
+    )
+    assert torch.allclose(out_st, out_dyn, atol=1e-5, rtol=1e-5)
+    for w_i in range(2):
+        assert torch.allclose(conv_state[w_i], blks[w_i].linear_conv_state[0], atol=1e-5, rtol=1e-5)
+        assert torch.allclose(gdn_state[w_i], blks[w_i].linear_affine[0][1].squeeze(0), atol=1e-5, rtol=1e-5)
