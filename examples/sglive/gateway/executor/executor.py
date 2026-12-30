@@ -2805,10 +2805,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and not (DESKTOP and action["action"] == "annotate")
                             )
                             or typed_in_rebuilt_field
-                            or any(
-                                history_parts(history[-1])[1].startswith(word)
-                                for word in ("FAILED:", "UNSURE:")
-                            )
+                            or status == "failed"
+                            or (status == "uncertain" and client_outcome != "unchanged")
                         ):
                             break
                 if self.bad_replies and not self.stopped.is_set():

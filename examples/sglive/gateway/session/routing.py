@@ -2895,7 +2895,7 @@ class Routing:
                             result = {"status": "failed", "message": answer}
                         else:
                             try:
-                                await executor.check_text_length(
+                                number = await executor.check_text_length(
                                     action["text"], mode="dictate", limits=limits
                                 )
                             except TextTooLong:
@@ -2906,7 +2906,7 @@ class Routing:
                                 else:
                                     pass
                             else:
-                                await executor.enter_text(action["text"])
+                                await executor.enter_text(action["text"], number=number)
                     else:
                         await executor.enter_text(action["text"])
                 finally:

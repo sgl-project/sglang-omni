@@ -1642,11 +1642,12 @@ def test_number_field_keeps_both_minus_signs_on_tab(
     run_script(monkeypatch, ["type −2\nappend e−3\nkey Tab\n", "done"], check, html)
 
 
-@pytest.mark.parametrize("command", ["type 12,50", "append ,50"])
-def test_number_field_rejects_a_comma_before_enter(
-    monkeypatch: pytest.MonkeyPatch, command: str
+@pytest.mark.parametrize("command", ["type 12", "append "])
+@pytest.mark.parametrize("separator", [",", "，", "。", "٫"])
+def test_number_field_rejects_a_separator_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str, separator: str
 ) -> None:
-    """Chromium dropped the decimal comma and submitted 1250 instead of 12.50."""
+    """Chromium dropped the separator between 12 and 50 and submitted 1250."""
     content = """
     <form onsubmit="event.preventDefault();window.submitted=amount.valueAsNumber">
       <input id=amount type=number step=any value=12 oninput="window.edited=true">
@@ -1660,6 +1661,28 @@ def test_number_field_rejects_a_comma_before_enter(
             "[amount.valueAsNumber, window.edited, window.submitted]"
         ) == [12, None, None]
         assert "FAILED:" in texts[1] and "decimal point" in texts[1]
+
+    run_script(
+        monkeypatch, [f"{command}{separator}50\nenter\n", "done"], check, content
+    )
+
+
+@pytest.mark.parametrize("command", ["type 12.50", "append .50"])
+def test_number_field_checks_the_amount_before_enter(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """A page that swallowed the decimal point submitted 1250 instead of 12.50."""
+    content = """
+    <form onsubmit="event.preventDefault();window.submitted=true">
+      <input id=amount type=number step=any value=12 onbeforeinput="if(event.data==='.')event.preventDefault()">
+    </form>
+    <script>amount.focus()</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate("[amount.value, window.submitted]") == ["1250", None]
+        assert "FAILED:" in texts[1] and "amount" in texts[1]
 
     run_script(monkeypatch, [f"{command}\nenter\n", "done"], check, content)
 
