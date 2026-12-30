@@ -1,6 +1,6 @@
 """Checks that an SGLive runtime for Windows works where it is. scripts/build-sglive-windows.sh runs it with its Python.
 
-Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It opens no window
+Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It shows no window
 and no microphone, reads no screen and hooks no key: stand-ins take the place of what does.
 """
 
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tkinter
 from pathlib import Path
 
 UNUSED = "http://127.0.0.1:9/v1"
@@ -23,7 +22,21 @@ NEEDED = ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 LOAD = """
 from gateway import config
 config.settings = config.from_command_line(["--desktop", "--no-status-bar"])
-import gateway.server, gateway.desktop.windows, gateway.desktop.uia, gateway.bar.windows
+import tkinter
+import gateway.server, gateway.desktop.windows, gateway.desktop.uia
+from gateway.bar.windows import TextField
+
+# Tcl alone and the presence of tk.tcl do not exercise Tk's theme scripts.
+root = tkinter.Tk()
+try:
+    root.withdraw()
+    field = TextField(root, 1.0)
+    field.entry.insert("1.0", "Windows input")
+    root.update_idletasks()
+    if field.text() != "Windows input":
+        raise RuntimeError("the Windows bar lost its input")
+finally:
+    root.destroy()
 """
 DESKTOP = """
 import sys
@@ -100,11 +113,6 @@ def read_line(gateway: subprocess.Popen[bytes]) -> str:
 
 def main() -> None:
     subprocess.run(command("-c", LOAD), env=environment(), check=True)
-    # Opening a window is what loads these scripts, so a missing one shows only here.
-    interpreter = tkinter.Tcl()
-    scripts = Path(interpreter.eval("info library")).with_name(f"tk{tkinter.TkVersion}")
-    if not (scripts / "tk.tcl").is_file():
-        sys.exit(f"the bar has no Tk scripts in {scripts}")
     for package in Path(sys.prefix, "Lib/site-packages").glob("*.dist-info"):
         if not any(
             re.search(r"licen[cs]e|copying", path.name, re.IGNORECASE)

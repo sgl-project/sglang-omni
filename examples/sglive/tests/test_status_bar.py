@@ -1073,6 +1073,7 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
         start_bar.assert_called_once_with(
             [
                 sys.executable,
+                *(["-I", "-B"] if sys.flags.isolated else []),
                 "-m",
                 bar_control.BAR_MODULE,
                 "--bar-theme",

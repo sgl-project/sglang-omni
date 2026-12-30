@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -92,6 +93,62 @@ func TestGlobalResultShowsOneVisibleMatch(t *testing.T) {
 		settingsSearchQuery, settingsSearchIndexing, settingsSearchIndexResults = "", false, nil
 		if want := (settingsSearchResult{title: test.title, text: test.text}); len(got) != 1 || got[0] != want {
 			t.Errorf("%s: results = %+v, want %+v", strings.ToUpper(test.query), got, want)
+		}
+	}
+}
+
+// A group in global search represents its heading. Opening the group must
+// reveal its first control and keep the count stable for the same query.
+func TestSettingsSearchOpensSpeechModels(t *testing.T) {
+	for _, size := range [][2]int{{1107, 735}, {800, 530}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			a, _, tt := newTestApp(t)
+			tt.SetSize(size[0], size[1])
+			a.navigate("/settings/languages")
+			click(t, tt, "Find in settings")
+			tt.Type("m")
+			frames(tt)
+			before := a.settingsForm.findN
+			if before < 2 {
+				t.Fatal("expected at least two matches")
+			}
+			click(t, tt, "Speech models")
+			if a.shownPath() != modelsPath {
+				t.Fatalf("opened %q", a.shownPath())
+			}
+			if n := a.settingsForm.findN; n != before {
+				t.Errorf("same query has %d matches before navigation and %d after", before, n)
+			}
+			if !hasExact(tt, fmt.Sprintf("2 of %d", before)) {
+				t.Errorf("wrong selected match, got %d", a.settingsForm.find.cur)
+			}
+			title, ok := tt.Find("Speech models")
+			if !ok || title.Y < titleBarHeight || title.Y+title.H+rowH > float32(size[1]) {
+				t.Errorf("opening the heading left the first row below the viewport: %+v", title)
+			}
+			row, ok := tt.Find("Qwen3-ASR 0.6B (4bit)")
+			if !ok || row.Y < title.Y+title.H || row.Y+row.H > float32(size[1]) {
+				t.Errorf("opening Speech models did not reveal its controls: %+v", row)
+			}
+		})
+	}
+}
+
+func TestSettingsFindStableAcrossSections(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	for _, q := range []string{"e", "m", "o", "LLM", "audio", "voice", "settings", "models", "app", "model"} {
+		count := -1
+		for _, id := range []string{"languages", "models", "general", "privacy", "audio", "storage", "app-enhancement"} {
+			a.navigate("/settings/" + id)
+			a.settingsForm.search = q
+			frames(tt)
+			n := a.settingsForm.findN
+			if count < 0 {
+				count = n
+			}
+			if n == 0 || n != count {
+				t.Errorf("%q has %d matches on %s, want %d", q, n, id, count)
+			}
 		}
 	}
 }

@@ -12,8 +12,8 @@ import (
 )
 
 // TestSettingsFindIncludesGlobalResults: How it works' search counts and
-// marks matches in the other sections it shows as results, and Return
-// walks them without leaving the query's matches behind.
+// marks results in other sections. The App rules section label is not
+// a twelfth destination. Return walks the results without losing the query.
 func TestSettingsFindIncludesGlobalResults(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	i18n.SetLocale("zh-Hans")
@@ -21,13 +21,13 @@ func TestSettingsFindIncludesGlobalResults(t *testing.T) {
 	click(t, tt, i18n.T("Find in settings"))
 	a.settingsForm.search = "规则"
 	frames(tt)
-	if !hasExact(tt, "12 处") {
+	if !hasExact(tt, "11 处") {
 		t.Fatalf("the visible matches are not all counted: %q", tt.Texts())
 	}
-	for i := 1; i <= 12; i++ {
+	for i := 1; i <= 11; i++ {
 		tt.Key(0, ui.KeyEnter)
 		frames(tt)
-		if !hasExact(tt, fmt.Sprintf("第 %d 处，共 12 处", i)) {
+		if !hasExact(tt, fmt.Sprintf("第 %d 处，共 11 处", i)) {
 			t.Fatalf("match %d is not current: %q", i, tt.Texts())
 		}
 	}
