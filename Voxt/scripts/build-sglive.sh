@@ -83,6 +83,12 @@ while IFS= read -r -d '' module; do
   fi
 done < <(find "$stage" -type f \( -name '*.so' -o -name '*.dylib' \) -print0)
 
+# Tests and model conversion, which SGLive does not use. They have hidden files and names too long for an installer.
+find "$packages/numpy" -type d -name tests -prune -exec rm -rf {} +
+rm -rf "$packages"/onnxruntime/{tools,transformers,quantization}
+# Its licence is not where the check looks for one.
+cp "$packages/onnxruntime/LICENSE" "$packages"/onnxruntime-*.dist-info/
+
 cp -R "$GATEWAY" "$packages/gateway"
 rm -f "$packages"/gateway/native_mic.*
 # On the user's Mac there is no Swift compiler, and this copy is signed with the app (scripts/sglive/microphone.entitlements).

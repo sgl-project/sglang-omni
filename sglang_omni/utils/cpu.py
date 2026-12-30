@@ -261,9 +261,12 @@ class ThreadBudgetPlatform(Protocol):
 
 
 def compute_thread_defaults(
-    stage_name: str, model_stages: Container[str], platform: ThreadBudgetPlatform
+    stage_name: str,
+    model_stages: Container[str],
+    platform: ThreadBudgetPlatform,
+    pools: int = CPU_NODE_POOLS,
 ) -> dict[str, str]:
-    """OpenMP default for a pipeline's model stages on CPU."""
+    """OpenMP default for a pipeline's model stages on CPU, with a node's cores split over *pools* OpenMP pools."""
     if platform.is_cpu() and stage_name in model_stages:
         node_cores = platform.get_process_thread_budget()
         cores = effective_cpu_count()
@@ -272,9 +275,7 @@ def compute_thread_defaults(
         else:
             pass
         return {
-            "OMP_NUM_THREADS": str(
-                min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
-            )
+            "OMP_NUM_THREADS": str(min(max(cores // pools, 1), CPU_STAGE_MAX_THREADS))
         }
     else:
         return {}

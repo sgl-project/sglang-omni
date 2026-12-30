@@ -9,6 +9,7 @@ If Voxt contains SGLive, Settings → SGLive (under Features) turns it on. The s
 - **Speech model.** SGLive hears you with the speech model of Transcribe. The section names it only while it is not ready, or if it is an online service, which needs your consent.
 - **Check of the model.** Voxt sends one small test picture when you choose a model and each time SGLive opens. The section shows a check that failed or was slow.
 - **Microphone.** SGLive listens with the microphone set in System Settings → Sound, not with the one chosen in Microphone and sound.
+- **Sounds.** The start and stop sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off, but not while Voxt records for itself (`TestSGLiveMicSounds`).
 - **Proxy.** SGLive uses the proxy of the Mac, not one set in Voxt.
 - **Language.** The bar is in Chinese if the first language of macOS is Chinese, and otherwise in English. You can speak either to it.
 - **Look.** The bar opens in the theme, the accent color and the reading font of Settings → Appearance, like the other overlays. Turn on **Larger floating bar** in Settings → SGLive to enlarge the text, buttons and captions. Changes take effect the next time SGLive opens.

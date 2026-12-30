@@ -27,10 +27,14 @@ model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by defau
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
-pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" "websockets>=15" pillow anthropic
+pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" "websockets>=15" pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub
 playwright install chromium
 python -m gateway      # then open http://127.0.0.1:8900
 ```
+
+The first start downloads a 28 MB speaker model from Hugging Face in the background, so that other people in the room do not change a task. Without a connection SGLive works as usual and listens to everybody.
+
+While a task runs, SGLive listens to the person who asked for it by voice and to those who changed it. Longer speech of others is ignored unless it names SGLive (小助手) or is a clear stop, such as "stop" or "停下来". Nobody has to record their voice first, and voices are only kept in memory. A voice cannot be told from less than a second of speech, so a short "stop" or "yes" counts whoever says it. A task that was typed listens to everybody.
 
 The page is in Chinese or English. It follows the browser's language until you choose **中文** or **English** at the top, which also works in the middle of a task.
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -360,10 +361,26 @@ func (a *app) clearSGLiveStartNotice() {
 }
 
 func (a *app) showSGLive(view sgliveView) {
-	if a.bar.view != view {
+	if was := a.bar.view; was != view {
 		a.bar.view = view
 		a.buildTrayMenu()
 		a.syncHotkeys() // a card has no keys while the user types in the bar
+		if was.Mic != view.Mic {
+			a.sgliveMicSound(view.Mic)
+		}
+	}
+}
+
+// sgliveMicSound plays the start or the stop sound of a recording for SGLive's
+// microphone, but not into a recording of Voxt, which has its own sounds.
+func (a *app) sgliveMicSound(on bool) {
+	cue := stopCue
+	if on {
+		cue = startCue
+	}
+	sound, play := a.cueTarget(cue), a.playSound
+	if sound.Kind != sounds.KindNone && !a.sgliveHolds.held() {
+		a.async(func() { play(sound) })
 	}
 }
 

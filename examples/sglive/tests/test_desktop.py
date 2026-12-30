@@ -84,7 +84,7 @@ def batch_accessibility_reads(monkeypatch: pytest.MonkeyPatch) -> None:
         pass
 
 
-@dataclass
+@dataclass(eq=False)
 class Desktop:
     window: int = 1
     editable: int = 2
@@ -132,6 +132,9 @@ class Desktop:
 
     def is_text_field(self, element: object) -> bool:
         return self.editable_focus
+
+    def is_bar_field(self, element: object) -> bool:
+        return False
 
     def is_rebuilt_focus(self, before: int, now: int) -> bool:
         return False
@@ -5484,6 +5487,69 @@ class ButtonDesktop(Desktop):
         self.actions.append(self.label)
 
 
+@pytest.mark.parametrize("change", ["none", "broadcast", "capture"])
+def test_gaze_belongs_to_the_captured_window(monkeypatch, desktop, change):
+    @dataclass(frozen=True)
+    class Window(LargeDisplay):
+        window: int = 1
+        display: tuple[int, int, int, int] = (0, 0, 2560, 1440)
+
+    async def run():
+        page = ButtonDesktop()
+        original = Window()
+        page.foreground = Mock(return_value=original)
+        screenshot = page.screenshot
+
+        async def capture(*, target):
+            if change == "capture":
+                page.foreground.return_value = Window(display_id=2)
+            return await screenshot(target=target)
+
+        async def broadcast(event):
+            if change == "broadcast" and event["type"] == "task":
+                page.foreground.return_value = Window(window=2)
+
+        requests = []
+
+        async def deltas(self, client, image, text):
+            requests.append(text)
+            yield "done ok"
+
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        gateway.input_target = original
+        gateway.broadcast = broadcast
+        gateway.transcribe = AsyncMock(return_value="what is here")
+        monkeypatch.setattr(page, "screenshot", capture)
+        monkeypatch.setattr(Executor, "deltas", deltas)
+        monkeypatch.setattr(routing, "POLISH", False)
+        monkeypatch.setattr(
+            routing, "settings", routing.settings.model_copy(update={"gaze": True})
+        )
+        monkeypatch.setattr(
+            routing, "gaze_hint", AsyncMock(return_value="gaze sample\n")
+        )
+        monkeypatch.setattr(
+            routing, "route_request", AsyncMock(return_value={"action": "look"})
+        )
+        patch_all(monkeypatch, "executor", "STYLE", "line")
+        final = asyncio.Event()
+        final.set()
+        try:
+            gateway.pending = asyncio.create_task(
+                gateway.handle_utterance(b"voice", None, final)
+            )
+            await gateway.pending
+        finally:
+            await gateway.http.aclose()
+        assert len(requests) == 1
+        assert "what is here" in requests[0]
+        assert ("gaze sample" in requests[0]) == (change == "none")
+        assert page.captured[-1] == page.foreground()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "line,changed,pressed",
     [
@@ -7008,13 +7074,14 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     async def run() -> None:
         runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
         runner.may_act.set()
-        runner.may_act.user_speaks()
+        heard = asyncio.Event()
+        runner.hear_out = lambda check: heard.wait()
         action = {"action": "click", "x": 5, "y": 5}
         allowed = asyncio.create_task(runner.allowed(action, target, None))
         await asyncio.wait([allowed], timeout=0.2)
         assert allowed.done() is not waits
         confirm.assert_not_awaited()
-        runner.may_act.set()
+        heard.set()
         assert await allowed
         assert confirm.await_count == (point == "Pay")
 

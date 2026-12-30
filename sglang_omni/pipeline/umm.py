@@ -734,6 +734,7 @@ class UMMOutputRelay:
                         metadata=item.metadata,
                     )
                 )
+                del item
             elif message.type == "new_request":
                 self.outbox.put(
                     OutgoingMessage(
@@ -744,6 +745,8 @@ class UMMOutputRelay:
                 )
             else:
                 pass  # A stream end carries nothing to relay.
+            # note (shichangs): A timed-out receive would keep the last payload alive.
+            del message
 
     def stop(self) -> None:
         self.running = False
