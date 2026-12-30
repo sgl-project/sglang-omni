@@ -298,12 +298,12 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             results = self.encode_batch([item for item, _ in batch])
         except BaseException as exc:
             logger.exception("reference encode batch worker: encode failed")
-            results = [exc] * len(batch)
+            results = [fresh_exception(exc) for _ in batch]
         for (_, future), outcome in zip(batch, results):
             if future.cancelled():
                 continue
             elif isinstance(outcome, BaseException):
-                future.set_exception(fresh_exception(outcome))
+                future.set_exception(outcome)
             else:
                 future.set_result(outcome)
 
@@ -354,7 +354,8 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             try:
                 results.append(self._hook.encode_one(item))  # noqa: leading-underscore
             except Exception as exc:
-                results.append(exc)
+                # note (shichangs): The retry traceback points back to this frame and its successful results.
+                results.append(fresh_exception(exc))
         return results
 
     def get_or_encode(

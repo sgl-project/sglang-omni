@@ -27,15 +27,11 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 }
 
 // settingsSectionWidth is the width of a Settings section's content: the
-// page less the one main sidebar (or its icon rail).
+// page less the main sidebar (or its icon rail) and the column of sections.
 func settingsSectionWidth(c *ui.Context) float32 {
 	t := c.Theme()
 	w, _ := c.Size()
-	side := px(t, sidebarWidth)
-	if w < px(t, autoRailWidth) {
-		side = px(t, railWidth)
-	}
-	return min(px(t, settingsContentMaxW), w-side-2*px(t, pagePadX))
+	return min(px(t, settingsContentMaxW), w-sidebarInset-settingsNavWidth(c)-2*px(t, pagePadX))
 }
 
 // remoteProviderCards lists configured services first, then loopback and
