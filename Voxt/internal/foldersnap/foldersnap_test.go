@@ -64,7 +64,7 @@ func TestDiff(t *testing.T) {
 	}
 	write(t, dir, "becomes-folder/y.txt", "becomes-file")
 	must(t, os.Symlink("edit.txt", at("link")))
-	must(t, os.Chmod(at("sub/mode.txt"), 0o600))
+	must(t, os.Chmod(at("sub/mode.txt"), 0o400)) // on Windows, os.Chmod changes only the write bit
 
 	want := []Change{
 		{"2024", New, ""}, {"becomes-file", Changed, ""}, {"becomes-folder", Changed, ""}, {"delete.txt", Deleted, ""}, {"dropped", Deleted, ""},
