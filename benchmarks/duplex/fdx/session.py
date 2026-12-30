@@ -72,6 +72,62 @@ def fit_length(samples: NDArray[np.int16], length: int) -> NDArray[np.int16]:
     return np.concatenate([samples, padding])[:length]
 
 
+async def cut_cascade_response(
+    endpoint: RealtimeEndpoint,
+    playback: Playback,
+    trace: Trace,
+    heard_ms_by_response: dict[str, float],
+    response_id: str,
+    now_s: float,
+    fallback_item_id: str = "",
+    *,
+    replacement: bool = False,
+) -> None:
+    pending_segments = [
+        segment
+        for segment in playback.segments
+        if segment.response_id == response_id and segment.end_s > now_s
+    ] + playback.held.get(response_id, [])
+    dropped = playback.stop_response(response_id, now_s)
+    if dropped is None or (replacement and dropped == 0):
+        return
+    heard_segments = [
+        segment
+        for segment in playback.segments
+        if segment.response_id == response_id and segment.start_s < now_s
+    ]
+    heard_ms_by_response[response_id] = 1000 * sum(
+        len(segment.samples) / segment.sample_rate_hz for segment in heard_segments
+    )
+    cut_segment = (
+        heard_segments[-1]
+        if heard_segments
+        else (pending_segments[0] if pending_segments else None)
+    )
+    item_id = cut_segment.item_id if cut_segment else fallback_item_id
+    content_index = cut_segment.content_index if cut_segment else 0
+    item_heard_ms = 1000 * sum(
+        len(segment.samples) / segment.sample_rate_hz
+        for segment in heard_segments
+        if segment.item_id == item_id and segment.content_index == content_index
+    )
+    sample_rate_hz = (
+        pending_segments[0].sample_rate_hz
+        if pending_segments
+        else endpoint.output_rate_hz
+    )
+    trace.record(
+        "output_cancel",
+        response_id=response_id,
+        item_id=item_id,
+        dropped_s=dropped / sample_rate_hz,
+        heard_ms=heard_ms_by_response[response_id],
+        item_heard_ms=item_heard_ms,
+    )
+    if not replacement or (item_id and cut_segment is not None):
+        await endpoint.report_heard(item_id, item_heard_ms, content_index)
+
+
 async def collect_outputs(
     endpoint: RealtimeEndpoint,
     playback: Playback,
@@ -84,7 +140,25 @@ async def collect_outputs(
         now_s = trace.now_s()
         response_id = output_event.response_id
         if output_event.kind == "created":
-            previous = playback.open_response(response_id, now_s)
+            previous = playback.active_response_id
+            if (
+                response_id
+                and response_id not in playback.retired
+                and response_id != previous
+            ):
+                if previous:
+                    await cut_cascade_response(
+                        endpoint,
+                        playback,
+                        trace,
+                        heard_ms_by_response,
+                        previous,
+                        now_s,
+                        replacement=True,
+                    )
+                playback.open_response(response_id, now_s)
+            else:
+                previous = None
             if previous and control_events is not None:
                 control_events.append(
                     dict(command="replaced", response_id=previous, t_s=now_s)
@@ -185,24 +259,18 @@ async def collect_outputs(
         elif response_id in heard_ms_by_response:
             # note (luojiaxuan): speech_started and response.done both cancel a response.
             trace.record("output_cancel_repeat", response_id=response_id)
+        elif control_events is not None:
+            await cut_cascade_response(
+                endpoint,
+                playback,
+                trace,
+                heard_ms_by_response,
+                response_id,
+                now_s,
+                output_event.item_id,
+            )
         else:
-            pending_segments = [
-                segment
-                for segment in playback.segments
-                if segment.response_id == response_id and segment.end_s > now_s
-            ] + playback.held.get(response_id, [])
-            if control_events is not None:
-                dropped = playback.stop_response(response_id, now_s)
-                if dropped is None:
-                    continue
-                rate_hz = (
-                    pending_segments[0].sample_rate_hz
-                    if pending_segments
-                    else endpoint.output_rate_hz
-                )
-                dropped_s = dropped / rate_hz
-            else:
-                dropped_s = playback.cancel(now_s)
+            dropped_s = playback.cancel(now_s)
             heard_segments = [
                 segment
                 for segment in playback.segments
@@ -213,15 +281,7 @@ async def collect_outputs(
                 for segment in heard_segments
             )
             # note (luojiaxuan): a response may hold several items, and the endpoint truncates the one playing at the cut.
-            cut_segment = (
-                heard_segments[-1]
-                if heard_segments
-                else (
-                    pending_segments[0]
-                    if control_events is not None and pending_segments
-                    else None
-                )
-            )
+            cut_segment = heard_segments[-1] if heard_segments else None
             cut_item_id = cut_segment.item_id if cut_segment else output_event.item_id
             item_heard_ms = 1000 * sum(
                 len(segment.samples) / segment.sample_rate_hz
@@ -240,10 +300,7 @@ async def collect_outputs(
                 heard_ms=heard_ms_by_response[response_id],
                 item_heard_ms=item_heard_ms,
             )
-            if (
-                control_events is not None
-                or endpoint.endpoint_settings.profile_name == "cascade"
-            ):
+            if endpoint.endpoint_settings.profile_name == "cascade":
                 content_index = cut_segment.content_index if cut_segment else 0
                 await endpoint.report_heard(cut_item_id, item_heard_ms, content_index)
             else:

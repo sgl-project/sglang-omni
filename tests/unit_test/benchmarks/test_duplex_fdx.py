@@ -52,6 +52,7 @@ from benchmarks.duplex.fdx.scoring import (
     delivery_timing,
     score_run,
     stop_record,
+    u2_record,
     voiced_frames,
 )
 from benchmarks.duplex.fdx.session import (
@@ -225,6 +226,32 @@ def test_playback_queues_behind_cursor_and_triggers_on_heard_time() -> None:
     assert playback.trigger(0.5, 2.5) is None
 
 
+@pytest.mark.parametrize("actual", [False, True])
+def test_cascade_scoring_uses_actual_u2_start(actual: bool) -> None:
+    voiced = voiced_track([(0, 0.7), (1, 1.4), (2.4, 3.0)], 3.2)
+    result = dict(u2_start_s=0.8, onset_s=0.1)
+    if actual:
+        result["u2_actual_start_s"] = 1.1
+    record = u2_record(
+        result,
+        dict(u1_speech=[0, 0.5], u2_speech=[0.02, 0.12]),
+        voiced,
+        [(1.35, 1.6)],
+        horizon_s=0.3,
+        stop_gap_s=0.2,
+    )
+    assert result["u2_start_s"] == 0.8
+    if actual:
+        assert (record["i_s"], record["j_s"]) == (1.12, 1.22)
+        assert record["exposed"] and record["stalled_in_window"]
+        assert record["stop_s"] == pytest.approx(1.4)
+        assert record["stop_latency_s"] == pytest.approx(0.28)
+        assert record["next_onset_after_j_s"] == pytest.approx(1.18)
+    else:
+        assert (record["i_s"], record["j_s"]) == (0.82, 0.92)
+        assert not record["exposed"] and not record["stalled_in_window"]
+
+
 def test_cascade_pause_resume_preserves_samples_and_excludes_hold() -> None:
     playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.05)
     first = np.arange(1600, dtype="<i2") + 3000
@@ -332,6 +359,97 @@ def test_cascade_stop_and_cancel_report_one_item_cut(
     assert len(playback.segments[0].samples) == 600
     assert playback.segments[-1].response_id == "r2"
     assert delivery_timing(tmp_path / "trace.jsonl", 0)[0] == []
+
+
+@pytest.mark.parametrize("replacement", ["queued", "drained", "empty"])
+def test_cascade_replacement_reports_queued_cut_once(
+    tmp_path: Path, timer_loop: asyncio.SelectorEventLoop, replacement: str
+) -> None:
+    async def collect() -> (
+        tuple[Playback, ScriptedEndpoint, dict[str, float], list[dict[str, JsonValue]]]
+    ):
+        script = [(0, OutputEvent(kind="created", response_id="r1"))]
+        if replacement != "empty":
+            script.append(
+                (
+                    0,
+                    OutputEvent(
+                        kind="audio",
+                        response_id="r1",
+                        item_id="i1",
+                        content_index=2,
+                        audio=TONE_100MS,
+                        sample_rate_hz=OUTPUT_RATE_HZ,
+                    ),
+                )
+            )
+        script += [
+            (0, OutputEvent(kind="end", response_id="r1", terminal_status="completed")),
+            (
+                0.2 if replacement == "drained" else 0.025,
+                OutputEvent(kind="created", response_id="r2"),
+            ),
+            (0, OutputEvent(kind="stop", response_id="r1")),
+            (0, OutputEvent(kind="cancel", response_id="r1")),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r1",
+                    item_id="i1",
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+            (
+                0,
+                OutputEvent(
+                    kind="audio",
+                    response_id="r2",
+                    item_id="i2",
+                    audio=TONE_100MS,
+                    sample_rate_hz=OUTPUT_RATE_HZ,
+                ),
+            ),
+        ]
+        endpoint = ScriptedEndpoint(script)
+        endpoint.endpoint_settings = EndpointSettings(
+            endpoint_url="scripted",
+            profile_name="cascade",
+            timeout_s=1,
+            cascade_playback="tentative",
+        )
+        endpoint.closed_signal.set()
+        playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+        trace = Trace(tmp_path / "trace.jsonl")
+        heard: dict[str, float] = {}
+        events: list[dict[str, JsonValue]] = []
+        await collect_outputs(endpoint, playback, trace, heard, events)
+        trace.close()
+        return playback, endpoint, heard, events
+
+    with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
+        playback, endpoint, heard, events = runner.run(collect())
+    assert any(
+        event["command"] == "replaced" and event["response_id"] == "r1"
+        for event in events
+    )
+    if replacement == "queued":
+        assert endpoint.heard_reports == [("i1", pytest.approx(25))]
+        assert endpoint.heard_indices == [2]
+        assert heard["r1"] == pytest.approx(25)
+    else:
+        assert endpoint.heard_reports == []
+    samples = playback.diagnostics([], 0)["samples"]
+    if replacement != "empty":
+        assert samples["r1"]["received"] == 2400
+        assert samples["r1"]["played"] == (600 if replacement == "queued" else 2400)
+        assert samples["r1"]["discarded"] == (1800 if replacement == "queued" else 0)
+    assert samples["r2"]["played"] == 2400
+    assert playback.packets == (1 if replacement == "empty" else 2)
+    np.testing.assert_array_equal(
+        playback.segments[-1].samples, np.frombuffer(TONE_100MS, dtype="<i2")
+    )
 
 
 def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> None:
