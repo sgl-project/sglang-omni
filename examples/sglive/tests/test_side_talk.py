@@ -2019,7 +2019,12 @@ def test_an_answer_to_a_question_does_not_end_the_hold_of_a_stop_that_waits(
 
 @pytest.mark.parametrize(
     ("line", "focus"),
-    [(SEND, ""), ("key Enter", "message"), ("click 600 700 Next", "")],
+    [
+        (SEND, ""),
+        ("key Enter", "message"),
+        ("click 600 700 Next", ""),
+        ("ask click 600 700 Next", ""),
+    ],
 )
 def test_a_stop_that_begins_after_the_check_of_a_send_keeps_it_back(
     monkeypatch: pytest.MonkeyPatch, line: str, focus: str

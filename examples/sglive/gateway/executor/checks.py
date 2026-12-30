@@ -701,7 +701,8 @@ class PageChecks:
         activates = presses_focused(action)
         kind = action["action"]
         named = str(action.get("element") or "")
-        if action.get("ask"):
+        presses_button = activates or kind in ("click", "double_click", "long_press")
+        if action.get("ask") and (DESKTOP or not presses_button):
             return True
         elif presses_enter(action):
             # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
@@ -711,7 +712,7 @@ class PageChecks:
             return DESKTOP and bool(re.search(r"[\r\n]", action["text"]))
         elif kind in ("key", "press_key", "hold") and not activates:
             return not CARET_KEYS.issuperset(shortcut_tokens(str(action.get("key"))))
-        elif not activates and kind not in ("click", "double_click", "long_press"):
+        elif not presses_button:
             return kind not in UNDONE
         elif MACOS:
             return any(
@@ -738,7 +739,8 @@ class PageChecks:
                     self.heard_out_at = SpeechCheck()
                     return True
                 return bool(
-                    waits
+                    action.get("ask")
+                    or waits
                     or (labels and not is_harmless_button(labels, named))
                     or (link and await self.leaving_loses(destination=link))
                 )
