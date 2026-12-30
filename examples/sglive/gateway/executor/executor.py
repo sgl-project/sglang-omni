@@ -128,6 +128,7 @@ SKIPS_IN_A_ROW = 3
 # How often one request is compared with the screen; the done after the last check counts as it is.
 MAX_CHECKS = 2
 PARTIAL_RESULT_TIMEOUT_S = 30
+PARTIAL_RESULT_SHOT_TIMEOUT_S = 8
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -449,7 +450,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             if CLIENT and look is None:
                 return None
             async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
-                shot = await self.screenshot() if look is None else look.image
+                if look is None:
+                    # Note (Jiaxin Deng): the last click may still be opening its page, which must not be stopped.
+                    async with asyncio.timeout(PARTIAL_RESULT_SHOT_TIMEOUT_S):
+                        shot = await self.screenshot(may_stop_loading=False)
+                else:
+                    shot = look.image
                 self.remind_before_leaving = False
                 text = await self.step_text(task, history, controls=())
                 if self.chinese:
