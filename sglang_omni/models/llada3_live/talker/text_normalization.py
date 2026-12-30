@@ -29,7 +29,7 @@ _EMOJI_CODEPOINTS = {
 }
 
 
-def _in_ranges(codepoint: int, ranges: tuple[tuple[int, int], ...]) -> bool:
+def in_ranges(codepoint: int, ranges: tuple[tuple[int, int], ...]) -> bool:
     return any(start <= codepoint <= end for start, end in ranges)
 
 
@@ -43,16 +43,16 @@ def is_emoji_char(ch: str) -> bool:
     return (
         codepoint in _EMOJI_CODEPOINTS
         or codepoint in _EMOJI_COMPONENT_CODEPOINTS
-        or _in_ranges(codepoint, _EMOJI_RANGES)
-        or _in_ranges(codepoint, _EMOJI_COMPONENT_RANGES)
+        or in_ranges(codepoint, _EMOJI_RANGES)
+        or in_ranges(codepoint, _EMOJI_COMPONENT_RANGES)
     )
 
 
-def _is_ascii_word_char(ch: str) -> bool:
+def is_ascii_word_char(ch: str) -> bool:
     return ch.isascii() and ch.isalnum()
 
 
-def _keycap_sequence_len(text: str, index: int) -> int:
+def keycap_sequence_len(text: str, index: int) -> int:
     ch = text[index]
     if ch not in "0123456789#*":
         return 0
@@ -74,10 +74,10 @@ def _keycap_sequence_len(text: str, index: int) -> int:
     return 0
 
 
-def _next_non_emoji_char(text: str, start: int) -> str:
+def next_non_emoji_char(text: str, start: int) -> str:
     i = start
     while i < len(text):
-        keycap_len = _keycap_sequence_len(text, i)
+        keycap_len = keycap_sequence_len(text, i)
         if keycap_len:
             i += keycap_len
             continue
@@ -102,10 +102,10 @@ def strip_emoji(text: str) -> str:
     i = 0
     while i < len(text):
         ch = text[i]
-        keycap_len = _keycap_sequence_len(text, i)
+        keycap_len = keycap_sequence_len(text, i)
         if keycap_len:
-            next_ch = _next_non_emoji_char(text, i + keycap_len)
-            if out and _is_ascii_word_char(out[-1]) and _is_ascii_word_char(next_ch):
+            next_ch = next_non_emoji_char(text, i + keycap_len)
+            if out and is_ascii_word_char(out[-1]) and is_ascii_word_char(next_ch):
                 out.append(" ")
             else:
                 pass
@@ -121,15 +121,15 @@ def strip_emoji(text: str) -> str:
         else:
             pass
 
-        next_ch = _next_non_emoji_char(text, i + 1)
-        if out and _is_ascii_word_char(out[-1]) and _is_ascii_word_char(next_ch):
+        next_ch = next_non_emoji_char(text, i + 1)
+        if out and is_ascii_word_char(out[-1]) and is_ascii_word_char(next_ch):
             out.append(" ")
         else:
             pass
 
         i += 1
         while i < len(text):
-            keycap_len = _keycap_sequence_len(text, i)
+            keycap_len = keycap_sequence_len(text, i)
             if keycap_len:
                 i += keycap_len
                 continue

@@ -44,14 +44,14 @@ class DelegationStream:
 
     def reset(self):
         self.active = False
-        self._clear_task()
+        self.clear_task()
 
-    def _clear_task(self):
+    def clear_task(self):
         self.depth = 0
         self.pending = []
         self.invalid = False
 
-    def _split(self, tokens, ids, special, decode, errors):
+    def split(self, tokens, ids, special, decode, errors):
         speech, goals = [], []
         for token in tokens:
             if token == self.opening:
@@ -77,13 +77,13 @@ class DelegationStream:
                             errors.append("empty_delegation")
                     else:
                         pass
-                    self._clear_task()
+                    self.clear_task()
                 else:
                     pass
             elif token == ids["turn_eos"]:
                 if self.depth:
                     errors.append("unclosed_delegation_at_turn_end")
-                    self._clear_task()
+                    self.clear_task()
                 else:
                     pass
             elif self.depth:
@@ -119,7 +119,7 @@ class DelegationStream:
         # A missing state may put the opening tag at offset zero. Keep
         # tracking a malformed task until its matching close, even across ticks.
         start = 0 if state == "invalid" else 1
-        speech, goals = self._split(
+        speech, goals = self.split(
             tokens[start : -1 if chunk else None], ids, special, decode, errors
         )
         for token in speech:
@@ -193,10 +193,10 @@ ROLES = ("system", "user", "assistant", "tool")
 
 
 def special_id(tokenizer, token):
-    cache = getattr(tokenizer, "_llada_live_chatml_ids", None)
+    cache = getattr(tokenizer, "llada_live_chatml_ids", None)
     if cache is None:
         cache = {}
-        tokenizer._llada_live_chatml_ids = cache
+        tokenizer.llada_live_chatml_ids = cache
     else:
         pass
     if token not in cache:
@@ -269,7 +269,7 @@ class DuplexProtocol:
             [self.im_end] + self.newline + role_header_ids(tokenizer, "assistant")
         )
 
-    def _content(self, text):
+    def content(self, text):
         ids = encode(self.tokenizer, text)
         if self.boundaries.intersection(ids):
             raise ValueError(
@@ -282,7 +282,7 @@ class DuplexProtocol:
     def system_ids(self, text):
         return (
             role_header_ids(self.tokenizer, "system")
-            + self._content(text)
+            + self.content(text)
             + [self.im_end]
             + self.newline
         )
@@ -293,7 +293,7 @@ class DuplexProtocol:
         else:
             pass
         head = self.user if first else self.newline + self.user
-        feedback = self._content("\n" + prefix) if prefix else []
+        feedback = self.content("\n" + prefix) if prefix else []
         return head + self.audio + feedback + self.assistant, len(head)
 
     def reset(self):

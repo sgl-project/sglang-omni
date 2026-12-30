@@ -9,7 +9,7 @@ from transformers import PreTrainedTokenizerFast
 TTS_PAD_TOKEN_ID = 151671
 
 
-def _insert_tts_pad(
+def insert_tts_pad(
     ids: torch.Tensor, pad_after: int, preceding_tokens: int = 0
 ) -> torch.Tensor:
     if pad_after <= 0:
@@ -77,7 +77,7 @@ def sample_codec0_gpu(
 class StreamingRuntime:
     """Common conditioning, prefix cache and streaming decode for both backends."""
 
-    def _initialize(self, tokenizer_path):
+    def initialize(self, tokenizer_path):
         self.tokenizer = PreTrainedTokenizerFast(
             tokenizer_file=str(tokenizer_path / "tokenizer.json")
         )
@@ -97,7 +97,7 @@ class StreamingRuntime:
     def clear_prefix_cache(self):
         self.prefix_cache.clear()
 
-    def _talker(
+    def talker(
         self,
         embeds: torch.Tensor,
         logical_position: int,
@@ -133,7 +133,7 @@ class StreamingRuntime:
         ]
         return out["hidden"], out["logits0"], new_cache
 
-    def _normalize_lang(self, language: str) -> str:
+    def normalize_lang(self, language: str) -> str:
         lang = (language or "auto").strip().lower()
         if lang in ("zh", "chinese"):
             return "chinese"
@@ -145,9 +145,9 @@ class StreamingRuntime:
             pass
         return "auto"
 
-    def _prefix(self, speaker: str, language: str, instruct: str, use_cache: bool):
+    def prefix(self, speaker: str, language: str, instruct: str, use_cache: bool):
         spk = speaker.strip().lower()
-        lang = self._normalize_lang(language)
+        lang = self.normalize_lang(language)
         ins = (instruct or "").strip()
         key = (spk, lang, ins)
         if use_cache and key in self.prefix_cache:
@@ -188,7 +188,7 @@ class StreamingRuntime:
             )
             for _ in range(2 * m["talker_layers"])
         ]
-        hidden, _, cache = self._talker(header, 0, cache, pin=True)
+        hidden, _, cache = self.talker(header, 0, cache, pin=True)
         positions = torch.arange(
             header.shape[1], device=self.device, dtype=torch.long
         ).reshape(1, -1)
@@ -217,7 +217,7 @@ class StreamingRuntime:
         language: str = "Chinese",
         instruct: str = "",
     ):
-        self._prefix(speaker, language, instruct, use_cache=True)
+        self.prefix(speaker, language, instruct, use_cache=True)
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         else:
@@ -233,7 +233,7 @@ class StreamingRuntime:
         ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
             :, 3:-5
         ]
-        ids = _insert_tts_pad(ids, self.pad_after)
+        ids = insert_tts_pad(ids, self.pad_after)
         if ids.shape[1] < 1 or ids.shape[1] > self.manifest["max_text_tokens"]:
             raise ValueError(
                 f"Text token count {ids.shape[1]} outside [1, {self.manifest['max_text_tokens']}]"
@@ -250,7 +250,7 @@ class StreamingRuntime:
             pass
         yield from self.stream_units([text], speaker, **kwargs)
 
-    def _fragment_text_values(self, text_units, stats):
+    def fragment_text_values(self, text_units, stats):
         """Tokenize each received fragment; never read ahead into future text.
 
         Fragment boundaries are tokenizer boundaries. Spaces are preserved,
@@ -289,7 +289,7 @@ class StreamingRuntime:
             ids = self.tokenizer(raw, return_tensors="pt", padding=False)["input_ids"][
                 :, 3:-5
             ]
-            ids = _insert_tts_pad(ids, self.pad_after, stats["text_tokens"])
+            ids = insert_tts_pad(ids, self.pad_after, stats["text_tokens"])
             count = int(ids.shape[1])
             stats["text_tokens"] += count
             if stats["text_tokens"] > self.manifest["max_text_tokens"]:
@@ -331,12 +331,12 @@ class StreamingRuntime:
         start = time.perf_counter()
         m = self.manifest
         input_stats = dict(text_tokens=0, input_fragments=0)
-        text_values = iter(self._fragment_text_values(text_units, input_stats))
+        text_values = iter(self.fragment_text_values(text_units, input_stats))
         try:
             first_text_value = next(text_values)
         except StopIteration:
             raise ValueError("Text stream is empty") from None
-        prefix, hit = self._prefix(speaker, language, instruct, use_prefix_cache)
+        prefix, hit = self.prefix(speaker, language, instruct, use_prefix_cache)
         tcache = prefix["talker"]
         mcache = prefix["mtp"]
         prefix_len = prefix["prefix_len"]
@@ -416,7 +416,7 @@ class StreamingRuntime:
                 text_add = pad
             self.last_stats.update(input_stats, input_complete=input_complete)
 
-            hidden, logits, tnew = self._talker(
+            hidden, logits, tnew = self.talker(
                 feedback + text_add, prefix_len + frame, tcache, pin=frame < 4
             )
             if frame == 0:

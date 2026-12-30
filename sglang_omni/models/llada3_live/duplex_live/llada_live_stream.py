@@ -138,7 +138,9 @@ class LLaDA3LiveAudio:
 
         audio = thinker_config(source)["thinker_config"]["audio_config"]
         config = LLaDA3LiveAudioEncoderConfig.from_dict(audio)
-        config._attn_implementation = "sdpa"
+        config._attn_implementation = (
+            "sdpa"  # noqa: leading-underscore, the attribute transformers reads
+        )
         self.encoder = LLaDA3LiveAudioEncoder(config).to(dtype=torch.bfloat16)
         self.projector = LLaDA3LiveMultiModalProjector(config).to(dtype=torch.bfloat16)
         encoder, projector = {}, {}

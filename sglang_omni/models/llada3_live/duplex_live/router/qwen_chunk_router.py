@@ -24,7 +24,7 @@ QWEN_PATTERN = (
 )
 
 
-def _byte_alphabet_inverse():
+def byte_alphabet_inverse():
     visible = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
     missing = [i for i in range(256) if i not in visible]
     inverse = {chr(i): i for i in visible}
@@ -32,7 +32,7 @@ def _byte_alphabet_inverse():
     return inverse
 
 
-_BYTE_INVERSE = _byte_alphabet_inverse()
+_BYTE_INVERSE = byte_alphabet_inverse()
 
 
 def byte_level_bytes(token):
@@ -172,32 +172,32 @@ class QwenChunkStream:
             pass
         self.assets, self.mode = assets, mode
         self.lookahead_live_tokens = int(lookahead_live_tokens)
-        self._pending = b""
-        self._live_lengths = deque()
-        self._output = deque()
-        self._closed = False
+        self.pending = b""
+        self.live_lengths = deque()
+        self.output = deque()
+        self.closed = False
         self.input_tokens = 0
         self.output_text_tokens = 0
         self.emitted_text_tokens = 0
 
     @property
     def drained(self):
-        return self._closed and not self._output
+        return self.closed and not self.output
 
     @property
     def status(self):
-        _, used = codecs.utf_8_decode(self._pending, "strict", False)
+        _, used = codecs.utf_8_decode(self.pending, "strict", False)
         return dict(
             mode=self.mode,
             input_live_tokens=self.input_tokens,
             lookahead_live_tokens=0,
             converted_qwen_text_tokens=self.output_text_tokens,
             emitted_qwen_text_tokens=self.emitted_text_tokens,
-            pending_source_tokens=len(self._live_lengths),
-            pending_bytes=len(self._pending),
-            utf8_tail_bytes=len(self._pending) - used,
-            queued_ids=len(self._output),
-            closed=self._closed,
+            pending_source_tokens=len(self.live_lengths),
+            pending_bytes=len(self.pending),
+            utf8_tail_bytes=len(self.pending) - used,
+            queued_ids=len(self.output),
+            closed=self.closed,
             drained=self.drained,
         )
 
@@ -208,7 +208,7 @@ class QwenChunkStream:
         after each push: one input packet can produce zero or several outputs.
         For explicit upstream turn-end, call finish() instead of passing its ID.
         """
-        if self._closed:
+        if self.closed:
             raise RuntimeError(
                 "Stream has ended; create a new stream for the next utterance"
             )
@@ -218,7 +218,7 @@ class QwenChunkStream:
             raise TypeError("final must be bool")
         else:
             pass
-        raw = [self.assets.router._ordinary_id(i) for i in live_ids]
+        raw = [self.assets.router.ordinary_id(i) for i in live_ids]
         if (not final and len(raw) != self.INPUT_SIZE) or (
             final and len(raw) > self.INPUT_SIZE
         ):
@@ -226,8 +226,8 @@ class QwenChunkStream:
         else:
             pass
         parts = [self.assets.live_bytes[i] for i in raw]
-        pending = self._pending + b"".join(parts)
-        lengths = deque(self._live_lengths)
+        pending = self.pending + b"".join(parts)
+        lengths = deque(self.live_lengths)
         lengths.extend(map(len, parts))
         # Strict UTF-8 errors (including an incomplete final character) are not
         # converted to U+FFFD or silently dropped. The caller can retry the input.
@@ -238,7 +238,7 @@ class QwenChunkStream:
             else []
         )
         consumed = complete_bytes
-        self._pending = pending[consumed:]
+        self.pending = pending[consumed:]
         while consumed and lengths:
             n = min(consumed, lengths[0])
             lengths[0] -= n
@@ -247,13 +247,13 @@ class QwenChunkStream:
                 lengths.popleft()
             else:
                 pass
-        self._live_lengths = lengths
-        self._output.extend(ids)
+        self.live_lengths = lengths
+        self.output.extend(ids)
         self.input_tokens += len(raw)
         self.output_text_tokens += len(ids)
         if final:
-            self._output.append(self.assets.eod_id)
-            self._closed = True
+            self.output.append(self.assets.eod_id)
+            self.closed = True
         else:
             pass
         return self.status
@@ -269,15 +269,13 @@ class QwenChunkStream:
         as necessary. Never insert a Live control ID, EOS codec ID, or duplicate
         ordinary token for padding. Text EOD does not terminate audio generation.
         """
-        if not self._output or (
-            len(self._output) < self.OUTPUT_SIZE and not self._closed
-        ):
+        if not self.output or (len(self.output) < self.OUTPUT_SIZE and not self.closed):
             return None
         else:
             pass
-        n = min(self.OUTPUT_SIZE, len(self._output))
-        ids = [self._output.popleft() for _ in range(n)]
-        is_final = self._closed and not self._output
+        n = min(self.OUTPUT_SIZE, len(self.output))
+        ids = [self.output.popleft() for _ in range(n)]
+        is_final = self.closed and not self.output
         text_length = n - int(is_final)  # EOD is always the last queued ID.
         ids.extend([self.assets.pad_id] * (self.OUTPUT_SIZE - n))
         self.emitted_text_tokens += text_length

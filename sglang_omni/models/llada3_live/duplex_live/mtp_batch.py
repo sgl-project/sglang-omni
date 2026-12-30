@@ -30,7 +30,7 @@ def pack(name, rows, bucket=0):
         )
         bank[:, :, :, : longest - min(lengths)].zero_()
         for i, (row, length) in enumerate(zip(rows, lengths)):
-            source = getattr(row[keys[0]], "_mtp_bank", None)
+            source = getattr(row[keys[0]], "mtp_bank", None)
             if source is None:
                 source = torch.stack([row[key] for key in keys])
             else:
@@ -70,7 +70,7 @@ def unpack(output, lengths):
     # Graph replay returns a private slab shared by the rows of this batch.
     # Keep only the unpadded session view. Compaction gathers into a new slab.
     keys = [k for k in output if k.startswith(("talker_present_", "mtp_present_"))]
-    slab = getattr(output[keys[0]], "_mtp_bank", None) if keys else None
+    slab = getattr(output[keys[0]], "mtp_bank", None) if keys else None
     rows = []
     for i, length in enumerate(lengths):
         row = {}
@@ -82,7 +82,7 @@ def unpack(output, lengths):
                 pass
             row[key] = value
         if slab is not None:
-            row[keys[0]]._mtp_bank = slab[:, i : i + 1, :, -(length + 1) :]
+            row[keys[0]].mtp_bank = slab[:, i : i + 1, :, -(length + 1) :]
         else:
             pass
         rows.append(row)

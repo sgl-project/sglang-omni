@@ -46,4 +46,4 @@ class TorchRuntime(StreamingRuntime):
             else:
                 pass
             self.stages[name] = TorchStage(name, module.to(self.device))
-        self._initialize(raw.tokenizer)
+        self.initialize(raw.tokenizer)

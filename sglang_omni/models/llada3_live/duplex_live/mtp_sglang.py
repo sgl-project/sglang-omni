@@ -165,7 +165,7 @@ class GraphStage:
             return self.execute(values)
         else:
             pass
-        torch._foreach_copy_(
+        torch._foreach_copy_(  # noqa: leading-underscore, the one-call copy of every graph input
             list(entry["inputs"].values()), [values[k] for k in entry["inputs"]]
         )
         entry["graph"].replay()
@@ -173,7 +173,7 @@ class GraphStage:
         out = {k: v.clone() for k, v in entry["result"].items()}
         bank = entry["bank"].clone()
         out.update(zip(entry["keys"], bank.unbind()))
-        out[entry["keys"][0]]._mtp_bank = bank
+        out[entry["keys"][0]].mtp_bank = bank
         return out
 
 

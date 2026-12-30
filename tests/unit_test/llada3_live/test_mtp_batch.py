@@ -157,7 +157,7 @@ for stage_name, prefix in (("talker", "talker"), ("acoustic", "mtp")):
     keys = [f"{prefix}_present_{i}_{kind}" for i in range(2) for kind in ("k", "v")]
     bank = torch.arange(4 * 2 * 2 * 5 * 3).reshape(4, 2, 2, 5, 3).float()
     output = dict(zip(keys, bank.unbind()))
-    output[keys[0]]._mtp_bank = bank
+    output[keys[0]].mtp_bank = bank
     views = unpack(output, [2, 4])
     inputs = []
     for i, row in enumerate(views):

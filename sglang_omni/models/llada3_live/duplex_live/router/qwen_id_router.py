@@ -37,7 +37,7 @@ class QwenIdRouter:
         else:
             pass
 
-    def _ordinary_id(self, token_id):
+    def ordinary_id(self, token_id):
         if isinstance(token_id, bool) or not isinstance(token_id, Integral):
             raise TypeError("Expected an integer Live token ID")
         else:
@@ -52,7 +52,7 @@ class QwenIdRouter:
         return token_id
 
     def expand_one(self, token_id):
-        return self.mapping[self._ordinary_id(token_id)]
+        return self.mapping[self.ordinary_id(token_id)]
 
     def expand(self, live_ids):
         return [target for source in live_ids for target in self.expand_one(source)]

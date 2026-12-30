@@ -203,7 +203,7 @@ except Exception as _exc2:  # pragma: no cover
     _WeTextProcessingZh = None
 
 
-def _get_shared_wetext_zh():
+def get_shared_wetext_zh():
     """Load the shared Chinese text normalizer from either supported package."""
     global _SHARED_WETEXT_ZH
     if _SHARED_WETEXT_ZH is None:
@@ -268,13 +268,13 @@ class StreamingTextNormalizer:
 
         self.effective_language = effective_lang
         self.enabled = bool(enabled) and (effective_lang != "en")
-        self._left_hist = ""
-        self._prev_ended_num = False
-        self._normalizer = _get_shared_wetext_zh() if self.enabled else None
+        self.left_hist = ""
+        self.prev_ended_num = False
+        self.normalizer = get_shared_wetext_zh() if self.enabled else None
 
     @property
     def available_languages(self) -> tuple[str, ...]:
-        return ("zh",) if self._normalizer is not None else ()
+        return ("zh",) if self.normalizer is not None else ()
 
     def feed(
         self,
@@ -297,8 +297,8 @@ class StreamingTextNormalizer:
 
         # 规则 1：本包无数字 -> 不管，原样直出
         if not _HAS_DIGIT_RE.search(pkt):
-            self._left_hist = (self._left_hist + pkt)[-16:]
-            self._prev_ended_num = False
+            self.left_hist = (self.left_hist + pkt)[-16:]
+            self.prev_ended_num = False
             return pkt, "", [{"raw": pkt, "tts": pkt, "action": "pass_no_digit"}]
         else:
             pass
@@ -309,7 +309,7 @@ class StreamingTextNormalizer:
         tail_raw = ""
 
         # 防半截数字污染：若上一包以未TN数字/连接符结尾，且本包以数字续接开头，则跳过开头半截数字
-        if self._prev_ended_num:
+        if self.prev_ended_num:
             m_lead = _LEADING_NUM_CONT_RE.match(mid)
             if m_lead:
                 # 保留紧随开头数字后的单位/标点之前的部分原样透传
@@ -339,11 +339,11 @@ class StreamingTextNormalizer:
         action = "skip_digit"
         if mid and _HAS_DIGIT_RE.search(mid):
             first_d = _HAS_DIGIT_RE.search(mid).start()
-            ctx_before = (self._left_hist + lead_raw + mid[:first_d])[-16:]
+            ctx_before = (self.left_hist + lead_raw + mid[:first_d])[-16:]
             has_post_unit = bool(_POST_UNIT_RE.search(mid))
             has_left_ctx = bool(_LEFT_CTX_RE.search(ctx_before))
             if has_post_unit or has_left_ctx:
-                mid_out = self._normalizer.normalize(mid)
+                mid_out = self.normalizer.normalize(mid)
                 action = "tn_post_unit" if has_post_unit else "tn_left_ctx"
             else:
                 pass
@@ -351,12 +351,12 @@ class StreamingTextNormalizer:
             pass
 
         emitted = lead_raw + mid_out + tail_raw
-        self._left_hist = (self._left_hist + pkt)[-16:]
-        self._prev_ended_num = ends_num
+        self.left_hist = (self.left_hist + pkt)[-16:]
+        self.prev_ended_num = ends_num
         return emitted, "", [{"raw": pkt, "tts": emitted, "action": action}]
 
     def flush(self, *, now: Optional[float] = None) -> tuple[str, str, list[dict]]:
-        self._prev_ended_num = False
+        self.prev_ended_num = False
         return "", "", []
 
     def normalize_packets(
@@ -398,7 +398,7 @@ class StreamingTextNormalizer:
             return _strip_emoji(text)
         else:
             pass
-        return self._normalizer.normalize(_strip_emoji(text))
+        return self.normalizer.normalize(_strip_emoji(text))
 
 
 def resolve_language(language: str | int | None, text: str = "") -> LanguageProfile:
@@ -447,7 +447,7 @@ def estimate_en_weighted_words(s: str) -> int:
     return max(1, total)
 
 
-class _ZhTextSegments:
+class ZhTextSegments:
     def __init__(self, units: Iterable[str], target: int = 100, reserve: int = 48):
         if target < 32 or reserve < 1:
             raise ValueError("invalid segment size")
@@ -534,7 +534,7 @@ def split_zh_chunks(text: str, target_chars: int = 100) -> list[str]:
         return [text]
     else:
         pass
-    src = _ZhTextSegments(
+    src = ZhTextSegments(
         (text[i : i + 32] for i in range(0, len(text), 32)), target=target_chars
     )
     src.fill()
@@ -698,9 +698,9 @@ def rotate_delta(key: torch.Tensor, delta: torch.Tensor, layout: str) -> torch.T
     return out.to(key.dtype)
 
 
-def _compact_kv(cache, indices, delta, layout, skip=0):
+def compact_kv(cache, indices, delta, layout, skip=0):
     """Gather a private KV slice and shift only its keys, preserving the prefix."""
-    bank = getattr(cache[0], "_mtp_bank", None)
+    bank = getattr(cache[0], "mtp_bank", None)
     if bank is None:
         # Eager stages return separate layers. Avoid stacking the full history.
         values = [x.index_select(2, indices) for x in cache]
@@ -717,7 +717,7 @@ def _compact_kv(cache, indices, delta, layout, skip=0):
     keys = slab[::2, :, :, skip:, :]
     keys.copy_(rotate_delta(keys, delta, layout))
     values = list(slab.unbind())
-    values[0]._mtp_bank = slab
+    values[0].mtp_bank = slab
     return values
 
 
@@ -817,11 +817,11 @@ class LLaDA3LiveTalker:
 
         # Read-only inputs for the first acoustic frame. Each step replaces
         # these references with private decoder outputs, including after a cancel.
-        self._initial_state = {
+        self.initial_state = {
             name: torch.zeros(shape, device=self.rt.device)
             for name, shape in self.rt.manifest["c2w_state_shapes"]
         }
-        self._initial_detail = torch.zeros(
+        self.initial_detail = torch.zeros(
             1, 1, self.rt.manifest["mtp_config"]["backbone_dim"], device=self.rt.device
         )
         self.codec_seg_eos_emb = self.rt.segment.to(
@@ -839,7 +839,7 @@ class LLaDA3LiveTalker:
             .clone()
         )
 
-    def _apply_reindex(
+    def apply_reindex(
         self,
         tcache,
         mcache,
@@ -865,7 +865,7 @@ class LLaDA3LiveTalker:
         )
         t_sel = torch.cat((torch.zeros(1, device=rt.device, dtype=torch.long), sel + 1))
         delta = torch.arange(sel.shape[0], device=rt.device) - sel
-        tcache = _compact_kv(tcache, t_sel, delta, "half", skip=1)
+        tcache = compact_kv(tcache, t_sel, delta, "half", skip=1)
         kv_len = int(sel.shape[0])
 
         mn = mcache[0].shape[2]
@@ -877,7 +877,7 @@ class LLaDA3LiveTalker:
                 )
             )
             mdelta = torch.arange(msel.shape[0], device=rt.device) - msel
-            mcache = _compact_kv(mcache, msel, mdelta, "interleaved")
+            mcache = compact_kv(mcache, msel, mdelta, "interleaved")
         else:
             pass
         return tcache, mcache, kv_len, True
@@ -950,12 +950,12 @@ class LLaDA3LiveTalker:
         rt = self.rt
         m = rt.manifest
 
-        prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
+        prefix, prefix_hit = rt.prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
         tcache = prefix["talker"]
         mcache = prefix["mtp"]
-        cstate = self._initial_state
-        detail = self._initial_detail
+        cstate = self.initial_state
+        detail = self.initial_detail
         feedback = rt.conditioning["codec_bos"]
         pad = rt.conditioning["pad"]
         eos = rt.conditioning["eos"]
@@ -982,10 +982,10 @@ class LLaDA3LiveTalker:
             is_last = k == total_chunks - 1
             input_stats = dict(text_tokens=0, input_fragments=0)
             if cfg.whole_chunk_tok:
-                toks = list(rt._fragment_text_values([stext], input_stats))
+                toks = list(rt.fragment_text_values([stext], input_stats))
             else:
                 toks = list(
-                    rt._fragment_text_values(
+                    rt.fragment_text_values(
                         (stext[i : i + 32] for i in range(0, len(stext), 32)),
                         input_stats,
                     )
@@ -1026,7 +1026,7 @@ class LLaDA3LiveTalker:
 
                 max_pos = max(max_pos, kv_len)
                 pin_this = k == 0 and global_frame < cfg.pin_first_frames
-                hidden, logits, tnew = rt._talker(
+                hidden, logits, tnew = rt.talker(
                     feedback + text_add, kv_len, tcache, pin=pin_this
                 )
                 allow_e = (cf >= 2) and text_done and is_last
@@ -1074,7 +1074,7 @@ class LLaDA3LiveTalker:
                     else:
                         pass
                     if cfg.do_reindex and k >= 1:
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache,
                             mcache,
                             plen,
@@ -1166,7 +1166,7 @@ class LLaDA3LiveTalker:
                     anchor = plen + cfg.anchor_frames if k == 0 else anchor_end
                     if kv_len >= anchor + cfg.keep_recent_frames + cfg.reindex_stride:
                         before = kv_len
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache, mcache, plen, anchor, anchor, kv_len, cfg
                         )
                         if evicted:
@@ -1199,7 +1199,7 @@ class LLaDA3LiveTalker:
                                     pass
                                 if cfg.do_reindex and k >= 1:
                                     tcache, mcache, kv_len, evicted = (
-                                        self._apply_reindex(
+                                        self.apply_reindex(
                                             tcache,
                                             mcache,
                                             plen,
@@ -1236,7 +1236,7 @@ class LLaDA3LiveTalker:
                     else:
                         pass
                     if cfg.do_reindex and k >= 1:
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache,
                             mcache,
                             plen,
@@ -1308,12 +1308,12 @@ class LLaDA3LiveTalker:
         rt = self.rt
         m = rt.manifest
 
-        prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
+        prefix, prefix_hit = rt.prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
         tcache = prefix["talker"]
         mcache = prefix["mtp"]
-        cstate = self._initial_state
-        detail = self._initial_detail
+        cstate = self.initial_state
+        detail = self.initial_detail
         feedback = rt.conditioning["codec_bos"]
         pad = rt.conditioning["pad"]
         eos = rt.conditioning["eos"]
@@ -1386,7 +1386,7 @@ class LLaDA3LiveTalker:
 
                 max_pos = max(max_pos, kv_len)
                 pin_this = k == 0 and global_frame < cfg.pin_first_frames
-                hidden, logits, tnew = rt._talker(
+                hidden, logits, tnew = rt.talker(
                     feedback + text_add, kv_len, tcache, pin=pin_this
                 )
                 allow_e = (cf >= 2) and text_done and is_last
@@ -1434,7 +1434,7 @@ class LLaDA3LiveTalker:
                     else:
                         pass
                     if cfg.do_reindex and k >= 1:
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache,
                             mcache,
                             plen,
@@ -1526,7 +1526,7 @@ class LLaDA3LiveTalker:
                     anchor = plen + cfg.anchor_frames if k == 0 else anchor_end
                     if kv_len >= anchor + cfg.keep_recent_frames + cfg.reindex_stride:
                         before = kv_len
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache, mcache, plen, anchor, anchor, kv_len, cfg
                         )
                         if evicted:
@@ -1559,7 +1559,7 @@ class LLaDA3LiveTalker:
                                     pass
                                 if cfg.do_reindex and k >= 1:
                                     tcache, mcache, kv_len, evicted = (
-                                        self._apply_reindex(
+                                        self.apply_reindex(
                                             tcache,
                                             mcache,
                                             plen,
@@ -1596,7 +1596,7 @@ class LLaDA3LiveTalker:
                     else:
                         pass
                     if cfg.do_reindex and k >= 1:
-                        tcache, mcache, kv_len, evicted = self._apply_reindex(
+                        tcache, mcache, kv_len, evicted = self.apply_reindex(
                             tcache,
                             mcache,
                             plen,

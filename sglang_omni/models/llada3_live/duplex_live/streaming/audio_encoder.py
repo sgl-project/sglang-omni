@@ -105,7 +105,8 @@ class LLaDA3LiveAudioAttention(nn.Module):
         value_states = value_states.transpose(0, 1).unsqueeze(0)
 
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
-            self.config._attn_implementation, eager_attention_forward
+            self.config._attn_implementation,  # noqa: leading-underscore, the attribute transformers reads
+            eager_attention_forward,
         )
 
         if is_flash_attention_requested(self.config):
@@ -197,12 +198,12 @@ class SinusoidsPositionEmbedding(nn.Module):
         self.length = length
         self.channels = channels
         self.max_timescale = max_timescale
-        position_embedding = self._compute_embedding()
+        position_embedding = self.compute_embedding()
         self.register_buffer(
             "positional_embedding", position_embedding, persistent=False
         )
 
-    def _compute_embedding(self):
+    def compute_embedding(self):
         log_timescale_increment = np.log(self.max_timescale) / (self.channels // 2 - 1)
         inv_timescales = torch.exp(
             -log_timescale_increment * torch.arange(self.channels // 2).float()
@@ -216,7 +217,7 @@ class SinusoidsPositionEmbedding(nn.Module):
         return self.positional_embedding[:seqlen, :]
 
 
-def _get_feat_extract_output_lengths(input_lengths, n_window=50):
+def get_feat_extract_output_lengths(input_lengths, n_window=50):
     chunk_len = n_window * 2
     input_lengths_leave = input_lengths % chunk_len
     feat_lengths = (input_lengths_leave - 1) // 2 + 1
@@ -225,9 +226,9 @@ def _get_feat_extract_output_lengths(input_lengths, n_window=50):
     )
 
 
-def _get_audio_cu_seqlens(chunk_lengths, feature_lens, n_window_infer, n_window):
-    aftercnn_lens = _get_feat_extract_output_lengths(feature_lens, n_window)
-    feature_lens_after_cnn = _get_feat_extract_output_lengths(chunk_lengths, n_window)
+def get_audio_cu_seqlens(chunk_lengths, feature_lens, n_window_infer, n_window):
+    aftercnn_lens = get_feat_extract_output_lengths(feature_lens, n_window)
+    feature_lens_after_cnn = get_feat_extract_output_lengths(chunk_lengths, n_window)
     max_len_after_cnn = feature_lens_after_cnn.max().item()
 
     n_window_ratio = n_window_infer // (n_window * 2)
@@ -300,7 +301,7 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
-    def _init_weights(self, module):
+    def init_weights(self, module):
         std = (
             self.config.initializer_range
             if hasattr(self.config, "initializer_range")
@@ -319,14 +320,14 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
             else:
                 pass
         elif isinstance(module, SinusoidsPositionEmbedding):
-            module.positional_embedding = module._compute_embedding().to(
+            module.positional_embedding = module.compute_embedding().to(
                 module.positional_embedding.device
             )
         else:
             pass
 
     @staticmethod
-    def _post_cnn_length(lengths: torch.Tensor) -> torch.Tensor:
+    def post_cnn_length(lengths: torch.Tensor) -> torch.Tensor:
         for _ in range(3):
             lengths = torch.where(
                 lengths > 0, (lengths - 1) // 2 + 1, torch.zeros_like(lengths)
@@ -359,7 +360,7 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
             .reshape(-1)
             .to(torch.long)
         )
-        cu_seqlens = _get_audio_cu_seqlens(
+        cu_seqlens = get_audio_cu_seqlens(
             chunk_lengths, feature_lens, self.n_window_infer, self.n_window
         )
 
@@ -382,7 +383,7 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
             conv_out.dtype
         )
 
-        chunk_post_cnn_lens = self._post_cnn_length(
+        chunk_post_cnn_lens = self.post_cnn_length(
             input_features_mask.view(batch_size, num_chunks, chunk_len)
             .sum(dim=-1)
             .reshape(-1)

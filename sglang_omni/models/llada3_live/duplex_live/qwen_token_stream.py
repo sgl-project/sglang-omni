@@ -32,7 +32,7 @@ class QwenTokenStream:
         now = time.monotonic() if now is None else now
         return max(0.0, self.max_wait_s - (now - self.pending_since))
 
-    def _encode(self):
+    def encode(self):
         encoded = self.tokenizer.encode(self.text, add_special_tokens=False)
         self.ids = list(encoded.ids if hasattr(encoded, "ids") else encoded)
         raw = b"".join(self.byte_table[i] for i in self.ids)
@@ -51,7 +51,7 @@ class QwenTokenStream:
         else:
             pass
 
-    def _trim(self):
+    def trim(self):
         if self.pre_tokenizer and self.sent_bytes:
             pieces = self.pre_tokenizer.pre_tokenize_str(self.text)
             consumed = len(self.text.encode()[: self.sent_bytes].decode())
@@ -77,11 +77,11 @@ class QwenTokenStream:
             self.text = self.text.encode()[self.sent_bytes :].decode()
             self.sent, self.sent_bytes = [], 0
             self.context_resets += 1
-            self._encode()
+            self.encode()
         else:
             pass
 
-    def _take(self, flush, now):
+    def take(self, flush, now):
         start = len(self.sent)
         end = len(self.ids) if flush else max(start, len(self.ids) - 1)
         raw = b"".join(self.byte_table[i] for i in self.ids)
@@ -120,7 +120,7 @@ class QwenTokenStream:
         else:
             pass
         self.max_pending_tokens = max(self.max_pending_tokens, len(self.ids) - end)
-        self._trim()
+        self.trim()
         return out
 
     def feed(self, text, now=None):
@@ -128,8 +128,8 @@ class QwenTokenStream:
         began = time.perf_counter()
         self.input_packets += 1
         self.text += text
-        self._encode()
-        out = self._take(False, now)
+        self.encode()
+        out = self.take(False, now)
         self.cpu_ms += (time.perf_counter() - began) * 1000
         return out
 
@@ -137,7 +137,7 @@ class QwenTokenStream:
         now = time.monotonic() if now is None else now
         began = time.perf_counter()
         self.deadline_flushes += bool(deadline and self.pending_since is not None)
-        out = self._take(True, now)
+        out = self.take(True, now)
         self.cpu_ms += (time.perf_counter() - began) * 1000
         return out
 

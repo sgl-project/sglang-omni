@@ -46,7 +46,7 @@ class TalkerGraphs(unittest.TestCase):
         prefix, anchor, logical = 2, 4, 11
         tk, tv = (torch.randn(1, 2, logical + 1, 8) for _ in range(2))
         mk, mv = (torch.randn(1, 2, logical, 8) for _ in range(2))
-        talk, acoustic, count, changed = engine._apply_reindex(
+        talk, acoustic, count, changed = engine.apply_reindex(
             [tk, tv], [mk, mv], prefix, anchor, anchor, logical, cfg
         )
         self.assertTrue(changed)
@@ -76,7 +76,7 @@ class TalkerGraphs(unittest.TestCase):
         original = bank.clone()
         row = bank[:, 2:3, :, -13:]
         cache = list(row.unbind())
-        cache[0]._mtp_bank = row
+        cache[0].mtp_bank = row
         indices = torch.tensor([0, 1, 2, 9, 10, 11, 12])
         for layout, skip in (("half", 1), ("interleaved", 0)):
             delta = (torch.arange(len(indices)) - indices)[skip:]
@@ -86,7 +86,7 @@ class TalkerGraphs(unittest.TestCase):
                 view = key[:, :, skip:]
                 view.copy_(rotate_delta(view, delta, layout))
             self.assertTrue(torch.equal(torch.stack(result), expected))
-            self.assertTrue(torch.equal(result[0]._mtp_bank, expected))
+            self.assertTrue(torch.equal(result[0].mtp_bank, expected))
             self.assertTrue(torch.equal(bank, original))
 
     def test_eager_stage(self):

@@ -40,7 +40,7 @@ class MappedInput:
 
     async def push(self, ids):
         # Validate the entire request before changing the pending input.
-        ids = [self.stream.assets.router._ordinary_id(i) for i in ids]
+        ids = [self.stream.assets.router.ordinary_id(i) for i in ids]
         self.pending.extend(ids)
         while len(self.pending) >= 5:
             part = self.pending[:5]
