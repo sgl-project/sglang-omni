@@ -35,7 +35,7 @@ from sglang_omni.utils.json import JsonValue
 
 # note (siju-samuel): MUSA and NPU expose an accelerator runtime but no FireRedTTS3
 # measurements, so they keep failing the engine stages as they did on CUDA-only gates.
-SERVING_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+SERVING_DEVICE_TYPES = frozenset({"cpu", "cuda", "xpu"})
 
 
 def require_serving_device(device: torch.device, *, stage_name: str) -> None:

@@ -8,7 +8,7 @@
 - **37.0 GB of engine weights** in the default FP8 checkpoint; the [int4 checkpoint](#int4-checkpoint) needs 20.8 GB
 - **Speaker tags** `<|speaker:0|>` … `<|speaker:15|>` — one text can carry up to 16 characters
 - **Long text** is chunked automatically and can be streamed per chunk
-- **Shared request fields, streaming and clients** are in [TTS Model Usage](../basic_usage/tts.md); this page covers the CUDA server, and the native Apple Silicon server is under [Platform deployment](fishaudio_drama3/platforms.md)
+- **Shared request fields, streaming and clients** are in [TTS Model Usage](../basic_usage/tts.md); this page covers the CUDA server, while Intel CPU and the native Apple Silicon server are under [Platform deployment](fishaudio_drama3/platforms.md)
 
 Figure from the [Fish Audio Drama 3 Technical Report](https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf), reproduced from the report's vector drawing.
 
@@ -48,7 +48,7 @@ curl -i http://localhost:8000/health
 
 <span id="attention-backend"></span>
 
-Drama 3 runs its attention on the `triton` backend only. The server refuses to start with any other attention backend, for example `--tts_engine.engine.attention_backend fa3`.
+Drama 3 runs its attention on the `triton` backend only, or on `intel_amx` on Intel CPU. The server refuses to start with any other attention backend, for example `--tts_engine.engine.attention_backend fa3`.
 
 <span id="synthesize-speech"></span>
 
@@ -199,7 +199,7 @@ Engine-side defaults, such as CUDA graphs, Triton sampling and vocoder placement
 
 ### Known limitations
 
-- **Attention backend.** Only `triton`; any other `--tts_engine.engine.attention_backend` stops startup.
+- **Attention backend.** Only `triton` (`intel_amx` on Intel CPU); any other `--tts_engine.engine.attention_backend` stops startup.
 - **Reference audio length.** Each reference given as audio may be at most 60 seconds long; a longer one fails the request with HTTP 400 before it is encoded. Raise the limit with `--preprocessing.factory.max_reference_audio_seconds` and the preprocessing reserve with it; see [Reference Audio Length](fishaudio_drama3/reference.md#reference-audio-length).
 - **Prompt length.** A prompt may have at most 8192 rows, counting the text tokens and about 21.5 rows per second of reference audio. A longer one fails with HTTP 400. Change the cap with `--tts_engine.factory.max_prompt_rows`; see [Prompt Length](fishaudio_drama3/reference.md#prompt-length).
 - **Validated kernel architectures.** The fastest sampling and decoder kernels run on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs. Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See [Kernel fallbacks](fishaudio_drama3/tuning.md#kernel-fallbacks).
@@ -226,6 +226,6 @@ Engine-side defaults, such as CUDA graphs, Triton sampling and vocoder placement
 
 - [Reference](fishaudio_drama3/reference.md): the reference-length and prompt-length limits in detail, and the int4 weight layout.
 
-- [Platform deployment](fishaudio_drama3/platforms.md): the native Apple Silicon MLX server and expert offload.
+- [Platform deployment](fishaudio_drama3/platforms.md): Intel CPU, the native Apple Silicon MLX server and expert offload.
 
 - [Benchmarks](fishaudio_drama3/benchmarks.md): streaming and non-streaming measurements on H200, the FP8 and int4 comparison, tensor-parallel layouts, and native MLX parity.

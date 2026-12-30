@@ -69,8 +69,10 @@ class DllmScheduler:
     """Stage-facing scheduler for Diffusion LLM stages.
 
     Public contract (used by Stage):
-        ``inbox``, ``outbox``, ``start()``, ``stop()``, ``abort(request_id)``
+        inbox, outbox, start(), stop(), abort(request_id)
     """
+
+    stop_requested: bool = False
 
     def __init__(
         self,
@@ -123,14 +125,18 @@ class DllmScheduler:
         pass
 
     def start(self) -> None:
-        self.running = True
+        with self.abort_lock:
+            self.running = not self.stop_requested
+        # note (Shichang Liao): Even an early stop needs the first broadcast to keep all ranks in sync.
         self._event_loop()
 
     def event_loop(self) -> None:
         self.start()
 
     def stop(self) -> None:
-        self.running = False
+        with self.abort_lock:
+            self.stop_requested = True
+            self.running = False
 
     def abort(self, request_id: str) -> None:
         with self.abort_lock:
@@ -174,6 +180,7 @@ class DllmScheduler:
 
             self.apply_results(batch, batch_result)
             self.post_step(batch)
+            del batch, forward_batch, batch_result
 
     def drain_and_purge(self) -> bool:
         with self.abort_lock:
@@ -617,6 +624,24 @@ class DllmScheduler:
                 from_staging=from_staging,
                 request_snapshots=request_snapshots,
             )
+            # note (shichangs): A lone prefill refused by an empty fixed KV pool cannot make progress by waiting.
+            allocator = self.token_to_kv_pool_allocator
+            if (
+                not from_staging
+                and len(request_group) == 1
+                and result == AddReqResult.NO_TOKEN
+                and not adder.memory_budget.prices_by_demand
+                and not allocator.has_window_pool
+                and allocator.available_size()
+                == allocator.size_full // allocator.page_size * allocator.page_size
+            ):
+                self.reject_waiting_request_group(
+                    request_group[0].rid,
+                    "Request requires more tokens than the full KV cache can hold. "
+                    "Reduce the prompt length or max_new_tokens.",
+                )
+            else:
+                pass
             return None
         else:
             pass

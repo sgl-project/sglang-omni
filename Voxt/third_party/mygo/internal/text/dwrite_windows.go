@@ -768,9 +768,16 @@ func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rt
 		return nil
 	}
 	u16, index := utf16Text(text)
+	layoutWidth := width
+	if layoutWidth > 0 {
+		// Flex padding/border round-trips ((leafW + padX) - padX) can lose
+		// 1-2 float32 ULPs; DirectWrite has zero tolerance and would break
+		// single-line labels at their own width (0001-coretext-own-width).
+		layoutWidth *= 1 + 1e-5
+	}
 	var layout uintptr
 	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.factory, factoryCreateTextLayout)(
-		e.factory, &u16[0], uint32(len(u16)), format, width, maxLayoutHeight, &layout)
+		e.factory, &u16[0], uint32(len(u16)), format, layoutWidth, maxLayoutHeight, &layout)
 	if failed(hr) {
 		return nil
 	}

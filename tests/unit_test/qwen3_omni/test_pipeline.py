@@ -1129,7 +1129,7 @@ def test_qwen_encoder_mem_reserve_applies_only_to_valid_auto_values() -> None:
 
 
 def resolve_broadcast_mem_fraction(config, value):
-    """Apply the broadcast --mem-fraction-static the way `sgl-omni serve` does."""
+    """Apply the broadcast --mem-fraction-static the way sgl-omni serve does."""
     return (
         ConfigResolver(config)
         .resolve(
@@ -1761,8 +1761,8 @@ def test_qwen_text_thinker_tp_builds_topology_without_memory_fractions() -> None
 def test_qwen_thinker_tp_disables_custom_all_reduce_across_configs() -> None:
     """TP>1 thinker must drop the custom all-reduce kernel (parity w/ MingOmni).
 
-    Regression guard for issue #760: a ``sglang_omni serve`` launch (not just the
-    example script) must auto-inject ``disable_custom_all_reduce`` for the
+    Regression guard for issue #760: a sglang_omni serve launch (not just the
+    example script) must auto-inject disable_custom_all_reduce for the
     multi-process thinker TP path.
     """
     for cls in (

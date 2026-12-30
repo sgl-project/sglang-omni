@@ -23,7 +23,7 @@
       false
     ],
     "title": "Permissions",
-    "subtitle": "Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings → Permissions.",
+    "subtitle": "Voxt needs the microphone to hear you, and Accessibility to type the result where your cursor is. Allow them here, or later in Settings › Permissions.",
     "recording": false,
     "permissions": {
       "ask_required": true,
@@ -43,7 +43,7 @@
         "can_ask": true,
         "can_open": true,
         "ask_action": "accessibility",
-        "ask_tooltip": "Adds Voxt to the list in System Settings"
+        "ask_tooltip": "Open System Settings"
       },
       "speech": {
         "code": "denied",

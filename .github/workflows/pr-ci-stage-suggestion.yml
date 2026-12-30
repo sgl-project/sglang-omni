@@ -2,7 +2,7 @@ name: Suggest CI stages
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
+    types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled, edited]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -19,6 +19,10 @@ concurrency:
 
 jobs:
   suggest:
+    if: >-
+      github.event_name != 'pull_request_target' ||
+      github.event.action != 'edited' ||
+      github.event.changes.base != null
     runs-on: ubuntu-latest
     permissions:
       contents: read

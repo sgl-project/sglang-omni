@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for ``sgl-omni config resolve`` and ``sgl-omni config explain``.
+"""Unit tests for sgl-omni config resolve and sgl-omni config explain.
 
 These commands exist to answer two questions a launch cannot: *what
 configuration would this launch actually use*, and *which source set this
 value*. Both answers are only worth printing if they match what the server
 would compute, so the tests check the printed result against
-``ConfigManager`` -- the same entry point ``sgl-omni serve`` calls -- rather
+ConfigManager -- the same entry point sgl-omni serve calls -- rather
 than against the command's own internals.
 
-The fixtures drive the commands through ``--config`` rather than
-``--model-path``: resolving a model path reads the model's own config from
+The fixtures drive the commands through --config rather than
+--model-path: resolving a model path reads the model's own config from
 disk, which these tests have no weights for.
 """
 
@@ -119,7 +119,7 @@ def output_of(result) -> str:
     """Everything the command wrote, whichever click version is installed.
 
     click 8.2 separates stderr from stdout; older versions fold it in and
-    raise on ``result.stderr``.
+    raise on result.stderr.
     """
     text = result.stdout
     try:
@@ -131,13 +131,13 @@ def output_of(result) -> str:
 
 @pytest.fixture
 def runner() -> CliRunner:
-    """A runner whose ``result.stdout`` is stdout alone, colors off.
+    """A runner whose result.stdout is stdout alone, colors off.
 
     click < 8.2 folds stderr into stdout unless asked not to, which would let
     a stderr notice land in the middle of a document meant for redirection.
     click >= 8.2 always separates the two and dropped the argument. NO_COLOR
     keeps rich from wrapping flag names in escape codes on color-forcing
-    terminals (CI), where the codes land inside ``--flag`` and break substring
+    terminals (CI), where the codes land inside --flag and break substring
     assertions on error text.
     """
     env = {"NO_COLOR": "1", "TERM": "dumb"}
@@ -145,6 +145,53 @@ def runner() -> CliRunner:
         return CliRunner(mix_stderr=False, env=env)
     except TypeError:  # pragma: no cover - version dependent
         return CliRunner(env=env)
+
+
+@pytest.mark.parametrize("is_yaml", [False, True], ids=["cli", "yaml"])
+@pytest.mark.parametrize("enable_metrics", [True, False], ids=["on", "off"])
+def test_legacy_metrics_stage_label_provenance(
+    runner: CliRunner, tmp_path: Path, is_yaml: bool, enable_metrics: bool
+) -> None:
+    """Resolve and explain must accept a legacy label and show when it was removed."""
+    path = tmp_path / "minicpm.yaml"
+    config = {
+        "config_cls": "MiniCPMOSpeechPipelineConfig",
+        "model_path": "openbmb/MiniCPM-o-4_5",
+    }
+    labels = {"stage": "old", "team": "audio"}
+    label_path = "thinker.engine.extra_metric_labels"
+    options = ["--config", str(path)]
+    if is_yaml:
+        engine = {"enable_metrics": enable_metrics, "extra_metric_labels": labels}
+        config["stages"] = {"thinker": {"engine": engine}}
+        source_name = "yaml file"
+    else:
+        options += ["--thinker.engine.enable_metrics", str(enable_metrics).lower()]
+        for name, value in labels.items():
+            options += [f"--{label_path}.{name}", value]
+        source_name = "cli dotted"
+    path.write_text(yaml.safe_dump(config))
+
+    def invoke(*command: str) -> str:
+        result = runner.invoke(config_app, [*command, *options])
+        assert result.exit_code == 0, output_of(result)
+        return result.stdout
+
+    expected = {"omni_stage": "thinker", "team": "audio"} if enable_metrics else labels
+    thinker = yaml.safe_load(invoke("resolve"))["stages"]["thinker"]
+    assert thinker["engine"]["extra_metric_labels"] == expected
+    explained = invoke("explain", label_path)
+    for name, value in expected.items():
+        assert f"{name!r}: {value!r}" in explained
+
+    legacy_path = f"stages.{label_path}.stage"
+    headline = f"{legacy_path} = {expected.get('stage')!r}"
+    history = invoke("explain", legacy_path)
+    assert headline in history
+    assert f"'old'  <- {source_name}" in history
+    assert ("(resolved to None)" in history) == enable_metrics
+    assert history.strip() in invoke("resolve", "--show", "provenance")
+    assert headline in invoke("explain")
 
 
 @pytest.fixture
@@ -171,7 +218,7 @@ def fraction(stage) -> str:
 
 @pytest.fixture
 def config_file(tmp_path, base_config, stage):
-    """A config file whose ``stages:`` mapping sets one engine field."""
+    """A config file whose stages: mapping sets one engine field."""
     data = {
         "config_cls": base_config.config_cls,
         "model_path": "dummy",
@@ -193,7 +240,7 @@ def plain_config_file(tmp_path, base_config):
 
 class TestResolve:
     def test_prints_the_config_a_launch_would_use(self, runner, config_file):
-        """The whole point: this is what `serve` with these arguments builds."""
+        """The whole point: this is what serve with these arguments builds."""
         result = runner.invoke(config_app, ["resolve", "--config", str(config_file)])
 
         assert result.exit_code == 0, output_of(result)
@@ -216,8 +263,8 @@ class TestResolve:
         assert printed["stages"][stage]["engine"]["mem_fraction_static"] == 0.35
 
     def test_stdout_is_a_usable_config_file(self, runner, config_file, stage):
-        """`config resolve > pipeline.yaml` must produce a loadable document
-        in the same shape the input was written in: a ``stages:`` mapping."""
+        """config resolve > pipeline.yaml must produce a loadable document
+        in the same shape the input was written in: a stages: mapping."""
         result = runner.invoke(config_app, ["resolve", "--config", str(config_file)])
 
         assert result.exit_code == 0, output_of(result)
@@ -341,7 +388,7 @@ class TestExplain:
         self, runner, config_file, stage, fraction
     ):
         """The question can be asked the way the flag is written: stage name
-        first, ``stages.`` implied."""
+        first, stages. implied."""
         result = runner.invoke(
             config_app,
             [
@@ -382,6 +429,25 @@ class TestExplain:
 
         assert result.exit_code == 0, output_of(result)
         assert f"{fraction} = 0.55  <- yaml file" in result.stdout
+
+    def test_without_a_path_it_lists_dotted_overrides(
+        self, runner: CliRunner, config_file: Path, stage: str, fraction: str
+    ) -> None:
+        """Omitting the path used to consume the first dotted flag as the query."""
+        result = runner.invoke(
+            config_app,
+            [
+                "explain",
+                "--config",
+                str(config_file),
+                f"--{stage}.engine.mem_fraction_static",
+                "0.5",
+            ],
+        )
+
+        assert result.exit_code == 0, output_of(result)
+        assert "model_path = 'dummy'  <- yaml file" in result.stdout
+        assert f"{fraction} = 0.5  <- cli dotted (command line)" in result.stdout
 
     def test_a_top_level_file_value_names_the_file(self, runner, tmp_path, base_config):
         """model_path written at the file's top level is the file's write,
@@ -458,7 +524,7 @@ class TestTensorParallelDerivation:
 
 
 class TestModelPathWithConfig:
-    """``--config`` plus ``--model-path``: the flag wins, as it does in serve."""
+    """--config plus --model-path: the flag wins, as it does in serve."""
 
     @pytest.mark.parametrize("show", ["config", "diff"])
     def test_resolve_prefers_the_flag_over_the_file(
@@ -574,10 +640,10 @@ class TestBroadcastFlags:
 
 
 class TestServeErrors:
-    """`sgl-omni serve` fails the same way the config commands do: readably.
+    """sgl-omni serve fails the same way the config commands do: readably.
 
     Every case here stops in the config-merging prologue, long before
-    ``launch_server`` is reached, so no server is started.
+    launch_server is reached, so no server is started.
     """
 
     @pytest.fixture

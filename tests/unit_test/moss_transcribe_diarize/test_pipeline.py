@@ -437,6 +437,9 @@ def stub_factory_env(monkeypatch: pytest.MonkeyPatch, *, want_cuda_graph: bool):
     monkeypatch.setattr(
         platforms.current_platform, "is_npu", lambda: False, raising=False
     )
+    monkeypatch.setattr(
+        platforms.current_platform, "is_cpu", lambda: False, raising=False
+    )
 
     processor = SimpleNamespace(
         tokenizer=object(),
@@ -728,6 +731,7 @@ def test_a_failed_build_leaves_no_draft_copy_behind(
 ) -> None:
     """Every failed start would otherwise leave another copy in the temp directory."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     write_speculators_config(tmp_path)
     draft_paths: list[Path] = []
 
@@ -791,6 +795,7 @@ def test_unservable_speculative_settings_are_refused_before_the_engine_starts(
     """Each of these otherwise fails deep in startup or silently serves no draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: is_cuda)
     monkeypatch.setattr(engine_builder.current_platform, "is_xpu", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
 
     with pytest.raises(ValueError, match=message):
         make_moss_engine_builder().adjust_overrides(dict(overrides))
@@ -803,6 +808,7 @@ def test_torch_compile_is_turned_off_only_under_the_draft(
     """Compile made the draft about four times slower at concurrency 1, while it still speeds up decode without a draft."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: False)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     write_speculators_config(tmp_path)
     overrides: dict[str, object] = {"enable_torch_compile": True}
     if with_draft:
@@ -825,6 +831,7 @@ def test_torch_compile_is_off_on_npu(monkeypatch: pytest.MonkeyPatch) -> None:
     """Compile cannot trace the fused NPU QKV path, so it aborts decode graphs."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: False)
     monkeypatch.setattr(engine_builder.current_platform, "is_npu", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     overrides: dict[str, object] = {"enable_torch_compile": True}
 
     make_moss_engine_builder().adjust_overrides(overrides)
@@ -921,6 +928,7 @@ def test_speculative_overlap_is_on_by_default(
 ) -> None:
     """Async decode is on by default, with or without a draft; under a draft it means speculative overlap, and an explicit false turns it off."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",
@@ -978,6 +986,7 @@ def test_overlap_drains_every_prefill_by_default(
 ) -> None:
     """Under speculative overlap an unset drain drains every prefill; an explicit value, the synchronous loop and a server without a draft keep the given value."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",
@@ -1027,6 +1036,7 @@ def test_prefill_hold_during_decode_defaults_off_with_a_draft(
 ) -> None:
     """By default a prefill is held during decode only without a draft; an explicit setting reaches the scheduler unchanged."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",
@@ -1311,6 +1321,7 @@ def test_early_request_builds_default_on_only_with_a_draft(
 ) -> None:
     """By default a build starts on arrival only under the draft; an explicit setting reaches the scheduler unchanged."""
     monkeypatch.setattr(engine_builder.current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(engine_builder.current_platform, "is_cpu", lambda: False)
     monkeypatch.setattr(
         engine_builder.request_builders,
         "make_moss_transcribe_diarize_stream_output_builder",

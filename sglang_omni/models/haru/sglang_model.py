@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# AudioProjector and the stream embedding are adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/models/haru.py in haru-speech 0.1.1.
 """Haru speech components on the SGLang Qwen3.5 backbone."""
 
 from __future__ import annotations
@@ -8,10 +9,6 @@ from functools import partial
 
 import torch
 import torch.nn.functional as F
-from haru.config import HaruConfig
-from haru.models.haru import AudioProjector, HaruModel
-from haru.models.meanflow_head import MeanFlowHead
-from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.configs.qwen3_5 import Qwen3_5TextConfig
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
 from sglang.srt.layers.moe.topk import TopK, TopKOutputFormat
@@ -27,6 +24,24 @@ from sglang.srt.models.qwen3_5 import Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
 from sglang.srt.runtime_context import get_schedule
 from torch import nn
 
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.meanflow_head import MeanFlowHead
+from sglang_omni.models.haru.model_config import HaruConfig
+
+
+class Float32RouterGate(nn.Module):
+    """Router projection that computes logits in float32."""
+
+    def __init__(self, hidden_size: int, num_experts: int) -> None:
+        super().__init__()
+        self.weight: nn.Parameter = nn.Parameter(
+            torch.zeros((num_experts, hidden_size), dtype=torch.float32),
+            requires_grad=False,
+        )
+
+    def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, None]:
+        return F.linear(hidden_states.float(), self.weight), None
+
 
 def biased_topk(
     mlp: Qwen2MoeSparseMoeBlock,
@@ -35,22 +50,38 @@ def biased_topk(
     topk: int,
     renormalize: bool,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    # Note (Junnan Li): The bias only picks the experts and their weights come from the unbiased logits. bfloat16 router logits flip close picks, so they are recomputed in float32.
-    logits = F.linear(hidden_states.float(), mlp.router_weight)
-    experts = torch.topk(logits + mlp.expert_bias, topk, dim=-1, sorted=False).indices
-    return logits.gather(-1, experts).softmax(-1), experts.int()
+    # Note (Junnan Li): The bias only picks the experts and their weights come from the unbiased logits. SGLang's custom_routing_function contract passes hidden_states and renormalize, which bias routing ignores.
+    assert (
+        gating_output.dtype == torch.float32
+    ), f"Haru router logits must be float32, got {gating_output.dtype}"
+    experts = torch.topk(
+        gating_output + mlp.expert_bias, topk, dim=-1, sorted=False
+    ).indices
+    return gating_output.gather(-1, experts).softmax(-1), experts.int()
 
 
-class HaruSGLangModel(HaruModel):
+class AudioProjector(nn.Module):
+    """Project a normalized audio latent into the LM embedding space."""
+
+    def __init__(self, latent_dim: int, hidden_size: int) -> None:
+        super().__init__()
+        self.fc1 = nn.Linear(latent_dim, hidden_size)
+        self.norm = nn.RMSNorm(hidden_size, eps=1e-6)
+        self.fc2 = nn.Linear(hidden_size, hidden_size)
+
+    def forward(self, latents: torch.Tensor) -> torch.Tensor:
+        return self.fc2(self.norm(self.fc1(latents)))
+
+
+class HaruSGLangModel(nn.Module):
     def __init__(
         self,
         config: Qwen3_5TextConfig,
         quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
-        # note (BeiningWu): The Haru initializer allocates a Transformers backbone whose cache would be separate from SGLang's.
-        nn.Module.__init__(self)
-        haru_config = HaruConfig.from_dict(config.haru_config)
+        super().__init__()
+        haru_config = HaruConfig.model_validate(config.haru_config)
         self.config: HaruConfig = haru_config
         lm_config = config.haru_config["lm"]
         if lm_config["model_type"] == "qwen3_5_moe_text":
@@ -70,13 +101,8 @@ class HaruSGLangModel(HaruModel):
                     torch.zeros(mlp.num_experts, dtype=torch.float32),
                     requires_grad=False,
                 )
-                mlp.register_buffer(
-                    "router_weight",
-                    torch.zeros(
-                        (mlp.num_experts, config.hidden_size), dtype=torch.float32
-                    ),
-                    persistent=False,
-                )
+                # note (330205812): bfloat16 router logits flip close expert picks, so the router runs in float32.
+                mlp.gate = Float32RouterGate(config.hidden_size, mlp.num_experts)
                 mlp.topk = TopK(
                     top_k=config.num_experts_per_tok,
                     layer_id=mlp.layer_id,
@@ -104,10 +130,10 @@ class HaruSGLangModel(HaruModel):
                 prefix=add_prefix("lm_head", prefix),
             )
         self.model_audio_proj: AudioProjector = AudioProjector(
-            haru_config.latent_dim, haru_config.hidden_size
+            haru_config.latent_dim, config.hidden_size
         )
         self.user_audio_proj: AudioProjector = AudioProjector(
-            haru_config.latent_dim, haru_config.hidden_size
+            haru_config.latent_dim, config.hidden_size
         )
         self.head: MeanFlowHead = MeanFlowHead(haru_config.head)
         self.codec: VibeVoiceCodec = VibeVoiceCodec(haru_config.codec)
@@ -131,6 +157,43 @@ class HaruSGLangModel(HaruModel):
     def model(self) -> Qwen3_5ForCausalLM:
         # Note (Junnan Li): SGLang captures the prefill CUDA graph over the decoder it finds under this name.
         return self.lm
+
+    @property
+    def device(self) -> torch.device:
+        return self.latent_scale.device
+
+    @property
+    def dtype(self) -> torch.dtype:
+        return self.model_audio_proj.fc1.weight.dtype
+
+    def unscale_latents(self, normalized_latents: torch.Tensor) -> torch.Tensor:
+        """Codec latents of the head's normalized ones."""
+        return normalized_latents.float() / self.latent_scale - self.latent_bias
+
+    def embed(
+        self,
+        tokens: torch.Tensor,
+        model_latents: torch.Tensor,
+        user_latents: torch.Tensor,
+        model_mask: torch.Tensor | None = None,
+        user_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Sum the text tokens [B, T] and both codec latent streams [B, T, latent_dim]; a mask [B, T] drops a stream where it has no audio."""
+        embeddings = self.lm.embed_tokens(tokens)
+        for projector, latents, mask in (
+            (self.model_audio_proj, model_latents, model_mask),
+            (self.user_audio_proj, user_latents, user_mask),
+        ):
+            normalized_latents = (
+                latents.float() + self.latent_bias
+            ) * self.latent_scale
+            stream_embeddings = projector(normalized_latents.to(embeddings.dtype))
+            if mask is not None:
+                stream_embeddings = stream_embeddings * mask[..., None]
+            else:
+                pass
+            embeddings = embeddings + stream_embeddings
+        return embeddings
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:
         return self.lm.get_input_embeddings()
@@ -186,12 +249,6 @@ class HaruSGLangModel(HaruModel):
                     speech_weights[name] = weight
 
         loaded_backbone = self.lm.load_weights(backbone_weights())
-        for name, router_weight in self.lm.named_buffers():
-            if name.endswith("mlp.router_weight"):
-                gate = name.removesuffix("router_weight") + "gate.weight"
-                router_weight.copy_(self.lm.get_parameter(gate))
-            else:
-                pass
         unmatched = self.load_state_dict(speech_weights, strict=False)
         # note (BeiningWu): Gated DeltaNet exposes its parameter objects through both the layer and its attention module.
         expected_backbone = {name for name, _ in self.lm.named_parameters()}

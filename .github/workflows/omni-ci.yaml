@@ -5,7 +5,7 @@ run-name: >-
       || format('Omni CI ({0})', github.ref_name) }}
 
 # DAG:
-#   preflight -> unit-test-cpu (8 GitHub-hosted Ubuntu VMs, parallel with H100 work)
+#   preflight -> unit-test-cpu (8 GitHub-hosted Ubuntu VMs plus an unpartitioned collection, parallel with H100 work) -> unit-test-cpu-coverage
 #   preflight -> prefetch-weights -> setup -> pr-test -> {asr-ci, tts-ci, qwen3-omni-ci, duplex-ci, mps-ci}
 #   setup + H100 unit/model suites -> cleanup (dispatch only)
 #
@@ -22,9 +22,8 @@ run-name: >-
 # workflow SHA, so it does not wait for those suites to finish.
 #
 # PR-scoped homes (/data/omni-ci/pr-<N>) persist on the runner for reuse across
-# pushes (runner TTL, e.g. 3 days). reconcile_omni_ci_env.sh validates fingerprint,
-# pins, and imports before reuse; otherwise rebuilds OMNI_CI_HOME.
-# cleanup-pr-ci-home-on-close.yaml removes the home when the PR closes.
+# pushes and are reclaimed by the runner TTL (e.g. 3 days). reconcile_omni_ci_env.sh
+# validates fingerprint, pins, and imports before reuse; otherwise rebuilds OMNI_CI_HOME.
 #
 # OMNI_CI_HOME must live under /data/omni-ci (a persistent host bind mount), NOT
 # under /github/home: the runner's TempDirectoryManager wipes /github/home
@@ -94,7 +93,7 @@ jobs:
   preflight:
     name: omni-ci-gate
     needs: [secbot-gate]
-    if: always() && needs.secbot-gate.result != 'cancelled'
+    if: always() && !cancelled() && needs.secbot-gate.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -201,10 +200,12 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: echo "Manual workflow_dispatch bypasses PR lint/mergeability gate."
 
+  # note (wenyao): Dispatch skips secbot-gate, so the implicit success() would skip even jobs whose direct prerequisites passed.
   prefetch-weights:
     name: prefetch - HF weights
     needs: preflight
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
       needs.preflight.outputs.run_self_hosted == 'true'
@@ -276,6 +277,10 @@ jobs:
           if [[ "${OMNI_CI_MODEL}" == "minicpmo" || "${RUN_FULL_DUPLEX}" == "true" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-4_5
           fi
+          if [[ "${OMNI_CI_MODEL}" == "minicpmo5" ]]; then
+            bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 openbmb/MiniCPM-o-5_5
+          fi
+          # The DSpark draft serves MiniCPM-o 4.5 only; 5.5's hybrid backbone does not support it.
           if [[ "${RUN_OMNI}" == "true" && "${OMNI_CI_MODEL}" == "minicpmo" ]]; then
             bash .prefetch-scripts/.github/scripts/ensure_hf_models.sh --python /opt/sglang/bin/python3 Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm@88fb37bbc8f1e8e150119e87b7d4e1016a03d03a
           fi
@@ -293,6 +298,7 @@ jobs:
     name: setup - omni venv
     needs: [preflight, prefetch-weights]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.preflight.result == 'success' &&
       needs.prefetch-weights.result == 'success' &&
       needs.preflight.outputs.approved == 'true' &&
@@ -455,13 +461,18 @@ jobs:
   unit-test-cpu:
     name: unit-test-cpu-${{ matrix.partition }}
     needs: preflight
-    if: needs.preflight.result == 'success' && needs.preflight.outputs.approved == 'true' && needs.preflight.outputs.run_self_hosted == 'true'
+    if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_self_hosted == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        partition: [0, 1, 2, 3, 4, 5, 6, 7]
+        # note (onedaydayy): collect is the unpartitioned reference that unit-test-cpu-coverage compares the eight shards against; it shares this job so both see the same environment.
+        partition: [0, 1, 2, 3, 4, 5, 6, 7, collect]
     env:
       CUDA_VISIBLE_DEVICES: ""
       UV_TORCH_BACKEND: cpu
@@ -532,29 +543,64 @@ jobs:
             install ffmpeg sox
           uv venv --python 3.12
           python3 -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["override-dependencies"]))' > "$RUNNER_TEMP/omni-overrides.txt"
-          uv pip install --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
-            -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,haru]'
+          # note (ratish): a torch index in tool.uv.sources wins over UV_TORCH_BACKEND and would bring the CUDA build.
+          uv pip install --no-sources --overrides "$RUNNER_TEMP/omni-overrides.txt" --find-links https://abetlen.github.io/llama-cpp-python/whl/cpu/llama-cpp-python/ \
+            -e '.[audar-tts,fishaudio,fun-cosyvoice3,minicpm-o,gpt-sovits,gpt-sovits-convert]'
           uv pip install --no-deps qwen-tts==0.1.1
           bash .github/scripts/install_ci_cosyvoice.sh .venv
 
-      - name: Run CPU partition
+      - name: Run CPU partition or unpartitioned collection
         timeout-minutes: 30
         env:
           OMNI_CI_PYTHON: ${{ github.workspace }}/.venv/bin/python
           OMNI_CI_STAGE_LABEL: unit-test-cpu-${{ matrix.partition }}
           PARTITION: ${{ matrix.partition }}
-          PARTITIONS: ${{ strategy.job-total }}
+          PARTITIONS: "8"
         run: |
           source .venv/bin/activate
           export PYTHONPATH="$PWD"
-          bash .github/scripts/run_flaky_pytest.sh \
-            pytest tests/ -v -m "not benchmark and not accelerator" -x \
-            -p scripts.ci.utils.pytest_partition --auto-partition-id "$PARTITION" \
-            --auto-partition-size "$PARTITIONS" --partition-model-file .github/unit_test_durations.json \
-            --junitxml="$RUNNER_TEMP/unit-test.xml"
+          selection=(tests/ -m "not benchmark and not accelerator")
+          coverage_report=()
+          # note (onedaydayy): pull_request_target runs this on PR revisions branched before the coverage recorder existed; they run as before and unit-test-cpu-coverage reports that nothing was checked.
+          if [ -f scripts/ci/utils/pytest_partition_coverage.py ]; then
+            coverage_report=(-p scripts.ci.utils.pytest_partition_coverage --partition-coverage-dir "$RUNNER_TEMP/partition-coverage")
+          elif [ "$PARTITION" = collect ]; then
+            echo "::notice::This revision has no partition coverage recorder, so its partitions are not checked."
+            exit 0
+          else
+            :
+          fi
+          if [ "$PARTITION" = collect ]; then
+            "$OMNI_CI_PYTHON" -m pytest "${selection[@]}" --collect-only -qq "${coverage_report[@]}"
+          else
+            status=0
+            bash .github/scripts/run_flaky_pytest.sh \
+              pytest "${selection[@]}" -v -x \
+              -p scripts.ci.utils.pytest_partition --auto-partition-id "$PARTITION" \
+              --auto-partition-size "$PARTITIONS" --partition-model-file .github/unit_test_durations.json \
+              --junitxml="$RUNNER_TEMP/unit-test.xml" "${coverage_report[@]}" || status=$?
+            # note (onedaydayy): recorded outside pytest, so unit-test-cpu-coverage can tell when the last pytest attempt left no report.
+            if [ "${#coverage_report[@]}" -gt 0 ]; then
+              mkdir -p "$RUNNER_TEMP/partition-coverage" "$RUNNER_TEMP/omni-ci-retry"
+              attempts=$(find "$RUNNER_TEMP/omni-ci-retry" -name '*-attempt-*.log' | wc -l)
+              printf '{"partition_id": %d, "run_attempt": %d, "pytest_attempts": %d, "exit_status": %d}\n' \
+                "$PARTITION" "$GITHUB_RUN_ATTEMPT" "$attempts" "$status" > "$RUNNER_TEMP/partition-coverage/job.attempts"
+            else
+              :
+            fi
+            exit "$status"
+          fi
+
+      - name: Upload partition coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cpu-coverage-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/partition-coverage/
+          if-no-files-found: ignore
 
       - name: Upload partition results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.partition != 'collect' }}
         uses: actions/upload-artifact@v4
         with:
           name: cpu-partition-${{ matrix.partition }}-attempt-${{ github.run_attempt }}
@@ -562,10 +608,59 @@ jobs:
             ${{ runner.temp }}/unit-test.xml
             ${{ runner.temp }}/omni-ci-retry/
 
+  # note (onedaydayy): a hook that selects tests after the partition runs on each shard's own list and can drop a test from every shard; this job fails the run unless the shards' final attempts together select the tests of the unpartitioned collection, each as often as it is collected.
+  unit-test-cpu-coverage:
+    name: unit-test-cpu-coverage
+    needs: [preflight, unit-test-cpu]
+    if: >-
+      !cancelled() &&
+      needs.preflight.result == 'success' &&
+      needs.preflight.outputs.approved == 'true' &&
+      needs.preflight.outputs.run_self_hosted == 'true' &&
+      needs.unit-test-cpu.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # note (onedaydayy): the checker runs code from the PR revision, so this job gets no more than read access to the repository contents.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request_target' && (needs.preflight.outputs.head_sha || 'MISSING_HEAD_SHA_UNDER_PULL_REQUEST_TARGET') || github.sha }}
+          persist-credentials: false
+          allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+          sparse-checkout: scripts/ci/utils/partition_coverage.py
+          sparse-checkout-cone-mode: false
+
+      - name: Verify checked-out commit SHA
+        if: ${{ github.event_name == 'pull_request_target' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ needs.preflight.outputs.head_sha }}
+        run: test -n "${EXPECTED_SHA}" && test "$(git -c safe.directory="${PWD}" rev-parse HEAD)" = "${EXPECTED_SHA}"
+
+      - name: Download partition coverage reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: cpu-coverage-*
+          path: ${{ runner.temp }}/partition-coverage
+
+      - name: Check the final shard attempts against the unpartitioned collection
+        run: |
+          if [ -f scripts/ci/utils/partition_coverage.py ]; then
+            python3 scripts/ci/utils/partition_coverage.py --partitions 8 "$RUNNER_TEMP/partition-coverage"
+          elif [ -n "$(find "$RUNNER_TEMP/partition-coverage" -name '*.json' -print -quit 2>/dev/null)" ]; then
+            echo "::error::The shards recorded coverage reports, but this revision has no scripts/ci/utils/partition_coverage.py to check them."
+            exit 1
+          else
+            echo "::notice::This revision has no partition coverage recorder, so its partitions are not checked."
+          fi
+
   pr-test:
     name: PR Test
     needs: [preflight, setup]
     if: >-
+      (success() || (github.event_name == 'workflow_dispatch' && !cancelled())) &&
       needs.setup.result == 'success'
     uses: ./.github/workflows/test.yaml
     with:
@@ -603,3 +698,39 @@ jobs:
       - uses: ./.github/actions/omni-cleanup-host
         with:
           ci-home: ${{ env.OMNI_CI_HOME }}
+
+  stale-branch-hint:
+    name: Stale branch rebase hint
+    needs: [preflight, unit-test-cpu, pr-test, asr-ci, tts-ci, mps-ci, qwen3-omni-ci, duplex-ci]
+    if: >-
+      always() && !cancelled() &&
+      github.event_name == 'pull_request_target' &&
+      needs.preflight.outputs.approved == 'true' &&
+      (needs.unit-test-cpu.result == 'failure' ||
+       needs.pr-test.result == 'failure' ||
+       needs.asr-ci.result == 'failure' ||
+       needs.tts-ci.result == 'failure' ||
+       needs.mps-ci.result == 'failure' ||
+       needs.qwen3-omni-ci.result == 'failure' ||
+       needs.duplex-ci.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted hint script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts/check_stale_branch_hint.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Check whether failed tests changed on base branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+        run: python3 .github/scripts/check_stale_branch_hint.py

@@ -172,7 +172,7 @@ func newLivePolish(r *run) *livePolish {
 	r.m.mu.Lock()
 	client, llmInfo, llmCtx := r.svc.LLM, r.svc.LLMInfo, r.llmCtx
 	r.m.mu.Unlock()
-	if r.req.Kind != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || !r.transcribeCleanup() ||
+	if r.kindNow() != store.KindTranscribe || r.settings.Features.Transcribe.CleanAfterStop || !r.transcribeCleanup() ||
 		client == nil || len(r.glossary()) > r.clean().liveMaxTerms || r.shot != nil || len(r.req.Images) > 0 {
 		return nil
 	}
@@ -421,6 +421,7 @@ func (lp *livePolish) clean(ctx context.Context, job liveResult, before string, 
 			return true
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, req.Timeout)
+		lp.r.usedLLM.Store(true)              // the live path asks the language model too
 		resp, err := lp.llm.Chat(reqCtx, req) // note (luojiaxuan): no picture and no snapshot change: newLivePolish runs only without a picture
 		cancel()
 		if err != nil {

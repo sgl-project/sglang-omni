@@ -91,7 +91,7 @@ def ends_in_filler(text: str) -> bool:
 
 
 class OpenUtterance:
-    """One utterance's audio flowing through a recognizer's `utterance()`."""
+    """One utterance's audio flowing through a recognizer's utterance()."""
 
     def __init__(
         self,
@@ -174,14 +174,14 @@ class OpenUtterance:
 
 
 class UtteranceRecognizer(StreamComponent):
-    """Runs `utterance()` once per utterance of the session's audio.
+    """Runs utterance() once per utterance of the session's audio.
 
-    `utterance()` receives the audio of one utterance and yields transcripts,
+    utterance() receives the audio of one utterance and yields transcripts,
     the last one final. A commit with no audio yields an empty final
     transcript, so the dialog answers it with turn.empty. The final transcript
     carries the newest camera frame captured since the user's speech in the
     utterance began, at its speech.started or else its first audio, as the
-    encoded image under "image". A speech.paused passed to `utterance()`
+    encoded image under "image". A speech.paused passed to utterance()
     carries the frame the utterance would get if it ended at that pause, so a
     transcript taken at the pause can go out with the frame it was taken with.
     """
@@ -294,15 +294,17 @@ class TurnEndJudgeConfig(BaseModel):
 
 
 class OpenAITranscriptionRecognizerConfig(ComponentConfig):
-    """Whole-utterance `/v1/audio/transcriptions`; one final transcript per utterance.
+    """Whole-utterance /v1/audio/transcriptions; one final transcript per utterance.
 
-    With `verbose_json` the transcript carries the language the service
-    reports for the utterance; `json` suits a service without it.
+    With verbose_json the transcript carries the language the service
+    reports for the utterance; json suits a service without it.
     turn_end_judge asks a chat service at each speech.paused whether the
     transcript so far is the user's whole turn and marks the pause for the
     VAD when it is; None sends no mark, and a session that stops no later
     than the judge's silence is not judged.
     """
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"language"})
 
     kind: Literal["openai_transcription"] = "openai_transcription"
     base_url: str = Field(pattern=r"^https?://[^/]+")
@@ -346,7 +348,7 @@ async def request_transcription(
     language: str | None,
     response_format: Literal["json", "verbose_json"],
 ) -> httpx.Response:
-    """POST signed 16-bit PCM as a WAV file to the `/audio/transcriptions` endpoint of the OpenAI-compatible service at `base_url`."""
+    """POST signed 16-bit PCM as a WAV file to the /audio/transcriptions endpoint of the OpenAI-compatible service at base_url."""
     return await client.post(
         f"{base_url.rstrip('/')}/audio/transcriptions",
         data=with_language(
@@ -357,7 +359,7 @@ async def request_transcription(
 
 
 class RealtimeTranscriptionRecognizerConfig(ComponentConfig):
-    """Streaming transcription over an sglang-omni native `/v1/realtime` deployment."""
+    """Streaming transcription over an sglang-omni native /v1/realtime deployment."""
 
     kind: Literal["realtime_transcription"] = "realtime_transcription"
     base_url: str = Field(pattern=r"^wss?://[^/]+")
@@ -370,6 +372,8 @@ class StreamingTranscriptionRecognizerConfig(ComponentConfig):
 
     The node already cuts utterances, so each session runs without server VAD. decode_interval_ms is the audio between partial transcripts; None keeps the service default, and the service enforces its own minimum.
     """
+
+    session_fields: ClassVar[frozenset[str]] = frozenset({"language"})
 
     kind: Literal["streaming_transcription"] = "streaming_transcription"
     base_url: str = Field(pattern=r"^wss?://[^/]+")
@@ -698,9 +702,9 @@ class RealtimeWebSocketRecognizer(UtteranceRecognizer):
                 pass
         try:
             encoded = exchange.receive.result()
-        except ConnectionClosed:
+        except ConnectionClosed as exc:
             if exchange.final_text is None:
-                raise RuntimeError("closed before the final transcript")
+                raise RuntimeError("closed before the final transcript") from exc
             else:
                 return {"type": "session.closed"}
         exchange.receive = asyncio.ensure_future(websocket.recv())

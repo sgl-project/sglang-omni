@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for FP8 ``weight_scale_inv`` reciprocal preprocessing."""
+"""Tests for FP8 weight_scale_inv reciprocal preprocessing."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from sglang_omni.quantization import convert_fp8_weight_scale_inv, is_fp8_block_
 
 
 class TestIsFp8BlockQuant:
-    """Tests for ``is_fp8_block_quant`` detection."""
+    """Tests for is_fp8_block_quant detection."""
 
     def test_false_without_block_size(self) -> None:
         assert not is_fp8_block_quant({"quant_method": "fp8"})
@@ -22,7 +22,7 @@ class TestIsFp8BlockQuant:
 
 
 class TestConvertFp8WeightScaleInv:
-    """Tests for ``convert_fp8_weight_scale_inv``."""
+    """Tests for convert_fp8_weight_scale_inv."""
 
     def test_original_tensor_not_mutated(self) -> None:
         scale_inv = torch.tensor([2.0, 4.0], dtype=torch.float32)

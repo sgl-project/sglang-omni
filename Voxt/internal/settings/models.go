@@ -18,6 +18,11 @@ type Models struct {
 	// memory rules stay above it: another app's memory request and the
 	// memory budget still unload idle models (internal/actnow).
 	KeepLoaded string `json:"keepLoaded,omitempty"`
+	// KeepResident: a loaded Qwen3-ASR keeps its weights in memory while
+	// idle, so macOS does not swap them out when memory is short, and
+	// other apps have that much less (#6886). Off by default; only Macs
+	// with Apple silicon use it.
+	KeepResident bool `json:"keepResident,omitempty"`
 	// Hidden are the speech models (their ids) the user hid on the Speech
 	// models page: the features' menus leave them out, unless one is in
 	// use (Voxt 1.x's hiddenModelVisibilityIDs).
@@ -37,6 +42,9 @@ type Models struct {
 	// LLMOrder is the order, by model id, in which LLMSwitch tries the
 	// other language models; models not in it follow, in the page's order.
 	LLMOrder []string `json:"llmOrder,omitempty"`
+	// LLMSkip are the models, by id, taken out of that order: none of them
+	// is asked when another fails.
+	LLMSkip []string `json:"llmSkip,omitempty"`
 	// Faster is each speech model's Faster transcription switch (its id:
 	// on): whether its server verifies the model's speculative draft. A
 	// model the user never switched is on while its draft is installed,
@@ -47,21 +55,16 @@ type Models struct {
 
 // FasterOn says whether speech model id uses its draft, given whether
 // the draft is installed: the switch, else FasterDefault.
-func (m Models) FasterOn(id string, draftInstalled, optIn bool) bool {
+func (m Models) FasterOn(id string, draftInstalled bool) bool {
 	if on, set := m.Faster[id]; set {
 		return on && draftInstalled
 	}
-	return FasterDefault(draftInstalled, optIn)
+	return FasterDefault(draftInstalled)
 }
 
 // FasterDefault is a never-switched model's Faster transcription state:
-// on while its draft is installed, as 2.0.2 and 2.0.3 did — but an
-// opt-in model's (a draft that came with another's download) waits for
-// the switch. The model card's switch and the runtime share it so the
-// two cannot drift.
-func FasterDefault(draftInstalled, optIn bool) bool {
-	return draftInstalled && !optIn
-}
+// on while its draft is installed. Only the settings file turns it off.
+func FasterDefault(draftInstalled bool) bool { return draftInstalled }
 
 // The choices of Models.LLMWait.
 const (

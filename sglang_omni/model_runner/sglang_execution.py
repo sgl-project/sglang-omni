@@ -62,6 +62,7 @@ class SGLangExecutionBridge:
         device: torch.device,
         worker: "ModelWorker",
         future_map: "FutureMap",
+        blocking_completion: bool = False,
     ) -> None:
         from sglang.srt.managers.overlap_utils import RelayPayload
 
@@ -74,7 +75,12 @@ class SGLangExecutionBridge:
         # note (ratish): launch first scheduling holds two steps in flight, the one just
         # launched and the one before it, so two events serve every launch.
         self.completion_events: list[torch.cuda.Event | torch.xpu.Event] = [
-            self.device_module.Event() for _ in range(2)
+            (
+                torch.cuda.Event(blocking=True)
+                if blocking_completion and device.type == "cuda"
+                else self.device_module.Event()
+            )
+            for _ in range(2)
         ]
         self.completion_event_slot: int = 0
 

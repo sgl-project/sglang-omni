@@ -11,16 +11,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// TestWindowScreenshotEndToEnd: with "Send the window to the language
-// model" on, the helper's screenshot of the app in front (Slack, pid 812)
-// goes with the text to the language model; without Screen Recording the
-// model gets the text alone and the translation still lands.
+// TestWindowScreenshotEndToEnd: Translate never captures or attaches the
+// target window automatically, even with the legacy screenshot setting on.
 func TestWindowScreenshotEndToEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name, opts string
 		image      bool
 	}{
-		{"allowed", "", true},
+		{"allowed", "", false},
 		{"no Screen Recording", ",no-screen", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,11 +50,11 @@ func TestWindowScreenshotEndToEnd(t *testing.T) {
 	}
 }
 
-// TestClipboardImageEndToEnd: with "Send the copied image with Rewrite"
-// on and nothing selected, the clipboard picture goes to the model. Text
-// selections stay text-only unless the user deliberately enables text and
-// image together. A copied placeholder returns the newly selected image,
-// never the earlier clipboard image; literal placeholder text sends none.
+// TestClipboardImageEndToEnd: Rewrite does not read or attach the
+// clipboard automatically, even with the legacy image settings on. A
+// newly selected image still follows the selection rules; literal
+// placeholder text sends none. Manual paste and drop are covered by the
+// box's input tests.
 func TestClipboardImageEndToEnd(t *testing.T) {
 	const selection = "The chart compares three releases.\n\nThe second row shows the latest results."
 	const instruction = "Describe the picture in the context of the selected text."
@@ -66,13 +64,13 @@ func TestClipboardImageEndToEnd(t *testing.T) {
 		legacy            bool
 		want              []byte
 	}{
-		{name: "a copied image, no selection", opts: ",clipboard-image", on: true, want: helpertest.ClipImage},
+		{name: "a copied image, no selection", opts: ",clipboard-image", on: true},
 		{name: "upgraded settings stay text-only", opts: ",clipboard-image", sel: selection, on: true, legacy: true},
 		{name: "a fresh selection stays out", opts: ",clipboard-image", sel: selection, on: true},
-		{name: "a copied image placeholder returns the new image", opts: ",clipboard-image,copy-selection-image", sel: "[Image]", viaCopy: true, on: true, want: helpertest.Shot(812)},
+		{name: "a copied image placeholder stays text-only", opts: ",clipboard-image,copy-selection-image", sel: "[Image]", viaCopy: true, on: true},
 		{name: "literal placeholder text through copy stays text", opts: ",clipboard-image", sel: "[Image]", viaCopy: true, on: true},
 		{name: "undecodable placeholder text stays text with text and image on", opts: ",clipboard-image", sel: "[Image]", viaCopy: true, on: true, both: true},
-		{name: "deliberate text and image sends both", opts: ",clipboard-image", sel: selection, on: true, both: true, want: helpertest.ClipImage},
+		{name: "legacy text and image setting stays text-only", opts: ",clipboard-image", sel: selection, on: true, both: true},
 		{name: "privacy off drops an image placeholder", opts: ",clipboard-image,copy-selection-image", sel: "[Image]", viaCopy: true},
 		{name: "privacy off drops mixed content even with text and image on", opts: ",clipboard-image,copy-selection-image", sel: "caption [Image]", viaCopy: true, both: true},
 		{name: "nothing copied", sel: selection, on: true},

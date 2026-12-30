@@ -1,7 +1,7 @@
 package main
 
 import (
-	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -18,21 +18,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
-
-type modelsLocalUI struct {
-	modelAsk        string
-	modelAskFree    int64
-	modelShared     *sharedDelete
-	netOpen         bool
-	netForm         networkForm
-	netWas          networkForm
-	modelAdvanced   bool
-	modelKeepSel    string
-	modelKeepFor    string
-	modelHiddenOpen bool
-	speechContext   speechContextState
-	assign          modelAssignmentLocalUI
-}
 
 // modelsState is the local models and the state of Settings → Speech models.
 type modelsState struct {
@@ -51,10 +36,8 @@ type modelsState struct {
 	// modelDeciding is the model whose deletion is being weighed (the
 	// family's files read off the main thread).
 	modelDeciding string
-	// The Language models section's wait widgets (llm_wait.go).
-	llmWaitLocalUI
-	modelView    modelsViewState
-	modelViewKey string
+	modelView     modelsViewState
+	modelViewKey  string
 }
 
 // openModels reads the models on disk and sets up the local models,
@@ -92,23 +75,29 @@ func (a *app) readModelStatus() (installed []string) {
 // progress, its end, a deletion).
 func (a *app) modelsChanged() {
 	before := a.modelStatus
+	speech := false
 	for _, id := range a.readModelStatus() {
-		if m, _ := models.Lookup(id); m.Kind == models.ASR || m.Kind == models.LLM {
+		m, _ := models.Lookup(id)
+		if id != a.speakersWanted && (m.Kind == models.ASR || m.Kind == models.LLM) {
 			a.toast(i18n.T("%s is installed.", uitext.ModelName(id)))
 		}
+		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
 	}
-	if status := a.modelStatus[models.SpeakerDiarization]; a.enableSpeakersOnInstall && !status.Downloading {
-		a.enableSpeakersOnInstall = false
-		if status.Installed && status.Err == nil {
-			a.applyMeetingLiveSpeakers(true)
-		}
+	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
+		// A first load compiles the GPU kernels (minutes with CUDA): it
+		// starts when the download ends, but does not retire the model of a
+		// meeting or session going on.
+		a.warmSpeech()
 	}
+	a.meetingSpeakersInstalled()
 	for id, s := range a.modelStatus {
 		if before[id].Installed != s.Installed {
 			a.storageInvalidated() // Settings → Storage measures again
 		}
 	}
 	a.checkModels()
+	a.speechMayBeReady()    // sglive_run.go
+	a.meetingANEInstalled() // meeting_ane.go: load the chosen model once installed
 	if a.shownPath() == modelsPath {
 		a.readModelMemory() // models_memory.go: a deleted model was unloaded
 	}
@@ -156,6 +145,12 @@ func chooseFeatureModel(prefs settings.Settings, installed []local.Model, kind l
 		ready = automaticSpeech(prefs, ready)
 	}
 	selected, ok := local.Choose(ready, want)
+	// A named speech model that is not installed is not stood in for by a
+	// remote speech service (local.Choose falls back to the first in the
+	// list): the audio would leave the computer. As in Services.ASR.
+	if _, remote := providers.LookupSpeech(selected.ID); kind == local.ASR && ok && want != "" && selected.ID != want && remote {
+		return local.Model{}, false
+	}
 	if kind != local.LLM || !ok || want == "" || selected.ID == want {
 		return selected, ok
 	}
@@ -262,27 +257,6 @@ func (a *app) modelShown(model models.Model) bool {
 	return modelShown(model, a.modelStatus[model.ID])
 }
 
-func (a *app) setModelHidden(id string, hidden bool) {
-	a.updateSettings(func(s *settings.Settings) {
-		if hidden {
-			s.Models.Hidden = append(slices.Clone(s.Models.Hidden), id)
-			return
-		}
-		s.Models.Hidden = slices.DeleteFunc(slices.Clone(s.Models.Hidden), func(existing string) bool { return existing == id })
-	})
-}
-
-func (a *app) setModelFaster(id string, on bool) {
-	a.updateSettings(func(s *settings.Settings) {
-		faster := maps.Clone(s.Models.Faster)
-		if faster == nil {
-			faster = map[string]bool{}
-		}
-		faster[id] = on
-		s.Models.Faster = faster
-	})
-}
-
 // keepIdle is the idle time of the speech models' servers that m sets.
 func keepIdle(m settings.Models) time.Duration {
 	if d, auto := m.KeepFor(); !auto {
@@ -318,6 +292,28 @@ func (a *app) setModelsKeepLoaded(value string) {
 	a.updateSettings(func(s *settings.Settings) { s.Models.KeepLoaded = value })
 }
 
+// offersKeepResident: only MLX's Metal servers can keep their weights from
+// being swapped out. A variable, so tests can offer it on every system.
+var offersKeepResident = func() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+
+// applyKeepResident gives m's choice to the servers started from now on; a
+// running one, which may be in use, keeps the one it started with
+// (settingsChanged).
+func (a *app) applyKeepResident(m settings.Models) {
+	a.async(func() {
+		a.omniMu.Lock()
+		rt := a.omniRT
+		a.omniMu.Unlock()
+		if rt != nil {
+			rt.SetKeepResident(m.KeepResident && offersKeepResident())
+		}
+	})
+}
+
+func (a *app) setModelsKeepResident(on bool) {
+	a.updateSettings(func(s *settings.Settings) { s.Models.KeepResident = on })
+}
+
 func (a *app) modelsPageModel() modelsViewState {
 	input := a.modelsViewStateInput()
 	if key := modelsViewCacheKey(input, i18n.Locale()); key != a.modelViewKey {
@@ -328,19 +324,14 @@ func (a *app) modelsPageModel() modelsViewState {
 }
 
 func (a *app) modelsViewStateInput() modelsViewStateInput {
-	readOnly := false
-	familyOthers := false
-	if a.fam != nil {
-		readOnly = a.fam.ReadOnly()
-		familyOthers = a.familyOthers()
-	}
 	return modelsViewStateInput{
 		Catalog: models.Catalog(), Status: a.modelStatus, Memory: a.modelMem,
 		Settings: a.prefs, InstalledASR: a.installed(local.ASR), InstalledLLM: a.installed(local.LLM),
 		ModelAsk: a.modelAsk, ModelAskFree: a.modelAskFree, ModelShared: a.modelShared, ModelDeciding: a.modelDeciding,
-		NetworkOpen: a.netOpen, NetworkForm: a.netForm, FamilyOthers: familyOthers, FamilyReadOnly: readOnly,
-		AdvancedOpen: a.modelAdvanced, HiddenOpen: a.modelHiddenOpen,
+		NetworkOpen: a.netOpen, NetworkForm: a.netForm,
 		Assignment: a.assignmentStateInput(), SpeechContextUnused: a.speechContextUnused(),
+		NoRuntime: a.runtimeKnown && !a.runtimeOK, NeuralEngine: a.aneBinFound(),
+		OffersKeepResident: offersKeepResident(),
 	}
 }
 
@@ -369,47 +360,43 @@ func (a *app) assignmentStateInput() *modelAssignmentStateInput {
 		return nil
 	}
 	_, remote := a.setupOf(assign.kind, assign.id)
+	unready := map[string]string{}
+	for _, feature := range assignmentFeatures {
+		id := assignmentModelID(&a.prefs, assign.kind, feature)
+		unready[id] = a.unreadyModelText(assign.kind, id)
+	}
 	return &modelAssignmentStateInput{
 		Kind: assign.kind, ID: assign.id, Installed: a.installed(assign.kind), Settings: a.prefs,
-		Selected: assign.selected, Remote: remote,
+		Selected: assign.selected, Remote: remote, Unready: unready, SGLiveSupported: a.sgliveAssignmentSupported(assign.id),
 	}
+}
+
+// unreadyModelText is a model's name and what it lacks, for one that is
+// chosen but cannot be used now.
+func (a *app) unreadyModelText(kind local.Kind, id string) string {
+	translator := i18n.CurrentTranslator()
+	name := uitext.ModelNameFor(translator, id)
+	if _, ok := models.Lookup(id); ok && !a.modelStatus[id].Installed {
+		return uitext.JoinFor(translator, name, translator.T("Not downloaded"))
+	}
+	service := lookupService(kind, id)
+	if name != id || service.name == id {
+		return name
+	}
+	setup, configured := a.setupOf(kind, id)
+	missing := ""
+	if configured {
+		missing = a.setupMissing(kind, setup)
+	}
+	card := buildRemoteProviderCardState(translator, remoteServiceStateInput{Service: service, Setup: setup, Configured: configured, Missing: missing})
+	if configured && missing == "" {
+		return card.Name
+	}
+	return uitext.JoinFor(translator, card.Name, card.StatusText)
 }
 
 type speechContextState struct {
 	text, seen string
 	dirty      bool
 	seq        int
-}
-
-// saveSpeechContext saves the field as typed.
-func (a *app) saveSpeechContext() {
-	sc := &a.speechContext
-	sc.dirty = false
-	v := strings.TrimSpace(sc.text)
-	sc.seen = v
-	if v != a.prefs.Dictionary.SpeechContext {
-		a.updateSettings(func(s *settings.Settings) { s.Dictionary.SpeechContext = v })
-	}
-}
-
-func (a *app) autosaveState(changed, focused bool, st *speechContextState, save func()) {
-	if changed {
-		st.dirty = true
-		st.seq++
-		if seq := st.seq; a.win != nil {
-			time.AfterFunc(promptSaveDelay, func() {
-				a.post(func() {
-					if st.dirty && st.seq == seq {
-						save()
-					}
-				})
-			})
-		}
-	} else if st.dirty && !focused {
-		save() // it lost the focus
-	}
-}
-
-func (a *app) autosaveSpeechContext(changed, focused bool) {
-	a.autosaveState(changed, focused, &a.speechContext, a.saveSpeechContext)
 }

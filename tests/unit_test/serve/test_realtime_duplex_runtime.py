@@ -8,6 +8,7 @@ import base64
 import json
 import logging
 import struct
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
@@ -551,6 +552,120 @@ async def test_bridge_controls_pause_resume_fifo_after_inflight_audio_without_lo
 
 
 @pytest.mark.asyncio
+async def test_control_before_response_start_is_applied_before_audio_can_escape() -> (
+    None
+):
+    client = FakeSessionClient()
+    client.tentative_barge_in_effective = True
+    bridge = SessionBridge(client, PORTS)
+    capabilities = replace(
+        capabilities_of(PORTS),
+        supports_priority_output_control=True,
+        supports_tentative_barge_in=True,
+    )
+    runtime = SessionRuntime(MODEL_NAME, capabilities, lambda: bridge, RuntimeLimits())
+    audio = struct.pack("<ff", 0.25, -0.5)
+    expected_audio = struct.pack("<hh", 8191, -16383)
+
+    async with running_runtime(runtime):
+        await runtime.update(
+            {
+                "output_modalities": ["audio"],
+                "sglang": {
+                    "priority_output_control": True,
+                    "tentative_barge_in": True,
+                },
+            },
+            "open",
+        )
+        async with sending_session(runtime, set()) as (transport, _sender):
+            created = await transport.wait_for_event("session.created")
+            assert created["session"]["sglang"] == {
+                "granted": None,
+                "supports_priority_output_control": True,
+                "supports_tentative_barge_in": True,
+            }
+            updated = await transport.wait_for_event("session.updated")
+            assert updated["session"]["sglang"]["granted"]["tentative_barge_in"] is True
+            scenarios = (
+                (
+                    (YIELD_OUTPUT, RESUME_OUTPUT, YIELD_OUTPUT),
+                    ("sglang.output.pause", "sglang.output.resume"),
+                ),
+                (
+                    (YIELD_OUTPUT, RESUME_OUTPUT),
+                    (),
+                ),
+                (
+                    (YIELD_OUTPUT, INTERRUPT, RESUME_OUTPUT, YIELD_OUTPUT),
+                    ("sglang.output.stop",),
+                ),
+            )
+
+            for occurrence, (controls, expected_controls) in enumerate(scenarios, 1):
+                turn = 7 + occurrence
+                response_id = f"resp_{occurrence - 1}"
+                event_start = len(transport.response_events())
+                cancelled = "sglang.output.stop" in expected_controls
+
+                for command in controls:
+                    client.notify_output_control(command, turn=turn)
+
+                client.control(TURN_STARTED, turn=turn)
+                client.emit(AUDIO, PCM_F32, audio, turn=turn)
+
+                if "sglang.output.pause" in expected_controls:
+                    await transport.wait_for_event("sglang.output.pause")
+                    assert [
+                        event["type"]
+                        for event in transport.response_events()[event_start:]
+                    ] == ["response.created", "sglang.output.pause"]
+                    client.notify_output_control(RESUME_OUTPUT, turn=turn)
+                if cancelled:
+                    await transport.wait_for_event("sglang.output.stop")
+                else:
+                    audio_event = await transport.wait_for_event(
+                        "response.output_audio.delta", occurrence=occurrence
+                    )
+                    assert base64.b64decode(audio_event["delta"]) == expected_audio
+
+                client.control(
+                    TURN_INTERRUPTED if cancelled else TURN_DONE,
+                    turn=turn,
+                )
+                terminal = await transport.wait_for_event(
+                    "response.done", occurrence=occurrence
+                )
+                assert terminal["response"]["status"] == (
+                    "cancelled" if cancelled else "completed"
+                )
+
+                expected_types = ["response.created", *expected_controls]
+                if not cancelled:
+                    expected_types.append("response.output_audio.delta")
+                expected_types.append("response.done")
+
+                events = [
+                    event
+                    for event in transport.response_events()[event_start:]
+                    if event["type"].startswith("sglang.output.")
+                    or event["type"]
+                    in (
+                        "response.created",
+                        "response.output_audio.delta",
+                        "response.done",
+                    )
+                ]
+                assert [event["type"] for event in events] == expected_types
+                for event in events:
+                    assert (
+                        event["response"]["id"]
+                        if event["type"] in ("response.created", "response.done")
+                        else event["response_id"]
+                    ) == response_id
+
+
+@pytest.mark.asyncio
 async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_terminal() -> (
     None
 ):
@@ -650,7 +765,8 @@ async def test_bridge_interrupt_purges_queued_and_late_audio_before_canonical_te
 
 
 async def receive_until(
-    runtime: SessionRuntime, event_type: type[Drained | UnitCompleted | Closed]
+    runtime: SessionRuntime,
+    event_type: type[Drained | UnitCompleted | Closed | Updated],
 ) -> list[Envelope]:
     envelopes: list[Envelope] = []
     loop = asyncio.get_running_loop()
@@ -691,10 +807,83 @@ async def test_eos_marks_only_the_last_unit_when_end_arrives_mid_backlog() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("audio_bytes", "receipt_samples", "padding_ms", "cancel_drain"),
+    [
+        (0, [], 0, False),
+        (UNIT_BYTES, [320], 0, False),
+        (UNIT_BYTES // 2, [160], 10, False),
+        (UNIT_BYTES * 2, [320, 320], 0, True),
+    ],
+)
+async def test_separate_eos_only_acknowledges_audio_before_drain(
+    audio_bytes: int, receipt_samples: list[int], padding_ms: int, cancel_drain: bool
+) -> None:
+    """Empty EOS used to emit an extra receipt for unpadded input."""
+
+    class GatedDrainAdapter(GatedAdapter):
+        async def process(self, unit: Unit) -> int:
+            self.units.append(unit)
+            if unit.eos:
+                self.has_started.set()
+                await self.release.wait()
+            else:
+                pass
+            return unit.real_samples
+
+    adapter = GatedDrainAdapter([])
+    capabilities = Capabilities(separate_audio_eos=True, tail_policy="pad")
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        if audio_bytes:
+            await runtime.append(bytes(audio_bytes), 0, None, "append")
+        else:
+            pass
+        await runtime.end("end")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert [
+            (unit.real_samples, len(unit.pcm), unit.eos) for unit in adapter.units
+        ] == [
+            *((samples, UNIT_BYTES, False) for samples in receipt_samples),
+            (0, 0, True),
+        ]
+        receipts = []
+        while (envelope := runtime.output_buffer.dequeue()) is not None:
+            assert not isinstance(envelope.event, Drained)
+            if isinstance(envelope.event, UnitCompleted):
+                assert envelope.unit is not None
+                receipts.append((envelope.event.unit_id, envelope.unit.real_samples))
+            else:
+                pass
+        assert receipts == [
+            (f"unit_{index}", samples) for index, samples in enumerate(receipt_samples)
+        ]
+        if cancel_drain:
+            await runtime.close("client_closed")
+            remaining = await receive_until(runtime, Closed)
+            assert remaining[-1].event == Closed("client_closed")
+            assert not any(isinstance(value.event, Drained) for value in remaining)
+            assert adapter.close_call_count == 1
+        else:
+            adapter.release.set()
+            remaining = await receive_until(runtime, Drained)
+            audio_ms = capabilities.input_duration_ms(sum(receipt_samples))
+            assert remaining[-1].event == Drained(
+                audio_ms, audio_ms, 0, padding_ms, "end"
+            )
+        assert not any(isinstance(value.event, UnitCompleted) for value in remaining)
+
+
+def test_separate_eos_requires_whole_native_units() -> None:
+    with pytest.raises(ValueError, match="separate_audio_eos"):
+        Capabilities(separate_audio_eos=True, native_input_frame_samples=160)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tail_samples", [0, 4_800])
 async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
     tail_samples: int,
 ) -> None:
+    """A unit receipt used to retain the last native frame's audio."""
     sample_rate_hz = 24_000
     frame_samples = 3_200
     native_unit_samples = 9_600
@@ -718,6 +907,7 @@ async def test_native_frames_dispatch_before_receipt_and_pad_only_at_eos(
             receipt.unit is not None
             and receipt.unit.real_samples == native_unit_samples
         )
+        assert receipt.unit.pcm == b""
         assert [unit.unit_id for unit in adapter.units] == ["unit_0"] * 3
         assert [unit.pipeline_sequence for unit in adapter.units] == [0, 1, 2]
         assert all(not unit.eos for unit in adapter.units)
@@ -1025,6 +1215,89 @@ async def test_unit_failure_closes_session_and_logs_once(
 
 
 @pytest.mark.asyncio
+async def test_sglive_front_negotiates_before_first_microphone_packet(
+    fake_clock: FakeClock,
+) -> None:
+    """A timeout during negotiation prevented SGLive from starting its microphone."""
+    transport = GatedWebSocketTransport(set())
+    websocket = WebSocket(
+        {"type": "websocket"}, receive=transport.receive, send=transport.send
+    )
+    await websocket.accept()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    runtime = SessionRuntime(
+        MODEL_NAME, capabilities, lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    session = SharedRealtimeSession(websocket, runtime)
+    async with running_runtime(runtime):
+        deadline = asyncio.create_task(fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS))
+        await session.dispatch(
+            {
+                "type": "session.update",
+                "event_id": "gw-cfg",
+                "session": {
+                    "sglang": {"max_slice_nums": 1},
+                    "instructions": "Describe the screen.",
+                },
+            }
+        )
+        await deadline
+        assert runtime.state == "OPEN"
+        sender = asyncio.create_task(session.send())
+        try:
+            updated = await transport.wait_for_event("session.updated")
+            assert updated["client_event_id"] == "gw-cfg"
+            assert updated["session"]["sglang"]["max_slice_nums"] == 1
+            await session.dispatch(
+                {
+                    "type": "input_audio_buffer.append",
+                    "event_id": "gw-1",
+                    "audio": "AQI=",
+                    "sglang": {"seq": 0},
+                }
+            )
+            assert runtime.accepted_samples == 1
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.parametrize("is_valid", [True, False])
+@pytest.mark.asyncio
+async def test_update_deadline_during_initial_negotiation(
+    fake_clock: FakeClock,
+    is_valid: bool,
+) -> None:
+    """A timely first update used to time out while its configuration was being validated."""
+    runtime = SessionRuntime(
+        MODEL_NAME, Capabilities(), lambda: GatedAdapter([]), ACTIVITY_LIMITS
+    )
+    async with running_runtime(runtime):
+        # note (shichangs): The clock advances when the update yields to the negotiation worker.
+        deadline_task = asyncio.create_task(
+            fake_clock.advance(ACTIVITY_TIMEOUT_SECONDS)
+        )
+        if is_valid:
+            await runtime.update({}, "update")
+            await deadline_task
+            assert runtime.state == "OPEN"
+            envelopes = await receive_until(runtime, Updated)
+            assert [type(entry.event) for entry in envelopes] == [Created, Updated]
+            await advance_past_deadline(fake_clock, runtime, ACTIVITY_TIMEOUT_SECONDS)
+            await assert_idle_closed(runtime)
+        else:
+            with pytest.raises(ProtocolError) as error:
+                await runtime.update({"model": "wrong-model"}, "update")
+            assert error.value.code == "invalid_request"
+            await deadline_task
+            envelopes = await receive_until(runtime, Closed)
+            assert closing_failure(envelopes) == (
+                "session_update_timeout",
+                "session_update_timeout",
+            )
+
+
+@pytest.mark.asyncio
 async def test_update_deadline_does_not_cut_off_an_admission_in_progress(
     fake_clock: FakeClock,
 ) -> None:
@@ -1081,6 +1354,118 @@ async def test_update_after_the_deadline_is_rejected_without_admission(
         "session_update_timeout",
     )
     assert runtime.state == "CLOSED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("audio", "expected_samples"), [("AQI=", 1), ("invalid", 0)])
+async def test_reader_releases_audio_frame_before_next_receive(
+    audio: str, expected_samples: int
+) -> None:
+    """Idle connections kept the previous audio frame even when it was rejected."""
+
+    class AudioFrame(str):
+        pass
+
+    frame = AudioFrame(
+        json.dumps(
+            {
+                "type": "input_audio_buffer.append",
+                "event_id": "audio",
+                "audio": audio,
+                "sglang": {"seq": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            return {"type": "websocket.disconnect"}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    async with open_runtime(GatedAdapter([])) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        assert runtime.accepted_samples == expected_samples
+
+
+@pytest.mark.asyncio
+async def test_sglive_reader_releases_screen_frame_before_microphone_input() -> None:
+    """An idle SGLive reader retained the encoded screenshot until the next mic packet."""
+
+    class ScreenFrame(str):
+        pass
+
+    image = b"\xff\xd8screen"
+    frame = ScreenFrame(
+        json.dumps(
+            {
+                "type": "sglang.input_image.append",
+                "event_id": "gw-1",
+                "image": base64.b64encode(image).decode(),
+                "sglang": {"t_ms": 0},
+            }
+        )
+    )
+    reference = weakref.ref(frame)
+    transport = GatedWebSocketTransport(set())
+    transport.incoming_messages.put_nowait({"type": "websocket.receive", "text": frame})
+    del frame
+    pcm = bytes(UNIT_BYTES)
+    microphone = json.dumps(
+        {
+            "type": "input_audio_buffer.append",
+            "event_id": "gw-2",
+            "audio": base64.b64encode(pcm).decode(),
+            "sglang": {"seq": 0},
+        }
+    )
+
+    async def receive() -> Message:
+        if transport.incoming_messages.empty():
+            assert reference() is None
+            transport.incoming_messages.put_nowait({"type": "websocket.disconnect"})
+            return {"type": "websocket.receive", "text": microphone}
+        else:
+            return await transport.receive()
+
+    websocket = WebSocket({"type": "websocket"}, receive=receive, send=transport.send)
+    await websocket.accept()
+    adapter = GatedAdapter([])
+    adapter.release.set()
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        assert await SharedRealtimeSession(websocket, runtime).read()
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        assert adapter.units[0].images == (image,)
+        assert adapter.units[0].pcm == pcm
+
+
+@pytest.mark.asyncio
+async def test_sender_releases_delivered_audio_before_next_output() -> None:
+    """An idle sender retained delivered audio and the input that produced it."""
+    async with open_runtime(
+        GatedAdapter([]), capabilities=Capabilities(output_modalities=("audio",))
+    ) as runtime:
+        await runtime.emit(ResponseStarted("response"))
+        audio = AudioDelta("response", "item", b"\1\2")
+        unit = Unit(index=0, start_sample=0, pcm=b"\3\4", real_samples=1)
+        audio_reference = weakref.ref(audio)
+        unit_reference = weakref.ref(unit)
+        await runtime.emit(audio, unit)
+        del audio, unit
+        async with sending_session(runtime, set()) as (transport, sender):
+            event = await transport.wait_for_event("response.output_audio.delta")
+            assert base64.b64decode(event["delta"]) == b"\1\2"
+            assert not sender.done()
+            assert audio_reference() is None
+            assert unit_reference() is None
 
 
 def test_an_audio_delta_is_sized_by_its_base64_audio_and_the_envelope() -> None:
@@ -1146,6 +1531,80 @@ async def test_client_that_stops_reading_fails_with_the_output_budget_code(
     assert len(protocol_records) == dispatch_errors
     assert all(record.levelno == logging.ERROR for record in protocol_records)
     assert not any(record.exc_info for record in protocol_records)
+
+
+@pytest.mark.asyncio
+async def test_queued_outputs_release_input_media() -> None:
+    """Replies and receipts kept input audio and images alive for slow readers."""
+    speech = SpeechStarted("item", 0.0)
+    transcript = InputTranscription("item", "hello", True)
+    adapter = GatedAdapter([speech])
+    capabilities = Capabilities(input_modalities=("audio", "image"))
+    image = b"\xff\xd8frame"
+    pcm = b"\1" * UNIT_BYTES
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        await runtime.append_image(image, 0, "client_image")
+        await runtime.append(pcm, 0, None, "client_audio")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        unit = adapter.units[0]
+        assert unit.pcm == pcm and unit.images == (image,)
+        assert adapter.output_sink is not None
+        await adapter.output_sink(transcript, unit)
+        adapter.release.set()
+        envelopes = await receive_until(runtime, UnitCompleted)
+
+    metadata = replace(unit, pcm=b"", images=())
+    unit_outputs = [
+        (envelope.event, envelope.unit)
+        for envelope in envelopes
+        if envelope.unit is not None
+    ]
+    assert unit_outputs == [
+        (speech, metadata),
+        (transcript, metadata),
+        (UnitCompleted(unit.unit_id), metadata),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sglive_slow_front_preserves_reply_audio_without_screen_input() -> None:
+    """A blocked SGLive front retained its screenshot and microphone input on the reply."""
+    reply = AudioDelta("response", "item", b"\1\2")
+    adapter = GatedAdapter([ResponseStarted("response"), reply])
+    capabilities = Capabilities(
+        input_modalities=("audio", "image"), output_modalities=("audio",)
+    )
+    async with open_runtime(adapter, capabilities=capabilities) as runtime:
+        async with sending_session(runtime, {"response.created"}) as (
+            transport,
+            sender,
+        ):
+            await transport.wait_for_event("session.updated")
+            await runtime.append_image(b"\xff\xd8screen", 0, "gw-1")
+            await runtime.append(bytes(UNIT_BYTES), 0, None, "gw-2")
+            await asyncio.wait_for(
+                transport.send_started.get(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            queued = [
+                envelope.unit
+                for envelope, _ in runtime.output_buffer.queued_envelopes
+                if envelope.event == reply
+            ]
+            assert queued == [replace(adapter.units[0], pcm=b"", images=())]
+            adapter.release.set()
+            transport.send_releases.put_nowait(None)
+            audio = await transport.wait_for_event("response.output_audio.delta")
+            receipt = await transport.wait_for_event("sglang.unit.done")
+            assert base64.b64decode(audio["delta"]) == reply.pcm
+            assert audio["sglang"]["unit_id"] == receipt["unit_id"] == "unit_0"
+            assert audio["sglang"]["media_time"] == {
+                "t_start_ms": 0,
+                "duration_ms": NATIVE_UNIT_MS,
+            }
+            assert not sender.done()
 
 
 def test_output_budget_counts_outbound_events_only() -> None:
@@ -2452,3 +2911,64 @@ async def test_cancellation_during_connection_cleanup_preserves_its_origin(
             await session.run()
     assert runtime.state == "CLOSED"
     assert adapter.close_call_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channels", [1, 2])
+async def test_ordered_tool_input_skips_cancelled_result_without_separate_eos(
+    channels: int,
+) -> None:
+    """A cancelled queued answer used to consume the call ID before retry."""
+    answers: list[tuple[str, str]] = []
+
+    class OrderedAdapter(GatedAdapter):
+        async def answer_call(self, call_id: str, output: str) -> None:
+            assert len(self.units) == 2
+            answers.append((call_id, output))
+
+    adapter = OrderedAdapter([])
+    async with open_runtime(
+        adapter,
+        capabilities=Capabilities(ordered_tool_inputs=True, input_channels=(1, 2)),
+        config={
+            "audio": {
+                "input": {
+                    "format": {"type": "audio/pcm", "rate": 16000, "channels": channels}
+                }
+            }
+        },
+    ) as runtime:
+        await runtime.append(bytes(UNIT_BYTES * channels), 0, None, "audio")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        await runtime.append(bytes(UNIT_BYTES * channels), 1, None, "queued")
+        cancelled = asyncio.create_task(runtime.answer_call("call", "cancelled"))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        retry = asyncio.create_task(runtime.answer_call("call", "retry"))
+        await asyncio.sleep(0)
+        assert not answers
+        await runtime.end("end")
+        adapter.release.set()
+        await asyncio.wait_for(retry, TEST_WAIT_TIMEOUT_SECONDS)
+        assert answers == [("call", "retry")]
+        await receive_until(runtime, Drained)
+        assert [unit.eos for unit in adapter.units] == [False, False, True]
+
+
+@pytest.mark.asyncio
+async def test_unordered_tool_result_after_input_end() -> None:
+    """Ending audio input must not block a direct tool response."""
+    answers: list[tuple[str, str]] = []
+
+    class DirectAdapter(GatedAdapter):
+        async def answer_call(self, call_id: str, output: str) -> None:
+            answers.append((call_id, output))
+
+    adapter = DirectAdapter([])
+    async with open_runtime(adapter) as runtime:
+        await runtime.end("end")
+        await runtime.answer_call("call", "answer")
+        assert answers == [("call", "answer")]
+        adapter.release.set()

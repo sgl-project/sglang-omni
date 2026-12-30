@@ -764,9 +764,9 @@ def test_ming_decode_metadata_includes_usage_and_finish_reason() -> None:
 
 
 def test_ming_preprocessor_injects_top_level_videos_as_inline_content() -> None:
-    """``videos=[...]`` at the top level becomes an inline ``video_url`` item.
+    """videos=[...] at the top level becomes an inline video_url item.
 
-    Mirrors the existing ``_inject_top_level_images`` contract so the rest of
+    Mirrors the existing _inject_top_level_images contract so the rest of
     the preprocessor handles top-level and inline video requests identically.
     """
     from sglang_omni.models.ming_omni.components.preprocessor import (
@@ -827,10 +827,10 @@ def test_ming_preprocessor_uses_dedicated_video_processor_contract() -> None:
 
 
 def test_ming_merge_extracts_video_embeds_into_thinker_inputs() -> None:
-    """build_thinker_inputs must route ``video_embeds`` from the image stage.
+    """build_thinker_inputs must route video_embeds from the image stage.
 
     The thinker model_runner injects multimodal embeddings by token id; this
-    test verifies ``merge.build_thinker_inputs`` exposes video_embeds the same
+    test verifies merge.build_thinker_inputs exposes video_embeds the same
     way it already exposes image_embeds/audio_embeds.
     """
     import torch
@@ -930,7 +930,7 @@ def test_ming_merge_clears_encoder_outputs_after_building_thinker_inputs() -> No
 def test_compute_video_cache_key_changes_with_decode_params() -> None:
     """Different fps/max_frames/pixel limits must produce distinct cache keys.
 
-    Without this, the encoder cache could return ``video_embeds`` whose
+    Without this, the encoder cache could return video_embeds whose
     length doesn't match the prompt placeholders for the new request.
     """
     from sglang_omni.preprocessing.video import compute_video_cache_key
@@ -1039,11 +1039,11 @@ def test_ming_media_cache_keys_track_decoded_content(
 
 
 def make_fake_ming_image_encoder(spatial_merge_size: int = 2):
-    """Build a MingImageEncoder shell whose ``_encode`` returns synthetic
+    """Build a MingImageEncoder shell whose _encode returns synthetic
     tensors with the real shape contract (embeds rows == sum(token_counts)).
 
     Bypasses nn.Module.__init__ so we don't need vision-encoder weights, and
-    only exercises ``forward``'s dispatch + the embeds/token_counts invariant.
+    only exercises forward's dispatch + the embeds/token_counts invariant.
     """
     import types
 

@@ -6,8 +6,9 @@ import logging
 import queue as _queue_mod
 import threading
 import time
+import typing
 from dataclasses import asdict, dataclass
-from typing import Generic, cast
+from typing import Generic
 
 import torch
 from typing_extensions import TypeVar
@@ -73,7 +74,8 @@ class KeyedReferenceEncodeHook(
     artifact_kind: str
 
     def normalize_input(self, raw_input: RawInputT) -> InputT:
-        return cast(InputT, raw_input)
+        # note (0xtoward): Default identity fallback keeps RawInputT == InputT hooks working.
+        return typing.cast(InputT, raw_input)  # noqa: TID251
 
     def input_key(self, item: InputT) -> str | None:
         raise NotImplementedError
@@ -165,11 +167,17 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
         self._hook = hook  # noqa: leading-underscore
-        self.cache = StageOutputCache(max_size=max_items, max_bytes=max_bytes)
         self.timeout_s = float(timeout_s)
         self.log_prefix = log_prefix
         self.lock = threading.Lock()
         self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
+        self.cache = StageOutputCache(
+            max_size=max_items,
+            max_bytes=max_bytes,
+            name="reference_encodings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
+        )
         self.hits = 0
         self.misses = 0
         self.merged = 0
@@ -202,6 +210,11 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
     @property
     def batching_enabled(self) -> bool:
         return self.batching
+
+    def can_clear_cache(self) -> bool:
+        """Report whether any reference encoding work is currently in flight."""
+        with self.lock:
+            return not self.inflight
 
     def close(self) -> None:
         if self.batch_queue is not None:
@@ -267,22 +280,9 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 logger.exception("reference encode batch worker: drain failed")
                 continue
             if batch:
-                try:
-                    results: list[ArtifactT | BaseException] = self.encode_batch(
-                        [item for item, _ in batch]
-                    )
-                except BaseException as exc:
-                    logger.exception("reference encode batch worker: encode failed")
-                    results = [exc] * len(batch)
-                for (_, future), outcome in zip(batch, results):
-                    if future.cancelled():
-                        continue
-                    else:
-                        pass
-                    if isinstance(outcome, BaseException):
-                        future.set_exception(fresh_exception(outcome))
-                    else:
-                        future.set_result(cast(ArtifactT, outcome))
+                self.complete_batch(batch)
+                # note (shichangs): the next drain can block indefinitely while the futures still own the raw artifacts.
+                del batch
             else:
                 pass
             if stopping:
@@ -290,6 +290,22 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 return
             else:
                 pass
+
+    def complete_batch(
+        self, batch: list[tuple[InputT, concurrent.futures.Future[ArtifactT]]]
+    ) -> None:
+        try:
+            results = self.encode_batch([item for item, _ in batch])
+        except BaseException as exc:
+            logger.exception("reference encode batch worker: encode failed")
+            results = [exc] * len(batch)
+        for (_, future), outcome in zip(batch, results):
+            if future.cancelled():
+                continue
+            elif isinstance(outcome, BaseException):
+                future.set_exception(fresh_exception(outcome))
+            else:
+                future.set_result(outcome)
 
     def drain_pending_on_shutdown(self) -> None:
         """Fail queued waiters instead of leaving them to time out."""

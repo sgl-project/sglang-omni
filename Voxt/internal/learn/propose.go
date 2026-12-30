@@ -43,12 +43,17 @@ type edit struct {
 // suggestionFromEdit is judgeEdit and the term rules: one suggestion, or
 // why none. Text stays in the result, never in the reason.
 func suggestionFromEdit(inserted, baseline, final string) (Suggestion, string) {
+	// Keep unchanged field text out of the expanded word at either edge.
+	if left, right, ok := strings.Cut(baseline, inserted); ok && inserted != "" && !strings.Contains(right, inserted) &&
+		len(final) >= len(left)+len(right) && strings.HasPrefix(final, left) && strings.HasSuffix(final, right) {
+		baseline, final = inserted, final[len(left):len(final)-len(right)]
+	}
 	e := judgeEdit(inserted, baseline, final)
 	if e.skip != "" {
 		return Suggestion{}, e.skip
 	}
 	term, heard := directTerm(e.before, e.after)
-	if term == "" {
+	if term == "" || !relatedSpelling(heard, term) {
 		return Suggestion{}, skipNotTerm
 	}
 	beforeBare, termBare := withoutNumbers(heard), withoutNumbers(term)
@@ -122,7 +127,9 @@ func checkEdit(inserted, baseline, final string) edit {
 		return edit{skip: skipOutside}
 	}
 	ratio := editRatio(inserted, baseline, final)
-	if ratio > maxEditRatio {
+	// A complete replacement of a short phonetic rendering can exceed 100%.
+	shortName := len([]rune(inserted)) <= 8 && w.before == inserted && len(w.after) <= 20 && product.MatchString(w.after)
+	if ratio > maxEditRatio && !shortName {
 		return edit{skip: skipRatio}
 	}
 	return edit{before: w.before, after: w.after, ratio: ratio}
@@ -191,6 +198,9 @@ func changeWindow(baseline, final string) window {
 	suffix := 0
 	for suffix < min(len(base), len(end))-prefix && base[len(base)-1-suffix] == end[len(end)-1-suffix] {
 		suffix++
+	}
+	if w, ok := identifierWindow(base, end, prefix, suffix); ok {
+		return w
 	}
 	baseStart, baseEnd := expandToWord(base, prefix, max(prefix, len(base)-suffix))
 	finalStart, finalEnd := expandToWord(end, prefix, max(prefix, len(end)-suffix))
@@ -261,21 +271,36 @@ var promptMark = regexp.MustCompile(`^\s*>+\s*`)
 func directTerm(before, after string) (term, heard string) {
 	clean := func(s string) string {
 		s = strings.TrimSpace(promptMark.ReplaceAllString(s, ""))
-		return strings.Trim(s, ".,;:!?，。；：！？\"'()[]{}<>")
+		return strings.Trim(s, " \t.,;:!?，。；：！？\"'()[]{}<>《》“”‘’「」【】")
 	}
 	heard, term = clean(before), clean(after)
+	if allHan(heard) && allHan(term) {
+		term, heard = hanCorrection(heard, term)
+	}
+	// Word expansion can include the Chinese sentence around a Latin name.
+	a, b := []rune(heard), []rune(term)
+	for len(a) > 0 && len(b) > 0 && a[0] == b[0] && isIdeograph(a[0]) {
+		a, b = a[1:], b[1:]
+	}
+	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] && isIdeograph(a[len(a)-1]) {
+		a, b = a[:len(a)-1], b[:len(b)-1]
+	}
+	left, right := clean(string(a)), clean(string(b))
+	if spelling.MatchString(left) && spelling.MatchString(right) {
+		heard, term = left, right
+	}
 	if heard == "" || term == "" || fold(heard) == fold(term) || !termLike(heard) || !termLike(term) {
 		return "", ""
 	}
 	return term, heard
 }
 
-// termLike is 1.x's rule: 2–48 characters on one line, no sentence
+// termLike accepts 2–48 characters on one line, no internal commas or sentence
 // punctuation, at most four words, with Latin letters or digits, or a
 // single word of at most eight Han characters.
 func termLike(text string) bool {
 	rs := []rune(text)
-	if len(rs) < 2 || len(rs) > maxTermRunes || strings.ContainsAny(text, "\n。！？；") {
+	if len(rs) < 2 || len(rs) > maxTermRunes || strings.ContainsAny(text, "\n,，。！？；") {
 		return false
 	}
 	parts := strings.Fields(text)

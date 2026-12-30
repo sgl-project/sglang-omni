@@ -29,6 +29,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseFinished,
     ResponseHeard,
     ResponseProgress,
+    ResponseScreen,
     ResponseStarted,
     ResponseStatus,
     SpeechStarted,
@@ -36,6 +37,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
     TurnFailure,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.schema import (
     AudioConfig,
@@ -242,6 +244,20 @@ def project_output(
             name=event.name,
             arguments=event.arguments,
         )
+    elif isinstance(event, UnitDecision):
+        server_event = dict(
+            type="sglang.unit.decision",
+            speak_probability=event.speak_probability,
+        )
+        if event.is_listen is not None:
+            server_event["is_listen"] = event.is_listen
+        else:
+            pass
+        if event.end_of_turn is not None:
+            server_event["end_of_turn"] = event.end_of_turn
+        else:
+            pass
+        return server_event
     elif isinstance(event, ResponseProgress):
         return dict(
             type="sglang.response.progress",
@@ -251,6 +267,14 @@ def project_output(
             content_index=0,
             text_end=event.text_end,
             audio_ms=event.audio_ms,
+            **({"aligned": True} if event.aligned else {}),
+        )
+    elif isinstance(event, ResponseScreen):
+        return dict(
+            type="sglang.response.screen",
+            response_id=event.response_id,
+            item_id=event.item_id,
+            text=event.text,
         )
     elif isinstance(event, ResponseHeard):
         return dict(
@@ -323,7 +347,11 @@ def project_control(event: ControlEvent) -> ServerEvent:
                 object="realtime.session",
                 type=event.session_type,
                 model=event.model,
-                sglang=dict(granted=None),
+                sglang=dict(
+                    granted=None,
+                    supports_priority_output_control=event.supports_priority_output_control,
+                    supports_tentative_barge_in=event.supports_tentative_barge_in,
+                ),
             ),
         )
     elif isinstance(event, Updated):

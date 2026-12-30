@@ -89,7 +89,7 @@ func TestMeetingViewStateGolden(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !bytes.Equal(data, want) {
+				if !bytes.Equal(fixturePlatformText(data), fixturePlatformText(want)) {
 					t.Fatalf("fixture differs; regenerate with VOXTNEW_UPDATE_GOLDEN=1 go test -run '^TestMeetingViewStateGolden$' ./app\n--- want\n%s\n--- got\n%s", want, data)
 				}
 			})
@@ -104,7 +104,7 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 	translator := i18n.NewTranslator(locale)
 	switch scenario.kind {
 	case "overlay":
-		state := buildMeetingOverlayViewState(translator, scenario.snapshot, scenario.collapsed, scenario.cardSize)
+		state := buildMeetingOverlayViewState(translator, scenario.snapshot, scenario.card)
 		fixture.Overlay = &state
 	case "page":
 		state := buildMeetingsViewState(translator, scenario.page)
@@ -112,8 +112,13 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 	case "start":
 		state := buildMeetingStartViewState(translator, scenario.err)
 		fixture.Start = &state
+	case "voice-primitives":
+		fixture.VoicePrimitives = &voicePrimitivesDemoState{Title: "Voice surfaces: building blocks", Level: 0.6, Progress: 0.4}
 	case "meeting-ask":
-		state := buildMeetingAskViewState(translator, scenario.ask)
+		state := buildMeetingAskViewState(translator, meetingAppNameFor(translator, scenario.ask), scenario.askMenu)
+		if why := scenario.askCaptions; why != "" {
+			state = buildCaptionOfferViewState(translator, translator.T(why, "Keynote"), scenario.askMenu)
+		}
 		fixture.Ask = &state
 	case "history":
 		if scenario.historyProblem != "" {
@@ -122,12 +127,6 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 		state := buildHistoryViewState(translator, scenario.history)
 		fixture.History = &state
 	case "history-settings":
-		if scenario.historySettings.DaysSelection == "" {
-			scenario.historySettings.DaysSelection = historyKeepDayOptions(translator)[3].Label
-		}
-		if scenario.historySettings.CountSelection == "" {
-			scenario.historySettings.CountSelection = historyKeepCountOptions(translator)[0].Label
-		}
 		state := buildHistorySettingsViewState(translator, scenario.historySettings)
 		fixture.HistorySettings = &state
 	case "history-access":
@@ -198,8 +197,9 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 		fixture.Notes = &state
 	case "snippets":
 		fixture.Snippets, fixture.SnippetsUI = buildSnippetsFixture(translator, scenario.snippets)
+	case "sglive-page":
+		fixture.SGLivePage = buildSGLivePageFixture(t, scenario.sglivePage)
 	case "remote":
-		scenario.remote.Wait.Locale = locale
 		localizeRemotePageInput(&scenario.remote, translator)
 		state := buildRemotePageViewState(translator, scenario.remote)
 		fixture.Remote = &state
@@ -257,15 +257,11 @@ func buildMeetingFixture(t *testing.T, scenario meetingFixtureScenario, locale s
 	case "shell", "shell-nav", "shell-notices", "shell-logs", "shell-palette", "shell-sheet", "shell-announcement":
 		return buildShellFixture(t, scenario, locale)
 	case "key-recorder":
-		input := scenario.keyRecorder
-		state := buildKeyRecorderViewState(translator, input.HelperRecordsKeys, input.RawKeys)
-		state.RawKeys = input.RawKeys
-		state.Custom = input.Custom
-		state.Typing = input.Typing
-		state.Edited = input.Edited
-		state.Unknown = input.Unknown
-		state.RecordDenied = input.RecordDenied
-		state.Focused = input.Focused
+		state := scenario.keyRecorder
+		state.Label, state.Text = translator.T(state.Label), translator.T(state.Text)
+		if state.Refused {
+			state.Text = translator.X("shortcut", "Used by %s", translator.T("Transcribe"))
+		}
 		fixture.KeyRecorder = &state
 	default:
 		t.Fatalf("unknown fixture kind %q", scenario.kind)
@@ -314,20 +310,18 @@ func readMeetingFixtures(t *testing.T, locale string) map[string]meetingFixtureS
 			continue
 		}
 		name := strings.TrimSuffix(entry.Name(), ".json")
-		file, err := os.Open(filepath.Join(directory, entry.Name()))
+		data, err := os.ReadFile(filepath.Join(directory, entry.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		decoder := json.NewDecoder(file)
+		if meetingFixtureAdapt != nil {
+			data = meetingFixtureAdapt(data)
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		var fixture meetingFixtureState
-		decodeErr := decoder.Decode(&fixture)
-		closeErr := file.Close()
-		if decodeErr != nil {
-			t.Fatalf("%s/%s: %v", locale, entry.Name(), decodeErr)
-		}
-		if closeErr != nil {
-			t.Fatal(closeErr)
+		if err := decoder.Decode(&fixture); err != nil {
+			t.Fatalf("%s/%s: %v", locale, entry.Name(), err)
 		}
 		fixtures[name] = fixture
 	}
@@ -337,7 +331,6 @@ func readMeetingFixtures(t *testing.T, locale string) map[string]meetingFixtureS
 func checkMeetingFixtureValues(t *testing.T, locale string, fixtures map[string]meetingFixtureState) {
 	t.Helper()
 	states := map[string]bool{}
-	stages := map[string]bool{}
 	modes := map[string]bool{}
 	sources := map[string]bool{}
 	problems := map[string]bool{}
@@ -348,17 +341,16 @@ func checkMeetingFixtureValues(t *testing.T, locale string, fixtures map[string]
 	for _, fixture := range fixtures {
 		if overlay := fixture.Overlay; overlay != nil {
 			states[overlay.State] = true
-			if overlay.Stage != "" {
-				stages[overlay.Stage] = true
-			}
 			if overlay.Mode != "" {
 				modes[overlay.Mode] = true
 			}
 			for _, row := range overlay.Rows {
-				sources[row.Source] = true
+				if row.Source != "" { // a caption is of either
+					sources[row.Source] = true
+				}
 			}
-			if overlay.ProblemKey != "" {
-				problems[overlay.ProblemKey] = true
+			if overlay.Problem != nil {
+				problems[overlay.Problem.Key] = true
 			}
 		}
 		if page := fixture.Page; page != nil {
@@ -380,7 +372,6 @@ func checkMeetingFixtureValues(t *testing.T, locale string, fixtures map[string]
 	}
 	delete(states, "")
 	assertMeetingFixtureSet(t, locale+" states", meetingTypedConstants(t, "internal/meeting/types.go", "State"), states)
-	assertMeetingFixtureSet(t, locale+" stages", meetingTypedConstants(t, "internal/meeting/types.go", "Stage"), stages)
 	assertMeetingFixtureSet(t, locale+" modes", meetingTypedConstants(t, "internal/meeting/types.go", "Mode"), modes)
 	assertMeetingFixtureSet(t, locale+" sources", meetingTypedConstants(t, "internal/meeting/types.go", "Source"), sources)
 	assertMeetingFixtureSet(t, locale+" store statuses", meetingTypedConstants(t, "internal/store/store.go", "MeetingStatus"), statuses)
@@ -469,4 +460,12 @@ func meetingConstants(t *testing.T, path string, include func(*ast.ValueSpec) bo
 		t.Fatalf("%s: no constants found", path)
 	}
 	return values
+}
+
+// fixturePlatformText normalizes a fixture's platform-rendered strings
+// (shortcut glyphs, system names, privacy deep links) so macOS-generated
+// fixtures also match a Windows run: the same adaptation the fixtures
+// get at read time.
+func fixturePlatformText(data []byte) []byte {
+	return adaptMeetingFixtureTestdata(data)
 }

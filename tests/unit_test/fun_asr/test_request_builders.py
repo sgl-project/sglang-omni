@@ -475,7 +475,7 @@ def capture_prompt_text(monkeypatch, params):
 
 
 def test_fun_asr_prompt_field_feeds_the_hotword_list(monkeypatch) -> None:
-    """The endpoint sends vocabulary hints as ``prompt``, not ``hotwords``.
+    """The endpoint sends vocabulary hints as prompt, not hotwords.
 
     Without the fallback the hint is silently dropped and biasing is
     unreachable over HTTP.

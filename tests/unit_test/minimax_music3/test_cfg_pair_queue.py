@@ -25,6 +25,7 @@ from sglang_omni.models.minimax_music3.sglang_request_builder import (
     build_sglang_minimax_request,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler, UpstreamAbortSender
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
@@ -201,6 +202,9 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
         cancellation = executor.submit(cancel_request)
         scheduler.get_new_batch_prefill(running_batch)
         cancellation.result(timeout=10)
+    assert list(scheduler.waiting_queue) == requests
+    assert scheduler.aborted_request_ids == set()
+    assert scheduler.inbox.qsize() == 1
     assert scheduler.recv_requests() == []
     assert list(scheduler.waiting_queue) == requests[2:]
     assert scheduler.aborted_request_ids == {request.rid for request in requests[:2]}
@@ -213,34 +217,19 @@ def test_abort_while_kv_deferred_removes_both_rows_before_next_admission(
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
-@pytest.mark.parametrize(
-    ("enable_overlap", "is_entry_rank"), [(False, True), (True, True), (True, False)]
-)
-def test_off_thread_abort_is_forwarded_once_by_entry_rank(
-    scheduler: MiniMaxMusic3Scheduler,
-    enable_overlap: bool,
-    is_entry_rank: bool,
-) -> None:
-    """Both CFG rows must be cancelled on the scheduler thread from one message."""
-    scheduler.enable_overlap = enable_overlap
-    scheduler.is_entry_rank = is_entry_rank
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        executor.submit(scheduler.abort, "cancelled").result(timeout=10)
-    assert scheduler.aborted_request_ids == set()
-    if is_entry_rank:
-        message = scheduler.inbox.get_nowait()
-        assert message.type == "abort"
-        assert message.request_id == "cancelled"
-    else:
-        pass
-    assert scheduler.inbox.empty()
-
-
-@pytest.mark.parametrize("scheduler", [16], indirect=True)
+@pytest.mark.parametrize("tp_size", [1, 2])
 def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
-    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
+    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch, tp_size: int
 ) -> None:
-    """Real enqueue left both timestamps at zero and waiting timeouts skipped them."""
+    """A queued CFG pair could miss its timeout or report two timeout errors under tensor parallelism."""
+
+    def broadcast_from_entry_rank(
+        messages: list[IncomingMessage], rank: int, dist_group: None, *, src: int
+    ) -> list[IncomingMessage]:
+        assert rank == src == 0
+        assert dist_group is None
+        return messages
+
     scheduler.enable_priority_scheduling = True
     scheduler.schedule_low_priority_values_first = False
     requests = paired_requests([128, 128], 10)
@@ -277,6 +266,13 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     assert list(scheduler.waiting_queue) == requests
     monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "10")
     monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "0")
+    scheduler.tp_size = tp_size
+    scheduler.tp_group = SimpleNamespace(rank=0, ranks=list(range(tp_size)))
+    scheduler.tp_cpu_group = None
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.broadcast_pyobj",
+        broadcast_from_entry_rank,
+    )
     monkeypatch.setattr(
         "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
     )
@@ -287,6 +283,26 @@ def test_real_enqueue_stamps_both_rows_for_fcfs_and_waiting_timeout(
     assert error.request_id == requests[0].rid
     assert "waiting timeout" in str(error.data)
     assert scheduler.outbox.empty()
+
+
+@pytest.mark.parametrize("scheduler", [16], indirect=True)
+def test_running_timeout_aborts_each_cfg_pair_once(
+    scheduler: MiniMaxMusic3Scheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A running request with two expired CFG rows produced two aborts."""
+    requests = paired_requests([128, 128], 10)
+    for row in requests:
+        row.time_stats.forward_entry_time = 100.0
+    scheduler.running_batch = ScheduleBatch(reqs=requests, batch_is_full=False)
+    monkeypatch.setenv("SGLANG_REQ_WAITING_TIMEOUT", "0")
+    monkeypatch.setenv("SGLANG_REQ_RUNNING_TIMEOUT", "10")
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.omni_scheduler.time.perf_counter", lambda: 112.0
+    )
+    assert [abort.rid for abort in scheduler.poll_request_timeout_aborts()] == [
+        requests[0].rid,
+        requests[2].rid,
+    ]
 
 
 @pytest.mark.parametrize("scheduler", [16], indirect=True)
