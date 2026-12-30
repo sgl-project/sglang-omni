@@ -37,21 +37,24 @@ const publishedStableVersion = "2.2.0"
 // TestDownloadLinks: every Voxt 2 download link in the docs downloads the
 // latest published disk image in one click, not a release page or a release
 // search (GitHub's search did not list the newest releases). The published
-// version can lag mygo.json while the next release is being built. The
-// tutorials' install steps may also name that release page for a download
-// that does not start.
+// version can lag mygo.json while the next release is being built. Pages with
+// a Beta route may point it at the releases listing (never a fixed Actions
+// artifact, which expires after 14 days), and the tutorials' install steps
+// may also name the stable release page for a download that does not start.
 func TestDownloadLinks(t *testing.T) {
 	link := regexp.MustCompile(`https://github\.com/sgl-project/sglang-omni/releases[^\s)\]>"]*`)
+	artifact := regexp.MustCompile(`https://github\.com/sgl-project/sglang-omni/actions/runs/[0-9]+(?:/artifacts/[0-9]+|#artifacts)`)
 	dmg := regexp.MustCompile(`^https://github\.com/sgl-project/sglang-omni/releases/download/voxt-v([0-9.]+)/Voxt-([0-9.]+?)(-arm64)?\.dmg$`)
 	tag := regexp.MustCompile(`^https://github\.com/sgl-project/sglang-omni/releases/tag/voxt-v([0-9.]+)$`)
 	visibleDmg := regexp.MustCompile("\\[`?(Voxt-([0-9.]+)-arm64\\.dmg)`?\\]\\[download\\]")
 	want := "https://github.com/sgl-project/sglang-omni/releases/download/voxt-v" + publishedStableVersion + "/Voxt-" + publishedStableVersion + "-arm64.dmg"
 	files := []struct {
-		path    string
-		tagPage bool
+		path     string
+		tagPage  bool
+		betaPage bool
 	}{
-		{"../README.md", false}, {"README.md", false}, {"README.zh-CN.md", false}, {"../docs/get_started/voxt.md", false},
-		{"../docs/get_started/voxt-tutorials/start.md", true}, {"../docs/get_started/voxt-tutorials/en/start.md", true},
+		{"../README.md", false, false}, {"README.md", false, true}, {"README.zh-CN.md", false, true}, {"../docs/get_started/voxt.md", false, true},
+		{"../docs/get_started/voxt-tutorials/start.md", true, true}, {"../docs/get_started/voxt-tutorials/en/start.md", true, true},
 	}
 	// A pull request that changes only a tutorial page still runs this test.
 	ci, err := os.ReadFile("../.github/workflows/voxtnew-ci.yaml")
@@ -72,13 +75,16 @@ func TestDownloadLinks(t *testing.T) {
 				t.Errorf("%s: visible link text %s does not match [download] %s", file, m[1], want)
 			}
 		}
+		for _, u := range artifact.FindAllString(string(b), -1) {
+			t.Errorf("%s: %s hardcodes a GitHub Actions run artifact (expires after 14 days); use https://github.com/sgl-project/sglang-omni/releases or the voxt-beta.yaml workflow", file, u)
+		}
 		found := false
 		for _, u := range link.FindAllString(string(b), -1) {
-			// The tutorials' Beta route points at the releases listing: the
-			// newest pre-release there is the newest Beta, so no fixed link
-			// can be one click.
+			// The Beta route points at the releases listing: the newest
+			// pre-release there is the newest Beta, and old betas are pruned
+			// (KEEP_BETAS), so no fixed link can be one click.
 			// The news in ../README.md links the SGLive beta the same way.
-			if (f.tagPage || file == "../README.md") && u == "https://github.com/sgl-project/sglang-omni/releases" {
+			if (f.betaPage || file == "../README.md") && u == "https://github.com/sgl-project/sglang-omni/releases" {
 				continue
 			}
 			if tm := tag.FindStringSubmatch(u); f.tagPage && tm != nil {
