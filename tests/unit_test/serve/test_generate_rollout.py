@@ -350,6 +350,59 @@ def test_generate_forwards_int64_boundary_seed() -> None:
     assert client.requests[0].sampling.seed == 2**63 - 1
 
 
+@pytest.mark.parametrize("architecture", ["voxcpm", "voxcpm2"])
+@pytest.mark.parametrize("seed", [-(2**63), 2**63, 2**64 - 1])
+@pytest.mark.parametrize("stage", [False, True])
+def test_generate_voxcpm_preserves_uint64_seed(
+    architecture: str, seed: int, stage: bool
+) -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(
+        create_app(client, model_name="custom-name", architectures=[architecture])
+    )
+    body: dict[str, Any] = {"prompt": "hello"}
+    if stage:
+        body["stage_sampling"] = {"tts": {"seed": seed}}
+    else:
+        body["sampling_params"] = {"seed": seed}
+
+    resp = tc.post("/generate", json=body)
+
+    assert resp.status_code == 200
+    if stage:
+        assert client.requests[0].stage_sampling["tts"].seed == seed
+    else:
+        assert client.requests[0].sampling.seed == seed
+
+
+@pytest.mark.parametrize(
+    "architecture,seed",
+    [
+        ("voxcpm", 2**64),
+        ("voxcpm2", -(2**63) - 1),
+        ("qwen3_omni", 2**63),
+    ],
+)
+def test_generate_rejects_seed_for_served_architecture(
+    architecture: str, seed: int
+) -> None:
+    client = RolloutClient(text_result())
+    tc = TestClient(create_app(client, architectures=[architecture]))
+
+    resp = tc.post(
+        "/generate",
+        json={
+            "prompt": "hello",
+            "model": "voxcpm2",
+            "sampling_params": {"seed": seed},
+        },
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["detail"][0]["loc"] == ["body", "sampling_params", "seed"]
+    assert client.requests == []
+
+
 def test_generate_rejects_message_without_role_or_content() -> None:
     client = RolloutClient(text_result())
     tc = TestClient(create_app(client, model_name="qwen3-omni"))

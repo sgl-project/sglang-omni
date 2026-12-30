@@ -117,6 +117,9 @@ from sglang_omni.serve.protocol import (
     RolloutGenerateRequest,
     RolloutSamplingParams,
     SpeechBatchResponse,
+    UINT64_SEED_ARCHITECTURES,
+    VoxCPMChatCompletionRequest,
+    VoxCPMRolloutGenerateRequest,
     SpeechStreamOutcome,
     UpdateWeightFromDiskRequest,
     UpdateWeightsFromDistributedRequest,
@@ -1091,7 +1094,6 @@ def common_model_info_value(
 
 
 def register_chat_completions(app: FastAPI) -> None:
-    @app.post("/v1/chat/completions")
     async def chat_completions(
         req: ChatCompletionRequest, request: Request
     ) -> Response:
@@ -1164,6 +1166,10 @@ def register_chat_completions(app: FastAPI) -> None:
             req,
             audio_format,
         )
+
+    if any(a in UINT64_SEED_ARCHITECTURES for a in app.state.architectures):
+        chat_completions.__annotations__["req"] = VoxCPMChatCompletionRequest
+    app.post("/v1/chat/completions")(chat_completions)
 
 
 async def chat_non_stream(
@@ -1615,7 +1621,6 @@ ROLLOUT_ARTIFACT_FIELDS = (
 def register_generate(app: FastAPI) -> None:
     interleaved = app.state.interleaved_output
 
-    @app.post("/generate")
     async def generate(req: RolloutGenerateRequest) -> Response:
         client: Client = app.state.client
 
@@ -1659,8 +1664,7 @@ def register_generate(app: FastAPI) -> None:
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "beam_width > 1 does not support logprobs; "
-                    "set return_logprob=false"
+                    "beam_width > 1 does not support logprobs; set return_logprob=false"
                 ),
             )
         elif beam_width > 1 and req.sampling_params.stop:
@@ -1715,6 +1719,10 @@ def register_generate(app: FastAPI) -> None:
         else:
             pass
         return JSONResponse(content=content)
+
+    if any(a in UINT64_SEED_ARCHITECTURES for a in app.state.architectures):
+        generate.__annotations__["req"] = VoxCPMRolloutGenerateRequest
+    app.post("/generate")(generate)
 
 
 async def generate_stream(

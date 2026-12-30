@@ -559,6 +559,57 @@ class RolloutGenerateRequest(BaseModel):
         return input_ids
 
 
+# VoxCPM passes seeds directly to torch.Generator, which accepts both signed
+# and unsigned 64-bit values.
+VoxCPMSamplingSeed = Annotated[int, Field(ge=SAMPLING_SEED_MIN, le=2**64 - 1)]
+UINT64_SEED_ARCHITECTURES = frozenset(
+    {
+        "voxcpm",
+        "voxcpm2",
+        "VoxCPM",
+        "VoxCPM1",
+        "VoxCPM2",
+        "VoxCPMForConditionalGeneration",
+        "VoxCPM1ForConditionalGeneration",
+        "VoxCPM2ForConditionalGeneration",
+        "VoxCPM2TalkerForConditionalGeneration",
+    }
+)
+
+
+class VoxCPMRolloutSamplingParams(RolloutSamplingParams):
+    seed: VoxCPMSamplingSeed | None = None
+
+
+class VoxCPMRolloutGenerateRequest(RolloutGenerateRequest):
+    sampling_params: VoxCPMRolloutSamplingParams = Field(
+        default_factory=VoxCPMRolloutSamplingParams
+    )
+    stage_sampling: dict[str, VoxCPMRolloutSamplingParams] | None = None
+
+
+class VoxCPMChatCompletionRequest(ChatCompletionRequest):
+    seed: VoxCPMSamplingSeed | None = None
+
+    @field_validator("stage_sampling")
+    @classmethod
+    def validate_stage_sampling_seed(
+        cls, value: dict[str, dict[str, object]] | None
+    ) -> dict[str, dict[str, object]] | None:
+        for stage_name, params in (value or {}).items():
+            seed = params.get("seed")
+            if (
+                isinstance(seed, int)
+                and not isinstance(seed, bool)
+                and not SAMPLING_SEED_MIN <= seed <= 2**64 - 1
+            ):
+                raise ValueError(
+                    f"stage_sampling.{stage_name}.seed must be in "
+                    f"[-2**63, 2**64 - 1], got {seed}"
+                )
+        return value
+
+
 class GenerateFinishReason(BaseModel):
     """Finish status for a rollout generation."""
 
