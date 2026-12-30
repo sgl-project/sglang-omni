@@ -77,9 +77,8 @@ READ_NUMBER = (
 HOLDS_CODE = """(field, code) => {
     const root = field.getRootNode();
     const boxes = [...(field.form || root).querySelectorAll('input[type=number]')];
-    const from = boxes.indexOf(field), to = boxes.indexOf(root.activeElement);
-    return from >= 0 && to > from &&
-        [to, to + 1].some(end => boxes.slice(from, end).map(box => box.value).join('') === code);
+    const values = boxes.slice(boxes.indexOf(field)).map(box => box.value);
+    return boxes.length > 1 && values.some((_, i) => values.slice(0, i + 1).join('') === code);
 }"""
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
