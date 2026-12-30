@@ -2,6 +2,7 @@
 """Run accelerator unit tests with attempt-1 xdist split and full-shard serial fallback."""
 
 import argparse
+import ast
 import os
 import subprocess
 import sys
@@ -140,33 +141,85 @@ def split_extra_pytest_arguments(
     return positional_targets, option_arguments
 
 
+def _file_uses_serial_marker(content: str) -> bool:
+    """Detect pytest serial marker references, including aliased imports."""
+    if "serial" not in content:
+        return False
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return True
+
+    pytest_aliases: set[str] = {"pytest"}
+    mark_aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pytest":
+                    pytest_aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "pytest":
+            for alias in node.names:
+                if alias.name == "mark":
+                    mark_aliases.add(alias.asname or alias.name)
+
+    # Track simple local aliases such as `m = pytest.mark` or `m = pt.mark`.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Attribute):
+            if (
+                node.value.attr == "mark"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id in pytest_aliases
+            ):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        mark_aliases.add(target.id)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "serial":
+            parent = node.value
+            if isinstance(parent, ast.Name) and parent.id in mark_aliases:
+                return True
+            if (
+                isinstance(parent, ast.Attribute)
+                and parent.attr == "mark"
+                and (
+                    not isinstance(parent.value, ast.Name)
+                    or parent.value.id in pytest_aliases
+                )
+            ):
+                return True
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_marker"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "serial"
+        ):
+            return True
+    return False
+
+
 def discover_serial_candidate_paths(tests_root: Path) -> list[str] | None:
-    """Find test files referencing pytest.mark.serial to avoid full tree scans."""
+    """Find test files referencing pytest serial markers to avoid full tree scans."""
     if not tests_root.exists():
         return None
-    else:
-        pass
     candidate_paths: list[str] = []
     for python_path in sorted(tests_root.rglob("*.py")):
         try:
             content = python_path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if "mark.serial" not in content:
+        if not _file_uses_serial_marker(content):
             continue
-        else:
-            pass
-        if python_path.name == "conftest.py":
-            return None
-        elif python_path.name.startswith("test_") or python_path.name.endswith(
+        if python_path.name.startswith("test_") or python_path.name.endswith(
             "_test.py"
         ):
-            if "pytest.mark.serial" in content:
-                candidate_paths.append(python_path.as_posix())
-            else:
-                pass
+            candidate_paths.append(python_path.as_posix())
         else:
-            pass
+            # conftest.py or shared helper modules can apply or re-export the
+            # serial marker to arbitrary test files; fall back to full scan.
+            return None
     return candidate_paths
 
 

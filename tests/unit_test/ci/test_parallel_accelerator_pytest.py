@@ -912,3 +912,67 @@ def test_real_xdist_pass_fail_and_attempt_fallback(
         assert int(suite.attrib["failures"]) == expected_failures
     else:
         assert junit_report.exists()
+
+
+def test_discover_serial_candidate_paths_handles_aliases_and_helpers(tmp_path: Path) -> None:
+    tests_root = tmp_path / "tests"
+    tests_root.mkdir()
+    direct = tests_root / "test_direct.py"
+    direct.write_text(
+        "import pytest\n@pytest.mark.serial\ndef test_a(): pass\n",
+        encoding="utf-8",
+    )
+    from_mark = tests_root / "test_from_mark.py"
+    from_mark.write_text(
+        "from pytest import mark\n@mark.serial\ndef test_b(): pass\n",
+        encoding="utf-8",
+    )
+    aliased_mark = tests_root / "test_aliased_mark.py"
+    aliased_mark.write_text(
+        "from pytest import mark as m\npytestmark = m.serial\ndef test_c(): pass\n",
+        encoding="utf-8",
+    )
+    aliased_pytest = tests_root / "test_aliased_pytest.py"
+    aliased_pytest.write_text(
+        "import pytest as pt\n@pt.mark.serial\ndef test_d(): pass\n",
+        encoding="utf-8",
+    )
+    local_alias = tests_root / "test_local_alias.py"
+    local_alias.write_text(
+        "import pytest\nm = pytest.mark\n@m.serial\ndef test_e(): pass\n",
+        encoding="utf-8",
+    )
+    unrelated = tests_root / "test_unrelated.py"
+    unrelated.write_text(
+        "# pytest.mark.serial in a comment\nclass Device:\n    serial = 1\n"
+        "def test_f(): assert Device().serial == 1\n",
+        encoding="utf-8",
+    )
+
+    discovered = parallel_runner.discover_serial_candidate_paths(tests_root)
+    assert discovered == sorted(
+        [
+            direct.as_posix(),
+            from_mark.as_posix(),
+            aliased_mark.as_posix(),
+            aliased_pytest.as_posix(),
+            local_alias.as_posix(),
+        ]
+    )
+
+
+def test_discover_serial_candidate_paths_falls_back_on_helper_or_conftest(
+    tmp_path: Path,
+) -> None:
+    tests_root = tmp_path / "tests"
+    tests_root.mkdir()
+    (tests_root / "test_uses_helper.py").write_text(
+        "from helpers import SERIAL\n@SERIAL\ndef test_x(): pass\n",
+        encoding="utf-8",
+    )
+    (tests_root / "helpers.py").write_text(
+        "from pytest import mark\nSERIAL = mark.serial\n",
+        encoding="utf-8",
+    )
+
+    assert parallel_runner.discover_serial_candidate_paths(tests_root) is None
