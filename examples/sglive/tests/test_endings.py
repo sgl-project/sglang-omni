@@ -15,6 +15,7 @@ from gateway.executor.requests import LOG_PREFIX
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
 from gateway.session.gateway import Gateway
+from gateway.session.memory import EventKind
 from patching import patch_all
 from playwright.async_api import Error as PlaywrightError
 from test_executor_dialogue import line_executor
@@ -316,3 +317,72 @@ def test_a_cannot_ending_keeps_the_model_reason() -> None:
 
     answer = asyncio.run(run())["answer"]
     assert "找不到按钮" in answer
+
+
+@pytest.mark.parametrize(
+    ("last", "partial"),
+    [
+        ("Lamp, $90, is the highest on pages 1 and 2.", "Lamp, $90, is the"),
+        ("key F7", ""),
+        ("", ""),
+        (httpx.ReadTimeout("slow"), ""),
+        ("stop", None),
+    ],
+)
+def test_a_task_out_of_steps_tells_what_it_found(
+    monkeypatch: pytest.MonkeyPatch, last: str | Exception, partial: str | None
+) -> None:
+    """Every fact read before the limit was lost, and only the limit was reported."""
+    agent, _, _ = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 1)
+    agent.may_act.set()
+    prompts = []
+
+    async def deltas(client, image, text, system=""):
+        prompts.append(system + text)
+        if len(prompts) == 1:
+            yield "note Lamp $90\nkey ArrowRight\n"
+        elif isinstance(last, Exception):
+            raise last
+        elif last == "stop":
+            agent.stopped.set()
+            yield "Lamp"
+        else:
+            yield last
+
+    monkeypatch.setattr(agent, "deltas", deltas)
+    assert asyncio.run(agent.run("Find the highest price")) is None
+    assert agent.execute.await_count == 1 and len(prompts) == 2
+    assert "Lamp $90" in prompts[1] and "out of steps" in prompts[1]
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    done = [event for event in events if event["type"] == "done"]
+    if partial is None:
+        assert not done
+    else:
+        assert [event["status"] for event in done] == ["stuck"]
+        assert done[0]["partial_result"].startswith(partial)
+        assert bool(done[0]["partial_result"]) == bool(partial)
+
+
+@pytest.mark.parametrize("task", ["找最贵的商品", "Find the highest price"])
+def test_a_partial_result_reads_as_unfinished_now_and_later(task: str) -> None:
+    async def run() -> tuple[str, str]:
+        gateway = make_gateway(task, [])
+        gateway.memory.record(EventKind.INSTRUCTION, task)
+        await gateway.on_executor_event(
+            {
+                "type": "done",
+                "status": "stuck",
+                "reason": "action_limit",
+                "answer": "The action limit was reached.",
+                "partial_result": "Lamp $90",
+            }
+        )
+        await gateway.http.aclose()
+        return gateway.broadcast.await_args.args[0]["answer"], gateway.look_task("Next")
+
+    answer, later = asyncio.run(run())
+    unfinished = "任务未完成" if task == "找最贵的商品" else "It is not finished"
+    assert unfinished in answer and answer.endswith("Lamp $90")
+    assert "(interrupted: The action limit was reached. Partial result, not" in later
+    assert "Lamp $90)" in later

@@ -24,6 +24,9 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    ActionText,
+    after_thinking,
+    is_command,
     one_word,
     presses_focused,
     same_action,
@@ -72,7 +75,7 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE
+from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE, OUT_OF_STEPS
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -124,6 +127,7 @@ def settle_seconds(action: dict) -> float:
 SKIPS_IN_A_ROW = 3
 # How often one request is compared with the screen; the done after the last check counts as it is.
 MAX_CHECKS = 2
+PARTIAL_RESULT_TIMEOUT_S = 30
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -432,6 +436,43 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         ):
             self.irreversible.append(action)
         return client_result(output)
+
+    async def partial_result(
+        self, client: httpx.AsyncClient, task: str, history: list[str]
+    ) -> str:
+        """What the model can tell once the steps are used up."""
+        result = ""
+        try:
+            async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
+                await asyncio.sleep(browser.SETTLE_S)
+                if CLIENT:
+                    shot = (await self.page.look()).image
+                else:
+                    shot = await self.screenshot()
+                self.remind_before_leaving = False
+                text = await self.step_text(task, history)
+                if self.chinese:
+                    text += "\nReply in Chinese."
+                reply = self.deltas(client, data_url(shot), text, OUT_OF_STEPS)
+                async with aclosing(reply) as deltas:
+                    async for delta in deltas:
+                        result += delta
+        except (
+            httpx.HTTPError,
+            anthropic.APIError,
+            PlaywrightError,
+            TimeoutError,
+            ValueError,
+        ) as error:
+            logger.warning(
+                f"No partial result at the step limit: {type(error).__name__}"
+            )
+            return ""
+        result = after_thinking(ActionText().feed(result)).strip()
+        if self.has_refused or self.cut_off or is_command(result):
+            return ""
+        else:
+            return result
 
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
@@ -3009,12 +3050,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and terminal_result_count == len(results)
                     and not unfinished
                 )
+            await self.may_act.wait()
+            partial = ""
+            if STYLE == "line" and not self.stopped.is_set():
+                partial = await self.partial_result(client, task, history)
+            if self.stopped.is_set():
+                return None
         await self.emit(
             {
                 "type": "done",
                 "status": "stuck",
                 "reason": "action_limit",
                 "answer": "The action limit was reached before the task was completed.",
+                "partial_result": partial,
             }
         )
         return None
