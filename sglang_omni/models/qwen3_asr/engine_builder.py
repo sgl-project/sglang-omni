@@ -30,6 +30,7 @@ from sglang_omni.models.qwen3_asr import (
     request_builders,
 )
 from sglang_omni.models.qwen3_asr.audio_lengths import (
+    QWEN3_ASR_MAX_INPUT_SECONDS,
     qwen3_asr_max_audio_tokens,
     qwen3_asr_max_output_tokens,
 )
@@ -80,6 +81,7 @@ class Qwen3ASRModelRunner(ModelRunner[Qwen3ASRRequestData]):
     """
 
     supports_speculative_async_decode: bool = True
+    speculative_ignores_request_seed: bool = True
 
 
 class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
@@ -116,6 +118,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         pre_lm_max_batch_wait_ms: int = 0,
         enable_encoder_cuda_graph: bool = True,
         max_audio_clip_s: float | None = None,
+        max_chat_audio_s: float = QWEN3_ASR_MAX_INPUT_SECONDS,
     ) -> None:
         if pre_lm_max_batch_size < 1:
             raise ValueError(
@@ -164,6 +167,7 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         self.pre_lm_max_batch_wait_ms = pre_lm_max_batch_wait_ms
         self.enable_encoder_cuda_graph = enable_encoder_cuda_graph
         self.max_audio_clip_s = max_audio_clip_s
+        self.max_chat_audio_s = max_chat_audio_s
         self.tokenizer: PreTrainedTokenizerBase | None = None
         self.feature_extractor: WhisperFeatureExtractor | None = None
         self.context_length = 0
@@ -595,8 +599,10 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             # NPU DFlash verification uses argmax and cannot preserve sampling.
             greedy_only=self.uses_torch_mps()
             or (current_platform.is_npu() and self.draft_checkpoint is not None),
+            supports_presence_penalty=not self.uses_torch_mps(),
             # The Torch MPS runner takes one audio item per request.
             split_refresh_windows=not self.uses_torch_mps(),
+            max_chat_audio_s=self.max_chat_audio_s,
         )
 
     def make_abort_callback(self) -> Callable[[str], None] | None:

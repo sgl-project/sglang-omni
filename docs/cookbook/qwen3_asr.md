@@ -1,6 +1,6 @@
 # Qwen3-ASR
 
-[Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) is an audio transcription model served through the OpenAI-compatible `/v1/audio/transcriptions` endpoint. It accepts one uploaded audio file per request and returns text.
+[Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) transcribes one audio clip per request. Upload a file to `/v1/audio/transcriptions` or send audio in a message to `/v1/chat/completions`.
 
 Qwen3-ASR does not serve `/v1/audio/translations`; that route returns HTTP 400. The endpoint semantics, response formats, SSE lifecycle, and request parameters that Qwen3-ASR shares with the other ASR models are documented in [ASR Model Usage](../basic_usage/asr.md); this page keeps the behavior specific to this checkpoint.
 
@@ -59,6 +59,7 @@ Apple Silicon and Ascend NPU launch different configurations; see [Platform Conf
 | Goal | Method | Audio input |
 |---|---|---|
 | Transcribe a file | [HTTP transcription](#transcribe-audio) | Upload a complete file |
+| Transcribe with a chat client | [Chat Completions](#chat-completions) | Send a single clip as base64 or a URL |
 | Receive text incrementally | [SSE transcription](#stream-transcription) | Upload a complete file before decoding starts |
 | Transcribe live audio | [Realtime WebSocket](#realtime-transcription-websocket) | Send PCM audio packets as they arrive |
 
@@ -76,6 +77,46 @@ curl -X POST http://localhost:8000/v1/audio/transcriptions \
 Replace `path/to/audio.wav` with your audio file. The JSON response contains the transcript in `text`.
 
 Send one uploaded file to `POST /v1/audio/transcriptions`. The request shape and the `response_format` semantics shared with the other ASR models are documented in [ASR Model Usage](../basic_usage/asr.md#use-curl). Qwen3-ASR adds one detail: `verbose_json` reports one segment per transcribed chunk with that chunk's real start and end timestamps, not word-level timestamps. When duration probing succeeds, it also includes duration-based usage (rounded-up audio seconds).
+
+## Chat Completions
+
+With the server running, use the OpenAI Python client to send a WAV file to `/v1/chat/completions`. Replace `path/to/audio.wav` with your recording.
+
+```python
+import base64
+from pathlib import Path
+
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="unused")
+audio = base64.b64encode(Path("path/to/audio.wav").read_bytes()).decode("ascii")
+response = client.chat.completions.create(
+    model="Qwen/Qwen3-ASR-1.7B",
+    messages=[
+        {"role": "system", "content": "SGLang, Qwen"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}}
+            ],
+        },
+    ],
+    temperature=0,
+)
+print(response.choices[0].message.content)
+```
+
+Send exactly one clip. For `input_audio`, set `format` to `wav` or `mp3`. You can replace the content part with `{"type": "audio_url", "audio_url": {"url": url}}` for an HTTP(S) URL or a base64 data URI. SGLang-Omni also accepts a single URL in the top-level `audios` list.
+
+The optional system message supplies vocabulary or topic hints. Keep the reserved audio placeholder `<|audio_pad|>` out of system text. Qwen3-ASR ignores user text and returns the transcript without the language prefix. To stream the transcript, set `stream=True` and read `choices[0].delta.content` from each chunk.
+
+Chat uses greedy decoding by default. Set a positive `temperature` to sample with `top_p`, `top_k`, `min_p`, or `seed`. You can also set `presence_penalty` and `repetition_penalty`. Torch MPS requires greedy decoding and rejects a nonzero `presence_penalty`.
+
+On CUDA, DFlash verification cannot honor `seed` or a positive `min_p`. Sampling requests that need verification and specify either option are rejected unless you enable `asr.factory.enable_plain_fallback` to route them to ordinary decoding. Greedy requests and requests limited to one output token are unaffected.
+
+The prompt token count includes the expanded audio tokens. The completion token count includes the language prefix and transcript marker. If `max_tokens` runs out before the transcript starts, the response has empty text and `finish_reason="length"`.
+
+Chat processes the clip in one pass, up to 1,200 seconds (60 seconds on Torch MPS) or `audio_chunking.max_total_audio_s` if that is lower, and subject to the model context limit. Use `/v1/audio/transcriptions` for automatic long-audio chunking.
 
 ## Stream Transcription
 

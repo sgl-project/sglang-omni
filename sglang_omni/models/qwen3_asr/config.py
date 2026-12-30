@@ -104,10 +104,24 @@ class Qwen3ASRPipelineConfig(PipelineConfig):
     ]
 
     def stage_factory_kwargs(self, stage_name: str) -> Mapping[str, object]:
-        if stage_name == "asr" and current_platform.is_cpu():
-            return {"enable_encoder_cuda_graph": False}
-        else:
+        if stage_name != "asr":
             return super().stage_factory_kwargs(stage_name)
+        else:
+            pass
+        # Chat sends the whole clip in one pass, so it takes the streaming clip
+        # limit and the operator's per-request total.
+        chunking = self.resolved_audio_chunking
+        max_chat_audio_s = chunking.stream_clip_limit_s
+        if chunking.max_total_audio_s is not None:
+            max_chat_audio_s = min(max_chat_audio_s, chunking.max_total_audio_s)
+        else:
+            pass
+        kwargs: dict[str, object] = {"max_chat_audio_s": max_chat_audio_s}
+        if current_platform.is_cpu():
+            kwargs["enable_encoder_cuda_graph"] = False
+        else:
+            pass
+        return kwargs
 
     def resolved_env_defaults(self) -> dict[str, str]:
         # Set before worker startup: torch_npu caches its Host queue settings.

@@ -12,6 +12,7 @@ REQUEST_ID_CONFLICT = re.compile(r"^Request .+ already exists$", re.DOTALL)
 
 _BAD_REQUEST_MARKERS = (
     "Invalid Index-Translate request.",
+    "Invalid Qwen3-ASR chat sampling parameters",
     "Unsupported language:",
     "repetition_penalty must be in (0, 2]",
     "beam_width",
