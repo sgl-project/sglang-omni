@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
 import numpy as np
@@ -161,10 +162,14 @@ def resolve_voice_path(voice_name_or_path: str, voices_dir: Path | None) -> Path
     raise FileNotFoundError(f"Unknown voice {voice_name_or_path!r} in {voices_dir}")
 
 
-def load_reference_waveform_16k(audio_path: Path) -> torch.Tensor:
+def load_reference_waveform_16k(
+    audio_path: Path, *, audio_bytes: bytes | None = None
+) -> torch.Tensor:
     try:
         audio_array, sample_rate_hz = sf.read(
-            str(audio_path), dtype="float32", always_2d=True
+            str(audio_path) if audio_bytes is None else BytesIO(audio_bytes),
+            dtype="float32",
+            always_2d=True,
         )
     except (sf.LibsndfileError, OSError) as exc:
         raise ValueError(f"Failed to read reference audio {audio_path}: {exc}") from exc

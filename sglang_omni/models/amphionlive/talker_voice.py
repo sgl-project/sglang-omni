@@ -16,7 +16,7 @@ from sglang_omni.models.amphionlive.talker_utils import (
     resolve_voice_path,
 )
 from sglang_omni.models.dots_tts.codec import DotsReferenceEncoder
-from sglang_omni.preprocessing.cache_key import hash_bytes, reference_path_cache_key
+from sglang_omni.preprocessing.cache_key import hash_bytes
 
 
 class AmphionLiveVoiceCache:
@@ -31,11 +31,17 @@ class AmphionLiveVoiceCache:
     def get_speaker_embedding(
         self, voice: str, voice_sample_pcm16: bytes | str | None = None
     ) -> torch.Tensor:
-        reference_audio: Path | bytes
         if voice_sample_pcm16 is None:
-            reference_audio = resolve_voice_path(voice, self.voices_dir)
-            reference_key = reference_path_cache_key(reference_audio)
+            voice_path = resolve_voice_path(voice, self.voices_dir)
+            try:
+                reference_audio = voice_path.read_bytes()
+            except OSError as exc:
+                raise ValueError(
+                    f"Failed to read reference audio {voice_path}: {exc}"
+                ) from exc
+            reference_key = f"file:{hash_bytes(reference_audio)}"
         else:
+            voice_path = None
             if isinstance(voice_sample_pcm16, str):
                 try:
                     reference_audio = base64.b64decode(
@@ -49,8 +55,8 @@ class AmphionLiveVoiceCache:
 
         def load_waveform() -> tuple[torch.Tensor, int]:
             waveform = (
-                load_reference_waveform_16k(reference_audio)
-                if isinstance(reference_audio, Path)
+                load_reference_waveform_16k(voice_path, audio_bytes=reference_audio)
+                if voice_path is not None
                 else decode_voice_clone_pcm16(reference_audio)
             )
             return waveform, SPEAKER_SAMPLE_RATE_HZ
