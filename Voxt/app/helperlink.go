@@ -34,8 +34,15 @@ type helperHost struct {
 	stale func() bool
 }
 
+func findHelper(resources string) string {
+	if mygo.IsDev() {
+		return helper.Find(resources)
+	}
+	return helper.FindBundled(resources)
+}
+
 func newHelperHost(resources, logDir string) *helperHost {
-	return &helperHost{bin: helper.Find(resources), logDir: logDir,
+	return &helperHost{bin: findHelper(resources), logDir: logDir,
 		stale: func() bool { return appbundle.Updated(resources, mygo.App.Version()) }}
 }
 

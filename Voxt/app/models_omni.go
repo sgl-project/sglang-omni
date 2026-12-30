@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -65,10 +66,17 @@ func (a *app) probeOmniRuntime() {
 	})
 }
 
+func locateOmni(exe string) (string, error) {
+	if mygo.IsDev() {
+		return omni.Locate(exe)
+	}
+	return omni.LocateBundled(exe)
+}
+
 // omniLocate finds the runtime (a test seam).
 var omniLocate = func() (string, error) {
 	exe, _ := os.Executable()
-	return omni.Locate(exe)
+	return locateOmni(exe)
 }
 
 // omniNewRuntime makes the runtime (a test seam).
