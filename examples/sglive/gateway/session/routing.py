@@ -13,7 +13,13 @@ import httpx
 import numpy as np
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
+from gateway.executor.browser import (
+    TIME_FIELD_FORMS,
+    TextTooLong,
+    fill_time_field,
+    press_shortcut,
+    released_on_cancel,
+)
 from gateway.executor.checks import SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
@@ -2894,11 +2900,19 @@ class Routing:
                                 limits = await executor.answered(
                                     executor.focused_field_limits()
                                 )
-                        use_field = self.dictating or await executor.answered(
-                            executor.read_pressed(
-                                "e=>[!!e&&(e.isContentEditable||e.matches('input:read-write,textarea:read-write'))]"
+                        if self.dictating:
+                            use_field, time_field = True, False
+                        else:
+                            field = await executor.answered(
+                                executor.read_pressed(
+                                    "e=>[!!e&&(e.isContentEditable||e.matches('input:read-write,textarea:read-write')),"
+                                    "e?.matches('input:read-write')?e.type:'']"
+                                )
                             )
-                        ) == [True]
+                            use_field = bool(field and field[0])
+                            time_field = (
+                                len(field) == 2 and field[1] in TIME_FIELD_FORMS
+                            )
                         if executor.stopped.is_set():
                             return
                         pending = executor.untyped_dictation
@@ -2913,6 +2927,15 @@ class Routing:
                                 else "The page changed. This sentence was not typed."
                             )
                             result = {"status": "failed", "message": answer}
+                        elif time_field:
+                            if not await fill_time_field(
+                                page, action["text"], routed_by=executor
+                            ):
+                                raise PlaywrightError(
+                                    "The field changed before typing the date or time"
+                                )
+                            else:
+                                pass
                         elif not use_field:
                             status = await executor.type_on_page(action["text"], target)
                             if status != "succeeded":
