@@ -1626,6 +1626,22 @@ def test_runner_buffers_three_vae_patches_and_flushes_on_stop(
     assert data.finish_kind == "stop"
 
 
+class CountingAudioVAE:
+    """AudioVAE stub whose latents identify the encode call that produced them."""
+
+    sample_rate: int = 16000
+    encoder_chunk_size: int = 160
+
+    def __init__(self) -> None:
+        self.encode_calls = 0
+
+    def encode(self, audio: torch.Tensor, sample_rate: int) -> torch.Tensor:
+        assert sample_rate == self.sample_rate
+        self.encode_calls += 1
+        frames = audio.shape[-1] // self.encoder_chunk_size
+        return torch.full((1, 4, frames), float(self.encode_calls))
+
+
 def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     tmp_path: Path,
 ) -> None:
@@ -1633,19 +1649,6 @@ def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     wav_path = tmp_path / "reference.wav"
     waveform = np.linspace(-0.25, 0.25, 320, dtype=np.float32)
     soundfile.write(wav_path, waveform, 16000)
-    encode_calls = 0
-
-    class CountingAudioVAE:
-        sample_rate = 16000
-        encoder_chunk_size = 160
-
-        def encode(self, audio: torch.Tensor, sample_rate: int) -> torch.Tensor:
-            nonlocal encode_calls
-            assert sample_rate == 16000
-            encode_calls += 1
-            frames = audio.shape[-1] // self.encoder_chunk_size
-            return torch.full((1, 4, frames), float(encode_calls))
-
     vae = CountingAudioVAE()
 
     def encode(padding_mode: Literal["left", "right"]) -> torch.Tensor:
@@ -1664,8 +1667,171 @@ def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     first_left = encode("left")
     second_left = encode("left")
     first_right = encode("right")
-    assert encode_calls == 2, "cached reference audio must skip repeat VAE encoding"
+    assert vae.encode_calls == 2, "cached reference audio must skip repeat VAE encoding"
     torch.testing.assert_close(second_left, first_left)
     assert not torch.equal(
         first_right, first_left
     ), "distinct padding modes must not share cached reference latents"
+
+
+def test_reference_latent_cache_evicts_the_least_recently_used_entry(
+    tmp_path: Path,
+) -> None:
+    """A full reference cache must evict the entry that has gone unused the longest."""
+    reference_cache = engine_io.ReferenceLatentCache(max_entries=3)
+    vae = CountingAudioVAE()
+    wav_paths: list[Path] = []
+    for index in range(4):
+        wav_path = tmp_path / f"reference_{index}.wav"
+        soundfile.write(
+            wav_path,
+            np.full(320, 0.1 * (index + 1), dtype=np.float32),
+            vae.sample_rate,
+        )
+        wav_paths.append(wav_path)
+
+    def encode(wav_path: Path) -> torch.Tensor:
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+        return patches
+
+    first, second, third = [encode(wav_path) for wav_path in wav_paths[:3]]
+    assert vae.encode_calls == 3
+    torch.testing.assert_close(encode(wav_paths[0]), first)
+    encode(wav_paths[3])
+    assert vae.encode_calls == 4
+
+    torch.testing.assert_close(encode(wav_paths[0]), first)
+    torch.testing.assert_close(encode(wav_paths[2]), third)
+    assert vae.encode_calls == 4, "eviction must spare recently used reference latents"
+
+    reencoded_second = encode(wav_paths[1])
+    assert vae.encode_calls == 5, "eviction must drop the least recently used reference"
+    assert not torch.equal(reencoded_second, second)
+
+
+def test_rewritten_reference_file_does_not_reuse_cached_latents(
+    tmp_path: Path,
+) -> None:
+    """A reference file rewritten in place must be encoded again."""
+    reference_cache = engine_io.ReferenceLatentCache()
+    vae = CountingAudioVAE()
+    wav_path = tmp_path / "reference.wav"
+    soundfile.write(
+        wav_path, np.linspace(-0.25, 0.25, 320, dtype=np.float32), vae.sample_rate
+    )
+
+    def encode() -> torch.Tensor:
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+        return patches
+
+    encoded_before_rewrite = encode()
+    soundfile.write(
+        wav_path, np.linspace(0.25, -0.25, 320, dtype=np.float32), vae.sample_rate
+    )
+    encoded_after_rewrite = encode()
+    assert vae.encode_calls == 2, "changed reference audio must not reuse stale latents"
+    assert not torch.equal(encoded_after_rewrite, encoded_before_rewrite)
+
+
+def test_failed_reference_encode_leaves_no_cache_entry(tmp_path: Path) -> None:
+    """A failed reference encode must leave the cache empty so a retry can succeed."""
+    reference_cache = engine_io.ReferenceLatentCache()
+    wav_path = tmp_path / "reference.wav"
+    encoder_chunk_size = 160
+    soundfile.write(wav_path, np.linspace(-0.25, 0.25, 320, dtype=np.float32), 16000)
+    encode_calls = 0
+
+    def encode_audio(audio: torch.Tensor, sample_rate: int) -> torch.Tensor:
+        nonlocal encode_calls
+        encode_calls += 1
+        if encode_calls == 1:
+            raise RuntimeError("audio vae ran out of memory")
+        else:
+            frames = audio.shape[-1] // encoder_chunk_size
+            return torch.full((1, 4, frames), float(encode_calls))
+
+    vae = SimpleNamespace(
+        sample_rate=16000,
+        encoder_chunk_size=encoder_chunk_size,
+        encode=encode_audio,
+    )
+
+    def encode() -> torch.Tensor:
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+        return patches
+
+    with pytest.raises(RuntimeError, match="audio vae ran out of memory"):
+        encode()
+    retried = encode()
+    torch.testing.assert_close(encode(), retried)
+    assert encode_calls == 2, "a failed encode must not be cached or block a retry"
+
+
+def test_reference_latent_cache_stats_count_lookups_evictions_and_resident_bytes(
+    tmp_path: Path,
+) -> None:
+    reference_cache = engine_io.ReferenceLatentCache(max_entries=2)
+    vae = CountingAudioVAE()
+    wav_paths: list[Path] = []
+    for index in range(3):
+        wav_path = tmp_path / f"reference_{index}.wav"
+        soundfile.write(
+            wav_path,
+            np.full(320, 0.1 * (index + 1), dtype=np.float32),
+            vae.sample_rate,
+        )
+        wav_paths.append(wav_path)
+
+    def encode(wav_path: Path) -> None:
+        engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+
+    encode(wav_paths[0])
+    single_entry_bytes = reference_cache.stats().resident_bytes
+    assert single_entry_bytes > 0
+    encode(wav_paths[0])
+    encode(wav_paths[1])
+    encode(wav_paths[2])
+
+    assert reference_cache.stats() == engine_io.ReferenceLatentCacheStats(
+        hits=1,
+        misses=3,
+        evictions=1,
+        entries=2,
+        resident_bytes=2 * single_entry_bytes,
+    ), "cache stats must track lookups, evictions and the latents still resident"

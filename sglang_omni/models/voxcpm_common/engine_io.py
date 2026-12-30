@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import logging
 import os
 import threading
 import time
@@ -45,9 +46,21 @@ from sglang_omni.utils.json import JsonValue
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
 REFERENCE_LATENT_CACHE_CAPACITY = 64
+REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS = 100
 XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
 ReferenceCacheKey = tuple[str, str, str, int, int]
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReferenceLatentCacheStats:
+    hits: int
+    misses: int
+    evictions: int
+    entries: int
+    resident_bytes: int
 
 
 class ReferenceLatentCache:
@@ -59,6 +72,9 @@ class ReferenceLatentCache:
         self.entries: OrderedDict[
             ReferenceCacheKey, tuple[torch.Tensor, torch.Tensor]
         ] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.evictions = 0
 
     def get(
         self, reference_key: ReferenceCacheKey, device: torch.device
@@ -66,10 +82,35 @@ class ReferenceLatentCache:
         with self.lock:
             cached = self.entries.get(reference_key)
             if cached is None:
-                return None
+                self.misses += 1
+                device_pair = None
             else:
+                self.hits += 1
                 self.entries.move_to_end(reference_key)
-                return cached[0].to(device=device), cached[1].to(device=device)
+                device_pair = (
+                    cached[0].to(device=device),
+                    cached[1].to(device=device),
+                )
+            lookup_count = self.hits + self.misses
+        if lookup_count % REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS == 0:
+            logger.info(f"VoxCPM reference latent cache: {self.stats()}")
+        else:
+            pass
+        return device_pair
+
+    def stats(self) -> ReferenceLatentCacheStats:
+        with self.lock:
+            return ReferenceLatentCacheStats(
+                hits=self.hits,
+                misses=self.misses,
+                evictions=self.evictions,
+                entries=len(self.entries),
+                resident_bytes=sum(
+                    latents.nbytes
+                    for cached_pair in self.entries.values()
+                    for latents in cached_pair
+                ),
+            )
 
     def put(
         self,
@@ -85,6 +126,7 @@ class ReferenceLatentCache:
             self.entries.move_to_end(reference_key)
             while len(self.entries) > self.max_entries:
                 self.entries.popitem(last=False)
+                self.evictions += 1
 
 
 def config_value(
