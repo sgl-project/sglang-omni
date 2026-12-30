@@ -229,6 +229,10 @@ def shortcut_key_names(shortcut: str) -> list[str]:
     return names
 
 
+def is_another_view(before: list[str], gone: list[str]) -> bool:
+    return len(gone) * 2 > len(before)
+
+
 def page_change(before: list[str] | None, now: list[str] | None) -> str:
     """The note on which text the last actions brought up and took away, or an empty string."""
     if before is None or now is None:
@@ -237,7 +241,7 @@ def page_change(before: list[str] | None, now: list[str] | None) -> str:
         old, new = set(before), set(now)
         appeared = [line for line in now if line not in old]
         gone = [line for line in before if line not in new]
-    if len(gone) * 2 > len(before):
+    if is_another_view(before, gone):
         # Another page or view: that all of the old one is gone says nothing.
         gone = []
     else:
@@ -398,15 +402,25 @@ def time_field_value(kind: str, text: str, order: list[str]) -> str | None:
 
 
 async def fill_time_field(
-    page: Page, text: str, focused: ElementHandle | None = None
+    page: Page,
+    text: str,
+    focused: ElementHandle | None = None,
+    *,
+    routed_by: BrowserActions | None = None,
 ) -> bool:
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
         return False
     owned_handle = None
-    if focused is None:
+    if routed_by is not None:
+        generation = routed_by.may_act.generation
+        target = routed_by.tabs.typing_target
+        focused = await routed_by.answered(routed_by.innermost())
+    elif focused is None:
         owned_handle = await page.evaluate_handle("document.activeElement")
         focused = owned_handle.as_element()
+    else:
+        pass
     try:
         if focused is None:
             return False
@@ -419,6 +433,23 @@ async def fill_time_field(
             raise PlaywrightError(
                 f"this is a {kind} field; type it as {TIME_FIELD_FORMS[kind]}"
             )
+        if routed_by is not None:
+            # note (shichangs): A fill would move focus back to a field the user left while its date format was being read.
+            active = await routed_by.answered(
+                focused.evaluate(
+                    "(e,kind)=>e.type===kind&&e.matches(':focus:read-write')&&e.ownerDocument.hasFocus()",
+                    kind,
+                )
+            )
+            routed_by.check_typing(page, generation)
+            if not active or routed_by.tabs.typing_target != target:
+                raise PlaywrightError(
+                    "The field changed before typing the date or time"
+                )
+            else:
+                pass
+        else:
+            pass
         await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
         if await focused.evaluate(
@@ -920,7 +951,7 @@ class BrowserActions:
         jpeg, self.browser_zoom = await capture_viewport(self.page, 2000)
         return jpeg
 
-    async def screenshot(self) -> bytes:
+    async def screenshot(self, may_stop_loading: bool = True) -> bytes:
         if MACOS:
             generation = self.page.screen_stream.generation
             if self.page.screen_stream.generation == generation:
@@ -939,7 +970,11 @@ class BrowserActions:
                     await self.tabs.reopen()
                 else:
                     await asyncio.sleep(0.2)
-        if self.accept_request is None and await self.stop_loading():
+        if (
+            may_stop_loading
+            and self.accept_request is None
+            and await self.stop_loading()
+        ):
             self.load_stopped = True
         else:
             pass

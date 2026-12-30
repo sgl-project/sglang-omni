@@ -170,6 +170,13 @@ NOTE_RULE = (
 CHECK_DONE = """done   NOT CONFIRMED YET: do not trust the actions above, a click can miss, a field can ignore the text, a setting can stay as it was. First write one short line for each name, number, choice and condition in the request, in this form:
 - WHAT WAS ASKED | WHAT THE SCREENSHOT SHOWS NOW | ANSWER
 ANSWER is yes or no. Similar is no. Not visible is no, unless it was sent or submitted and the screenshot confirms that; never send or create anything twice. Only for a question of the user it can also be not given: the page that should have the fact does not say it, and telling the user so is the answer. If no line says no, end with the line done ANSWER. After a no, end with the action lines that put it right, or if you cannot, with done and what is missing"""
+OUT_OF_STEPS = (
+    "You worked on the user's request on a screen and ran out of steps before it was finished. Tell the user as I, "
+    "in the language of the request, what was found or done so far, with the exact names and numbers, and what was not "
+    "checked or done yet. Use only the Notes, the actions and the screenshot; leave out what they do not show, and say "
+    "so when a fact was not written down. This is a partial result: never word it as the final answer. "
+    "Reply with one or two plain sentences, without commands or Markdown."
+)
 NO_LIST_NOTE = "\nYour last reply had no such lines, so nothing in it was done. Write the lines first"
 UNFINISHED_LIST = """
 Your last reply ended after this list, so nothing was done:
@@ -182,6 +189,13 @@ MAX_HOLD_MS = 3000
 MAX_MOUSE_HOLD_MS = 10000
 # Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
 # fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+CONTROLS_HELP = """These are on the page now, each with its X Y, kind, name and state. Trust this list over the picture for what is on, chosen or filled in, and copy X Y from it. For a dropdown write select X Y OPTION at once, without a click:
+"""
+# Without this, models answered from the first page of a list, chose without opening the details
+# that named a condition, and left a page of settings without saving it.
+WHOLE_PAGE_RULES = """
+Before you choose something or answer, check each condition of the request against words on the page. What the page does not show yet can change the result, so look there first: the next page of a list, the part out of sight, closed details and sections. Never assume a condition that you did not read; open what can tell it.
+Save, apply or send what you changed before you go to another tab, section or page, or it is lost. A value that depends on one you change must change too."""
 DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
 MOUSE_HOLD_HELP = (
     " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "

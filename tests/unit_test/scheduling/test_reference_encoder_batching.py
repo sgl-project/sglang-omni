@@ -169,6 +169,34 @@ def test_one_bad_reference_does_not_fail_its_batch_peers() -> None:
         service.close()
 
 
+def test_failed_reference_releases_tensors_before_retrying_its_peer() -> None:
+    """A failed per-item encode kept its temporary tensor alive during the next encode."""
+    failed_tensors: weakref.WeakSet[torch.Tensor] = weakref.WeakSet()
+
+    class TrackingHook(BatchHook):
+        def encode_one(self, item: str) -> torch.Tensor:
+            if item == "bad":
+                tensor = self.encode(item)
+                failed_tensors.add(tensor)
+                raise ValueError("bad reference")
+            else:
+                assert not failed_tensors
+                return self.encode(item)
+
+    hook = TrackingHook()
+    hook.fail_batch = True
+    service = make_service(hook)
+    failed: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
+    peer: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
+    try:
+        service.complete_batch([("bad", failed), ("good", peer)])
+        with pytest.raises(ValueError, match="bad reference"):
+            failed.result()
+        assert torch.equal(peer.result(), hook.encode("good"))
+    finally:
+        service.close()
+
+
 def test_max_batch_size_caps_the_forward() -> None:
     hook = BatchHook()
     hook.gate = threading.Event()
