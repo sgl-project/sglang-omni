@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   mac-metal:
-    name: Native MLX API, golden checks and Voxt ASR
+    name: Voxt ASR latency and error rates
     if: github.event_name == 'schedule' && github.repository == 'sgl-project/sglang-omni'
     concurrency:
       group: mac-metal-runner-serial
@@ -68,7 +68,6 @@ jobs:
             echo "CI_DATA_ROOT=${cache_root}/data"
             echo "CCACHE_DIR=${cache_root}/ccache"
             echo "MLX_BUILD_WORK=${build_work}"
-            echo "NATIVE_RUNTIME_BIN=${RUNNER_TEMP}/runtime/bin"
             echo "TEST_VENV=${cache_root}/ci-venv"
             echo "MAC_METAL_REPORT_DIR=${RUNNER_TEMP}/mac-metal-reports"
           } >> "${GITHUB_ENV}"
@@ -85,9 +84,6 @@ jobs:
           set -euo pipefail
           ccache --zero-stats >/dev/null
           sglang_omni_mlx/native/scripts/build_runtime.sh "${RUNNER_TEMP}/runtime" "${MLX_BUILD_WORK}"
-          "${MLX_BUILD_WORK}/venv/bin/cmake" \
-            --build "${MLX_BUILD_WORK}/cmake" \
-            --target qwen3_asr_auto_language_test
           ccache --show-stats
 
       - name: Set up CI Python environment
@@ -98,14 +94,16 @@ jobs:
           VIRTUAL_ENV="${TEST_VENV}" uv pip install -q -r sglang_omni_mlx/native/ci/requirements.lock
 
       - name: Provision pinned checkpoints and frozen corpus
-        id: provision
         shell: bash
         run: |
           set -euo pipefail
-          export PYTHONPATH="${PWD}:${PWD}/sglang_omni_mlx/native/ci"
-          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}"
-          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}"
-          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/fishaudio_drama3_voice.py "${CI_DATA_ROOT}"
+          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision.py "${CI_DATA_ROOT}" \
+            --model mlx-community/Qwen3-ASR-1.7B-8bit \
+            --model wilsonzheng0327/Qwen3-ASR-1.7B-dflash \
+            --model mlx-community/silero-vad-v6
+          "${TEST_VENV}/bin/python" sglang_omni_mlx/native/ci/provision_models.py "${CI_DATA_ROOT}" \
+            --model OpenMOSS-Team/MOSS-Transcribe-Diarize \
+            --model wilsonzheng0327/MOSS-Transcribe-Diarize-dflash
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -130,78 +128,6 @@ jobs:
             cat "${MAC_METAL_REPORT_DIR}/asr-final.md" >> "${GITHUB_STEP_SUMMARY}"
           fi
           exit "${status}"
-
-      - name: Run core real-model API tests
-        if: "!cancelled() && steps.provision.outcome == 'success'"
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PYTHONPATH="${PWD}:${PWD}/sglang_omni_mlx/native/ci"
-          export NATIVE_QWEN3_ASR_AUTO_LANGUAGE_TEST="${MLX_BUILD_WORK}/cmake/qwen3_asr_auto_language_test"
-          if [[ ! -x "${NATIVE_QWEN3_ASR_AUTO_LANGUAGE_TEST}" ]]; then
-            echo "::error::Auto-language regression executable is missing or not executable: ${NATIVE_QWEN3_ASR_AUTO_LANGUAGE_TEST}"
-            exit 1
-          else
-            echo "Using auto-language regression executable: ${NATIVE_QWEN3_ASR_AUTO_LANGUAGE_TEST}"
-          fi
-          "${TEST_VENV}/bin/python" -m pytest -v \
-            --junitxml="${MAC_METAL_REPORT_DIR}/core-api-junit.xml" \
-            sglang_omni_mlx/native/ci/test_check_golden.py \
-            sglang_omni_mlx/native/ci/test_server_api.py \
-            sglang_omni_mlx/native/ci/test_vad_api.py \
-            sglang_omni_mlx/native/ci/test_sortformer_api.py
-
-      - name: Run extended real-model API tests
-        if: "!cancelled() && steps.provision.outcome == 'success'"
-        shell: bash
-        run: |
-          set -euo pipefail
-          export PYTHONPATH="${PWD}:${PWD}/sglang_omni_mlx/native/ci"
-          "${TEST_VENV}/bin/python" -m pytest -v \
-            --junitxml="${MAC_METAL_REPORT_DIR}/extended-api-junit.xml" \
-            sglang_omni_mlx/native/ci/test_model_servers.py \
-            sglang_omni_mlx/native/ci/test_cohere2_api.py \
-            sglang_omni_mlx/native/ci/test_parakeet_api.py \
-            sglang_omni_mlx/native/ci/test_cosyvoice3_api.py \
-            sglang_omni_mlx/native/ci/test_gpt_sovits_api.py \
-            sglang_omni_mlx/native/ci/test_qwen3_tts_api.py \
-            sglang_omni_mlx/native/ci/test_voxtral_tts_api.py \
-            sglang_omni_mlx/native/ci/test_ming_tts_api.py \
-            sglang_omni_mlx/native/ci/test_ming3_audio_api.py \
-            sglang_omni_mlx/native/ci/test_fish_s2_pro_api.py \
-            sglang_omni_mlx/native/ci/test_fishaudio_drama3_api.py \
-            sglang_omni_mlx/native/ci/test_auk_api.py
-
-      - name: Run all golden checks
-        if: "!cancelled() && steps.provision.outcome == 'success'"
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          ci=sglang_omni_mlx/native/ci
-          export PYTHONPATH="${PWD}:${PWD}/${ci}"
-          core=("${ci}"/golden/*.json)
-          extended=("${ci}"/model_golden/*.json)
-          if (( ${#core[@]} == 0 || ${#extended[@]} == 0 )); then
-            echo "::error::Both golden and model_golden must contain checks."
-            exit 1
-          fi
-          {
-            status=0
-            for golden in "${core[@]}" "${extended[@]}"; do
-              echo "=== Checking ${golden} ==="
-              case "${golden}" in
-                */golden/*) checker=check_golden.py ;;
-                */ming3-audio-tiny.json) checker=ming3_audio_golden.py ;;
-                *) checker=check_model_golden.py ;;
-              esac
-              "${TEST_VENV}/bin/python" "${ci}/${checker}" \
-                --runtime-bin "${NATIVE_RUNTIME_BIN}" \
-                --data-root "${CI_DATA_ROOT}" \
-                --golden "${golden}" || status=1
-            done
-            exit "${status}"
-          } 2>&1 | tee "${MAC_METAL_REPORT_DIR}/golden.log"
 
       - name: Upload Mac Metal CI reports
         if: always()

@@ -1130,8 +1130,7 @@ def test_a_final_of_the_recordings_rest_reuses_its_windows(server: Server) -> No
 
 def test_a_piece_of_a_live_recording_reuses_its_windows(server: Server) -> None:
     """A piece of a live recording, sent with its session and where it ends, has the windows the session prefilled that end inside it, with the text of the same request without a session; the session's Final then starts at the piece's end, so the Final of the rest has the windows from there."""
-    # Note (XXXXRT666): keep the loudest frame in the first piece so its log-mel floor matches the full recording's.
-    recording = (pcm16("0117_en_mid") + pcm16("0098_en_mid"))[: 37 * 32000]
+    recording = (pcm16("0098_en_mid") + pcm16("0117_en_mid"))[: 37 * 32000]
     piece_end = 25 * 16000
     piece, rest = recording[: piece_end * 2], recording[piece_end * 2 :]
     fields = {
