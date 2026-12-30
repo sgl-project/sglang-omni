@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -294,19 +294,19 @@
           "feature": "task",
           "index": 0,
           "while_recording": false,
-          "title": "Speak a task",
+          "title": "Vocode",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "task/0",
-            "label": "Speak a task",
+            "label": "Vocode",
             "text": "Not set"
           },
           "second": {
             "id": "task/0/second",
-            "label": "Shortcut 1: Speak a task",
+            "label": "Shortcut 1: Vocode",
             "text": "Not set"
           },
           "has_shortcut": false,

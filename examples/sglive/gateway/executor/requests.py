@@ -63,6 +63,20 @@ class Turn:
 TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
 
 
+@dataclass
+class ModelTiming:
+    started: float
+    first_text_ms: float | None = None
+    usage: dict | None = None
+
+    def text_received(self) -> None:
+        if self.first_text_ms is None:
+            self.first_text_ms = (time.monotonic() - self.started) * 1000
+
+
+MODEL_TIMING: ContextVar[ModelTiming | None] = ContextVar("MODEL_TIMING", default=None)
+
+
 def start_turn(emit: Callable[[dict], Awaitable[None]], request_id: str | None) -> None:
     """Names the model calls that follow in this task, and in the tasks it starts, after one turn: the client's
     request when it sent an id, so its client can find them."""
@@ -82,6 +96,8 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     sent_ns = time.time_ns()
     # A cancelled call, as for speech that went on or a step whose stream was left, ends before the server's answer.
     outcome = "returned"
+    timing = ModelTiming(time.monotonic())
+    token = MODEL_TIMING.set(timing)
     try:
         yield call_id
     except (asyncio.CancelledError, GeneratorExit):
@@ -91,6 +107,7 @@ async def model_call(kind: str) -> AsyncIterator[str]:
         outcome = "raised"
         raise
     finally:
+        MODEL_TIMING.reset(token)
         if turn is not None:
             await turn.emit(
                 {
@@ -101,6 +118,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "sent_ns": sent_ns,
                     "ended_ns": time.time_ns(),
                     "outcome": outcome,
+                    "sent_monotonic_ns": int(timing.started * 1e9),
+                    "ended_monotonic_ns": time.monotonic_ns(),
+                    "elapsed_ms": (time.monotonic() - timing.started) * 1000,
+                    "first_text_ms": timing.first_text_ms,
+                    "usage": timing.usage,
                 }
             )
         else:
@@ -173,6 +195,13 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
+
+
+def least_reasoning(model: str) -> str | None:
+    """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
+    chosen = config.request_shape.extra_body if config.request_shape else {}
+    is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
+    return None if model_profile(model).thinking_switch or is_set else "low"
 
 
 def with_more_room(body: dict) -> dict:
@@ -272,6 +301,7 @@ async def chunks_in_time(
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
     pending = bytearray()
+    encoding = "utf-8-sig"
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
@@ -280,10 +310,10 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
             if part.endswith((b"\r", b"\n")):
-                line = pending.rstrip(b"\r\n")
+                text = pending.rstrip(b"\r\n").decode(encoding, errors="replace")
+                encoding = "utf-8"
                 pending.clear()
-                if line:
-                    text = line.decode(errors="replace")
+                if text:
                     yield text
                     payload = sse_payload(text)
                     if payload == "[DONE]":
@@ -305,8 +335,9 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                     pass
             else:
                 pass
-    if pending:
-        yield pending.decode(errors="replace")
+    tail = pending.decode(encoding, errors="replace")
+    if tail:
+        yield tail
     else:
         pass
 

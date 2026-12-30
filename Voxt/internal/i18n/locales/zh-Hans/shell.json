@@ -111,7 +111,7 @@
   "Connect one, and set the order to try them in": "连接一个，并设好依次尝试的顺序",
   "Your data": "你的数据",
   "Across features": "跨功能",
-  "Voice and AI": "语音与 AI",
+  "ASR and LLM": "ASR 与 LLM",
   "Theme: translucent": "主题：半透明",
   "How Voxt starts, and where it shows": "Voxt 怎样启动、显示在哪里",
   "Meeting paused": "会议已暂停",
@@ -121,5 +121,6 @@
   "Not settled yet. They may change or go away": "还没定型，之后可能会改或去掉",
   "Each feature: one model hears, one model polishes": "每个功能：一个模型听，一个模型整理",
   "Speak a task, and it works in a folder on your PC": "说出任务，它在电脑的文件夹里完成",
-  "Speak a task, and it works in a folder on your Mac": "说出任务，它在 Mac 的文件夹里完成"
+  "Speak a task, and it works in a folder on your Mac": "说出任务，它在 Mac 的文件夹里完成",
+  "Could not create the tray icon: %v": "无法创建托盘图标：%v"
 }

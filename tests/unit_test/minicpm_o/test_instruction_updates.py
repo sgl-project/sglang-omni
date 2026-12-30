@@ -49,6 +49,7 @@ from sglang_omni.proto.streams import (
     AUDIO,
     CONFIGURE,
     CONTROL,
+    INJECT_TEXT,
     INTERRUPT,
     PCM16,
     PCM16_BYTES_PER_SAMPLE,
@@ -314,22 +315,42 @@ class FakeBridgeScheduler:
     """Minimal BridgeScheduler backed by a real SGLang SessionController."""
 
     def __init__(
-        self, *, max_req_len: int = 4096, max_req_input_len: int | None = None
+        self,
+        *,
+        max_req_len: int = 4096,
+        max_req_input_len: int | None = None,
+        available_kv_slots: int | None = None,
+        free_request_slots: list[int] | None = None,
     ) -> None:
         self.tree_cache = FakeTreeCache()
         self.session_controller = SessionController(self.tree_cache)
-        self.req_to_token_pool = SimpleNamespace(free_slots=[0, 1, 2, 3])
+        self.req_to_token_pool = SimpleNamespace(
+            free_slots=(
+                list(free_request_slots)
+                if free_request_slots is not None
+                else [0, 1, 2, 3]
+            )
+        )
+        kv_size = (
+            max(4096, max_req_len + 1024)
+            if available_kv_slots is None
+            else available_kv_slots
+        )
+        self.available_kv_slots = kv_size
         self.token_to_kv_pool_allocator = SimpleNamespace(
-            size=4096,
+            size=kv_size,
             page_size=1,
-            available_size=lambda: 4096,
+            available_size=lambda: self.available_kv_slots,
             get_kvcache=lambda: None,
         )
         self.model_config = SimpleNamespace(vocab_size=VOCAB_SIZE)
+        self.max_running_requests = 4
         self.max_req_len = max_req_len
         self.max_req_input_len = (
             max_req_len - 1 if max_req_input_len is None else max_req_input_len
         )
+        self.waiting_queue: list[object] = []
+        self.deferred_request_payloads: dict[str, StagePayload] = {}
         self.dirty_deferred_request_ids: set[str] = set()
         self.closed_sessions: list[str] = []
         self.opened_sessions: list[str] = []
@@ -356,6 +377,12 @@ class FakeBridgeScheduler:
 
     def abort(self, request_id: str) -> None:
         del request_id
+        return None
+
+    def release_request_kv_cache(self, req: object) -> None:
+        return None
+
+    def run_abort_callback(self, request_id: str) -> None:
         return None
 
 
@@ -1446,18 +1473,20 @@ async def test_coordinator_sessions_control_session_raises_rejection_without_fai
             self.graphs = {}
             self.sessions = {}
             self.completion_futures = {}
+            self.session_stream_handlers = {}
             self.replica_topology = SimpleNamespace(logical_name=lambda name: name)
             self.results = [
                 {"controlled": False, "error": "instructions exceed context"},
                 {"controlled": True},
             ]
             self.failed = False
+            self.released: list[str] = []
+            self.serial = 0
 
         def fail_session(self, session: Session, error: Exception) -> None:
-            del session, error
             self.failed = True
 
-        async def session_operation(
+        async def submit_session_operation(
             self,
             session: Session,
             operation: str,
@@ -1465,19 +1494,26 @@ async def test_coordinator_sessions_control_session_raises_rejection_without_fai
             owner: str | None = None,
             chunk: TimedChunk | None = None,
             request_id: str | None = None,
+            is_returned_turn_end: bool = False,
             should_preempt: bool = False,
             preempted_request_ids: tuple[str, ...] = (),
-        ) -> object:
-            del (
-                session,
-                operation,
-                owner,
-                chunk,
-                request_id,
-                should_preempt,
-                preempted_request_ids,
-            )
-            return self.results.pop(0)
+        ) -> str:
+            resolved_id = request_id or f"ctrl-{self.serial}"
+            self.serial += 1
+            future: asyncio.Future[object] = asyncio.get_running_loop().create_future()
+            future.set_result(self.results.pop(0))
+            self.completion_futures[resolved_id] = future
+            return resolved_id
+
+        async def release_submission(
+            self,
+            request_id: str,
+            future: asyncio.Future[object],
+            *,
+            clean_session_close: bool = False,
+        ) -> None:
+            self.completion_futures.pop(request_id, None)
+            self.released.append(request_id)
 
     runner = StubRunner()
     session = Session(
@@ -1499,12 +1535,14 @@ async def test_coordinator_sessions_control_session_raises_rejection_without_fai
     assert session.is_closing is False
     assert session.is_closed is False
     assert session.error is None
+    assert runner.released == ["ctrl-0"]
 
-    # Subsequent accepted control on the same session succeeds cleanly.
+    # Subsequent accepted control on the same session succeeds cleanly through real session_operation/finish_session_operation.
     await runner.control_session(
         SESSION, configure_chunk("Speak French."), stages=[THINKER_STAGE]
     )
     assert runner.failed is False
+    assert runner.released == ["ctrl-0", "ctrl-1"]
 
 
 def emit_thinker_result_as_voice(
@@ -2214,3 +2252,271 @@ async def test_rejection_during_concurrent_non_instruction_update_does_not_resur
 
     await runtime.close("client_close")
     await collector
+
+
+def test_thinker_open_preserves_empty_initial_instructions_verbatim() -> None:
+    adapter = make_thinker_adapter()
+    adapter.open(SESSION, open_request(""))
+    state = adapter.states[SESSION]
+    assert state.committed_instructions == ""
+    assert state.committed_prompt_ids == encode_system_prompt(adapter.tokenizer, "")
+
+
+def test_validate_control_does_not_falsely_reject_when_queued_tokens_wait_for_idle_unit() -> (
+    None
+):
+    scheduler = FakeBridgeScheduler(max_req_len=8192, max_req_input_len=8191)
+    adapter = make_thinker_adapter(
+        window=MiniCPMODuplexWindow(sliding_window_mode="off")
+    )
+    bridge = ARSessionBridge(scheduler, adapter)
+    req = open_request("A", max_new_tokens_per_unit=1)
+    bridge.apply_operation(
+        StagePayload("open", req, None),
+        SessionOperation("open", SESSION, (THINKER_STAGE,)),
+    )
+
+    # Complete unit 0 so retained history is populated and the model is in an open turn (is_turn_ended=False).
+    run_bridge_unit(
+        bridge,
+        adapter,
+        0,
+        unit0_plan(adapter.tokenizer, "A", ref_len=3, audio_len=4),
+        [TTS_BOS_ID, 200, CHUNK_EOS_ID],
+        req,
+    )
+    state = adapter.states[SESSION]
+    state.is_turn_ended = False
+
+    # Queue a large mid-session text injection that will NOT be drained while the turn stays open.
+    inject_payload = StagePayload("inject", req, None)
+    bridge.apply_operation(
+        inject_payload,
+        SessionOperation(
+            "control",
+            SESSION,
+            (THINKER_STAGE,),
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": INJECT_TEXT, "role": "system", "text": "Z" * 1000},
+                format=SESSION_CONTROL,
+            ),
+        ),
+    )
+    assert len(state.injected_token_ids) > 1000
+
+    # Size a new instruction that leaves room for the next audio unit (without the queued injection)
+    # right up to the 8189-token scheduler limit, which would exceed 8189 if queued injection tokens were charged.
+    retained = bridge.retained_history_tokens(SESSION.id)
+    old_prompt_len = len(state.committed_prompt_ids or [])
+    next_unit_len = 1 + 1 + 4  # unit_end + <unit> + 4 audio tokens
+    target_new_prompt_len = 8189 - (retained - old_prompt_len) - next_unit_len
+    base_len = len(encode_system_prompt(adapter.tokenizer, ""))
+    fitting_instructions = "Q" * (target_new_prompt_len - base_len)
+
+    ctrl_payload = StagePayload("ctrl-fit", req, None)
+    bridge.apply_operation(
+        ctrl_payload,
+        SessionOperation(
+            "control", SESSION, (THINKER_STAGE,), configure_chunk(fitting_instructions)
+        ),
+    )
+    assert ctrl_payload.data == {"controlled": True}
+
+    # Unit 1 runs while is_turn_ended is False, so injected_token_ids stay queued and the replacement fits!
+    unit1, req_data1 = run_bridge_unit(
+        bridge,
+        adapter,
+        1,
+        later_unit_plan(adapter.tokenizer, audio_len=4, fill=8.0),
+        [LISTEN_ID],
+        req,
+    )
+    assert unit1.session_request is not None
+    assert len(unit1.session_request.origin_input_ids) == 8189
+    assert req_data1.instruction_update_rejection is None
+    assert state.committed_instructions == fitting_instructions
+    assert len(state.injected_token_ids) > 1000
+
+
+def test_prefix_replacement_rejected_before_kv_release_when_kv_or_slots_exhausted() -> (
+    None
+):
+    # Case 1: KV pool has enough room for the next unit without rebuild, but not for a longer rebuilt prefix.
+    scheduler = FakeBridgeScheduler(max_req_len=4096, available_kv_slots=30)
+    adapter = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, adapter)
+    req = open_request("Speak English.", max_new_tokens_per_unit=1)
+    bridge.apply_operation(
+        StagePayload("open", req, None),
+        SessionOperation("open", SESSION, (THINKER_STAGE,)),
+    )
+    run_bridge_unit(
+        bridge,
+        adapter,
+        0,
+        unit0_plan(adapter.tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    initial_prompt_ids = list(adapter.states[SESSION].committed_prompt_ids or [])
+    initial_spans = list(bridge.sessions[SESSION.id].embedding_spans)
+    scheduler.tree_cache.records[SESSION.id] = SimpleNamespace(
+        kv_allocated_len=40, holds_kv=True
+    )
+
+    longer_instructions = "Speak English with a much longer system prompt." + "!" * 80
+    ctrl_payload = StagePayload("ctrl-kv", req, None)
+    bridge.apply_operation(
+        ctrl_payload,
+        SessionOperation(
+            "control", SESSION, (THINKER_STAGE,), configure_chunk(longer_instructions)
+        ),
+    )
+    assert ctrl_payload.data == {"controlled": True}
+
+    _, req_data1 = run_bridge_unit(
+        bridge,
+        adapter,
+        1,
+        later_unit_plan(adapter.tokenizer, audio_len=4, fill=8.0),
+        [LISTEN_ID],
+        req,
+    )
+    assert scheduler.closed_sessions == []
+    assert adapter.states[SESSION].committed_prompt_ids == initial_prompt_ids
+    assert adapter.states[SESSION].committed_instructions == "Speak English."
+    assert len(bridge.sessions[SESSION.id].embedding_spans) == len(initial_spans) + 1
+    assert req_data1.instruction_update_rejection is not None
+    assert "KV capacity" in str(req_data1.instruction_update_rejection["reason"])
+
+    # Case 2: Request-to-token slots exhausted (0 free slots while this session holds KV).
+    scheduler2 = FakeBridgeScheduler(
+        max_req_len=4096, available_kv_slots=4096, free_request_slots=[]
+    )
+    adapter2 = make_thinker_adapter()
+    bridge2 = ARSessionBridge(scheduler2, adapter2)
+    bridge2.apply_operation(
+        StagePayload("open", req, None),
+        SessionOperation("open", SESSION, (THINKER_STAGE,)),
+    )
+    run_bridge_unit(
+        bridge2,
+        adapter2,
+        0,
+        unit0_plan(adapter2.tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    scheduler2.tree_cache.records[SESSION.id] = SimpleNamespace(
+        kv_allocated_len=40, holds_kv=True
+    )
+    bridge2.apply_operation(
+        StagePayload("ctrl-slots", req, None),
+        SessionOperation(
+            "control", SESSION, (THINKER_STAGE,), configure_chunk("Speak French.")
+        ),
+    )
+    _, req_data2 = run_bridge_unit(
+        bridge2,
+        adapter2,
+        1,
+        later_unit_plan(adapter2.tokenizer, audio_len=4, fill=8.0),
+        [LISTEN_ID],
+        req,
+    )
+    assert scheduler2.closed_sessions == []
+    assert adapter2.states[SESSION].committed_instructions == "Speak English."
+    assert req_data2.instruction_update_rejection is not None
+    assert "request-to-token slots" in str(
+        req_data2.instruction_update_rejection["reason"]
+    )
+
+
+def test_aborted_prefix_replacement_preserves_rebuilt_history_and_spans_for_next_unit() -> (
+    None
+):
+    scheduler = FakeBridgeScheduler(max_req_len=4096)
+    adapter = make_thinker_adapter()
+    bridge = ARSessionBridge(scheduler, adapter)
+    req = open_request("Speak English.")
+    bridge.apply_operation(
+        StagePayload("open", req, None),
+        SessionOperation("open", SESSION, (THINKER_STAGE,)),
+    )
+
+    # Complete unit 0 (2 spans: reference audio + unit 0 audio).
+    run_bridge_unit(
+        bridge,
+        adapter,
+        0,
+        unit0_plan(adapter.tokenizer, "Speak English.", ref_len=3, audio_len=4),
+        [LISTEN_ID],
+        req,
+    )
+    assert len(bridge.sessions[SESSION.id].embedding_spans) == 2
+
+    # Queue an instruction update to French, then start unit 1 and cancel it BEFORE completion.
+    bridge.apply_operation(
+        StagePayload("ctrl-fr", req, None),
+        SessionOperation(
+            "control", SESSION, (THINKER_STAGE,), configure_chunk("Speak French.")
+        ),
+    )
+    chunk1 = audio_chunk(1)
+    payload1 = StagePayload(
+        "req-1", req, later_unit_plan(adapter.tokenizer, audio_len=4, fill=8.0)
+    )
+    unit1 = bridge.accept(
+        payload1, SessionOperation("append", SESSION, (THINKER_STAGE,), chunk1)
+    )
+    assert bridge.prepare_unit(unit1, payload1) is False
+    req_data1 = adapter.build(SESSION, chunk1, payload1)
+    bridge.create_session_request(payload1, req_data1)
+    assert len(scheduler.closed_sessions) == 1
+
+    # Simulate cancellation / capacity rejection after native session reset.
+    bridge.cancel(payload1.request_id)
+
+    # Deferred rebuilt history and both prior embedding spans must still be preserved on the session.
+    session = bridge.sessions[SESSION.id]
+    assert session.deferred_history_ids is not None
+    assert len(session.embedding_spans) == 2
+    french_ids = encode_system_prompt(adapter.tokenizer, "Speak French.")
+    assert session.deferred_history_ids[: len(french_ids)] == french_ids
+    native_session = scheduler.session_controller.get(SESSION.id)
+    assert native_session is not None
+    assert not native_session.turns
+
+    # Even a second instruction update while deferred history is pending must apply cleanly!
+    bridge.apply_operation(
+        StagePayload("ctrl-es", req, None),
+        SessionOperation(
+            "control", SESSION, (THINKER_STAGE,), configure_chunk("Speak Spanish.")
+        ),
+    )
+    unit2, req_data2 = run_bridge_unit(
+        bridge,
+        adapter,
+        2,
+        later_unit_plan(adapter.tokenizer, audio_len=4, fill=9.0),
+        [LISTEN_ID],
+        req,
+    )
+    spanish_ids = encode_system_prompt(adapter.tokenizer, "Speak Spanish.")
+    assert unit2.session_request is not None
+    assert (
+        list(unit2.session_request.origin_input_ids[: len(spanish_ids)]) == spanish_ids
+    )
+    # Prior 2 spans (ref + unit 0) plus unit 2's own span = 3 committed spans; deferred_history_ids cleared on complete().
+    assert session.deferred_history_ids is None
+    assert len(session.embedding_spans) == 3
+    assert len(req_data2.session_embedding_spans) == 3
+    for span in session.embedding_spans:
+        assert list(unit2.session_request.origin_input_ids[span.start : span.end]) == [
+            adapter.tokenizer.unk_token_id
+        ] * (span.end - span.start)
+    assert adapter.states[SESSION].committed_instructions == "Speak Spanish."

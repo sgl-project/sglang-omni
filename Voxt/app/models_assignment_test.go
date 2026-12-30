@@ -442,6 +442,18 @@ func TestUnavailableFeatureChoiceDoesNotFallBack(t *testing.T) {
 	if selected, ok := chooseFeatureModel(prefs, speech, local.ASR, hotkey.Rewrite); !ok || selected.ID != "ready-speech" {
 		t.Fatalf("ASR did not use the ready speech model: %q, %v", selected.ID, ok)
 	}
+	// A remote speech service never stands in for a named speech model that
+	// is not installed (Voxt transcribe and Home's readiness use this
+	// choice): the audio would leave the computer. A named one is chosen.
+	groq := local.Model{Kind: local.ASR, ID: providers.GroqASR}
+	prefs.Features.Transcribe.ASR = models.ASRAccurate
+	if selected, ok := chooseFeatureModel(prefs, []local.Model{groq}, local.ASR, hotkey.Transcribe); ok || selected.ID != "" {
+		t.Fatalf("a missing on-device model was replaced by %q", selected.ID)
+	}
+	prefs.Features.Transcribe.ASR = providers.GroqASR
+	if selected, ok := chooseFeatureModel(prefs, []local.Model{groq}, local.ASR, hotkey.Transcribe); !ok || selected.ID != providers.GroqASR {
+		t.Fatalf("the named remote service: %q, %v", selected.ID, ok)
+	}
 
 	a, _, _ := newTestApp(t)
 	readyModels(a)

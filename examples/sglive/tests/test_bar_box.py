@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from gateway.bar.image import (
@@ -86,7 +87,7 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
             "麦克风已断开",
         ),
         ([{"type": "speech_started"}], "正在听"),
-        ([TASK, {"type": "speech_started"}], "正在听"),
+        ([TASK, {"type": "speech_started"}], "正在思考"),
         ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
         ([{"type": "phase", "phase": "routing"}], "正在思考"),
         ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
@@ -170,16 +171,14 @@ def test_an_answer_about_the_progress_repeats_no_line_and_does_not_get_old() -> 
     # Closed by hand, the lines open again.
     assert view.assistant_revision > before.assistant_revision
     for text in (
-        "已汇报：甲：好了；乙：检查中。当前尝试：第 3 步 · 点击 · 还没确认结果",
-        "Reported: 甲：好了; 乙：检查中. Current attempt: 第 3 步 · 点击 · 还没确认结果",
+        "已汇报：甲：好了；乙：检查中。当前尝试：第 3 步 · 点击 · 结果待确认",
+        "Reported: 甲：好了; 乙：检查中. Current attempt: 第 3 步 · 点击 · 结果待确认",
     ):
         view = bar.apply(answer(text))
-        assert box_content(view).text.endswith(
-            "检查中\n\n第 3 步 · 点击 · 还没确认结果"
-        )
+        assert box_content(view).text.endswith("检查中\n\n第 3 步 · 点击 · 结果待确认")
     view = bar.apply({"type": "action_started", "step": 3, "action": SEND})
     assert box_content(view) == box_content(before)
-    bar.apply(answer("还在查看屏幕，暂时没有操作结果。"))
+    bar.apply(answer("正在查看屏幕，暂无操作结果。"))
     assert box_content(bar.apply(progress("乙：好了"))).text == "甲：好了。\n乙：好了"
     # A line that is not on the screen is kept.
     assert follow(TASK, answer("丙：好了"))[1].assistant_text == "丙：好了"
@@ -543,6 +542,32 @@ def test_only_a_box_without_a_question_can_be_closed() -> None:
     assert control_at(WIDTH - 16, 16, 300) is None
 
 
+def test_the_windows_cross_dismisses_only_the_current_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error above the Windows capsule stayed visible after clicking its close button."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    error = {"type": "error", "message": "Recognition timed out", "terminal": True}
+    bar, view = follow(error)
+
+    def height() -> int:
+        return windows.user.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def script() -> None:
+        windows.show(view)
+        assert height() > HEIGHT
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        windows.show(bar.apply(error))
+        assert height() == HEIGHT
+        windows.show(bar.apply({**error, "message": "Recognizer unavailable"}))
+        assert height() > HEIGHT
+
+    windows.run(script)
+
+
 def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -576,6 +601,39 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         assert windows.sent()[-1]["command"] == "toggle_mic"
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("delta", [-120, -30, -240])
+def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    delta: int,
+) -> None:
+    """A short caption skipped every third line after the next task brought back its title."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    rows = [f"报告 {number}: Reviewed" for number in range(1, 9)]
+    bar, reply = follow(TASK, {"type": "done", "answer": "\n".join(rows)})
+
+    def script() -> None:
+        windows.show(reply)
+        windows.mouse("<ButtonPress-1>", 100, 2)
+        windows.mouse("<B1-Motion>", 100, BOX_HEIGHT)
+        windows.mouse("<ButtonRelease-1>", 100, 2)
+        with patch.object(
+            ImageDraw.ImageDraw,
+            "text",
+            autospec=True,
+            side_effect=ImageDraw.ImageDraw.text,
+        ) as draw_text:
+            windows.show(bar.apply(TASK | {"text": "核对明天的订单"}))
+            for _ in rows:
+                windows.mouse_wheel(delta)
+        assert set(rows) <= {call.args[2] for call in draw_text.call_args_list}
+        updates = windows.user.UpdateLayeredWindow.call_count
+        windows.mouse_wheel(delta)
+        assert windows.user.UpdateLayeredWindow.call_count == updates
 
     windows.run(script)
 
@@ -887,3 +945,79 @@ def test_a_side_answer_survives_updates_but_does_not_answer_a_question() -> None
     assert view.confirming and box_content(view) is None
     bar, view = follow(TASK, {"type": "stopped", "reason": "bar"}, side)
     assert box_content(view) is None
+
+
+DRAWN = {"action": "draw", "x": 500, "y": 500, "element": "a cat on a roof"}
+
+
+def test_the_reply_about_a_drawing_does_not_cover_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.cursor_point == (300, 200) and view.has_acted
+    bar.apply({"type": "action", "step": 0, "action": DRAWN, "status": "succeeded"})
+    view = bar.apply({"type": "done", "answer": "The cat is drawn."})
+    assert view.assistant_text == "The cat is drawn." and view.reply_point is None
+
+
+def test_the_next_reply_is_at_the_pointer_again() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    bar.apply({"type": "done", "answer": "The cat is drawn."})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+
+
+def test_the_step_beside_the_pointer_leaves_when_the_pen_starts() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    look = {"type": "task", "text": "Draw a cat", "route": "look"}
+    assert bar.apply(look).step
+    assert not bar.apply({"type": "action_started", "step": 0, "action": DRAWN}).step
+    assert not bar.apply({"type": "phase", "phase": "verifying"}).step
+    bar.apply({"type": "done", "answer": "Drawn."})
+    assert bar.apply(look).step
+
+
+def test_a_reply_beside_the_pointer_makes_room_when_the_next_task_draws() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Open mail", "route": "look"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Mail"}
+    bar.apply({"type": "action", "step": 0, "action": click, "desktop_point": (50, 60)})
+    assert bar.apply({"type": "done", "answer": "Open."}).reply_point == (50, 60)
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    view = bar.apply({"type": "pointer", "desktop_point": (300, 200)})
+    assert view.assistant_text == "Open." and view.reply_point is None
+
+
+def test_the_step_is_back_when_the_drawing_failed_or_the_task_goes_on_without_the_pen() -> (
+    None
+):
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    failed = {"status": "failed", "message": "nothing was drawn"}
+    view = bar.apply({"type": "action", "step": 0, "action": DRAWN, **failed})
+    assert "nothing was drawn" in view.step
+    bar.apply({"type": "action_started", "step": 1, "action": DRAWN})
+    bar.apply({"type": "action", "step": 1, "action": DRAWN, "status": "succeeded"})
+    click = {"action": "click", "x": 1, "y": 1, "element": "Save"}
+    assert (
+        "Save" in bar.apply({"type": "action_started", "step": 2, "action": click}).step
+    )
+
+
+def test_the_step_is_back_when_the_drawing_was_skipped() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    bar.apply({"type": "task", "text": "Draw a cat", "route": "look"})
+    bar.apply({"type": "action_started", "step": 0, "action": DRAWN})
+    assert bar.apply({"type": "action_feedback", "status": "skipped"}).step

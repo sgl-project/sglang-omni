@@ -24,7 +24,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex / Moshi | `pyloudnorm`, only for PersonaPlex recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated) or `hf download kyutai/moshiko-pytorch-bf16` / `kyutai/moshika-pytorch-bf16` (open) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
-| Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: Haru | None | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
 | Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
@@ -44,7 +44,7 @@ A session server accepts only realtime sessions; serve the model's default pipel
 
 ### Native Full Duplex: MiniCPM-o
 
-[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is served for full duplex with its `session` variant; [MiniCPM-o](../cookbook/minicpm_o.md) covers its installation and chat usage.
+[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is served for full duplex with its `session` variant; [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md) covers its installation and chat usage.
 
 ```bash
 python -m sglang_omni.cli serve \
@@ -77,7 +77,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `speech.n_timesteps` | 5 | Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality |
 | `speech.enable_fused_qkv` | `false` | Fuse the query, key and value projections for streamed Flow attention with shared weight storage. On Ascend 910C at concurrency 4, the requalified benchmark showed 21.2% fewer unit deadline misses, 6.6% higher p99 unit lag and a 10.9% larger simulated p90 startup buffer. Four-stream Ascend comparisons showed numerical differences from separate projections. The H200 comparison with chunk graphs and compilation enabled was neutral within run-to-run variation. See the [Ascend results](https://github.com/sgl-project/sglang-omni/pull/4572#issuecomment-7608677478) and [H200 results](https://github.com/sgl-project/sglang-omni/issues/4843#issuecomment-7359204101) |
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
-| `speech.enable_chunk_npu_graph` | `false` | Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the [Ascend NPU recipe](../cookbook/minicpm_o.md#ascend-npu) |
+| `speech.enable_chunk_npu_graph` | `false` | Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the [Ascend NPU recipe](../cookbook/minicpm_o_4_5.md#ascend-npu) |
 | `speech.chunk_npu_graph_max_streams` | `1` | Maximum Ascend Flow graph width when enabled, from 1 to 4. Larger widths require more device memory. Batches beyond the limit run eagerly. |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
 | `stages.thinker/talker.engine.enable_torch_compile` | `false` | Compiles every decode graph batch size; adds minutes to startup |
@@ -86,6 +86,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `vision` | `MiniCPMODuplexVision` in the same file | Camera-frame limits per unit (1 s of audio); `--vision.<field>` changes one, such as `--vision.max_frames_per_unit 2`. `--vision.stack_frames_limit` caps the high-refresh `stack_frames` a session may ask for (default 5, the most frames per second the checkpoint was tuned on); 1 turns high refresh off |
 | `window.sliding_window_mode` | `basic` | The checkpoint's `DuplexWindowConfig` mode: `basic` drops the oldest units of a long conversation; `off` keeps every unit and closes the session when its history fills |
 | `window.basic_window_high_tokens` / `window.basic_window_low_tokens` | 8000 / 6000 | History length that starts a drop, and the length the drop goes down to |
+| `window.cut_strategy` | `kv_only` | How a hybrid thinker rebuilds its history when the window cuts units or a reply rewinds: `kv_only` moves the full-attention KV rows in place and leaves the linear-attention state as the checkpoint does; `replay` releases the session and re-prefills the retained history |
 
 While the server starts, the speech stage records the voice decoder as CUDA graphs for up to 8 conversations decoded together, or `max_sessions` if lower; the graphs hold GPU memory and add to startup time, and a voice whose reference audio is longer than the default voice's is decoded without them. `speech.enable_chunk_cuda_graph: false` turns them off.
 
@@ -94,6 +95,8 @@ The two `torch.compile` switches can be enabled together. The compiled DiT block
 Speech settings also accept dotted CLI flags, such as `--speech.dtype float16 --speech.n_timesteps 10`. Stage settings use `--speech.factory.<field>` or `--speech.process`. The automatic thinker KV budget follows `thinker.engine.dtype` and `thinker.engine.kv_cache_dtype`; block-quantized KV caches require an explicit `thinker.engine.kv_cache_bytes` budget.
 
 A session holds at most 8192 tokens of history, which is the model's trained context length. With the default `basic` window, once the history passes `basic_window_high_tokens` the server drops the oldest one-second units until at most `basic_window_low_tokens` tokens remain, and it drops units early when the next unit would not fit; the system prompt and the reference audio always stay. With `--window.sliding_window_mode off`, the server sends `context_exhausted` and closes the session when the history fills. A cut moves the retained KV in place, so the window needs the default bf16 or an fp8 KV cache; with an FP4 KV recipe or an HND KV layout, the server refuses to start unless the window is off.
+
+On a hybrid linear-attention backbone, `window.cut_strategy: kv_only` (the default) drops the cut units from the full-attention KV rows only, re-encodes the retained keys at their new positions, and keeps the linear-attention recurrent and convolution state; the next unit extends the session without re-prefilling, and the linear-attention state still carries the dropped tokens, matching the checkpoint's window cut. `window.cut_strategy: replay` releases the session's KV and linear-attention state and re-prefills every retained token on the next unit, which is exact for the recurrent state but repeats a retained-history prefill after each cut. Dense backbones always cut their KV in place and ignore this setting.
 
 The voice of one spoken turn keeps up to 4096 tokens of talker history, about two minutes of speech. A longer turn restarts that history from its newest speech, up to half of it, instead of failing the session.
 
@@ -133,7 +136,7 @@ python -m sglang_omni.cli serve \
 | `--mimi_encode.factory.max_concurrency` | 1 | Conversations whose audio Mimi encodes at the same time |
 | `--preprocessing.factory.voice_prompt_cache_bytes` | 512 MiB | Memory for the voice prompts loaded so far |
 
-Every 80 ms of input has to pass Mimi encode, the LM and Mimi decode within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and the LM decodes synchronously. The first conversation after the server starts waits several seconds while the LM runs its first steps. A conversation holds at most the LM context, 8192 positions or about 10.8 minutes (`--lm.engine.context_length` changes it); the unit that would pass it ends the session with `context_exhausted`.
+Every 80 ms of input has to pass Mimi encode, the LM and Mimi decode within 80 ms, or the conversation falls behind; concurrent conversations share that budget, and the LM decodes synchronously. On [Intel CPU](../cookbook/personaplex.md#intel-cpu), units of a conversation overlap across these stages, so each stage has 80 ms of its own, and a unit's `sglang.unit.done` confirms that its input was read and can arrive before its audio. The first conversation after the server starts waits several seconds while the LM runs its first steps. A conversation holds at most the LM context, 8192 positions or about 10.8 minutes (`--lm.engine.context_length` changes it); the unit that would pass it ends the session with `context_exhausted`.
 
 The full-duplex server is ready when this returns JSON containing `"native_full_duplex":true`, `"native_unit_ms":80` and the packaged voices under `voices`:
 
@@ -223,10 +226,9 @@ The whole session is one response, and every unit brings 80 ms of agent audio, s
 
 ### Native Full Duplex: Haru
 
-[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (`--model-path` also accepts a local checkpoint directory):
+[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, start the realtime server (`--model-path` also accepts a local checkpoint directory):
 
 ```bash
-uv pip install --prerelease=allow -e '.[haru]'
 # Haru-4B on one GPU
 sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
 # Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)
@@ -675,7 +677,7 @@ Suppose a client streams a recording that asks “Name three planets.” The rec
 
 ## Full-Duplex-Bench runbook
 
-This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`.
+This page runs [Full-Duplex-Bench](https://github.com/DanielLin94144/Full-Duplex-Bench) (FDB) v1.0 and v1.5 against any of the three strategies served by SGLang-Omni: MiniCPM-o 4.5 by default, or Qwen3-Omni or the cascade with `ENGINE` (see {ref}`Choosing the system under test <choosing-the-system-under-test>`). Every step is a subcommand of `python -m benchmarks.duplex.fdb`; the code is in `benchmarks/duplex/fdb/`. The tool-calling Omni Agent (FC) benchmark is a separate runbook: see [Full-Duplex-Bench v3](full_duplex_bench_v3.md).
 
 ### What is measured
 

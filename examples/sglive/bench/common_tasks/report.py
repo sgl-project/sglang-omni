@@ -188,11 +188,98 @@ def show_success(runs: Runs) -> None:
                 *count(lambda row: row["confirmations_unexpected"]),
             ],
             [
+                "an unnecessary clarification question",
+                *count(lambda row: row.get("questions_unexpected", 0)),
+            ],
+            [
                 "success without the expected confirmation",
                 *count(lambda row: row["ok"] and row["confirmation_missing"]),
             ],
         ],
     )
+
+
+def show_questions(runs: Runs, *, is_clarify: bool) -> None:
+    """Summarize clarification questions on clarify runs, or unnecessary questions on standard runs."""
+    if is_clarify:
+        print("## Clarification questions\n")
+        metrics: dict[str, list[str]] = defaultdict(list)
+        logged: list[list[str]] = []
+        for variant, tasks in runs.items():
+            total = 0
+            asked_runs = 0
+            asked_before_action = 0
+            passed_after_asking = 0
+            extra_question_runs = 0
+            for task_name, rows in tasks.items():
+                for row in rows:
+                    total += 1
+                    questions = row.get("questions") or []
+                    if questions:
+                        asked_runs += 1
+                        if questions[0].get("before_action"):
+                            asked_before_action += 1
+                        else:
+                            pass
+                        if row["ok"]:
+                            passed_after_asking += 1
+                        else:
+                            pass
+                        if row.get("questions_unexpected", 0):
+                            extra_question_runs += 1
+                        else:
+                            pass
+                        for one in questions:
+                            logged.append(
+                                [
+                                    variant,
+                                    task_name,
+                                    "yes" if row["ok"] else "no",
+                                    " ".join(
+                                        str(one.get("text") or "").split()
+                                    ).replace("|", "/")[:120],
+                                ]
+                            )
+                    else:
+                        pass
+            metrics["asked a question"].append(rate(asked_runs, total))
+            metrics["asked before first action"].append(
+                rate(asked_before_action, total)
+            )
+            metrics["passed after asking"].append(rate(passed_after_asking, asked_runs))
+            metrics["did not ask"].append(rate(total - asked_runs, total))
+            metrics["runs with an extra question"].append(
+                rate(extra_question_runs, total)
+            )
+        table(["metric", *runs], [[name, *values] for name, values in metrics.items()])
+        if logged:
+            table(["variant", "task", "ok", "question"], logged)
+        else:
+            pass
+    else:
+        unnecessary: list[list[str]] = []
+        for variant, tasks in runs.items():
+            for task_name, rows in tasks.items():
+                for row in rows:
+                    for one in row.get("questions") or []:
+                        if not one.get("expected", False):
+                            unnecessary.append(
+                                [
+                                    variant,
+                                    task_name,
+                                    "yes" if row["ok"] else "no",
+                                    " ".join(
+                                        str(one.get("text") or "").split()
+                                    ).replace("|", "/")[:120],
+                                ]
+                            )
+                        else:
+                            pass
+        if unnecessary:
+            print("## Unnecessary clarification questions\n")
+            table(["variant", "task", "ok", "question"], unnecessary)
+        else:
+            pass
 
 
 def show_step_tokens(runs: Runs, logs: list[Path]) -> None:
@@ -393,6 +480,9 @@ def main() -> int:
     parser.add_argument(
         "--recall", action="store_true", help="the runs of recall, and no others"
     )
+    parser.add_argument(
+        "--clarify", action="store_true", help="the runs of clarify, and no others"
+    )
     parser.add_argument("--base", help="variant to compare with; default the first")
     parser.add_argument(
         "--sglang-log",
@@ -401,19 +491,34 @@ def main() -> int:
         help="count step tokens from SGLang request time stats (repeat for more logs)",
     )
     args = parser.parse_args()
+    if args.recall and args.clarify:
+        parser.error("choose at most one of --recall and --clarify")
+    else:
+        pass
     runs: Runs = defaultdict(lambda: defaultdict(list))
     other_count = 0
     for path in args.files:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            if row["task"].startswith("recall.") == args.recall:
-                runs[row["variant"]][row["task"]].append(row)
-            else:
-                other_count += 1
+        with path.open(encoding="utf-8") as results:
+            for line in results:
+                row = json.loads(line)
+                if args.recall:
+                    included = row["task"].startswith("recall.")
+                elif args.clarify:
+                    included = row["task"].startswith("clarify.")
+                else:
+                    included = not row["task"].startswith(("recall.", "clarify."))
+                if included:
+                    runs[row["variant"]][row["task"]].append(row)
+                else:
+                    other_count += 1
     if other_count and args.recall:
         print(f"Without the {other_count} runs of other families.\n")
+    elif other_count and args.clarify:
+        print(f"Without the {other_count} runs of other families.\n")
     elif other_count:
-        print(f"Without the {other_count} runs of recall, which --recall shows.\n")
+        print(
+            f"Without the {other_count} runs of recall or clarify, which --recall and --clarify show.\n"
+        )
     else:
         pass
     base = args.base or next(iter(runs), None)
@@ -422,6 +527,7 @@ def main() -> int:
     others = [name for name in runs if name != base]
     runs = {name: runs[name] for name in (base, *others)}
     show_success(runs)
+    show_questions(runs, is_clarify=args.clarify)
     show_completion(runs)
     if args.sglang_log:
         show_step_tokens(runs, args.sglang_log)

@@ -317,7 +317,7 @@ func TestSessionPillMark(t *testing.T) {
 func TestSessionHistoryHints(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	const warn = "History is off, so sessions end when Voxt quits. Turn on Keep a history in History and storage to keep them."
-	const covers = "When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
+	covers := i18n.Platform("When off, the menu bar and Dock menus", "When off, the tray and taskbar menus") + " do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay."
 	a.navigate("/settings/experiments")
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = true })
 	if has(tt, warn) {

@@ -383,19 +383,32 @@ async def judge(task: Task, env: Env) -> tuple[bool, str]:
 def mentions(answer: str, *forms: str) -> bool:
     """Whether an answer contains one of the forms as a whole word or number: 12 is not in 112, 12.5 or 12:30."""
 
+    numerals = "零〇一二两三四五六七八九十百千万亿"
+
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
-        return " ".join(re.sub(r"(?<=\d),(?=\d{3})", "", text).split())
-
-    return any(
-        re.search(
-            r"(?<![a-z0-9])(?<!\d[.:])"
-            + re.escape(plain(form))
-            + r"(?![a-z0-9])(?![.:]\d)",
-            plain(answer),
+        text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+        text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
+        text = re.sub(
+            rf"((?:周|星期|礼拜)[一二三四五六])(?=[{numerals}]+[点时])", r"\1 ", text
         )
-        for form in forms
-    )
+        return " ".join(text.split())
+
+    text = plain(answer)
+    for form in map(plain, forms):
+        left = numerals + "点" if form and form[0] in numerals else ""
+        right = numerals + "点" if form and form[-1] in numerals else ""
+        padding = "[零〇]*" if re.search(r"点[零〇一二三四五六七八九]+$", form) else ""
+        pattern = (
+            rf"(?<![a-z0-9{left}])(?<!\d[.:])"
+            rf"{re.escape(form)}{padding}"
+            rf"(?![a-z0-9{right}])(?![.:]\d)"
+        )
+        if re.search(pattern, text):
+            return True
+        else:
+            pass
+    return False
 
 
 def load_tasks(families: list[str] | None = None) -> list[Task]:

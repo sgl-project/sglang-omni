@@ -96,8 +96,9 @@ type run struct {
 	ended    bool // guarded by m.mu
 	// historyRetry owns a private snapshot instead of a Manager session.
 	// onDraft optionally receives its streaming answer.
-	historyRetry bool
-	// hideErrors keeps what a model said of its failure out of the log: it can quote the text.
+	historyRetry    bool
+	requireAllParts bool // SGLive cannot use a request with missing or truncated words.
+	// hideErrors keeps the text, and what a model said of its failure, out of the log: that can quote the text.
 	hideErrors bool
 	onDraft    func(string)
 	own        Snapshot
@@ -204,7 +205,7 @@ func (r *run) logf(level, format string, args ...any) {
 // logText is a text for the log: itself when the settings allow it, else
 // its length.
 func (r *run) logText(s string) string {
-	if r.settings.Privacy.LogText {
+	if r.settings.Privacy.LogText && !r.hideErrors {
 		return fmt.Sprintf("%q", s)
 	}
 	return fmt.Sprintf("%d chars", len([]rune(s)))
@@ -297,8 +298,7 @@ func (r *run) main() {
 	}
 	r.logf("info", "start %s in %s", kind, r.req.Target.BundleID)
 	r.readStartFocus()
-	// Rewrite's window picture waits for the clipboard's: the copied
-	// picture wins, and a picture that will not be sent is never taken.
+	// Automatic window capture is disabled for every feature.
 	if kind != store.KindRewrite {
 		r.shootWindow()
 	}
@@ -343,11 +343,10 @@ func (r *run) main() {
 		r.selDone, r.listened = selDone, listened
 		r.m.mu.Unlock()
 		go func() {
-			r.readClipboardImage() // first: reading the selection may ⌘C over the clipboard
+			// Both calls return immediately for every feature. Only the
+			// composer's paste or drop path attaches pictures.
+			r.readClipboardImage()
 			if !r.req.Box {
-				// The box's session shoots when the answer is asked for:
-				// pictures pasted into it while it records win, and a
-				// picture that will not be sent is never taken.
 				r.shootWindow()
 			}
 			sel := r.readSelection(listened)

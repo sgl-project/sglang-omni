@@ -6,6 +6,7 @@ package main
 // until the user chooses, the rail shows while the window is narrow.
 
 import (
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -34,6 +35,13 @@ type navLocalUI struct {
 
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
+	if path == settingsPath {
+		return icons.Settings
+	}
+	if section(path) == settingsPath {
+		id := strings.TrimPrefix(path, settingsPath+"/")
+		return settingsSectionIcon(id)
+	}
 	for _, g := range navGroups {
 		for _, p := range g.pages {
 			if p.path == path {
@@ -239,7 +247,14 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
 		*local.nav = settingsPath
-	} else if *local.nav == settingsPath {
+		for _, group := range state.Groups {
+			for _, page := range group.Pages {
+				if page.Selected {
+					*local.nav = page.Path
+				}
+			}
+		}
+	} else if section(*local.nav) == settingsPath {
 		*local.nav = state.Current
 	}
 	// The list scrolls: a fade at its foot says there is more below.
@@ -289,10 +304,6 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			b.Children(func() {
 				ui.Icon(c, navIcon(p.Path).Get(p.Path == *local.nav)).Size(px(t, 16), px(t, 16)).TextColor(k.Text70)
 				ui.Text(c, p.Title).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0)
-				if p.Path == settingsPath && local.sideW >= px(t, 196) {
-					ui.Spacer(c)
-					ui.Image(c.Key("sidebar-brand"), shareAttribution()).Size(px(t, 12)*777/118, px(t, 12)).Shrink(0).PassThrough()
-				}
 			})
 			if b.Clicked() {
 				actions.navigate(p.Path)

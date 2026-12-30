@@ -10,10 +10,15 @@ import (
 // settingsSectionCatalogEntry is a section of the settings dialog.
 type settingsSectionCatalogEntry struct{ id, title, en string }
 
-// settingsSections are the sections, without the hidden features' and those this Voxt does not contain.
+// settingsSections are the sections without the other hidden features and
+// those this Voxt does not contain. Vocode stays to reopen it while off,
+// but not where it cannot run at all.
 func settingsSections(features settings.Features) []settingsSectionCatalogEntry {
 	sections := buildSettingsSections(i18n.CurrentTranslator())
 	return slices.DeleteFunc(sections, func(s settingsSectionCatalogEntry) bool {
+		if s.id == labTasks {
+			return !tasksRunHere()
+		}
 		return features.IsHidden(s.id) || s.id == "sglive" && !sgliveShipped()
 	})
 }
@@ -21,7 +26,7 @@ func settingsSections(features settings.Features) []settingsSectionCatalogEntry 
 func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalogEntry {
 	return []settingsSectionCatalogEntry{
 		{"models", translator.T("Models"), "Speech models LLM services download delete install recognition"},
-		{"general", translator.T("General"), "General language menu bar login"},
+		{"general", translator.T("General"), "General language menu bar tray taskbar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
 		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},
@@ -31,7 +36,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"permissions", translator.T("Permissions"), "Permissions microphone accessibility privacy"},
 		{"about", translator.X("settings section", "About"), "Diagnostics about version bug report"},
 		{"language-models", translator.T("LLM"), "Language models LLM services providers API"},
-		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"},
+		{"transcribe", translator.T("Transcribe"), "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"},
 		{"translate", translator.T("Translate"), "Translate shortcut target language review before inserting instructions rules test"},
 		{"rewrite", translator.T("Rewrite"), "Rewrite shortcut review before inserting instructions rules test"},
 		{"meetings", translator.T("Meetings"), "Meetings speakers summary captions translation detect recording instructions correction template test"},

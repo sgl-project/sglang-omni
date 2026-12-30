@@ -9,6 +9,7 @@ import math
 import uuid
 from collections import Counter, deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
@@ -499,7 +500,7 @@ class CoordinatorSessions:
             pass
         bindings = (
             assign_replica_bindings(
-                self.logical_process_plan, self.binding_policy, session_id
+                self.logical_process_plan, self.session_binding_policy, session_id
             )
             or {}
         )
@@ -608,8 +609,9 @@ class CoordinatorSessions:
         """
         graph = self.graphs.get(session_identity.id)
         if graph is not None and graph.session_identity == session_identity:
-            async for output in self.graph_outputs(graph):
-                yield output
+            async with aclosing(self.graph_outputs(graph)) as outputs:
+                async for output in outputs:
+                    yield output
             return
         else:
             pass
@@ -801,6 +803,8 @@ class CoordinatorSessions:
                     session.pending_count -= 1
                     session.pending_bytes -= pending_chunk.encoded_bytes
                     session.wake.set()
+                # note (shichangs): The next input may not arrive before the idle timeout.
+                del pending_chunk, chunk
         except Exception as exc:
             self.fail_session(session, exc)
 
@@ -841,6 +845,7 @@ class CoordinatorSessions:
         stages: list[str] | None = None,
         should_preempt: bool = False,
         is_ordered: bool = True,
+        is_returned_turn_end: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
         """Deliver a control event to the named logical stages, or to every stage of the route.
@@ -851,6 +856,8 @@ class CoordinatorSessions:
         still in flight. A control that is not ordered goes out at once and
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
+        Only the coordinator's acknowledgement of a delivered turn.done
+        bypasses admission, even if a client sends the same event.
         """
         if control_type(event) in (YIELD_OUTPUT, RESUME_OUTPUT):
             raise ValueError("yield and resume are internal output controls")
@@ -865,8 +872,6 @@ class CoordinatorSessions:
         session = self.get_session(session_identity)
         if session.is_closing or session.is_closed:
             raise RuntimeError("session is closing")
-        elif control_type(event) == INTERRUPT and session.pacer is not None:
-            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         owners = [
@@ -878,6 +883,8 @@ class CoordinatorSessions:
             raise ValueError(
                 f"control stages {stages} are not all on the session route"
             )
+        elif control_type(event) == INTERRUPT and session.pacer is not None:
+            session.output_bytes -= session.pacer.purge(event.turn)
         else:
             pass
         barrier = (session.next_input, object())
@@ -911,6 +918,7 @@ class CoordinatorSessions:
                     "control",
                     owner=owner,
                     chunk=event,
+                    is_returned_turn_end=is_returned_turn_end,
                     should_preempt=should_preempt,
                     preempted_request_ids=preempted_request_ids,
                 )
@@ -939,6 +947,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> object:
@@ -948,6 +957,7 @@ class CoordinatorSessions:
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )
@@ -961,6 +971,7 @@ class CoordinatorSessions:
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> str:
@@ -1017,8 +1028,8 @@ class CoordinatorSessions:
                     else {self.replica_topology.logical_name(session.stages[-1])}
                 ),
                 replica_bindings=session.bindings,
-                should_bypass_admission=operation
-                in ("close", "read", "reply_admission"),
+                should_bypass_admission=is_returned_turn_end
+                or operation in ("close", "read", "reply_admission"),
             )
         except BaseException:
             self.session_stream_handlers.pop(request_id, None)
@@ -1039,6 +1050,7 @@ class CoordinatorSessions:
         async def run() -> object:
             return await self.completion_futures[request_id]
 
+        clean_close = False
         try:
             if operation in ("close", "read"):
                 return await run()
@@ -1066,12 +1078,13 @@ class CoordinatorSessions:
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
             )
-            if (
+            clean_close = (
                 operation == "read"
                 and isinstance(exc, asyncio.CancelledError)
                 and session.is_closing
                 and not is_aborted
-            ):
+            )
+            if clean_close:
                 # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
                 pass
             else:
@@ -1093,7 +1106,9 @@ class CoordinatorSessions:
             self.session_stream_handlers.pop(request_id, None)
             future = self.completion_futures.get(request_id)
             if future is not None:
-                await self.release_submission(request_id, future)
+                await self.release_submission(
+                    request_id, future, clean_session_close=clean_close
+                )
             else:
                 pass
 
@@ -1243,7 +1258,10 @@ class CoordinatorSessions:
         if control_type(output) == TURN_DONE:
             self.owned_session_task(
                 self.control_session(
-                    session_identity, output_chunk(output), is_ordered=False
+                    session_identity,
+                    output_chunk(output),
+                    is_ordered=False,
+                    is_returned_turn_end=True,
                 )
             )
         else:

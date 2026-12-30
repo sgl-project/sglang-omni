@@ -80,6 +80,7 @@ def make_thinker_adapter(
     adapter.tokenizer = FakeTokenizer()
     adapter.special = make_special(with_delegate)
     state = MagicMock(spec=MiniCPMOThinkerSessionState)
+    state.sampling = MiniCPMODuplexSampling()
     state.backend_token_ids = []
     state.injected_token_ids = []
     state.speech_detector = MagicMock()
@@ -87,10 +88,12 @@ def make_thinker_adapter(
     return adapter, state
 
 
-def test_build_realtime_deployment_advertises_text_injection_only() -> None:
+def test_build_realtime_deployment_advertises_text_injection_and_instruction_updates() -> (
+    None
+):
     config = MiniCPMODuplexPipelineConfig(model_path="openbmb/MiniCPM-o-4_5")
     deployment = build_realtime_deployment(MagicMock(), config)
-    assert deployment.capabilities.supports_instruction_updates is False
+    assert deployment.capabilities.supports_instruction_updates is True
     assert deployment.capabilities.supports_text_injection is True
 
 

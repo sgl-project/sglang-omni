@@ -119,7 +119,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	}
 	if state.AskRequired {
 		ui.Row(c).Children(func() {
-			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("macOS asks for each in turn: the microphone, then Accessibility.", "Windows asks for the microphone the first time you record.")).Clicked() {
+			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("Set up the microphone first, then Accessibility in System Settings.", "Windows asks for the microphone the first time you record.")).Clicked() {
 				actions.askRequired()
 			}
 		})
@@ -137,10 +137,8 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 					actions.askPermission(permission.AskAction, nil)
 				}
 			}
-			if permission.CanOpen {
-				if ghostIconButton(c.Key(key+"-open"), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
-					actions.onboardingOpenPrivacy(privacyURL)
-				}
+			if permission.CanOpen && permissionOpenButton(c.Key(key+"-open")) {
+				actions.openVoxtPrivacy(privacyURL)
 			}
 		})
 	}
