@@ -8,9 +8,14 @@ from typing import Literal
 
 import pytest
 
+from sglang_omni.admission import QueueFullError
 from sglang_omni.pipeline.sessions import Session
 from sglang_omni.proto import OmniRequest
+from sglang_omni.proto.messages import SubmitMessage
 from sglang_omni.proto.session import (
+    ControlEdge,
+    SessionGraph,
+    SessionNode,
     SessionOperationKind,
     TimedChunk,
     find_session_operation,
@@ -340,6 +345,67 @@ async def test_control_reaches_every_stage_of_the_route_or_the_named_stages(
         ("sink", "interrupt"),
         ("sink", "truncate"),
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("has_reached_source", [False, True])
+@pytest.mark.parametrize("is_graph", [False, True])
+async def test_retry_control_only_before_the_first_owner(
+    linear_pair: PipelineResources,
+    monkeypatch: pytest.MonkeyPatch,
+    has_reached_source: bool,
+    is_graph: bool,
+) -> None:
+    """A rejected configure closed the session even when no stage had received it."""
+    coordinator, events, _ = linear_pair
+    if is_graph:
+        edge = ControlEdge("input", "configure")
+        graph = SessionGraph(
+            nodes={
+                "source": SessionNode(("source",), ("input",), controls=(edge,)),
+                "sink": SessionNode(
+                    ("sink",), (), controls=(edge, ControlEdge("input", "truncate"))
+                ),
+            },
+            publish={},
+        )
+        monkeypatch.setattr(coordinator, "session_graph", graph)
+    else:
+        pass
+    identity = await coordinator.open_session(OmniRequest(None))
+    configure = control_chunk("configure")
+    submit_to_stage = coordinator.control_plane.submit_to_stage
+
+    async def fill_after_source(
+        stage: str, endpoint: str, message: SubmitMessage
+    ) -> None:
+        await submit_to_stage(stage, endpoint, message)
+        if stage == "source":
+            coordinator.max_in_flight = 0
+        else:
+            pass
+
+    with monkeypatch.context() as admission:
+        admission.setattr(coordinator, "max_in_flight", 1 if has_reached_source else 0)
+        if has_reached_source:
+            admission.setattr(
+                coordinator.control_plane, "submit_to_stage", fill_after_source
+            )
+        else:
+            pass
+        with pytest.raises(QueueFullError):
+            await coordinator.control_session(identity, configure)
+    if has_reached_source:
+        with pytest.raises(RuntimeError, match="session is closing"):
+            await coordinator.control_session(identity, control_chunk("truncate"))
+        assert control_owners(events) == [("source", "configure")]
+    else:
+        await coordinator.control_session(identity, configure)
+        assert control_owners(events) == [
+            ("source", "configure"),
+            ("sink", "configure"),
+        ]
+    await coordinator.close_session(identity)
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -470,7 +470,7 @@ class SessionGraphRunner(CoordinatorSessions):
             self.apply_output_control(graph.session_identity, event)
         else:
             pass
-        for target, edge in targets:
+        for target_index, (target, edge) in enumerate(targets):
             if (
                 control_type(event) == INTERRUPT
                 and target == graph.graph.reply_owner
@@ -484,9 +484,17 @@ class SessionGraphRunner(CoordinatorSessions):
                     preempted_request_ids=(),
                 )
             else:
-                await self.control_edge(
-                    graph, target, edge, event, should_preempt=should_preempt
-                )
+                try:
+                    await self.control_edge(
+                        graph, target, edge, event, should_preempt=should_preempt
+                    )
+                except QueueFullError:
+                    # note (shichangs): The client cannot replay a control that reached an earlier node.
+                    if target_index > 0 and not graph.is_closing:
+                        self.begin_session_close(self.get_session(graph.nodes[target]))
+                    else:
+                        pass
+                    raise
 
     async def control_edge(
         self,

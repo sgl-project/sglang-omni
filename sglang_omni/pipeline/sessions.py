@@ -885,6 +885,7 @@ class CoordinatorSessions:
             pass
         barrier = (session.next_input, object())
         session.control_barriers.append(barrier)
+        has_delivered_control = False
         try:
             while is_ordered:
                 if session.is_closing:
@@ -918,6 +919,7 @@ class CoordinatorSessions:
                     should_preempt=should_preempt,
                     preempted_request_ids=preempted_request_ids,
                 )
+                has_delivered_control = True
             # Note (Junnan Li): Every owner aborted these appends as the control arrived, so none sends their completion.
             for request_id in preempted_request_ids:
                 future = self.completion_futures.get(request_id)
@@ -925,6 +927,17 @@ class CoordinatorSessions:
                     future.set_result(None)
                 else:
                     pass
+        except QueueFullError:
+            # note (shichangs): Only an undelivered client control can be retried. Interrupts have already fenced the reply.
+            if (
+                not is_ordered
+                or has_delivered_control
+                or control_type(event) == INTERRUPT
+            ):
+                self.begin_session_close(session)
+            else:
+                pass
+            raise
         finally:
             session.control_barriers.remove(barrier)
             session.wake.set()
@@ -1021,9 +1034,13 @@ class CoordinatorSessions:
                 should_bypass_admission=is_returned_turn_end
                 or operation in ("close", "read", "reply_admission"),
             )
-        except BaseException:
+        except BaseException as error:
             self.session_stream_handlers.pop(request_id, None)
-            self.begin_session_close(session)
+            if operation == "control" and isinstance(error, QueueFullError):
+                # note (shichangs): The caller knows which owners already received this control.
+                pass
+            else:
+                self.begin_session_close(session)
             raise
         return request_id
 
