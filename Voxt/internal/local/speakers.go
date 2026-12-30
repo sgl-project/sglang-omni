@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"runtime"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/speaker"
@@ -13,15 +14,17 @@ type SpeakerModels interface {
 	Speakers(context.Context) (speaker.Stream, error)
 }
 
+// Speakers opens this platform's live speaker model (models.LiveSpeakerModel).
 func (l *Library) Speakers(ctx context.Context) (speaker.Stream, error) {
-	if !l.models.Installed(models.SpeakerDiarization) {
-		return nil, NotInstalledError("speaker", models.SpeakerDiarization)
+	id := models.LiveSpeakerModel(runtime.GOOS)
+	if !l.models.Installed(id) {
+		return nil, NotInstalledError("speaker", id)
 	}
 	if l.open.Speakers == nil {
 		return nil, ErrNoRuntime
 	}
-	l.claim(ctx, models.SpeakerDiarization)
-	return l.open.Speakers(ctx, l.models.Dir(models.SpeakerDiarization))
+	l.claim(ctx, id)
+	return l.open.Speakers(ctx, l.models.Dir(id))
 }
 
 // OpenSpeakers forwards the optional service through provider/dictation

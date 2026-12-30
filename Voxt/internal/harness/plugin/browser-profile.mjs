@@ -2,13 +2,30 @@ import childProcess from 'node:child_process';
 import fs, { lstat, mkdir, mkdtemp, realpath, rm, rmdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { systemEnv } from './system-env.mjs';
 
-const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const windows = process.platform === 'win32';
 
+// Google Chrome where its installer puts it: for all users, or for this
+// one on Windows.
+async function findChrome() {
+    const places = windows
+        ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+            .filter(Boolean).map((root) => join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'))
+        : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
+    for (const path of places) {
+        if (await fs.access(path).then(() => true, () => false)) return path;
+    }
+    throw Error(windows ? 'Google Chrome is not installed' : 'Google Chrome is not installed in Applications');
+}
+
+// A Windows folder in the user's own AppData is theirs by its inherited
+// security; its owner and mode bits say nothing there.
 async function privateDirectory(path) {
     await mkdir(path, { mode: 0o700, recursive: true });
     const info = await lstat(path);
-    if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077) || await realpath(path) !== path)
+    const theirs = windows || (info.uid === process.getuid() && !(info.mode & 0o077));
+    if (!info.isDirectory() || !theirs || await realpath(path) !== path)
         throw Error('Unsafe Voxt browser directory. Stop here.');
 }
 
@@ -17,7 +34,7 @@ async function privateDirectory(path) {
 export async function acquireProfile(origin) {
     if (origin && !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(origin)) throw Error('Expected an approved site.');
     const home = await realpath(homedir());
-    const root = join(home, 'Library', 'Application Support', 'Voxt', 'TaskBrowser');
+    const root = windows ? join(home, 'AppData', 'Local', 'Voxt', 'TaskBrowser') : join(home, 'Library', 'Application Support', 'Voxt', 'TaskBrowser');
     await privateDirectory(root);
     if (!origin) {
         const dir = await mkdtemp(join(root, 'temporary-'));
@@ -38,9 +55,7 @@ export async function acquireProfile(origin) {
 }
 
 export async function startChrome(visible, origin) {
-    await fs.access(chrome).catch(() => {
-        throw Error('Google Chrome is not installed in Applications');
-    });
+    const chrome = await findChrome();
     const profile = await acquireProfile(visible ? origin : undefined);
     const { HOME, LANG, TMPDIR, PATH } = process.env;
     try {
@@ -63,7 +78,7 @@ export async function startChrome(visible, origin) {
                 '--window-size=820,640',
                 'about:blank',
             ],
-            { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { HOME, LANG, TMPDIR, PATH } },
+            { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: true, env: { ...systemEnv(), HOME, LANG, TMPDIR, PATH } },
         );
         return { child, profile };
     } catch (error) {

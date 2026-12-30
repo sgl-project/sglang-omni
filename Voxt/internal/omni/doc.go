@@ -2,7 +2,10 @@
 // MLX runtime (sglang_omni_mlx/native): C++ servers, one process per
 // model, spoken to over loopback HTTP and WebSockets. It supervises them
 // and implements internal/asr's FileTranscriber and Streamer for the
-// curated speech models, and internal/vad's Model for Silero VAD.
+// curated speech models, internal/vad's Model for Silero VAD, and
+// internal/speaker's Model for Streaming Sortformer (Speakers: Windows's
+// live meeting speaker labels, one /v1/diarization/stream socket per
+// meeting, fed 1.04 s at a time; the Mac's run on Core ML instead).
 //
 // # Models
 //
@@ -93,5 +96,5 @@
 // Everything here is goroutine-safe and blocks: call it off the main
 // thread. Errors are *asr.Error values (provider "omni").
 //
-// Imports: asr, lang, resident, vad.
+// Imports: asr, lang, resident, speaker, vad.
 package omni

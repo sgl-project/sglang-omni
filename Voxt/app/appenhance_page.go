@@ -42,7 +42,7 @@ func appEnhancementSection(c *ui.Context, state *appEnhancementViewState, action
 		appEnhancementRules(c, state, actions, local)
 	}
 	settingGroup(c, "", func() {
-		settingRowNote(c, "ae-browsers-row", i18n.T("Browsers for website rules"), i18n.T("Safari, Chrome, Arc, Edge and yours"), func() {
+		settingRowNote(c, "ae-browsers-row", i18n.T("Browsers for website rules"), i18n.Platform("Safari, Chrome, Arc, Edge and yours", "Chrome, Edge, Firefox and yours"), func() {
 			if ui.Button(c.Key("ae-browsers"), i18n.T("Edit…")).Label(i18n.T("Browsers")).Clicked() {
 				actions.openAppEnhancementBrowsers()
 			}

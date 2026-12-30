@@ -147,6 +147,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_LEGACY_HOME` | Home directory where the import of Voxt 1.x data looks, for tests that run the app with a fake home. | Unset: the real home |
 | `VOXTNEW_LIVE_RELEASES` | Any value runs `TestReleaseLive`, which asks api.github.com, read-only, for the newest release as the GitHub update check does. Run it by hand after changing that check (`updates_github.go`). | Unset: the test skips |
 | `VOXTNEW_MAC` | Any value runs the tests that use real macOS services (Keychain, permissions, app activation). | Unset: these tests skip |
+| `VOXTNEW_MIC_LIVE` | `1` runs `TestMicUsersNowLive` in the Windows helper on this PC's real audio sessions: it logs the apps recording now. | Unset: the test skips |
 | `VOXTNEW_MEETING_CASE` | Prepared real-app scenario for `TestMacE2EMeetingDetectLive`: `zoom-test`, `zoom-meeting`, `chrome-other`, `chrome-meet`; run by hand before shipping meeting detection, as in [manual-test.md](manual-test.md), 15.3a. | Unset: the live scenario skips |
 | `VOXTNEW_MAC_E2E` | `1` runs the headless end-to-end tests on a real Mac. | Unset: the tests skip |
 | `VOXTNEW_MAC_MIC_CAPTURE` | `1` lets the Mac end-to-end test record from the real microphone. | Unset: the test skips |
@@ -160,6 +161,7 @@ This table lists every `VOXTNEW_*` variable that the Go code, the Swift helper o
 | `VOXTNEW_MOVE_FROM` | Old model directory that `TestRealMoveToHub` moves into the model library. | Unset: the test skips |
 | `VOXTNEW_MOVE_ONLY` | Comma-separated model ids: `TestRealMoveToHub` moves only these models. | Unset: all models |
 | `VOXTNEW_SPEAKER_RUNTIME` | Built independent Core ML speaker executable used by `TestEvalMeetingLiveSpeakers` on a Mac before release. | Unset: real speaker eval skipped |
+| `VOXTNEW_SPEAKER_CI_DATA` | The native CI's data root (`sglang_omni_mlx/native/ci/provision.py`, with the Sortformer checkpoint) for `TestSpeakersRealRuntime`, which runs Windows's live speaker model (`omni.Speakers`) on the runtime `VOXTNEW_OMNI_RUNTIME` names and compares it with the golden. | Unset: real Sortformer check skipped |
 | `VOXTNEW_MTD_DIR` | MTD model snapshot that `TestEvalMTD` measures. | Unset: catalogue models only |
 | `VOXTNEW_MTD_DRAFT_DIR` | DFlash draft model snapshot that `TestEvalMTD` uses with the MTD model. | Unset: no draft |
 | `VOXTNEW_OMNI_MODELS` | Speech models for the latency test, as `id=folder;…`. | Set by `scripts/mac-latency.sh` |

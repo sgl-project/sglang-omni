@@ -13,12 +13,13 @@
 #include "common/audio.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
+#include "common/process_exit.h"
 #include "common/tokenizer.h"
 #include "nlohmann/json.hpp"
 #include "qwen3_asr/qwen3_asr_model.h"
 #include "qwen3_asr/qwen3_asr_transcriber.h"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   using qwen3_asr::AudioLayout;
   std::string model_path;
   omni_common::DraftOptions draft;
@@ -195,4 +196,8 @@ int main(int argc, char **argv) {
     mlx::core::clear_cache();
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

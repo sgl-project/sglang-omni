@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/audio.h"
+#include "common/process_exit.h"
 #include "nlohmann/json.hpp"
 #include "sortformer/sortformer.h"
 
@@ -40,7 +41,7 @@ int SamplesPerFeed(const sortformer::Config &config) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   std::filesystem::path out;
   bool dump_features = false;
@@ -123,4 +124,8 @@ int main(int argc, char **argv) {
               << " segments=" << segments.size() << std::endl;
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

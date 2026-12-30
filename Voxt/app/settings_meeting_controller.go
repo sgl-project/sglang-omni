@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -119,7 +120,7 @@ func (a *app) setMeetingSpeakers(when string) {
 // downloadMeetingSpeakerModel fetches the model Tell speakers apart needs, or
 // takes the copy another app has.
 func (a *app) downloadMeetingSpeakerModel() {
-	id := meetingSpeakerModelID(a.prefs.Features.Meeting)
+	id := meetingSpeakerModelID(runtime.GOOS, a.prefs.Features.Meeting)
 	a.speakersWanted = id
 	if a.modelStatus[id].OnDisk {
 		a.useModel(id)

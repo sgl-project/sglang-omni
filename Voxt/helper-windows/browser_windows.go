@@ -73,7 +73,9 @@ func browserApp(params proto.BrowserURLParams) (proto.App, error) {
 		return proto.App{}, err
 	}
 	for _, app := range apps {
-		if strings.EqualFold(app.BundleID, params.BundleID) {
+		// A built-in browser comes by its program's name (chrome:
+		// appctx.BrowserKey) from website rules and meeting detection.
+		if strings.EqualFold(app.BundleID, params.BundleID) || strings.EqualFold(app.Name, params.BundleID) {
 			return appForProcess(uint32(app.PID)), nil
 		}
 	}

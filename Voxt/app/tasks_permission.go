@@ -20,7 +20,7 @@ func (v *taskAskViewState) describeTool(translator *i18n.Translator, step harnes
 	target := requestLabel(args.Target)
 	switch step.Tool {
 	case "cua_run_code":
-		v.Sentence = translator.T("Let the task operate apps on this Mac?")
+		v.Sentence = i18n.PlatformFor(translator, "Let the task operate apps on this Mac?", "Let the task operate apps on this PC?")
 		v.Where = translator.T("This can let the task see window contents, click buttons and type in apps you authorize.")
 		v.Impact = translator.T("This request may include several actions. Check which apps and accounts are involved.")
 	case "plugin_manager":
@@ -365,7 +365,7 @@ func (v *taskAskViewState) describeMailBrowser(translator *i18n.Translator, ask 
 		v.SignIn = true
 		v.Sentence = translator.T("Sign in to %s", plainText(host))
 		v.Where = v.Where + "\n" + translator.T("Open a separate Chrome window to sign in. Your usual browser stays separate.")
-		v.Impact = translator.T("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.")
+		v.Impact = i18n.PlatformFor(translator, "If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.", "If “Remember sign-ins” is on, Voxt saves the sign-in on this PC.")
 		v.Confirm = translator.T("Sign in")
 		if strings.HasPrefix(ask.Account, "chrome:") {
 			// The button shows the page. The task alone knows what it saw there, such as an account without a mailbox.

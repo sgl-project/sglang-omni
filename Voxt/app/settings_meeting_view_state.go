@@ -116,27 +116,24 @@ func (state *settingsMeetingViewState) buildMeetingSpeakers(translator *i18n.Tra
 	state.buildMeetingSpeakersOn(runtime.GOOS, translator, meeting, status)
 }
 
-// buildMeetingSpeakersOn is buildMeetingSpeakers on goos: Windows cannot
-// label speakers as they speak (liveSpeakersOn), so it offers Off and
-// After, and settings brought from a Mac that label them live show Off.
+// buildMeetingSpeakersOn is buildMeetingSpeakers on goos, whose live
+// speaker model (models.LiveSpeakerModel) the note describes.
 func (state *settingsMeetingViewState) buildMeetingSpeakersOn(goos string, translator *i18n.Translator, meeting settings.Meeting, status map[string]models.Status) {
 	labels := []string{translator.X("speakers", "Off"), translator.T("As they speak"), translator.T("After")}
-	live := liveSpeakersOn(goos)
-	state.Speakers = featureSelectViewState{Value: labels[0], Options: []featureOptionViewState{{Label: labels[0], Value: speakersOff}}}
-	if live {
-		state.Speakers.Options = append(state.Speakers.Options, featureOptionViewState{Label: labels[1], Value: speakersLive})
-	}
-	state.Speakers.Options = append(state.Speakers.Options, featureOptionViewState{Label: labels[2], Value: speakersAfter})
+	state.Speakers = featureSelectViewState{Value: labels[0], Options: []featureOptionViewState{
+		{Label: labels[0], Value: speakersOff}, {Label: labels[1], Value: speakersLive}, {Label: labels[2], Value: speakersAfter}}}
 	note := ""
 	switch {
 	case meeting.Speakers:
 		state.Speakers.Value, note = labels[2], i18n.PlatformFor(translator, "2.1 GB, on this Mac. Chinese or English only", "2.1 GB, on this PC. Chinese or English only")
-	case meeting.LiveSpeakers && live:
+	case meeting.LiveSpeakers && goos == "windows":
+		state.Speakers.Value, note = labels[1], translator.T("236 MB, on this PC. Up to four voices")
+	case meeting.LiveSpeakers:
 		state.Speakers.Value, note = labels[1], translator.T("199 MB, on this Mac. Up to eight voices")
 	default:
 		return
 	}
-	switch model := status[meetingSpeakerModelID(meeting)]; {
+	switch model := status[meetingSpeakerModelID(goos, meeting)]; {
 	case model.Installed:
 	case model.Downloading:
 		state.SpeakerModel = &meetingSpeakerModelViewState{Note: translator.T("Downloading speaker model… %d%%", percent(model.Done, model.Total)), Downloading: true}
@@ -147,12 +144,13 @@ func (state *settingsMeetingViewState) buildMeetingSpeakersOn(goos string, trans
 	}
 }
 
-// meetingSpeakerModelID is the model that tells a meeting's speakers apart.
-func meetingSpeakerModelID(meeting settings.Meeting) string {
+// meetingSpeakerModelID is the model that tells a meeting's speakers apart
+// on goos.
+func meetingSpeakerModelID(goos string, meeting settings.Meeting) string {
 	if meeting.Speakers {
 		return models.ASRMoss
 	}
-	return models.SpeakerDiarization
+	return models.LiveSpeakerModel(goos)
 }
 
 // buildMeetingSpoken fills in Spoken language: the one the user mostly speaks, or one of Voxt's.

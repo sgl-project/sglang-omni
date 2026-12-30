@@ -25,6 +25,7 @@
   "History stays on this PC": "历史只保存在这台电脑上",
   "Import again": "再导入一次",
   "In Settings › Models, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.": "在“设置 › 模型”里选择 Ollama、LM Studio、oMLX 或 API 服务。需要 API Key 时粘贴到“API Key”栏，再点“测试连接”。",
+  "In Settings › Models, choose Ollama, LM Studio, or an API service. Paste any required key into API key, then select Test connection.": "在“设置 › 模型”里选择 Ollama、LM Studio 或 API 服务。需要 API Key 时粘贴到“API Key”栏，再点“测试连接”。",
   "Installed by %s · %s · no download needed": "由 %s 安装 · %s · 无需下载",
   "Installed · from %s": "已安装 · 来自 %s",
   "It works. Continue, or try again.": "成功了。可以继续，也可以再试一次。",

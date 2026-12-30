@@ -501,11 +501,14 @@ func taskContext(selection taskSelection) string {
 
 func taskBrowserHint(problem string) string {
 	if problem == "disabled" {
-		return i18n.T("Turn on “Control Mac apps and browsers” in Vocode settings, then resend.")
+		return i18n.Platform("Turn on “Control Mac apps and browsers” in Vocode settings, then resend.", "Turn on “Control Windows apps and browsers” in Vocode settings, then resend.")
 	}
 	if problem == "mailbox" {
 		return i18n.T("Voxt is not connected to your Chrome. Choose Connect in the Voxt extension there, or set “When a site needs my account” to “Use Voxt’s browser” in Vocode settings.")
 	}
 	msg := i18n.T("Voxt is not connected to your Chrome. Choose Connect in the Voxt extension there, or ask without “my Chrome” and use Voxt’s browser.")
+	if !ownChromeHere {
+		return msg // a task drives no browser app on Windows (browserRequest)
+	}
 	return msg + " " + i18n.T("Or bring the signed-in page forward and start with “Use Safari” or “Use Firefox”. Approve that app when asked.")
 }

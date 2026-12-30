@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/hehehai/actnowkit/sounds"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"math"
 	"net/http"
@@ -112,6 +113,7 @@ func runIsolated(m *testing.M) int {
 	// LegacyHubs always considers ~/.cache/huggingface/hub; point HOME away so
 	// unit tests do not import catalogue models from the developer machine.
 	os.Setenv("HOME", tmp)
+	os.Setenv("USERPROFILE", tmp) // HOME on Windows: no installed DeepSeek Harness or AppData of the developer's
 	taskSystemApplications = filepath.Join(tmp, "system", "Applications")
 	os.Setenv("XDG_CONFIG_HOME", tmp)
 	os.Setenv("APPDATA", tmp)
@@ -316,6 +318,7 @@ func newTestApp(t *testing.T) (*app, *fakeSupervisor, *ui.Tester) {
 // from an earlier "run".
 func newTestAppIn(t *testing.T, dir string) (*app, *fakeSupervisor, *ui.Tester) {
 	t.Helper()
+	macBrowsers(t)
 	i18n.SetLocale("en")
 	t.Cleanup(func() { i18n.SetLocale("en") })
 	lib, err := openLibrary(dir)
@@ -764,4 +767,14 @@ func (a *app) cardNow() testCardNow {
 	v := a.cachedCard()
 	return testCardNow{kind: store.Kind(v.Kind), text: cardTextForTest(v), lang: v.Language, writing: v.Writing,
 		canStopAnswer: v.CanStopAnswer, canUseTranscript: v.CanUseTranscript, canCopy: v.CanCopy, canInsert: v.CanInsert}
+}
+
+// macBrowsers: the fake helper names apps as the Mac's does
+// (com.google.Chrome), so the test's built-in browsers are a Mac's;
+// appenhance_windows_test.go has Windows's.
+func macBrowsers(t *testing.T) {
+	t.Helper()
+	builtin := appctx.Builtin
+	appctx.Builtin = appctx.BuiltinOn("darwin")
+	t.Cleanup(func() { appctx.Builtin = builtin })
 }

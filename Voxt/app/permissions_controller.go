@@ -45,6 +45,7 @@ type permissionsCacheKey struct {
 	speech        permission.State
 	accessibility bool
 	canScreen     bool
+	noDictation   bool
 	screen        bool
 	systemAudio   string
 	checking      bool
@@ -91,7 +92,7 @@ func (a *app) permissionsModel() permissionsViewState {
 	key := permissionsCacheKey{
 		locale: i18n.Locale(), microphone: a.perms.mic, speech: a.perms.speech, accessibility: a.perms.access,
 		systemAudio: a.prefs.Setup.SystemAudio, checking: a.perms.systemAudioChecking,
-		canScreen: a.hstatus.Has(proto.MethodScreenWindow), screen: a.perms.screen,
+		canScreen: a.hstatus.Has(proto.MethodScreenWindow), screen: a.perms.screen, noDictation: a.noSystemDictation(),
 	}
 	if a.permissionsCache.valid && a.permissionsCache.key == key {
 		return a.permissionsCache.state
@@ -99,7 +100,7 @@ func (a *app) permissionsModel() permissionsViewState {
 	state := buildPermissionsViewState(i18n.CurrentTranslator(), permissionsStateInput{
 		Microphone: a.perms.mic, Accessibility: a.perms.access, SpeechRecognition: a.perms.speech,
 		SystemAudio: a.prefs.Setup.SystemAudio, Checking: a.perms.systemAudioChecking,
-		CanRecordScreen: key.canScreen, ScreenRecording: a.perms.screen,
+		CanRecordScreen: key.canScreen, ScreenRecording: a.perms.screen, NoDictation: key.noDictation,
 	})
 	a.permissionsCache.key, a.permissionsCache.state, a.permissionsCache.valid = key, state, true
 	return state

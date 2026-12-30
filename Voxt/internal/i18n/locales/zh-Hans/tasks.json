@@ -429,5 +429,15 @@
   "Open this page in a separate background Chrome browser?": "在独立的后台 Chrome 浏览器打开这个网页？",
   "Share this page’s text and controls with your task model?": "把这个网页的文字和控件信息发给任务模型？",
   "Fill in “%s” on this page?": "填写网页上的“%s”？",
-  "Click “%s” on this page?": "要点击网页上的“%s”吗？"
+  "Click “%s” on this page?": "要点击网页上的“%s”吗？",
+  "Turn on “Control Windows apps and browsers” in Vocode settings, then resend.": "请在 Vocode 设置中开启“操作 Windows 上的 App 和浏览器”，再重新发送",
+  "DeepSeek Harness does not run on this PC.": "DeepSeek Harness 不能在这台电脑上运行",
+  "How much free disk space does this PC have?": "这台电脑还剩多少磁盘空间？",
+  "Which five apps in my Program Files folder take the most space?": "Program Files 文件夹里最占空间的五个 App 是哪些？",
+  "DeepSeek Harness is not on this PC yet.": "这台电脑上还没有 DeepSeek Harness",
+  "Speak a task, and Voxt works on it in a folder on this PC": "说出任务，Voxt 在这台电脑的文件夹里完成",
+  "Could not open a PowerShell window.": "无法打开 PowerShell 窗口",
+  "If “Remember sign-ins” is on, Voxt saves the sign-in on this PC.": "若已开启“记住网站登录状态”，Voxt 会在这台电脑上保留登录状态",
+  "Let the task operate apps on this PC?": "允许任务操作这台电脑上的 App？",
+  "Voxt does not know this version of DeepSeek Harness. Install DeepSeek Harness %s from DeepSeek.": "Voxt 不认识这个版本的 DeepSeek Harness。请从 DeepSeek 安装 DeepSeek Harness %s"
 }

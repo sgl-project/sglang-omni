@@ -293,7 +293,7 @@ func TestSettingsFind(t *testing.T) {
 	}
 	i18n.SetLocale("zh-Hans")
 	a.navigate("/settings/general")
-	a.settingsForm.search = "Dock"
+	a.settingsForm.search = zhDockWord
 	frames(tt)
 	if !has(tt, "Voxt 显示在") || has(tt, i18n.T("Not found")) {
 		t.Errorf(`zh-Hans "Dock": %q`, tt.Texts())

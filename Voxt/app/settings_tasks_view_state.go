@@ -35,10 +35,15 @@ type settingsTasksViewState struct {
 	PermissionNote string                      `json:"permission_note"`
 	Capsule        bool                        `json:"capsule,omitempty"`
 	Backup         bool                        `json:"backup,omitempty"`
+	// Windows: no Chrome of the user's for tasks (ownChromeHere), and no
+	// permission to give the helper that controls apps.
+	NoOwnChrome   bool `json:"no_own_chrome,omitempty"`
+	NoPermissions bool `json:"no_permissions,omitempty"`
 }
 
 func buildSettingsTasksViewState(translator *i18n.Translator, f settings.Features, folder string) settingsTasksViewState {
-	state := settingsTasksViewState{On: f.TasksOn, Folder: folder, Computer: f.TaskComputer, Chrome: f.TaskAccount == settings.TaskAccountChrome, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule}
+	state := settingsTasksViewState{On: f.TasksOn, Folder: folder, Computer: f.TaskComputer, Chrome: f.TaskAccount == settings.TaskAccountChrome, RememberMail: f.TaskRememberMail, Backup: f.TaskBackup, Capsule: f.TaskCapsule,
+		NoOwnChrome: !ownChromeHere, NoPermissions: !computerPermissionsHere}
 	state.Permissions = []settingsLanguageViewState{
 		{Code: settings.TaskAutomatic, Label: translator.T("Ask before changes")},
 		{Code: settings.TaskCritical, Label: translator.T("Ask before overwrites")},

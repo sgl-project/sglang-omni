@@ -1,9 +1,12 @@
 package main
 
-// The card that offers to record a detected meeting, at the top right of
-// the screen as a notification. Its window is meeting_ask_window.go's.
+// The card that offers to record a detected meeting, where the system
+// shows its notifications: at the top right on a Mac, at the bottom right
+// above the taskbar on Windows. Its window is meeting_ask_window.go's.
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -18,8 +21,13 @@ const (
 	meetingAskMenuW    = 240
 	meetingAskMenuY    = 12 + meetingAskButtonsY + meetingCardBtnH + 4
 	meetingAskBadge    = 34
-	meetingAskTop      = 8 // under the menu bar
+	meetingAskTop      = 8  // under the menu bar
+	meetingAskBottom   = 12 // above the taskbar
 )
+
+// meetingAskAtBottom: the card sits at the bottom right, where Windows
+// shows its notifications, and its menu opens upward (tests set it).
+var meetingAskAtBottom = runtime.GOOS == "windows"
 
 type meetingAskActions interface {
 	startDetectedMeeting()
@@ -28,20 +36,38 @@ type meetingAskActions interface {
 	chooseMeetingAskMenu(id string)
 }
 
-// meetingAskHeight is the window's: the face, or down to its open menu's end.
+// meetingAskHeight is the window's: the face, or down to its open menu's
+// end (at the bottom: the menu over the face).
 func meetingAskHeight(state meetingAskViewState) int {
 	height := meetingAskFaceH
 	if state.MenuOpen {
-		height = max(height, meetingAskMenuY+len(state.Menu)*meetingMenuRowH+2*meetingMenuPad)
+		if meetingAskAtBottom {
+			height += meetingAskMenuUp(state)
+		} else {
+			height = max(height, meetingAskMenuY+meetingAskMenuH(state))
+		}
 	}
 	return height + 2*layout.Pad
 }
 
+func meetingAskMenuH(state meetingAskViewState) int {
+	return len(state.Menu)*meetingMenuRowH + 2*meetingMenuPad
+}
+
+// meetingAskMenuUp is how much higher the window reaches for a menu that
+// opens upward: the menu and its gap to the face.
+func meetingAskMenuUp(state meetingAskViewState) int { return meetingAskMenuH(state) + 4 }
+
 func meetingAskFrame(area mygo.Rectangle, state meetingAskViewState) mygo.Rectangle {
-	return mygo.Rectangle{
+	frame := mygo.Rectangle{
 		X: area.X + area.Width - meetingCardRight - meetingAskFaceW - layout.Pad, Y: area.Y + meetingAskTop - layout.Pad,
 		Width: meetingAskFaceW + 2*layout.Pad, Height: meetingAskHeight(state),
 	}
+	if meetingAskAtBottom {
+		// The face's bottom stays put as the menu opens above it.
+		frame.Y = area.Y + area.Height - meetingAskBottom + layout.Pad - frame.Height
+	}
+	return frame
 }
 
 func meetingAskContent(state func() meetingAskViewState, actions meetingAskActions, style func() meetingOverlayFaceStyle) mygo.Content {
@@ -57,7 +83,11 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 		return
 	}
 	k := tok(c.Theme())
-	ui.Column(c.Key("ask")).Fill().Padding(layout.Pad).Children(func() {
+	menuUp := 0 // the face's offset down, under a menu that opens upward
+	if state.MenuOpen && meetingAskAtBottom {
+		menuUp = meetingAskMenuUp(state)
+	}
+	ui.Column(c.Key("ask")).Fill().Padding(layout.Pad+float32(menuUp), layout.Pad, layout.Pad).Children(func() {
 		face := faceStyle(c, ui.Row(c.Key("ask-face")), meetingCardRadius, style.alpha).Height(meetingAskFaceH).Shrink(0).
 			Padding(12-layout.Border, 12-layout.Border, 12-layout.Border, 14-layout.Border).Gap(12).AlignItems(ui.Start).Label(state.Title)
 		face.Children(func() {
@@ -89,7 +119,11 @@ func meetingAskView(c *ui.Context, state meetingAskViewState, actions meetingAsk
 	if !state.MenuOpen {
 		return
 	}
-	ui.Column(c.Key("ask-menu")).Absolute().Left(layout.Pad+14+meetingAskBadge+12).Top(layout.Pad+meetingAskMenuY).Width(meetingAskMenuW).
+	menuTop := float32(layout.Pad + meetingAskMenuY)
+	if meetingAskAtBottom {
+		menuTop = layout.Pad
+	}
+	ui.Column(c.Key("ask-menu")).Absolute().Left(layout.Pad+14+meetingAskBadge+12).Top(menuTop).Width(meetingAskMenuW).
 		Padding(meetingMenuPad).Radius(9).Background(k.Pop).Shadow(0, 0, 0, hairline, k.PopLine).Shadow(0, 12, 36, 0, k.Shade(.5)).Children(func() {
 		for _, item := range state.Menu {
 			if meetingMenuRow(c.Key("ask-item-"+item.ID), nil, item.Label, "", false, false).Clicked() {

@@ -266,6 +266,9 @@ func TestTaskResumeFromStoppedCard(t *testing.T) {
 		t.Fatal("second resume lost the browser restriction")
 	}
 	answer(a, restored, "Done")
+	if !ownChromeHere {
+		return // Windows: Safari and Firefox are both Voxt's browser, so the next turn chooses none other
+	}
 	const next = "Use Safari to review orders"
 	a.tasks.to, a.tasksUI.draft = restored.id, next
 	a.sendTask()
@@ -293,6 +296,9 @@ func TestTaskResumeRechecksBrowser(t *testing.T) {
 		{"Check Gmail in Safari", false, "Turn on"},
 		{"用我的 Chrome 看看订单", true, "not connected to your Chrome"},
 	} {
+		if tc.enabled && !ownChromeHere {
+			continue // Windows has no Chrome of the user's for tasks: Voxt's browser serves
+		}
 		a.prefs.Features.TaskComputer = tc.enabled
 		s := savedTask{ID: "task", Session: "s1", Dir: a.tasksDir(), Words: []string{tc.words}, State: harness.Working}
 		a.tasks.items = []*taskItem{s.item()}

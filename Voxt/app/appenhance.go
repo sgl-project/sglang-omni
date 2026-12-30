@@ -183,7 +183,7 @@ func (a *app) sceneConfig() *session.SceneConfig {
 			if err != nil {
 				read.err = err.Error()
 			}
-			id := app.BundleID
+			id := appctx.BrowserKey(app.BundleID, app.Name, "") // as the browsers' list names it
 			a.post(func() { a.urlReads[id] = read })
 			if err == nil && res.URL == "" && res.Error != "" {
 				err = errors.New(res.Error)
@@ -286,7 +286,7 @@ func (a *app) refreshPreview(force bool) {
 	}
 	p.seq++
 	*p = aePreview{app: app, seq: p.seq}
-	if app.BundleID == "" || !appctx.IsBrowser(app.BundleID, a.prefs.AppEnhancement.Browsers) || !a.helperReady() {
+	if app.BundleID == "" || !appctx.IsBrowserApp(app.BundleID, app.Name, "", a.prefs.AppEnhancement.Browsers) || !a.helperReady() {
 		p.read = true
 		return
 	}

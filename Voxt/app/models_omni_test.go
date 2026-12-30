@@ -7,6 +7,7 @@ import (
 	fammodels "github.com/hehehai/actnowkit/models"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -485,6 +486,74 @@ func TestOmniWarmOnInstall(t *testing.T) {
 	a.modelStatus = map[string]models.Status{}
 	a.modelsChanged()
 	waitLoaded("the download's end")
+}
+
+// TestOmniSpeakerOpener: on Windows the meeting's live speaker model is
+// Sortformer on the omni runtime, through the app's own local models (the
+// Library and localOpeners): its server runs the sortformer kind and the
+// stream answers whole feeds of the meeting's audio.
+func TestOmniSpeakerOpener(t *testing.T) {
+	if models.LiveSpeakerModel(runtime.GOOS) != models.SpeakerSortformer {
+		t.Skip("this platform labels speakers with Core ML (speakerrt)")
+	}
+	log := fakeOmni(t, omnitest.Opts{})
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.SpeakerSortformer}})
+	stream, err := local.OpenSpeakers(t.Context(), a.local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	frames, err := stream.Push(t.Context(), make([]byte, 2*asr.BytesPerSecond))
+	if err != nil || len(frames) == 0 {
+		t.Fatalf("%d frames, %v", len(frames), err)
+	}
+	launches := omnitest.Of(omnitest.Records(log), "launch")
+	if len(launches) != 1 || !slices.Contains(launches[0].Args, "sortformer") {
+		t.Fatalf("launches %+v", launches)
+	}
+}
+
+// TestOmniWarmSpeakerOnInstall: where omni.WarmOnInstall (CUDA),
+// Sortformer's server starts and makes its warm-up once its download ends,
+// so that the first meeting's labels do not wait for its kernels; not during
+// a meeting.
+func TestOmniWarmSpeakerOnInstall(t *testing.T) {
+	t.Cleanup(func() { omniWarmOnInstall = false })
+	log := fakeOmni(t, omnitest.Opts{})
+	events := omniEvents(t)
+	a := newSessionApp(t, "", func(*settings.Settings) {}, realLocal{installed: []string{models.SpeakerSortformer}})
+	omniWarmOnInstall = true
+	a.meetSnap.State = meeting.StateRecording
+	a.modelStatus = map[string]models.Status{} // before: nothing installed
+	a.modelsChanged()
+	select {
+	case ev := <-events:
+		t.Fatalf("during a meeting: %+v", ev)
+	case <-time.After(300 * time.Millisecond):
+	}
+	a.meetSnap.State = meeting.StateIdle
+	a.modelStatus = map[string]models.Status{}
+	a.modelsChanged()
+	timeout := time.After(10 * time.Second)
+	for loaded, idle := false, false; !loaded || !idle; { // idle: the warm-up let go of it
+		select {
+		case ev := <-events:
+			loaded = loaded || ev.Kind == resident.Loaded && ev.ID == models.SpeakerSortformer
+			idle = loaded && ev.Kind == resident.Idle && ev.ID == models.SpeakerSortformer
+		case <-timeout:
+			t.Fatal("Sortformer did not load and warm up at the download's end")
+		}
+	}
+	for { // the fake writes its record once it sees the socket closed
+		if s := omnitest.Of(omnitest.Records(log), "diarization-stream"); len(s) == 1 && s[0].Samples > 0 {
+			break
+		}
+		select {
+		case <-timeout:
+			t.Fatal("no warm-up stream")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // TestOmniMeetingHoldNoWait: a meeting does not wait for its models to

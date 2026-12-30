@@ -214,7 +214,7 @@ func (s *Session) take(e event) {
 			return
 		}
 		s.used(e.SessionID, data.CallID, data.Name, data.Arguments, own)
-		if data.Name == "bash" {
+		if ShellTool(data.Name) {
 			s.observeCommand(data.CallID)
 		}
 	case "tool/result":

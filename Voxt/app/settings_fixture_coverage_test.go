@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -135,10 +136,15 @@ func checkSettingsFixtureValues(t *testing.T, locale string, fixtures map[string
 		accessibilityStates[permissions.Accessibility.Allowed] = true
 	}
 	assertSettingsFixtureSet(t, locale+" accessibility states", map[bool]bool{false: true, true: true}, accessibilityStates)
+	// The fixtures hold macOS's System Audio Recording states; Windows asks
+	// for no such permission (systemAudioPermission).
 	for name, found := range map[string]string{
 		"settings-permissions-state-granted": "", "settings-permissions-system-audio-granted": proto.PermGranted,
 		"settings-permissions-system-audio-denied": proto.PermDenied, "settings-permissions-system-audio-asked": systemAudioAsked,
 	} {
+		if runtime.GOOS == "windows" {
+			break
+		}
 		if audio := requireSettingsDialogFixture(t, locale, fixtures, name).Permissions.SystemAudio; audio != systemAudioPermission(translator, found, false) {
 			t.Errorf("%s/%s: system audio %+v, want it as found %q", locale, name, audio, found)
 		}
@@ -246,6 +252,9 @@ func checkSettingsShortcutFixtures(t *testing.T, locale string, fixtures map[str
 	variant := requireSettingsDialogFixture(t, locale, fixtures, "settings-shortcuts-duplicate-problem-strict-fn-no-accessibility").Shortcuts
 	if !variant.StrictShortcuts || variant.AccessibilityInstalled {
 		t.Errorf("%s: shortcut variant has strict=%t and accessibility=%t", locale, variant.StrictShortcuts, variant.AccessibilityInstalled)
+	}
+	if runtime.GOOS == "windows" {
+		return // the fixtures hold macOS's shortcut problems; Windows checks keys its own way (hotkey.Check)
 	}
 	problems := hotkey.Check(settingsFixtureProblemFeatures())
 	problemCodes := map[string]bool{}

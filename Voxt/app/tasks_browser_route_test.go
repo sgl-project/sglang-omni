@@ -19,6 +19,9 @@ func TestTaskBrowserPreflight(t *testing.T) {
 		{true, "chrome", "用我的 Chrome 看看订单", "not connected to your Chrome"},
 		{true, "chrome", "Check my Outlook inbox", "not connected to your Chrome"},
 	} {
+		if tc.enabled && !ownChromeHere {
+			continue // Windows has no Chrome of the user's for tasks: Voxt's browser serves
+		}
 		a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount = tc.enabled, tc.account
 		a.tasksUI.draft = tc.words
 		a.sendTask()
@@ -27,6 +30,7 @@ func TestTaskBrowserPreflight(t *testing.T) {
 			t.Fatalf("%q: runs %d draft %q problem %+v", tc.words, len(*runs), a.tasksUI.draft, a.tasks.problem)
 		}
 	}
+	a.prefs.Features.TaskComputer, a.prefs.Features.TaskAccount = true, "chrome"
 	send(t, a, tt, "查一下 Gmail 的未读数，不要发送邮件")
 	send(t, a, tt, "请用 Firefox 打开 Outlook 收件箱")
 	if len(*runs) != 2 {

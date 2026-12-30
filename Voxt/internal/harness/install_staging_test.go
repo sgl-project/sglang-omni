@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -37,7 +35,7 @@ func TestDesktopInterruptedDownload(t *testing.T) {
 		t.Fatalf("parallel retry removed a running download: %v %v", files, err)
 	}
 	stage := filepath.Join(apps, files[0].Name())
-	zip := filepath.Join(stage, "desktop.zip")
+	zip := filepath.Join(stage, downloadName)
 	if data, err := os.ReadFile(zip); err != nil || string(data) != "partial" {
 		t.Fatalf("archive: %q %v", data, err)
 	}
@@ -66,7 +64,7 @@ func TestDesktopKeepsUnknownStaging(t *testing.T) {
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			zip := filepath.Join(dir, "desktop.zip")
+			zip := filepath.Join(dir, downloadName)
 			if err := os.WriteFile(zip, []byte("keep"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +81,7 @@ func TestDesktopKeepsUnknownStaging(t *testing.T) {
 			var err error
 			switch kind {
 			case "changed":
-				err = os.Chmod(dir, 0755)
+				err = openToOthers(t, dir)
 			case "copied":
 				other := filepath.Join(t.TempDir(), filepath.Base(dir))
 				if err := os.Rename(dir, other); err != nil {
@@ -98,7 +96,7 @@ func TestDesktopKeepsUnknownStaging(t *testing.T) {
 				if err := os.Rename(marker, target); err != nil {
 					t.Fatal(err)
 				}
-				err = os.Symlink(target, marker)
+				err = symlink(t, target, marker)
 			case "unexpected":
 				err = os.WriteFile(filepath.Join(dir, "notes"), nil, 0600)
 			}

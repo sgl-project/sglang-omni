@@ -6,21 +6,42 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { protect } from './index.mjs';
 
+// fileLink makes a symbolic link to a file, which Windows lets only users
+// with the privilege (Developer Mode) make; without it the test is skipped.
+function fileLink(t, target, path) {
+  try {
+    symlinkSync(target, path);
+    return true;
+  } catch (error) {
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    t.skip('a link to a file needs the symbolic link privilege');
+    return false;
+  }
+}
+
 function fixture(t, decide = () => 'allowed-once') {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'task-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const work = join(dir, 'workspace');
   mkdirSync(work);
-  const root = join(work, 'private (test) "quoted"');
+  const root = join(work, process.platform === 'win32' ? "private (test) 'quoted'" : 'private (test) "quoted"'); // Windows names have no "
   const file = join(root, 'sample');
-  const link = join(work, 'link');
+  let link = join(work, 'link');
   const other = join(dir, 'workspace-other');
   writeFileSync(other, 'outside');
   const ordinary = root + '-project';
   mkdirSync(root);
   writeFileSync(file, 'private');
   writeFileSync(ordinary, 'public');
-  symlinkSync(file, link);
+  try {
+    symlinkSync(file, link);
+  } catch (error) {
+    // Without the privilege for symbolic links a Windows user can still
+    // make a junction: an alias of the private folder.
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error;
+    symlinkSync(root, link, 'junction');
+    link = join(link, 'sample');
+  }
   const fs = {
     resolve: async path => ({ path: resolve(work, path) }),
     processPath: target => target.path,
@@ -68,7 +89,7 @@ test('private file checks cover aliases and respect directory boundaries', t => 
 test('private file guards cover new files, both move targets and absent children of aliases', t => {
   const { fs, file, ordinary } = fixture(t);
   const alias = ordinary + '-alias';
-  symlinkSync(dirname(file), alias);
+  symlinkSync(dirname(file), alias, 'junction'); // a folder link any Windows user can make
   const allowed = { path: ordinary };
   for (const path of [file, join(dirname(file), 'new'), join(alias, 'nested', 'new')]) {
     for (const name of ['writeText', 'writeBytes', 'editText', 'patchText', 'deleteFile']) {
@@ -81,7 +102,8 @@ test('private file guards cover new files, both move targets and absent children
   assert.equal(fs.moveFile(allowed, { path: ordinary + '.new' }), 'allowed');
 });
 
-test('commands keep the workspace policy and receive the same private roots in both modes', t => {
+// Windows commands run in DeepSeek's own sandbox, which takes no private roots.
+test('commands keep the workspace policy and receive the same private roots in both modes', { skip: process.platform === 'win32' }, t => {
   const { subprocess, file, link, ordinary, other } = fixture(t);
   const policy = '(version 1) (allow default) (deny file-write*)';
   for (const spawn of [subprocess.spawn, subprocess.spawnTerminal]) {
@@ -112,7 +134,7 @@ test('only the approved call may read one outside path, including after an await
   assert.equal((await gate(call(other), 'cancel')).kind, 'cancel');
   assert.equal((await gate(call(other), 'unknown')).kind, 'deny');
   const alias = ordinary + '-outside';
-  symlinkSync(other, alias);
+  if (!fileLink(t, other, alias)) return;
   assert.equal((await gate(call(alias))).kind, 'deny');
   assert.equal(prompts.length, 0);
   const outside = call(other);
@@ -141,7 +163,7 @@ test('a change of target during approval does not redirect the grant', async t =
   const exec = call(other);
   assert.equal((await gate(exec)).kind, 'allow');
   unlinkSync(other);
-  symlinkSync(target, other);
+  if (!fileLink(t, target, other)) return;
   assert.throws(() => run(exec, () => fs.readText({ path: other })), /outside/);
 });
 
@@ -156,7 +178,7 @@ test('a cancelled read releases the turn even if the approval channel never repl
 
 test('data volume aliases and moving an outside source never grant a read', t => {
   const { fs, file, other, ordinary } = fixture(t);
-  assert.throws(() => fs.readText({ path: '/System/Volumes/Data' + file }), /Private files/);
+  if (process.platform === 'darwin') assert.throws(() => fs.readText({ path: '/System/Volumes/Data' + file }), /Private files/); // the Mac's data volume
   assert.throws(() => fs.moveFile({ path: other }, { path: ordinary }), /outside/);
 });
 
@@ -243,7 +265,7 @@ test('a call may see whether a parent folder has .git, and nothing else outside 
     assert.throws(() => fs.lstat(marker), /outside/);
     assert.throws(() => fs.stat({ path: join(dirname(file), '.git') }), /Private files/);
     unlinkSync(marker);
-    symlinkSync(other, marker);
+    if (!fileLink(t, other, marker)) return;
     assert.throws(() => fs.stat({ path: marker }), /outside/);
   });
 });

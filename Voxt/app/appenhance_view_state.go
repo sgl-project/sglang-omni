@@ -268,7 +268,7 @@ func appEnhancementDetailOf(translator *i18n.Translator, group appctx.Group, inp
 }
 
 func appEnhancementPreviewMatch(input appEnhancementViewStateInput) appctx.Match {
-	browser := appctx.IsBrowser(input.PreviewApp.BundleID, input.CustomBrowsers)
+	browser := appctx.IsBrowserApp(input.PreviewApp.BundleID, input.PreviewApp.Name, "", input.CustomBrowsers)
 	context := appctx.Context{App: input.PreviewApp, Browser: browser}
 	if browser && input.Preview.app == input.PreviewApp {
 		context.URL = input.Preview.url
@@ -305,9 +305,10 @@ func buildAppEnhancementGroupDetail(translator *i18n.Translator, group appctx.Gr
 		if name == "" {
 			name = app.BundleID
 		}
+		path := appEnhancementPath(input.Apps, app.BundleID)
 		detail.Apps[index] = appEnhancementAppRow{
-			Ref:     appEnhancementIconRef{BundleID: app.BundleID, Name: name, Path: appEnhancementPath(input.Apps, app.BundleID)},
-			Browser: appctx.IsBrowser(app.BundleID, input.CustomBrowsers),
+			Ref:     appEnhancementIconRef{BundleID: app.BundleID, Name: name, Path: path},
+			Browser: appctx.IsBrowserApp(app.BundleID, app.Name, path, input.CustomBrowsers),
 		}
 	}
 	for index, pattern := range group.URLs {
@@ -460,9 +461,13 @@ func filterAppEnhancementApps(rows []appEnhancementAppChoice, query string) []ap
 
 func buildAppEnhancementBrowsersDialog(translator *i18n.Translator, input appEnhancementViewStateInput) appEnhancementBrowsersDialog {
 	state := appEnhancementBrowsersDialog{BundleInput: input.BrowserIDInput, NameInput: input.BrowserNameInput}
-	installed := map[string]bool{}
+	installed, paths := map[string]bool{}, map[string]string{}
 	for _, app := range input.Apps {
-		installed[strings.ToLower(app.BundleID)] = true
+		key := strings.ToLower(appctx.BrowserKey(app.BundleID, app.Name, app.Path)) // Windows: chrome for chrome.exe
+		installed[key] = true
+		if _, ok := paths[key]; !ok {
+			paths[key] = app.Path
+		}
 	}
 	var others []string
 	for _, browser := range appctx.Browsers(input.CustomBrowsers) {
@@ -472,7 +477,7 @@ func buildAppEnhancementBrowsersDialog(translator *i18n.Translator, input appEnh
 		}
 		statusText, statusTone := appEnhancementBrowserStatus(translator, browser, input.URLReads)
 		state.Rows = append(state.Rows, appEnhancementBrowserRow{
-			Ref:    appEnhancementIconRef{BundleID: browser.BundleID, Name: browser.Name, Path: appEnhancementPath(input.Apps, browser.BundleID)},
+			Ref:    appEnhancementIconRef{BundleID: browser.BundleID, Name: browser.Name, Path: cmp.Or(appEnhancementPath(input.Apps, browser.BundleID), paths[strings.ToLower(browser.BundleID)])},
 			Custom: !appctx.IsBuiltin(browser.BundleID), Engine: browser.Engine, StatusText: statusText, StatusTone: statusTone,
 		})
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -29,12 +30,12 @@ func TestDockSwitch(t *testing.T) {
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.MenuBar = false })
 	frames(tt)
-	click(t, tt, "Menu bar")
+	click(t, tt, i18n.Platform("Menu bar", "Tray"))
 	g := a.settings.Get().General
 	if !g.HideDock || !g.MenuBar || !slices.Equal(shown, []bool{false}) {
 		t.Fatalf("Dock off: %+v, shown %v", g, shown)
 	}
-	click(t, tt, "Dock")
+	click(t, tt, i18n.Platform("Dock", "Taskbar"))
 	if g = a.settings.Get().General; g.HideDock || g.MenuBar || !slices.Equal(shown, []bool{false, true}) {
 		t.Fatalf("menu bar off: %+v, shown %v", g, shown)
 	}

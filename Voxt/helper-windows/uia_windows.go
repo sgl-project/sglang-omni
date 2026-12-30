@@ -254,6 +254,14 @@ func focusResult(automation *comObject) (proto.FocusResult, error) {
 	if err != nil {
 		return proto.FocusResult{}, err
 	}
+	// An element a program serves itself, as Voxt's own cards do, can say
+	// no process: it is the front window's, whose process Go compares
+	// with its own to bring the session's app back before a paste.
+	if identity.processID == 0 {
+		if front, frontErr := frontmostApp(); frontErr == nil {
+			identity.processID = front.PID
+		}
+	}
 	app := appForProcess(uint32(identity.processID))
 	result := proto.FocusResult{
 		PID:      identity.processID,

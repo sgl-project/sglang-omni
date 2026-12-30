@@ -68,6 +68,7 @@ func (s *Session) saveFolder(dest string) error {
 	if err != nil {
 		return errors.Join(err, out.Close())
 	}
+	foldersnap.KeepIdentity(folder)
 	digest := sha256.New()
 	archive := zip.NewWriter(io.MultiWriter(out, digest))
 	err = archiveFolder(source, archive, stopped)
@@ -118,10 +119,10 @@ func prunePartialBackups(dir string, before time.Time) error {
 
 func removePartialBackup(path string, before time.Time) error {
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode() != 0600 || !info.ModTime().Before(before) || info.Size() < 4 {
+	if err != nil || !info.Mode().IsRegular() || !modeIs(path, info, 0600) || !info.ModTime().Before(before) || info.Size() < 4 {
 		return err
 	}
-	if !singleLink(info) || !ownedByMe(info) {
+	if !singleLink(path, info) || !ownedByMe(path, info) {
 		return nil
 	}
 	f, err := os.OpenFile(path, readNoFollow, 0)
@@ -185,7 +186,7 @@ func separateFolders(source *os.Root, dest string) error {
 		return err
 	}
 	for {
-		resolved, err := filepath.EvalSymlinks(path)
+		resolved, err := foldersnap.RealPath(path)
 		if err == nil {
 			path = resolved
 			break

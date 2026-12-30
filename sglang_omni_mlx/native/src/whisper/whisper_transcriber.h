@@ -79,6 +79,11 @@ private:
                                int max_new_tokens,
                                const std::atomic<bool> &cancel) const;
 
+  // The language whose token the decoder ranks first after the start of
+  // transcript, over one window's states [1, 1500, width], as the reference
+  // Whisper detects it when no language is given.
+  std::string DetectLanguage(const mlx::core::array &encoder_states) const;
+
   WhisperModel model_;
   std::optional<WhisperModel> draft_;
   int draft_steps_;
@@ -91,6 +96,9 @@ private:
   int timestamp_begin_id_ = 0;
   std::optional<int> transcribe_id_;
   std::map<std::string, int> language_ids_;
+  // The language tokens DetectLanguage ranks, once each, and their codes.
+  std::optional<mlx::core::array> detect_ids_;
+  std::vector<std::string> detect_codes_;
   std::set<int> special_token_ids_;
   // Additive logit masks, each absent when it suppresses nothing: the first
   // step's, every step's, and the timestamps'.

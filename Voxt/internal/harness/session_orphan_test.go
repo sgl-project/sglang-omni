@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -21,12 +19,12 @@ func isolatedCommand(t *testing.T) (*Session, int) {
 	if err != nil || pid <= 1 {
 		t.Fatal("missing pid")
 	}
-	if sid, err := sessionID(pid); err != nil || sid != pid {
+	if sid, err := sessionID(pid); err != nil || !isolated(pid, sid) {
 		t.Fatal("not a separate session")
 	}
 	t.Cleanup(func() {
-		if sid, err := sessionID(pid); err == nil && sid == pid {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		if sid, err := sessionID(pid); err == nil && isolated(pid, sid) {
+			_ = signal(pid, syscall.SIGKILL)
 		}
 	})
 	return s, pid
@@ -35,15 +33,15 @@ func isolatedCommand(t *testing.T) (*Session, int) {
 func TestStopHungParentWithSystemCommand(t *testing.T) {
 	s, pid := isolatedCommand(t)
 	s.mu.Lock()
-	err := s.started.cmd.Process.Signal(syscall.SIGSTOP)
+	err := suspend(s.started.cmd.Process.Pid)
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Stop()
 	n := until(t, s, "stop", rested)
-	if n.State != Stopped || syscall.Kill(pid, 0) == nil {
-		t.Errorf("state %q, command still running: %t", n.State, syscall.Kill(pid, 0) == nil)
+	if n.State != Stopped || running(pid) {
+		t.Errorf("state %q, command still running: %t", n.State, running(pid))
 	}
 	if !s.InUse() {
 		t.Error("lost earlier service")
@@ -55,8 +53,8 @@ func TestStopWhileWaitingForRuntime(t *testing.T) {
 	release := make(chan struct{})
 	s.do(func() { <-release })
 	s.Stop()
-	waitForCommand(t, func() bool { return syscall.Kill(pid, 0) == syscall.ESRCH })
-	if syscall.Kill(pid, 0) == nil || s.Snapshot().State != Stopping {
+	waitForCommand(t, func() bool { return !running(pid) })
+	if running(pid) || s.Snapshot().State != Stopping {
 		t.Error("command must stop before the runtime replies, without reporting success yet")
 	}
 	close(release)
@@ -72,12 +70,12 @@ func TestRuntimeCrashWithSystemCommand(t *testing.T) {
 	s.mu.Unlock()
 	waitForCommand(t, func() bool {
 		all := p.observed.Load()
-		return all != nil && (*all)[pid].session == pid
+		return all != nil && isolated(pid, (*all)[pid].session)
 	})
 	if err := p.cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	if until(t, s, "failure", rested).State != Failed || syscall.Kill(pid, 0) == nil {
+	if until(t, s, "failure", rested).State != Failed || running(pid) {
 		t.Error("command survived runtime failure")
 	}
 	if s.InUse() {

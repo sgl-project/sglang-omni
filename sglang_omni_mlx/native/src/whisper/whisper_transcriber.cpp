@@ -186,8 +186,22 @@ WhisperTranscriber::WhisperTranscriber(
     special_token_ids_.insert(*transcribe_id_);
   } else {
   }
+  std::vector<int> detect_ids;
   for (const auto &[code, id] : language_ids_) {
     special_token_ids_.insert(id);
+    // A language can be listed by its code and by its name; detection ranks
+    // each token once, under the first code that names it.
+    if (std::find(detect_ids.begin(), detect_ids.end(), id) ==
+        detect_ids.end()) {
+      detect_ids.push_back(id);
+      detect_codes_.push_back(code);
+    } else {
+    }
+  }
+  if (!detect_ids.empty()) {
+    detect_ids_ = mx::array(detect_ids.data(),
+                            {static_cast<int>(detect_ids.size())}, mx::int32);
+  } else {
   }
 
   const int vocabulary_size = model_.config().vocabulary_size;
@@ -438,6 +452,18 @@ WhisperTranscriber::WindowResult WhisperTranscriber::DecodeWithDraft(
   return result;
 }
 
+std::string
+WhisperTranscriber::DetectLanguage(const mx::array &encoder_states) const {
+  std::vector<DecoderLayerCache> caches(model_.config().text_layer_count);
+  const mx::array logits = mx::astype(
+      model_.Decode(mx::array(&start_of_transcript_id_, {1, 1}, mx::int32), 0,
+                    encoder_states, caches, 1),
+      mx::float32);
+  const mx::array ranked = mx::argmax(mx::take(logits, *detect_ids_, 1), -1);
+  mx::eval(ranked);
+  return detect_codes_.at(ranked.item<uint32_t>());
+}
+
 omni_common::TranscriptionResult
 WhisperTranscriber::Transcribe(const std::vector<float> &samples,
                                const WhisperOptions &options,
@@ -446,20 +472,35 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
   result.finish_reason = omni_common::FinishReason::kStop;
   // Note (khazic): start of transcript, then for multilingual checkpoints the
   // language (when it resolves) and the transcribe task, then no timestamps.
-  std::vector<int> prompt_ids = {start_of_transcript_id_};
+  // Without a language that resolves, the language is detected on the first
+  // window, as the reference Whisper does: Large v3 and Small loop on one word
+  // without a language token (Turbo does not).
   if (is_multilingual_) {
     result.language = LanguageCode(options.language);
-    if (result.language.has_value()) {
-      prompt_ids.push_back(language_ids_.at(*result.language));
-    } else {
-    }
-    if (transcribe_id_.has_value()) {
-      prompt_ids.push_back(*transcribe_id_);
-    } else {
-    }
   } else {
   }
-  prompt_ids.push_back(no_timestamps_id_);
+  const bool detect = is_multilingual_ && !result.language.has_value() &&
+                      detect_ids_.has_value();
+  const auto prompt_for = [&]() {
+    std::vector<int> ids = {start_of_transcript_id_};
+    if (is_multilingual_) {
+      if (result.language.has_value()) {
+        ids.push_back(language_ids_.at(*result.language));
+      } else {
+      }
+      if (transcribe_id_.has_value()) {
+        ids.push_back(*transcribe_id_);
+      } else {
+      }
+    } else {
+    }
+    ids.push_back(no_timestamps_id_);
+    return ids;
+  };
+  std::vector<int> prompt_ids = prompt_for();
+  // A detected language takes a place of the prompt.
+  const int prompt_reserve =
+      static_cast<int>(prompt_ids.size()) + (detect ? 1 : 0);
   const int context_length = model_.config().text_context_length;
   // Note (khazic): the Swift port's default budget leaves 16 positions of the
   // text context unused.
@@ -467,8 +508,7 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
                                    ? options.max_new_tokens
                                    : context_length - 16;
   const int max_new_tokens = std::max(
-      1, std::min(requested_tokens,
-                  context_length - static_cast<int>(prompt_ids.size()) - 1));
+      1, std::min(requested_tokens, context_length - prompt_reserve - 1));
 
   // Note (khazic): audio up to 30 s is one window; longer audio is cut every 30
   // s. Each window is padded with silence, or trimmed, to exactly 30 s and
@@ -507,6 +547,9 @@ WhisperTranscriber::Transcribe(const std::vector<float> &samples,
                                          : mx::concatenate(window_states, 0);
     if (cancel.load()) {
       throw omni_common::GenerationCancelled();
+    } else if (detect && first_window == 0) {
+      result.language = DetectLanguage(window_states.front());
+      prompt_ids = prompt_for();
     } else {
     }
     const std::vector<WindowResult> windows =

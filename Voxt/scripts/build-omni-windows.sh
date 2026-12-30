@@ -2,8 +2,9 @@
 # Builds the Omni native runtime for Windows x64 (sglang_omni_mlx/native on MLX's
 # CUDA backend) and stages what Voxt runs of it where mygo ships it:
 # resources/windows-amd64/omni/ becomes <install dir>/omni/ (internal/omni Locate):
-# the speech recognition servers (qwen3_asr_server.exe, its copy
-# silero_vad_server.exe, whisper, parakeet, sensevoice, cohere, nemotron and moss),
+# the speech recognition servers (qwen3_asr_server.exe, its copies
+# silero_vad_server.exe and sortformer_server.exe, whisper, parakeet, sensevoice,
+# cohere, nemotron and moss),
 # MLX and the CUDA libraries, headers and MSVC runtime they load. It needs an NVIDIA GPU and driver to run.
 #
 #   scripts/build-omni-windows.sh            # build and stage it for the installer
@@ -35,13 +36,15 @@ args=(-Output "$(cygpath -w "$WORK/runtime")" -Work "$(cygpath -w "$WORK/work")"
 [[ -n "${CUDNN_DIR:-}" ]] && args+=(-CudnnDir "$(cygpath -w "$CUDNN_DIR")")
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$NATIVE/scripts/build_runtime_windows.ps1")" "${args[@]}"
 
-# Only what Voxt runs: the speech servers, Qwen3-ASR's Silero copy (so that Task
-# Manager tells the voice detector from the speech model), and what they load.
+# Only what Voxt runs: the speech servers, Qwen3-ASR's Silero and Sortformer copies
+# (so that Task Manager tells the voice detector and the live speaker model from the
+# speech model), and what they load.
 RT="$WORK/runtime"
 rm -rf "$OUT"
 mkdir -p "$OUT/bin"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/"
 cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/silero_vad_server.exe"
+cp -f "$RT/bin/qwen3_asr_server.exe" "$OUT/bin/sortformer_server.exe"
 servers=(whisper_server parakeet_server sensevoice_server cohere_transcribe_server
   nemotron_asr_server moss_transcribe_diarize_server)
 for server in "${servers[@]}"; do

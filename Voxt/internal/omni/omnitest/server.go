@@ -99,7 +99,9 @@ func Main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "healthy", "running": true})
 	})
-	if kind == "silero_vad" {
+	if kind == "sortformer" {
+		mux.HandleFunc("/v1/diarization/stream", func(w http.ResponseWriter, r *http.Request) { diarizationStream(o, w, r) })
+	} else if kind == "silero_vad" {
 		mux.HandleFunc("/v1/vad/speech_timestamps", func(w http.ResponseWriter, r *http.Request) { timestamps(o, w, r) })
 		mux.HandleFunc("/v1/vad/stream", func(w http.ResponseWriter, r *http.Request) { vadStream(o, w, r) })
 	} else {
@@ -467,5 +469,46 @@ func vadStream(o Opts, w http.ResponseWriter, r *http.Request) {
 			p = 0.9
 		}
 		_ = c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"probability":%g}`, p)))
+	}
+}
+
+// diarizationStream answers each feed as the native Sortformer server does:
+// ceil((1 + n/160) / 8) frames of four speakers' probabilities, the first
+// speaker's 0.95 when the feed is speech, and the stream's state.
+func diarizationStream(o Opts, w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(-1)
+	ctx := r.Context()
+	total, processed := 0, 0
+	defer func() { record(o, Record{Event: "diarization-stream", Host: r.Host, Samples: total}) }()
+	for {
+		_, b, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		n := len(b) / 4
+		total += n
+		var sum float64
+		for i := range n {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:])))
+			sum += v * v
+		}
+		first := 0.02
+		if n > 0 && math.Sqrt(sum/float64(n)) >= speechRMS {
+			first = 0.95
+		}
+		frames := (1 + n/160 + 7) / 8
+		processed += frames
+		rows := make([][]float64, frames)
+		for i := range rows {
+			rows[i] = []float64{first, 0.01, 0.01, 0.01}
+		}
+		reply, _ := json.Marshal(map[string]any{"frames": frames, "speakers": 4, "probabilities": rows, "segments": []any{},
+			"state": map[string]int{"fifo_length": min(processed, 188), "spkcache_length": 0, "frames_processed": processed}})
+		_ = c.Write(ctx, websocket.MessageText, reply)
 	}
 }

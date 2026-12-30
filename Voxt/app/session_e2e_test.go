@@ -50,6 +50,7 @@ func newSessionApp(t *testing.T, opts string, set func(*settings.Settings), svc 
 // newSessionAppIn starts the app over dir, which an earlier app may have used.
 func newSessionAppIn(t *testing.T, dir, opts string, set func(*settings.Settings), svc local.Services) *sessionApp {
 	t.Helper()
+	macBrowsers(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

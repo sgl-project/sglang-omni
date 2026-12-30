@@ -2,12 +2,19 @@ package main
 
 import (
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 )
 
-var taskSystemApplications = "/Applications"
+// taskSystemApplications is where an app for all users is (DeepSeek's
+// installer puts the app there only when asked to on Windows).
+var taskSystemApplications = systemApplications()
+
+// taskUserApplications is the user's own, where the installer puts it for
+// them.
+func (a *app) taskUserApplications() string { return userApplications(a.homeDir) }
 
 func (a *app) tasksShown() {
 	a.tasks.checkID++
@@ -55,8 +62,8 @@ func (a *app) harnessBinary() (string, error) {
 	if a.findHarness != nil {
 		return a.findHarness()
 	}
-	bin, err := harness.FindRuntime(taskSystemApplications, filepath.Join(a.homeDir, "Applications"))
-	if err == nil || err == harness.ErrDesktopInvalid {
+	bin, err := harness.FindRuntime(taskSystemApplications, a.taskUserApplications())
+	if err == nil || err == harness.ErrDesktopInvalid || !taskPrivateCopies {
 		return bin, err
 	}
 	// Use only a complete desktop bundle. Launch still requires its signature.
@@ -69,8 +76,14 @@ func (a *app) harnessBinary() (string, error) {
 
 // A newer shared app belongs to the user. Never replace it with an older build.
 func (a *app) taskInstallDir(problem error) string {
-	if problem == harness.ErrDesktopUnknown {
+	if problem == harness.ErrDesktopUnknown && taskPrivateCopies {
 		return filepath.Join(a.harnessDir(), "desktop", harness.DesktopVersion)
 	}
-	return filepath.Join(a.homeDir, "Applications")
+	return a.taskUserApplications()
 }
+
+// taskPrivateCopies says whether Voxt can keep a copy of DeepSeek Harness of
+// its own beside the user's. On Windows the installer registers the app
+// for the user under one id, so a second copy would take the place of
+// theirs in Installed apps.
+var taskPrivateCopies = runtime.GOOS != "windows"

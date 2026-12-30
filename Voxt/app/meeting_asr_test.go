@@ -378,9 +378,6 @@ func TestMeetingTrackASRWiresVADModel(t *testing.T) {
 }
 
 func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
-	if !liveSpeakersOn(runtime.GOOS) {
-		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
-	}
 	a, _, _ := newTestApp(t)
 	backend := &meetingGateLocal{stream: true}
 	a.local = backend
@@ -394,7 +391,7 @@ func TestMeetingLiveSpeakersKeepSelectedASR(t *testing.T) {
 		}
 	}
 	checkDefault()
-	seedModels(t, a, models.SpeakerDiarization)
+	seedModels(t, a, models.LiveSpeakerModel(runtime.GOOS))
 	a.local = backend
 	a.prefs.Features.Meeting.Mode = "subtitles"
 	checkDefault()

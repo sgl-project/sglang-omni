@@ -318,3 +318,30 @@ func TestSceneWrite(t *testing.T) {
 		})
 	}
 }
+
+// TestSceneWindowsBrowser: the Windows helper names Chrome by a hash of its
+// path (win32.…) and by its program, chrome; the session asks the app
+// whether it is a browser by appctx.BrowserKey, so a website rule matches
+// its tab's address there too.
+func TestSceneWindowsBrowser(t *testing.T) {
+	chromeWin := proto.App{PID: 77, BundleID: "win32.0f3ac1", Name: "chrome"}
+	u := &fakeURL{urls: map[string]string{chromeWin.BundleID: "https://github.com/sgl-project/sglang-omni"}}
+	h := newHarness(t, &fakeStreamer{final: "hello"}, &fakeLLM{text: "Hello."}, func(c *Config, s *settings.Settings) {
+		c.Scene = &SceneConfig{
+			Rules:      func() (appctx.Rules, bool) { return sceneRules(), true },
+			IsBrowser:  func(id string) bool { return id == "chrome" },
+			URL:        u.read,
+			URLTimeout: time.Second,
+		}
+	})
+	h.text.focus = proto.FocusResult{PID: chromeWin.PID, Role: "AXTextArea", Editable: true}
+	id, err := h.m.Start(StartRequest{Kind: store.KindTranscribe, Target: chromeWin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.speak(id, 3)
+	end := h.rec.wait(t)
+	if end.Scene == nil || end.Scene.Source != appctx.SourceURL || end.Scene.Host != "github.com" || u.n() == 0 {
+		t.Fatalf("scene %+v after %d reads of the address", end.Scene, u.n())
+	}
+}

@@ -129,23 +129,53 @@ func (v *VAD) Open(ctx context.Context) (vad.ModelStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	ep := l.endpoint()
-	conn, _, err := websocket.Dial(dctx, fmt.Sprintf("ws://%s:%d/v1/vad/stream", ep.host, ep.port), &websocket.DialOptions{HTTPClient: loopback})
+	conn, err := l.dial(dctx, "/v1/vad/stream")
 	if err != nil {
 		l.release()
-		return nil, asr.NetError(dctx, Provider, err)
+		return nil, err
 	}
-	return &vadStream{ctx: ctx, l: l, conn: conn, t: v.spec.VAD}, nil
+	return &vadStream{ctx: ctx, leasedConn: leasedConn{l: l, conn: conn}, t: v.spec.VAD}, nil
+}
+
+// leasedConn is a stream's socket on the server it holds.
+type leasedConn struct {
+	l    *lease
+	conn *websocket.Conn
+	once sync.Once
+}
+
+// dial opens the server's websocket at path.
+func (l *lease) dial(ctx context.Context, path string) (*websocket.Conn, error) {
+	ep := l.endpoint()
+	conn, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://%s:%d%s", ep.host, ep.port, path), &websocket.DialOptions{HTTPClient: loopback})
+	if err != nil {
+		return nil, asr.NetError(ctx, Provider, err)
+	}
+	return conn, nil
+}
+
+// close drops the socket, the stream's end, and releases the server.
+func (c *leasedConn) close() {
+	c.once.Do(func() {
+		c.conn.CloseNow()
+		c.l.release()
+	})
+}
+
+// pcmFloats writes PCM16 samples as the float32 LE samples the servers read.
+func pcmFloats(msg, pcm []byte) {
+	for i := range len(pcm) / 2 {
+		v := float32(int16(binary.LittleEndian.Uint16(pcm[i*2:]))) / 32768
+		binary.LittleEndian.PutUint32(msg[i*4:], math.Float32bits(v))
+	}
 }
 
 // vadStream is one stream's detector.
 type vadStream struct {
-	ctx  context.Context
-	l    *lease
-	conn *websocket.Conn
+	ctx context.Context
+	leasedConn
 	t    *VADTuning
 	rest []byte // PCM short of a chunk
-	once sync.Once
 }
 
 func (s *vadStream) Chunk() int         { return s.t.Chunk }
@@ -160,10 +190,7 @@ func (s *vadStream) Feed(pcm []byte) ([]float64, error) {
 	var probs []float64
 	msg := make([]byte, s.t.Chunk*4)
 	for len(s.rest) >= size {
-		for i := range s.t.Chunk {
-			v := float32(int16(binary.LittleEndian.Uint16(s.rest[i*2:]))) / 32768
-			binary.LittleEndian.PutUint32(msg[i*4:], math.Float32bits(v))
-		}
+		pcmFloats(msg, s.rest[:size])
 		s.rest = s.rest[size:]
 		p, err := s.exchange(msg)
 		if err != nil {
@@ -195,9 +222,4 @@ func (s *vadStream) exchange(msg []byte) (float64, error) {
 }
 
 // Close ends the stream and releases the server.
-func (s *vadStream) Close() {
-	s.once.Do(func() {
-		s.conn.CloseNow()
-		s.l.release()
-	})
-}
+func (s *vadStream) Close() { s.close() }

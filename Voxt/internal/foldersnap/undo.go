@@ -113,7 +113,7 @@ func fingerprint(root *os.Root, name string) (fs.FileInfo, [32]byte, error) {
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || !singleLink(info) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 || !singleLink(f, info) {
 		return nil, sum, ErrChanged
 	}
 	h := sha256.New()

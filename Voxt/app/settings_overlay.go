@@ -81,7 +81,7 @@ func overlaySettings(c *ui.Context, state settingsOverlayViewState, actions sett
 			}
 			labels := make([]string, len(margins))
 			for i, margin := range margins {
-				labels[i] = i18n.T("%d pt", int(margin))
+				labels[i] = i18n.Platform("%d pt", "%d px", int(margin)) // Windows says px for its scaled pixels
 			}
 			selected := labels[slices.Index(margins, local.margin)]
 			if ui.Select(c.Key("ov-margin-select"), &selected, labels).Label(title).Width(px(c.Theme(), 110)).Changed() {

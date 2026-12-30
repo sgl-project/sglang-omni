@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 func devExamples() map[string]string {
 	return map[string]string{
 		"code":  "```go\nfunc greet(name string) string {\n    return \"你好，\" + name // 中文\n}\n```",
-		"shell": "```bash\ngo test -count=1 ./app\n```",
+		"shell": "```" + map[bool]string{false: "bash", true: "powershell"}[runtime.GOOS == "windows"] + "\ngo test -count=1 ./app\n```",
 		"diff":  "```diff\ndiff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-timeout := 10\n+timeout := 30\ndiff --git a/ui.go b/ui.go\n-old\n+new\n```",
 		"json":  "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"data\":{\"name\":\"示例 🎉\",\"id\":9007199254740993},\"active\":true}",
 		"table": "| 指标 | 优化前 | 优化后 |\n| --- | --- | --- |\n| 延时 | 320 ms | 210 ms |\n| 吞吐量 | 120 | 168 |\n| 内存 | 180 MB | 154 MB |",
@@ -119,7 +120,7 @@ func TestTaskDeveloperBoundaries(t *testing.T) {
 	a.runDeveloperCommand(v.dev)
 	item.snap.Result = "different"
 	a.runDeveloperCommand(v.dev)
-	if calls != 1 || !strings.Contains(terminalScript(v.dev), "it'\\''s mine") {
+	if _, script := windowsScript(v.dev); calls != 1 || !strings.Contains(terminalScript(v.dev), "it'\\''s mine") || !strings.Contains(script, "Set-Location -LiteralPath '"+strings.ReplaceAll(item.dir, "'", "''")+"'") {
 		t.Fatal(calls)
 	}
 	item.snap.Result = devExamples()["todos"]
@@ -136,7 +137,7 @@ func TestTaskDeveloperBoundaries(t *testing.T) {
 	}
 }
 func TestTaskDeveloperEvidence(t *testing.T) {
-	urls := reportedServiceURLs("http://localhost:8000/ http://127.0.0.1:5173/ http://localhost:9999/", "p12\nn127.0.0.1:8000\np13\nn*:5173\np14\nn*:6000")
+	urls := reportedServiceURLs("http://localhost:8000/ http://127.0.0.1:5173/ http://localhost:9999/", parseLsof("p12\nn127.0.0.1:8000\np13\nn*:5173\np14\nn*:6000"))
 	if len(urls) != 2 || urls[12] != "http://localhost:8000" || urls[13] != "http://localhost:5173" {
 		t.Fatal(urls)
 	}

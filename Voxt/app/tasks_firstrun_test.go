@@ -5,14 +5,17 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/harness/harnesstest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -80,11 +83,11 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (376 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{fmt.Sprintf("Install the DeepSeek Harness app for tasks (%d MB). [Install]", (harness.DownloadSize+500_000)/1_000_000)}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
 	wantHint := "Press " + uitext.HotkeyText(settings.DefaultTask) + " in any app and speak, or type here."
-	if len(view.Examples) != 4 || view.NoKeys || view.Hint != wantHint || view.Settings != "Task folder: ~/Voxt Tasks" {
+	if len(view.Examples) != 4 || view.NoKeys || view.Hint != wantHint || view.Settings != "Task folder: "+filepath.FromSlash("~/Voxt Tasks") {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 
@@ -99,14 +102,8 @@ func TestTasksFirstRun(t *testing.T) {
 		}
 		progress(30000000, 90000000)
 		<-release
-		bin := filepath.Join(to, "DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
-		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(to, "DeepSeek Harness.app/Contents/Info.plist"), []byte("<plist><dict><key>CFBundleShortVersionString</key><string>"+harness.DesktopVersion+"</string></dict></plist>"), 0o600); err != nil {
-			return err
-		}
-		return os.WriteFile(bin, nil, 0o755)
+		_, err := harnesstest.Desktop(t, to, harness.DesktopVersion)
+		return err
 	}
 	t.Cleanup(func() { installHarness = old })
 	a.fixTask("", taskFixSetup)
@@ -117,7 +114,7 @@ func TestTasksFirstRun(t *testing.T) {
 	}
 	close(release)
 	r.drain(func() bool { return !a.tasks.setup.busy && !a.tasks.missing })
-	if dir != filepath.Join(a.homeDir, "Applications") {
+	if dir != a.taskUserApplications() {
 		t.Errorf("set up in %q", dir)
 	}
 	// Choose the destination before showing the file access notice.
@@ -130,7 +127,8 @@ func TestTasksFirstRun(t *testing.T) {
 	r.drain(func() bool { return !a.tasks.noKey })
 	// An example goes into the draft: it is not sent.
 	a.chooseTaskExample(view.Examples[1])
-	if a.tasksUI.draft != "How much free disk space does this Mac have?" || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{44, 44} {
+	example := i18n.Platform("How much free disk space does this Mac have?", "How much free disk space does this PC have?")
+	if n := len([]rune(example)); a.tasksUI.draft != example || !a.tasksUI.focusDraft || r.run != nil || *a.tasksUI.draftSel != [2]int{n, n} {
 		t.Errorf("example: draft %q, sent %v, selection %v", a.tasksUI.draft, r.run, a.tasksUI.draftSel)
 	}
 	if start, end := taskExampleSelection(i18n.CurrentTranslator(), view.Examples[0]); string([]rune(view.Examples[0])[start:end]) != "Beijing" {
@@ -165,7 +163,7 @@ func TestTasksSetupProblems(t *testing.T) {
 	}{
 		{harness.ErrDownload, "Could not download DeepSeek Harness. Check the network.", "Try again"},
 		{harness.ErrDamaged, "The download of DeepSeek Harness was damaged.", "Try again"},
-		{harness.ErrUnsupported, "DeepSeek Harness does not run on this Mac.", ""},
+		{harness.ErrUnsupported, i18n.Platform("DeepSeek Harness does not run on this Mac.", "DeepSeek Harness does not run on this PC."), ""},
 		{errors.New("permission denied"), "Could not set up DeepSeek Harness.", "Try again"},
 	} {
 		a, r := newFirstRunApp(t)
@@ -187,7 +185,7 @@ func TestTasksSetupProblems(t *testing.T) {
 	t.Cleanup(func() { installHarness = old })
 	free := int64(50 << 20)
 	diskFree = func(dir string) int64 {
-		if dir != filepath.Join(a.homeDir, "Applications") {
+		if dir != a.taskUserApplications() {
 			t.Errorf("checked the wrong disk: %s", dir)
 		}
 		return free
@@ -218,7 +216,7 @@ func TestTasksFolderAndDisk(t *testing.T) {
 	a.tasksUI.draft = "make a report"
 	a.sendTask()
 	view := a.tasksPageModel(time.Now())
-	if len(*runs) != 0 || view.Problem == nil || view.Problem.Text != "The folder ~/Reports is not there any more." || a.tasksUI.draft != "make a report" {
+	if len(*runs) != 0 || view.Problem == nil || view.Problem.Text != "The folder "+filepath.FromSlash("~/Reports")+" is not there any more." || a.tasksUI.draft != "make a report" {
 		t.Fatalf("folder gone: %d sent, %+v, draft %q", len(*runs), view.Problem, a.tasksUI.draft)
 	}
 	frames(tt)
@@ -251,17 +249,14 @@ func TestTasksUpdateRequiresPermission(t *testing.T) {
 
 func TestTasksDesktopRuntime(t *testing.T) {
 	a, r := newFirstRunApp(t)
-	bundle := filepath.Join(a.homeDir, "Applications", "DeepSeek Harness.app")
-	bin := filepath.Join(bundle, "Contents/Resources/runtime/cli/bin/dsh")
-	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	var bin string
 	version := func(v string) {
 		t.Helper()
-		plist := "<plist><dict><key>CFBundleShortVersionString</key><string>" + v + "</string></dict></plist>"
-		if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0o600); err != nil {
+		var err error
+		if bin, err = harnesstest.Desktop(t, a.taskUserApplications(), v); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Remove(bin) // the launcher comes with the update below
 	}
 	old := installHarness
 	installHarness = func(context.Context, string, string, func(int64, int64)) error {
@@ -545,7 +540,7 @@ func TestTasksNewerDesktop(t *testing.T) {
 
 func checkNewerDesktop(t *testing.T, system bool) {
 	a, r := newFirstRunApp(t)
-	shared := filepath.Join(a.homeDir, "Applications")
+	shared := a.taskUserApplications()
 	if system {
 		old := taskSystemApplications
 		t.Cleanup(func() { taskSystemApplications = old })
@@ -554,16 +549,8 @@ func checkNewerDesktop(t *testing.T, system bool) {
 	}
 	write := func(dir, version string) string {
 		t.Helper()
-		bundle := filepath.Join(dir, "DeepSeek Harness.app")
-		bin := filepath.Join(bundle, "Contents/Resources/runtime/cli/bin/dsh")
-		if err := os.MkdirAll(filepath.Dir(bin), 0755); err != nil {
-			t.Fatal(err)
-		}
-		plist := "<plist><dict><key>CFBundleShortVersionString</key><string>" + version + "</string></dict></plist>"
-		if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(bin, nil, 0755); err != nil {
+		bin, err := harnesstest.Desktop(t, dir, version)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return bin
@@ -576,6 +563,13 @@ func checkNewerDesktop(t *testing.T, system bool) {
 	a.tasksShown()
 	r.drain(func() bool { return a.tasks.setup.lookupErr == harness.ErrDesktopUnknown })
 	b := a.tasksPageModel(time.Now()).Blocks[0]
+	if !taskPrivateCopies {
+		// Windows: a second copy would take the place of the user's.
+		if b.Action != "" || !strings.Contains(b.Text, "does not know this version") {
+			t.Fatalf("unknown desktop on Windows: %+v", b)
+		}
+		return
+	}
 	if b.Action != taskFixCompatible {
 		t.Fatalf("unknown desktop: %+v", b)
 	}

@@ -38,7 +38,8 @@ func MemoryBytes(n int64) string {
 	return fmt.Sprintf("%.0f MB", float64(n)/(1<<20))
 }
 
-// ShortPath shows a path under the home folder as "~/…".
+// ShortPath shows a path under the home folder as "~/…" ("~\…" on
+// Windows).
 func ShortPath(p string) string {
 	home, _ := os.UserHomeDir()
 	return ShortPathAt(p, home)
@@ -47,7 +48,7 @@ func ShortPath(p string) string {
 func ShortPathAt(p, home string) string {
 	if home != "" {
 		if rel, err := filepath.Rel(home, p); err == nil && !filepath.IsAbs(rel) && rel != ".." && len(rel) < len(p) && rel[:min(2, len(rel))] != ".." {
-			return "~/" + rel
+			return "~" + string(filepath.Separator) + rel
 		}
 	}
 	return p

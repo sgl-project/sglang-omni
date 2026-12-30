@@ -93,6 +93,7 @@ type settingsStorageStateInput struct {
 	ModelDirectory       string
 	FamilyOthers         bool
 	CanChangeModelFolder bool
+	NoTimeMachine        bool // not macOS: nothing backs the models up or leaves them out
 	ModelBackup          bool
 	ModelMoving          bool
 	ModelMoveTo          string
@@ -110,7 +111,7 @@ func buildSettingsStorageViewState(translator *i18n.Translator, input settingsSt
 		CanCancelMove:    input.CanCancelMove, ResetAsk: input.ResetAsk, ResetText: input.ResetText,
 		Erasing: input.Erasing, KeptModelsText: input.KeptModelsText,
 		ModelDirectory: input.ModelDirectory, ModelPath: uitext.ShortPathAt(input.ModelDirectory, input.HomeDir),
-		CanChangeModelFolder: input.CanChangeModelFolder, ShowModelBackup: input.CanChangeModelFolder,
+		CanChangeModelFolder: input.CanChangeModelFolder, ShowModelBackup: input.CanChangeModelFolder && !input.NoTimeMachine,
 		ModelBackup: input.ModelBackup, ModelMoving: input.ModelMoving, CanCancelModelMove: input.CanCancelModelMove,
 	}
 	if input.RecordingsDirectory != "" {
