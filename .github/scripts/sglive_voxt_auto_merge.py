@@ -67,12 +67,9 @@ DOCS_CHECK_NAMES = (
 )
 MAC_NATIVE_RUNTIME_CHECK = "native runtime (build + protocol)"
 MAC_VOXT_HELPER_CHECK = "Voxt helper tests"
-MAC_METAL_GATE_CHECK = "mac-metal-ci-gate"
-MAC_METAL_SUITE_CHECK = "native MLX Metal (API + golden)"
 APPROVER_REPO_PERMISSIONS = frozenset({"write", "maintain", "admin"})
 BLOCKING_LABELS = frozenset({"do-not-merge", "hold", "wip"})
 RUN_MAC_CI_LABEL = "run-mac-ci"
-RUN_MAC_METAL_CI_LABEL = "run-mac-metal-ci"
 IGNORED_CHECK_NAMES = frozenset(
     {
         "sglive-voxt-auto-merge",
@@ -85,8 +82,6 @@ SKIPPABLE_LABEL_RETRIGGER_CHECKS = frozenset(
         *VOXT_GO_SHARD_CHECKS,
         MAC_VOXT_HELPER_CHECK,
         MAC_NATIVE_RUNTIME_CHECK,
-        MAC_METAL_GATE_CHECK,
-        MAC_METAL_SUITE_CHECK,
     )
 )
 PULL_REQUEST_RUN_TITLE_PATTERN = re.compile(
@@ -359,7 +354,7 @@ def required_check_names_for_pull(
     )
     touches_voxt_go_trigger = any(is_voxt_go_trigger_path(path) for path in all_paths)
     # note (0xtoward): require Voxt Go shards and helper tests directly from changed
-    # code paths so run-lint-only or run-mac-metal-ci alone cannot bypass them.
+    # code paths so run-lint-only alone cannot bypass them.
     if touches_voxt_code or (touches_voxt_go_trigger and RUN_MAC_CI_LABEL in labels):
         required.extend(VOXT_GO_SHARD_CHECKS)
     else:
@@ -375,10 +370,6 @@ def required_check_names_for_pull(
     )
     if touches_mlx_code:
         required.append(MAC_NATIVE_RUNTIME_CHECK)
-    else:
-        pass
-    if touches_mlx_code and RUN_MAC_METAL_CI_LABEL in labels:
-        required.extend((MAC_METAL_GATE_CHECK, MAC_METAL_SUITE_CHECK))
     else:
         pass
     return tuple(required)
@@ -660,7 +651,7 @@ def resolve_candidate_pull_numbers(
             return sorted(set(pull_numbers))
         else:
             pass
-        # note (0xtoward): pull_request_target workflows (Mac CI, Mac Metal CI) and
+        # note (0xtoward): pull_request_target workflows (Mac CI) and
         # the review relay embed (PR #<n> @ <sha>) in display_title because
         # workflow_run.pull_requests is empty for forks and head_sha is main.
         titled_pull = parse_pull_number_from_run_title(
