@@ -14,14 +14,9 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
-from sglang_omni.models.moss_speech.fsm import (
-    channel_histories,
-    finalize_row,
-    next_mode,
-    row_selected_token,
-    sample_row,
-)
+from sglang_omni.models.moss_speech.fsm import MODE_AUDIO, next_mode
 from sglang_omni.models.moss_speech.request_builders import MossSpeechSGLangRequestData
+from sglang_omni.models.moss_speech.sampling import sample_tokens
 from sglang_omni.models.moss_speech.sglang_model import (
     MossSpeechModelOutput,
     MossSpeechSGLangModel,
@@ -143,40 +138,69 @@ class MossSpeechModelRunner(ModelRunner[MossSpeechSGLangRequestData]):
             and logits_output.audio_logits is not None
         )
         config = self.model.config
-        selected_tokens = []
-        logits_device = logits_output.text_logits.device
-        for index, request in enumerate(requests):
-            request_data = moss_request_data(request)
-            assert request_data.prompt_rows is not None
-            text_logits = logits_output.text_logits[index]
-            audio_logits = logits_output.audio_logits[index]
+        # note (XXXXRT666): the decode graph pads its batch, so only the leading rows belong to requests.
+        text_logits = logits_output.text_logits[: len(requests)].float()
+        audio_logits = logits_output.audio_logits[: len(requests)].float()
+        audio_logits[:, config.eosp_token_id + 1 :] = float("-inf")
+        device = text_logits.device
+        channel_sizes = [text_logits.shape[1], audio_logits.shape[1]]
+        requests_data = [moss_request_data(request) for request in requests]
+        for request_data in requests_data:
+            prompt_rows = request_data.prompt_rows
+            assert prompt_rows is not None
             last_row = (
                 request_data.output_rows[-1]
                 if request_data.output_rows
-                else request_data.prompt_rows[-1]
+                else prompt_rows[-1]
             )
             request_data.mode = next_mode(last_row, request_data.mode, config)
-            text_history, audio_history = channel_histories(
-                request_data.prompt_rows, request_data.output_rows
-            )
-            generator = (
-                self.generator_for(request_data, logits_device)
-                if request_data.params.do_sample
-                else None
-            )
-            text_token, audio_token = sample_row(
-                text_logits,
-                audio_logits,
-                request_data.params,
-                text_history.to(logits_device),
-                audio_history.to(logits_device),
-                config,
-                generator,
-            )
-            row = finalize_row(text_token, audio_token, request_data.mode, config)
-            request_data.output_rows.append(row)
-            selected_tokens.append(row_selected_token(row, config))
-        return torch.tensor(selected_tokens, dtype=torch.long, device=logits_device)
+            if request_data.seen_tokens is None:
+                rows = prompt_rows.to(device)
+                request_data.seen_tokens = torch.zeros(
+                    sum(channel_sizes), dtype=torch.bool, device=device
+                )
+                request_data.seen_tokens[rows[:, 0]] = True
+                request_data.seen_tokens[channel_sizes[0] + rows[:, 1]] = True
+            else:
+                pass
+        seen_tokens = torch.stack(
+            [request_data.seen_tokens for request_data in requests_data]
+        )
+        seen_text, seen_audio = seen_tokens.split(channel_sizes, dim=1)
+        parameters = [request_data.params for request_data in requests_data]
+        if any(row.do_sample for row in parameters):
+            noise = torch.ones(seen_tokens.shape, device=device)
+            for request_noise, request_data in zip(noise, requests_data):
+                if request_data.params.do_sample:
+                    request_noise.exponential_(
+                        generator=self.generator_for(request_data, device)
+                    )
+                else:
+                    pass
+            text_noise, audio_noise = noise.split(channel_sizes, dim=1)
+        else:
+            text_noise = audio_noise = None
+        audio_tokens = sample_tokens(audio_logits, seen_audio, parameters, audio_noise)
+        text_tokens = sample_tokens(
+            text_logits, seen_text, parameters, text_noise
+        ).masked_fill(
+            torch.tensor(
+                [[request_data.mode == MODE_AUDIO] for request_data in requests_data],
+                device=device,
+            ),
+            config.modality_pad_token_id,
+        )
+        seen_text.scatter_(1, text_tokens, True)
+        seen_audio.scatter_(1, audio_tokens, True)
+        rows = torch.cat([text_tokens, audio_tokens], dim=1)
+        for request_data, request_seen_tokens, (text_token, audio_token) in zip(
+            requests_data, seen_tokens, rows.tolist()
+        ):
+            request_data.seen_tokens = request_seen_tokens
+            request_data.output_rows.append((text_token, audio_token))
+        return torch.where(
+            text_tokens == config.modality_pad_token_id, audio_tokens, text_tokens
+        ).squeeze(1)
 
     def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
         """Dual-channel history must be committed before the following step."""

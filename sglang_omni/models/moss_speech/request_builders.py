@@ -19,13 +19,13 @@ from sglang_omni.models.moss_speech.fsm import (
     IM_END,
     TEXT_ENDOFTEXT,
     Mode,
-    MossSamplingParams,
     initial_mode,
 )
 from sglang_omni.models.moss_speech.hf_config import (
     MAX_CONTEXT_TOKENS,
     MossSpeechConfig,
 )
+from sglang_omni.models.moss_speech.sampling import MossSamplingParams
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -112,6 +112,7 @@ class MossSpeechSGLangRequestData(SGLangARRequestData):
     params: MossSamplingParams = field(default_factory=MossSamplingParams)
     effective_seed: int = 0
     rng_generator: torch.Generator | None = None
+    seen_tokens: torch.Tensor | None = None
 
 
 def preprocess_request(

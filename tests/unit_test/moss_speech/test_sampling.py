@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Independent sampling oracles, modality transitions, and request histories."""
+"""Batched sampling, modality transitions, and request termination."""
 
 from types import SimpleNamespace
 
 import pytest
 import torch
 from transformers import (
+    LogitsProcessorList,
     RepetitionPenaltyLogitsProcessor,
     TemperatureLogitsWarper,
     TopKLogitsWarper,
@@ -18,15 +19,8 @@ from sglang_omni.models.moss_speech.fsm import (
     MODE_TEXT,
     TEXT_ENDOFTEXT,
     Mode,
-    MossSamplingParams,
-    apply_warpers,
-    channel_histories,
-    finalize_row,
     initial_mode,
     next_mode,
-    repetition_penalty_scores,
-    row_selected_token,
-    sample_row,
 )
 from sglang_omni.models.moss_speech.hf_config import MossSpeechConfig
 from sglang_omni.models.moss_speech.model_runner import MossSpeechModelRunner
@@ -38,6 +32,7 @@ from sglang_omni.models.moss_speech.request_builders import (
     extract_output_codes,
     preprocess_request,
 )
+from sglang_omni.models.moss_speech.sampling import MossSamplingParams, sample_tokens
 from sglang_omni.models.moss_speech.sglang_model import MossSpeechModelOutput
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import SchedulerRequest
@@ -51,62 +46,48 @@ from tests.unit_test.fixtures.moss_speech import (
     SPEECH_CONFIG,
     TEXT_VOCAB,
     TextTokenizer,
+    make_codec,
 )
 
 
 @pytest.mark.parametrize(
-    "scores,top_p,top_k,temperature",
-    [
-        ([1.0, 1.0, 0.0, -1.0], 0.3, -1, 1.0),
-        ([0.0, 0.0, 0.0, 0.0], 0.3, -1, 1.0),
-        ([0.0, 0.0, 0.0, 0.0], 0.5, -1, 1.0),
-        ([0.0, 0.0, 0.0, 0.0], 0.500001, -1, 1.0),
-        ([4.0, 2.0, 2.0, -1.0], 0.8, 2, 0.7),
-        ([1.0, 1.0, 0.0, -1.0], 1.0, -1, 1.0),
-        ([4.0, 2.0, 2.0, -1.0], 0.99, 1, 2.0),
-    ],
+    "top_p,top_k,temperature",
+    [(1.0, -1, 1.0), (0.8, -1, 0.7), (1.0, 3, 1.3), (0.7, 4, 0.6)],
 )
-def test_warpers_match_transformers_at_ties_and_boundaries(
-    scores: list[float], top_p: float, top_k: int, temperature: float
+def test_batched_filters_match_transformers(
+    top_p: float, top_k: int, temperature: float
 ) -> None:
-    """Tied logits previously retained a different nucleus from Transformers."""
-    logits = torch.tensor(scores, dtype=torch.float32)
-    token_ids = torch.zeros((1, 1), dtype=torch.long)
-    expected = logits[None].clone()
-    if temperature != 1.0:
-        expected = TemperatureLogitsWarper(temperature)(token_ids, expected)
-    else:
-        pass
-    if top_k > 0:
-        expected = TopKLogitsWarper(top_k)(token_ids, expected)
-    else:
-        pass
-    if top_p < 1.0:
-        expected = TopPLogitsWarper(top_p)(token_ids, expected)
-    else:
-        pass
-    parameters = MossSamplingParams(
-        do_sample=True, top_p=top_p, top_k=top_k, temperature=temperature
+    """The batch also holds a greedy row and an unfiltered row, which must not change the filters."""
+    generator = torch.Generator().manual_seed(5)
+    logits = torch.randn(3, 12, generator=generator)
+    seen_tokens = torch.zeros(3, 12, dtype=torch.bool)
+    seen_tokens[:, [0, 1, 4]] = True
+    warpers = LogitsProcessorList(
+        [
+            RepetitionPenaltyLogitsProcessor(1.7),
+            TemperatureLogitsWarper(temperature),
+            TopKLogitsWarper(top_k if top_k > 0 else 12),
+            TopPLogitsWarper(top_p),
+        ]
     )
-    torch.testing.assert_close(
-        apply_warpers(logits, parameters), expected[0], rtol=0, atol=0
-    )
-
-
-@pytest.mark.parametrize("penalty", [1.0, 1.7])
-def test_repetition_penalty_matches_transformers_without_changing_input(
-    penalty: float,
-) -> None:
-    logits = torch.tensor([2.0, -2.0, 1.0, -0.5, 0.0])
-    history = torch.tensor([0, 1, 1, 4])
-    original = logits.clone()
-    expected = RepetitionPenaltyLogitsProcessor(penalty)(
-        history[None], logits[None].clone()
-    )[0]
-    torch.testing.assert_close(
-        repetition_penalty_scores(logits, history, penalty), expected, rtol=0, atol=0
-    )
-    assert torch.equal(logits, original)
+    expected = warpers(torch.tensor([[0, 1, 1, 4]]), logits[:1].clone()).softmax(-1)
+    parameters = [
+        MossSamplingParams(
+            do_sample=True,
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            repetition_penalty=1.7,
+        ),
+        MossSamplingParams(),
+        MossSamplingParams(do_sample=True),
+    ]
+    for _ in range(50):
+        noise = torch.empty(3, 12).exponential_(generator=generator)
+        tokens = sample_tokens(logits, seen_tokens, parameters, noise)
+        assert tokens[0] == (expected / noise[:1]).argmax()
+        assert tokens[1] == logits[1].argmax()
+        assert tokens[2] == (logits[2].softmax(-1) / noise[2]).argmax()
 
 
 @pytest.mark.parametrize(
@@ -130,11 +111,6 @@ def test_modality_transitions_keep_audio_end_precedence(
         initial_mode(torch.tensor([prompt_row]), config=SPEECH_CONFIG) == current_mode
     )
     assert next_mode(last_row, current_mode, config=SPEECH_CONFIG) == expected_mode
-    finalized = finalize_row(42, 7, expected_mode, config=SPEECH_CONFIG)
-    assert finalized == ((MODALITY_PAD, 7) if expected_mode == MODE_AUDIO else (42, 7))
-    assert row_selected_token(finalized, config=SPEECH_CONFIG) == (
-        7 if expected_mode == MODE_AUDIO else 42
-    )
 
 
 def test_custom_checkpoint_tokens_follow_the_request_through_sampling() -> None:
@@ -153,7 +129,7 @@ def test_custom_checkpoint_tokens_follow_the_request_through_sampling() -> None:
         ),
         {},
     )
-    prepared = preprocess_request(payload, TextTokenizer(), config=config)
+    prepared = preprocess_request(payload, TextTokenizer(), make_codec(), config=config)
     native = build_sglang_moss_request(prepared, config=config)
     assert native.req.vocab_size == 152000
     assert torch.all(native.prompt_rows[:, 1] == 12)
@@ -179,111 +155,54 @@ def test_custom_checkpoint_tokens_follow_the_request_through_sampling() -> None:
     assert result.output_text_token_ids == [151701]
 
 
-def test_greedy_sampling_bypasses_warpers_and_penalizes_each_channel() -> None:
-    text_logits = torch.tensor([5.0, 4.9, 4.9, -4.0])
-    audio_logits = torch.full((AUDIO_VOCAB,), -10.0)
-    audio_logits[3], audio_logits[4], audio_logits[16390] = 5.0, 4.9, 100.0
-    original_text, original_audio = text_logits.clone(), audio_logits.clone()
-    parameters = MossSamplingParams(
-        do_sample=False, temperature=0.0, top_p=0.01, top_k=1, repetition_penalty=2.0
-    )
-    assert sample_row(
-        text_logits,
-        audio_logits,
-        parameters,
-        torch.tensor([0]),
-        torch.tensor([3]),
-        config=SPEECH_CONFIG,
-    ) == (1, 4)
-    assert torch.equal(text_logits, original_text)
-    assert torch.equal(audio_logits, original_audio)
-
-
-def test_sample_row_uses_text_then_audio_rng_draw_order() -> None:
-    text_logits = torch.tensor([1.0, -1.0, 0.5, 0.1])
-    audio_logits = torch.tensor([0.0, 0.2, 0.3, -0.1])
-    parameters = MossSamplingParams(do_sample=True, top_p=1.0)
-    generator = torch.Generator().manual_seed(97)
-    expected_generator = torch.Generator().manual_seed(97)
-    expected = (
-        int(
-            torch.multinomial(text_logits.softmax(-1), 1, generator=expected_generator)
-        ),
-        int(
-            torch.multinomial(audio_logits.softmax(-1), 1, generator=expected_generator)
-        ),
-    )
-    row = sample_row(
-        text_logits,
-        audio_logits,
-        parameters,
-        torch.empty(0, dtype=torch.long),
-        torch.empty(0, dtype=torch.long),
-        SPEECH_CONFIG,
-        generator,
-    )
-    assert row == expected
-    assert torch.equal(generator.get_state(), expected_generator.get_state())
-
-
-def test_request_rng_history_and_retry_are_independent_of_other_requests() -> None:
-    prompt = torch.tensor([[1, AUDIO_PAD], [SOSP, AUDIO_PAD]])
-    first = MossSpeechSGLangRequestData(prompt_rows=prompt, effective_seed=123)
-    unrelated = MossSpeechSGLangRequestData(
-        prompt_rows=prompt.clone(), effective_seed=456
-    )
-    parameters = MossSamplingParams(do_sample=True)
-    text_logits, audio_logits = torch.zeros(8), torch.zeros(8)
-    caller_rng = torch.get_rng_state().clone()
-    expected_generator = torch.Generator().manual_seed(123)
-    expected_rows = [
-        sample_row(
-            text_logits,
-            audio_logits,
-            parameters,
-            torch.tensor([1]),
-            torch.tensor([AUDIO_PAD]),
-            SPEECH_CONFIG,
-            expected_generator,
+def test_sampled_rows_do_not_depend_on_other_requests() -> None:
+    """A seeded reply must repeat whichever requests share its batch."""
+    runner = object.__new__(MossSpeechModelRunner)
+    runner.model = SimpleNamespace(
+        config=MossSpeechConfig(
+            vocab_size=64,
+            audio_vocab_size=32,
+            modality_pad_token_id=60,
+            audio_pad_token_id=30,
+            sosp_token_id=61,
+            eosp_token_id=20,
         )
-        for _ in range(3)
-    ]
-    for _ in range(3):
-        for request in (unrelated, first):
-            histories = channel_histories(request.prompt_rows, request.output_rows)
-            request.output_rows.append(
-                sample_row(
-                    text_logits,
-                    audio_logits,
-                    parameters,
-                    *histories,
-                    SPEECH_CONFIG,
-                    MossSpeechModelRunner.generator_for(request, torch.device("cpu")),
-                )
+    )
+
+    def make_request(seed: int, top_k: int) -> SchedulerRequest:
+        return SchedulerRequest(
+            request_id=str(seed),
+            data=MossSpeechSGLangRequestData(
+                prompt_rows=torch.tensor([[1, 30], [2, 30]]),
+                effective_seed=seed,
+                params=MossSamplingParams(
+                    do_sample=True, top_k=top_k, repetition_penalty=1.3
+                ),
+            ),
+        )
+
+    def generate(batches: list[list[SchedulerRequest]]) -> None:
+        logits_generator = torch.Generator().manual_seed(11)
+        for requests in batches:
+            text_logits = torch.randn(1, 64, generator=logits_generator)
+            audio_logits = torch.randn(1, 32, generator=logits_generator)
+            # The decode graph returns more rows than the batch holds.
+            output = MossSpeechModelOutput(
+                next_token_logits=None,
+                text_logits=text_logits.repeat(4, 1),
+                audio_logits=audio_logits.repeat(4, 1),
             )
-    assert first.output_rows == expected_rows
-    text_history, audio_history = channel_histories(
-        first.prompt_rows, first.output_rows
+            runner.sample_next_token_ids(output, None, None, requests)
+
+    alone, shared, neighbor = (
+        make_request(7, 5),
+        make_request(7, 5),
+        make_request(8, -1),
     )
-    assert text_history.tolist() == [1, SOSP] + [row[0] for row in expected_rows]
-    assert audio_history.tolist() == [AUDIO_PAD, AUDIO_PAD] + [
-        row[1] for row in expected_rows
-    ]
-    first = MossSpeechSGLangRequestData(prompt_rows=prompt, effective_seed=123)
-    restarted = MossSpeechModelRunner.generator_for(first, torch.device("cpu"))
-    assert (
-        sample_row(
-            text_logits,
-            audio_logits,
-            parameters,
-            torch.tensor([1]),
-            torch.tensor([AUDIO_PAD]),
-            SPEECH_CONFIG,
-            restarted,
-        )
-        == expected_rows[0]
-    )
-    assert torch.equal(caller_rng, torch.get_rng_state())
+    generate([[alone]] * 6)
+    generate([[shared], [neighbor, shared], [shared, neighbor]] * 2)
+    assert alone.data.output_rows == shared.data.output_rows
+    assert len({row for row in alone.data.output_rows}) > 1
 
 
 def assert_request_rng_preserves_torch_seed(device: torch.device, seed: int) -> None:
@@ -345,7 +264,9 @@ def test_sampled_tokens_use_engine_termination_state(
         {},
     )
     native = build_sglang_moss_request(
-        preprocess_request(payload, TextTokenizer(), config=SPEECH_CONFIG),
+        preprocess_request(
+            payload, TextTokenizer(), make_codec(), config=SPEECH_CONFIG
+        ),
         config=SPEECH_CONFIG,
     )
     request = SchedulerRequest(request_id=payload.request_id, data=native)
