@@ -20,6 +20,8 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsMetadata
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.models.qwen3 import Qwen3ForCausalLM
+from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.audio.vad import StatelessVAD
@@ -714,6 +716,46 @@ def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
     with envs.SGLANG_RAGGED_VERIFY_MODE.override("static"):
         model_runner = bootstrap_module.create_thinker_scheduler(server_args)
     assert model_runner.speculative_repetition_penalty_owner == penalty_owner
+
+
+@pytest.mark.parametrize("hybrid_backbone", [True, False])
+def test_draft_captures_the_output_of_each_target_layer(hybrid_backbone: bool) -> None:
+    """MiniCPM-o 5.5 gave the draft each target layer's input instead of its output."""
+    thinker = thinker_module.MiniCPMOThinkerForCausalLM.__new__(
+        thinker_module.MiniCPMOThinkerForCausalLM
+    )
+    torch.nn.Module.__init__(thinker)
+    thinker.hybrid_backbone = hybrid_backbone
+    thinker.capture_hidden_for_talker = False
+    backbone = Qwen3_5MoeForCausalLM if hybrid_backbone else Qwen3ForCausalLM
+    thinker.language_model = backbone.__new__(backbone)
+    torch.nn.Module.__init__(thinker.language_model)
+    if hybrid_backbone:
+        thinker.language_model.layers = torch.nn.ModuleList(
+            torch.nn.Identity() for _ in range(40)
+        )
+    else:
+        thinker.language_model.pp_group = SimpleNamespace(is_last_rank=True)
+        thinker.language_model.model = torch.nn.Module()
+
+    target_layer_ids = [0, 3, 38]
+    for _ in range(2):
+        thinker.set_dflash_layers_to_capture(target_layer_ids)
+        assert thinker.model.layers_to_capture == [1, 4, 39]
+
+
+@pytest.mark.parametrize("target_layer_ids", [[0, 39], [3, 3]])
+def test_hybrid_draft_rejects_invalid_targets_before_capture(
+    target_layer_ids: list[int],
+) -> None:
+    thinker = thinker_module.MiniCPMOThinkerForCausalLM.__new__(
+        thinker_module.MiniCPMOThinkerForCausalLM
+    )
+    thinker.hybrid_backbone = True
+    thinker.language_model = Mock(layers=range(40))
+    with pytest.raises(ValueError, match="target layer"):
+        thinker.set_dflash_layers_to_capture(target_layer_ids)
+    thinker.language_model.set_dflash_layers_to_capture.assert_not_called()
 
 
 @pytest.mark.parametrize(

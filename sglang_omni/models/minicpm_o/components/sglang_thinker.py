@@ -140,7 +140,21 @@ class MiniCPMOThinkerForCausalLM(nn.Module):
         self.keep_hidden_rows_for_talker()
 
     def set_dflash_layers_to_capture(self, layer_ids: list[int]) -> None:
-        self.language_model.set_dflash_layers_to_capture(layer_ids)
+        if self.hybrid_backbone:
+            # note (Shichang Liao): The bare Qwen3.5 stack captures layer inputs, while the draft names layer outputs.
+            last_layer = len(self.language_model.layers) - 1
+            if layer_ids != sorted(set(layer_ids)) or not all(
+                0 <= layer_id < last_layer for layer_id in layer_ids
+            ):
+                raise ValueError(
+                    f"Draft target layer IDs must be strictly increasing in [0, {last_layer}), got {layer_ids}"
+                )
+            else:
+                self.language_model.set_dflash_layers_to_capture(
+                    [layer_id + 1 for layer_id in layer_ids]
+                )
+        else:
+            self.language_model.set_dflash_layers_to_capture(layer_ids)
         self.keep_hidden_rows_for_talker()
 
     def keep_hidden_rows_for_talker(self) -> None:
