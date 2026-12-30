@@ -25,9 +25,12 @@ const (
 	mostOutput = 2048 // bytes kept of what a gateway writes
 
 	// failedRequest starts a line on standard error that says why a request failed
-	// (LOG_PREFIX of gateway/session/failures.py). Only these go to the log while
-	// SGLive runs: the other lines can hold what the user said.
+	// (LOG_PREFIX of gateway/session/failures.py), and micChange one that says who
+	// turned the microphone on or off (MIC_LOG_PREFIX of gateway/session/bar_control.py).
+	// Only these go to the log while SGLive runs: the other lines can hold what the
+	// user said.
 	failedRequest = "SGLive could not do a request: "
+	micChange     = "SGLive microphone: "
 )
 
 // startLine is the first line on the gateway's standard input, and the only
@@ -65,6 +68,8 @@ func (g Gateway) spawn(args []string, start startLine) (*Run, error) {
 	r.requests.each = func(line []byte) {
 		if bytes.HasPrefix(line, []byte(failedRequest)) {
 			g.log("warning", r.scrub(string(line)))
+		} else if bytes.HasPrefix(line, []byte(micChange)) {
+			g.log("debug", string(line))
 		}
 	}
 	r.cmd.Stdout, r.cmd.Stderr = &r.out, io.MultiWriter(&r.errs, &r.requests)

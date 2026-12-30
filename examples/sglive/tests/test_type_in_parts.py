@@ -90,6 +90,7 @@ def test_the_parts_are_the_text_that_was_typed_at_once(
     "reply",
     [
         "type weather in Pittsburgh\nenter\n",
+        "type " + "1" * model.TEXT_PART_CHARS + ".50\nenter\n",
         'type_json "eggs\\nbread"\nkey Tab\n',
         # Plain type refuses a JSON string, and only its end shows that it is one.
         "type " + json.dumps(FIRST + "\n" + REST) + "\n",
@@ -434,6 +435,14 @@ def test_memory_keeps_a_growing_text_as_one_action() -> None:
     grown = {"type": "action_text", "action": {"action": "type", "text": "Dear team"}}
     asyncio.run(gateway.on_executor_event(grown))
     assert gateway.memory.lines() == ['User: "Write the mail"']
-    gateway.memory.record(EventKind.ACTION, "type Dear")
+    assert not gateway.task_actions
+    first = {
+        "type": "action",
+        "action": {"action": "type", "text": "Dear"},
+        "model_ms": 0,
+        "prompt_tokens": 0,
+    }
+    asyncio.run(gateway.on_executor_event(first))
     asyncio.run(gateway.on_executor_event(grown))
     assert gateway.memory.lines()[1:] == ["  you: type Dear team"]
+    assert gateway.task_actions == ["type Dear team"]

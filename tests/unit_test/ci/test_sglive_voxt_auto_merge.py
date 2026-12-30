@@ -478,13 +478,11 @@ def test_process_pull_request_waits_on_stale_approval_and_blocks_sticky_change_r
         ),
         (
             ["Voxt/app/main.go", "sglang_omni_mlx/runtime/asr.py"],
-            frozenset({"run-mac-metal-ci"}),
+            frozenset({"run-mac-ci"}),
             [
                 make_check("lint", check_run_id=1),
                 make_check("description", check_run_id=2),
                 make_check("mac-ci-gate", check_run_id=3),
-                make_check("mac-metal-ci-gate", check_run_id=4),
-                make_check("native MLX Metal (API + golden)", check_run_id=5),
             ],
             (
                 "go (rest)",
@@ -676,39 +674,6 @@ def test_process_pull_request_enforces_description_docs_and_markdown_workflow_ga
     assert decision.status == "blocked"
     assert decision.failed_checks == expected_failed
     assert client.merge_calls == []
-
-
-def test_process_pull_request_enforces_mlx_metal_suite_when_labeled() -> None:
-    mlx_pull = make_pull_request(
-        pull_number=6601,
-        labels=frozenset({"run-mac-ci", "run-mac-metal-ci"}),
-        reported_changed_files=1,
-    )
-    mlx_client = RecordingGitHubClient(
-        pull_request=mlx_pull,
-        changed_files=[ChangedFile(filename="sglang_omni_mlx/native/src/runtime.cpp")],
-        reviews=[make_review("cosekii", "APPROVED", commit_id=HEAD_SHA)],
-        check_runs=[
-            make_check("lint", check_run_id=1),
-            make_check("description", check_run_id=2),
-            make_check("mac-ci-gate", check_run_id=3),
-            make_check("native runtime (build + protocol)", check_run_id=4),
-            make_check("mac-metal-ci-gate", check_run_id=5),
-            make_check(
-                "native MLX Metal (API + golden)",
-                check_run_id=6,
-                status="in_progress",
-                conclusion=None,
-            ),
-        ],
-        permissions={"cosekii": "write"},
-    )
-
-    mlx_decision = AUTO_MERGE.process_pull_request(6601, mlx_client)
-
-    assert mlx_decision.status == "waiting"
-    assert mlx_decision.pending_checks == ("native MLX Metal (API + golden)",)
-    assert mlx_client.merge_calls == []
 
 
 @pytest.mark.parametrize(
@@ -920,7 +885,6 @@ def test_auto_merge_workflows_enforce_trusted_default_branch_boundary() -> None:
         "PR description",
         "Voxt CI",
         "Mac CI",
-        "Mac Metal CI",
         "Playground Test",
         "Docs Check",
     }

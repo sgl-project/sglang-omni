@@ -170,7 +170,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
 		a.overlayStyleChanged()
 	}
-	if old.Appearance.Palette != new.Appearance.Palette {
+	if old.Appearance.Palette != new.Appearance.Palette || old.Appearance.CardTint != new.Appearance.CardTint {
 		a.invalidatePaletteOverlays()
 	}
 	if old.Appearance.Font != new.Appearance.Font {
@@ -181,6 +181,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	}
 	if old.Models.KeepLoaded != new.Models.KeepLoaded {
 		a.applyKeepLoaded(new.Models) // models_keep.go
+	}
+	if old.Models.KeepResident != new.Models.KeepResident {
+		a.applyKeepResident(new.Models)
 	}
 	if !reflect.DeepEqual(old.Providers, new.Providers) || old.Network != new.Network {
 		a.readUnreadKeys() // remote_link.go: a setup that came over
@@ -244,9 +247,10 @@ func (a *app) settingsShown(sub string) {
 	case "/models":
 		a.modelsShown() // models_memory.go
 	case "/appearance":
-		a.colorEditorOpen = false
+		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
+		a.watchAccessibility()
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
@@ -288,7 +292,20 @@ func (a *app) settingsModelsViewState() *settingsModelsViewState {
 }
 
 func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
-	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: a.settingsOpen, path: a.setRouter.Path(), shownPath: a.shownPath(), locale: i18n.Locale(), search: a.settingsForm.search}
+	currentPath := a.setRouter.Path()
+	featurePath := ""
+	if !a.settingsOpen {
+		if id, ok := featurePageSection(a.router.Path()); ok {
+			featurePath = id
+			currentPath = "/" + id
+		}
+	}
+	open := a.settingsOpen || featurePath != ""
+	search := a.settingsForm.search
+	if featurePath != "" {
+		search = ""
+	}
+	key := settingsDialogCacheKey{hidden: strings.Join(a.prefs.Features.Hidden, " "), open: open, path: currentPath, shownPath: a.shownPath(), locale: i18n.Locale(), search: search}
 	if !a.dialogCache.valid || a.dialogCache.key != key {
 		a.dialogCache.state = buildSettingsDialogViewState(settingsSections(a.prefs.Features), key.open, key.path, key.shownPath)
 		a.dialogCache.key, a.dialogCache.valid = key, true
@@ -298,7 +315,7 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 		return state
 	}
 	current := strings.TrimPrefix(state.Path, "/")
-	if strings.TrimSpace(a.settingsForm.search) != "" {
+	if strings.TrimSpace(search) != "" {
 		state.SearchSectionStates = map[string]settingsDialogSearchSectionState{}
 		for _, section := range state.Sections {
 			if section.ID == current {
@@ -317,81 +334,88 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 	return state
 }
 
+// settingsDialogLocal is the interface-local state shared by Settings and
+// top-level feature pages. The section models are the same in both places.
+func (a *app) settingsDialogLocal() settingsDialogLocalUI {
+	local := settingsDialogLocalUI{
+		Router: a.setRouter, Form: &a.settingsForm,
+		HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
+		Updates: &a.updUI, Models: &a.modelsLocalUI,
+		Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
+		Feature: a.fui, Meeting: a.meetingUI,
+		Lab: &a.lab.ui, AppRules: &a.aeUI,
+	}
+	if a.lab.test != nil {
+		local.Test = &a.lab.test.llmDebugUI
+	}
+	return local
+}
+
+// showFeaturePage draws a feature's ordinary top-level page using its
+// existing Settings section content.
+func (a *app) showFeaturePage(c *uiContext) {
+	featureSettingsPage(c, a.settingsDialogModel(a.now()), a, a.settingsDialogLocal())
+}
+
 // settingsDialogSectionModel builds one section's state. Global search calls it
-// for the other sections first, so the current section determines lastSettings.
+// for the other sections first, so their controls are available to search.
 func (a *app) settingsDialogSectionModel(state *settingsDialogViewState, id string, now time.Time) {
 	switch id {
 	case "general", "languages":
-		a.lastSettings = id
 		section := a.generalSettingsModel()
 		state.General = &section
 	case "models", "language-models":
-		a.lastSettings = id
 		state.Models = a.settingsModelsViewState()
 		if id == "language-models" && a.router.Path() == tasksPath {
 			state.Models.TaskModelHint = i18n.T("Task models must support the OpenAI Chat Completions API, streaming and tool calls.")
 		}
 	case "transcribe", "translate", "rewrite":
-		a.lastSettings = id
 		section := a.featurePageModel(id)
 		choice := a.featureModelChoice(id)
 		state.Feature, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(id)
 	case "meetings":
-		a.lastSettings = "meetings"
 		section := a.meetingSettingsModel()
 		choice := meetingModelChoice(section)
 		state.Meeting, state.Choice = &section, &choice
 		state.Lab, state.Test = a.labModel(), a.labTestModel(labMeetingPart(&a.lab.ui))
 	case labTasks:
-		a.lastSettings = labTasks
 		section := a.tasksSettingsModel()
 		state.Tasks, state.Lab = &section, a.labModel()
 	case "how-it-works":
-		a.lastSettings = "how-it-works"
 		state.Lab = a.labModel()
 	case "app-enhancement":
-		a.lastSettings = "app-enhancement"
 		section := a.appEnhancementModel()
 		state.AppRules = &section
 	case "experiments":
-		a.lastSettings = "experiments"
 		section := a.experimentalSettingsModel()
 		state.Experiments = &section
 	case "permissions":
-		a.lastSettings = "permissions"
 		section := a.permissionsModel()
 		state.Permissions = &section
 	case "audio":
-		a.lastSettings = "audio"
 		section := a.audioSettingsModel(now)
 		state.Audio = &section
 	case "shortcuts":
-		a.lastSettings = "shortcuts"
 		section := a.shortcutsSettingsModel()
 		state.Shortcuts = &section
 	case "sglive":
-		a.lastSettings = "sglive"
 		section := a.sgliveSettingsModel()
 		state.SGLive = &section
 	case "appearance":
-		a.lastSettings = "appearance"
 		section := a.appearanceSettingsModel()
 		state.Appearance = &section
 		overlay := a.overlaySettingsModel()
 		state.Overlay = &overlay
 	case "privacy":
-		a.lastSettings = "privacy"
 		section := a.privacySettingsModel(now)
 		state.Privacy = &section
 	case "storage":
-		a.lastSettings = "storage"
 		section := a.storageSettingsModel()
 		state.Storage = &section
 		privacy := a.privacySettingsModel(now)
 		state.Privacy = &privacy
 	case "about":
-		a.lastSettings = "about"
 		section := a.aboutSettingsModel()
 		state.About = &section
 		updates := a.updatesSettingsModel(now)

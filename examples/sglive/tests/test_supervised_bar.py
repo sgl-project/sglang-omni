@@ -232,6 +232,9 @@ def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:
     assert "sk-secret" not in gateway.read("errors")
     assert gateway.mics() == [True, False, True, True]
     assert {event["event"] for event in gateway.events} == {"ready", "mic"}
+    errors = gateway.read("errors")
+    for line in ("Voxt turns it on", "the bar turns it on", "it is on"):
+        assert f"SGLive microphone: {line}\n" in errors
 
 
 def test_typing_in_the_bar_is_reported(launch) -> None:

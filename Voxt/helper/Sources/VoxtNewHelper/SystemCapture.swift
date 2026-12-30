@@ -25,6 +25,12 @@ func defaultOutput() -> (id: AudioObjectID, uid: String)? {
     return (id, uid)
 }
 
+private func nominalSampleRate(_ device: AudioObjectID) -> Double? {
+    var rate = 0.0
+    guard property(device, kAudioDevicePropertyNominalSampleRate, &rate), rate.isFinite, rate > 0 else { return nil }
+    return rate
+}
+
 /// The Core Audio process object of pid, nil when it has none (a process
 /// that never played sound).
 private func processObject(_ pid: Int32) -> AudioObjectID? {
@@ -55,11 +61,14 @@ final class SystemTap: @unchecked Sendable {
     private var procID: AudioDeviceIOProcID?
     private var listener: AudioObjectPropertyListenerBlock?
     private var streamConfigListener: AudioObjectPropertyListenerBlock?
+    private var sampleRateListener: AudioObjectPropertyListenerBlock?
     private let notified = OSAllocatedUnfairLock(initialState: false)
     private var defaultOutputAddress = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                                   mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
     private var inputStreamConfigAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                                                       mScope: kAudioDevicePropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+    private var nominalSampleRateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                                                      mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
 
     /// Makes the tap of plan and its aggregate device; device_unavailable
     /// without an output.
@@ -101,7 +110,6 @@ final class SystemTap: @unchecked Sendable {
         }
         tapID = tap
         aggregateID = agg
-        format = f
         let notified = self.notified
         let block: AudioObjectPropertyListenerBlock = { _, _ in
             let shouldNotify = notified.withLock { already in
@@ -111,8 +119,14 @@ final class SystemTap: @unchecked Sendable {
             }
             if shouldNotify { outputChanged() }
         }
-        // Subscribe before reading the subdevice input buffer count so a stream
-        // configuration change between the query and listener registration is not missed.
+        // Subscribe before reading either rate or stream configuration so a
+        // change between a query and listener registration is not missed.
+        if AudioObjectAddPropertyListenerBlock(agg, &nominalSampleRateAddress, queue, block) == noErr {
+            sampleRateListener = block
+        }
+        // The IOProc runs at the aggregate's nominal rate, which can differ
+        // from kAudioTapPropertyFormat (notably when Bluetooth switches to HFP).
+        format = systemTapFormat(f, aggregateSampleRate: nominalSampleRate(agg) ?? nominalSampleRate(out.id))
         if AudioObjectAddPropertyListenerBlock(out.id, &inputStreamConfigAddress, queue, block) == noErr {
             streamConfigListener = block
         }
@@ -144,6 +158,10 @@ final class SystemTap: @unchecked Sendable {
         if let l = streamConfigListener {
             AudioObjectRemovePropertyListenerBlock(deviceID, &inputStreamConfigAddress, queue, l)
             streamConfigListener = nil
+        }
+        if let l = sampleRateListener {
+            AudioObjectRemovePropertyListenerBlock(aggregateID, &nominalSampleRateAddress, queue, l)
+            sampleRateListener = nil
         }
         if let p = procID {
             AudioDeviceStop(aggregateID, p)
