@@ -792,6 +792,9 @@ def create_sglang_thinker_executor_from_config(
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
+        operator_selected_prefill_backend=operator_selected_prefill_backend(
+            server_args_overrides
+        ),
     )
     if speculative_algorithm.is_none():
         pass

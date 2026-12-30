@@ -657,6 +657,79 @@ def test_the_thinker_graph_reserves_an_embedding_input_only_when_it_replays_pref
     )
 
 
+def test_the_thinker_does_not_start_when_its_prefill_graphs_were_not_captured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SGLang can skip the capture and serve eagerly, so a config that asks for prefill graphs checks that it got them."""
+    worker = SimpleNamespace(model_runner=object())
+    attest = Mock(side_effect=RuntimeError("no prefill graph was captured"))
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(return_value=(worker, None, None, None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.utils.cuda_graph_batch_validator.attest_prefill_cuda_graphs",
+        attest,
+    )
+    server_args = SimpleNamespace(
+        disable_cuda_graph=False,
+        speculative_algorithm=None,
+        cuda_graph_config=prefill_graph_config("breakable"),
+    )
+
+    with pytest.raises(RuntimeError, match="no prefill graph was captured"):
+        bootstrap_module.create_thinker_scheduler(
+            server_args, operator_selected_prefill_backend=True
+        )
+
+    attest.assert_called_once_with(worker.model_runner, operator_selected=True)
+
+
+@pytest.mark.parametrize(
+    ("server_args_overrides", "operator_selected"),
+    [({"cuda_graph_backend_prefill": "breakable"}, True), ({}, False)],
+)
+def test_the_thinker_stage_reports_whether_its_config_chose_the_prefill_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    server_args_overrides: dict[str, object],
+    operator_selected: bool,
+) -> None:
+    built: dict[str, object] = {}
+    monkeypatch.setattr(
+        stages_module, "checkpoint_uses_hybrid_backbone", lambda model_path: True
+    )
+    monkeypatch.setattr(
+        stages_module, "build_sglang_server_args", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        stages_module,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(mem_fraction_static=0.5),
+    )
+    monkeypatch.setattr(stages_module, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(
+        stages_module,
+        "create_thinker_scheduler",
+        lambda server_args, gpu_id, **kwargs: built.update(kwargs),
+    )
+
+    stages_module.create_sglang_thinker_executor_from_config(
+        "model", server_args_overrides=server_args_overrides
+    )
+
+    assert built["operator_selected_prefill_backend"] is operator_selected
+
+
 @pytest.mark.parametrize(
     ("mode", "error", "message"),
     [

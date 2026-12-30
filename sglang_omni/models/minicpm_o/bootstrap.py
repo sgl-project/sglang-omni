@@ -26,6 +26,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     get_prefill_cuda_graph_backend,
 )
 from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
+from sglang_omni.utils import cuda_graph_batch_validator
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -66,7 +67,6 @@ def create_talker_scheduler(
     from sglang_omni.scheduling.sglang_backend.output_processor import (
         SGLangOutputProcessor,
     )
-    from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
     server_config = resolved_view(server_args)
@@ -205,6 +205,7 @@ def create_thinker_scheduler(
     enable_async_decode: bool = True,
     async_decode_min_batch_size: int = 1,
     speech_enabled: bool = False,
+    operator_selected_prefill_backend: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
     """Create a thinker scheduler with optional hidden-state capture for speech."""
     from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -229,6 +230,9 @@ def create_thinker_scheduler(
 
     cfg = resolved_view(server_args)
     want_cuda_graph = not bool(cfg.disable_cuda_graph)
+    replays_prefill = (
+        get_prefill_cuda_graph_backend(server_args) == CudaGraphBackend.BREAKABLE
+    )
     speculative_algorithm = SpeculativeAlgorithm.from_string(cfg.speculative_algorithm)
     speculative = not speculative_algorithm.is_none()
     if speculative_algorithm.is_dspark() and read_ragged_verify_mode() not in (
@@ -276,10 +280,7 @@ def create_thinker_scheduler(
             model_arch_override="MiniCPMO",
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
-            enable_prefill_input_embeds=(
-                get_prefill_cuda_graph_backend(server_args)
-                == CudaGraphBackend.BREAKABLE
-            ),
+            enable_prefill_input_embeds=replays_prefill,
             supports_speculative_decoding=True,
             speculative_worker_class=(
                 SeededDSparkWorker if speculative_algorithm.is_dspark() else None
@@ -309,6 +310,13 @@ def create_thinker_scheduler(
             pass
         if defer_cuda_graph_capture:
             init_sglang_cuda_graphs(infrastructure[0])
+        else:
+            pass
+        if want_cuda_graph and replays_prefill:
+            cuda_graph_batch_validator.attest_prefill_cuda_graphs(
+                infrastructure[0].model_runner,
+                operator_selected=operator_selected_prefill_backend,
+            )
         else:
             pass
     finally:
