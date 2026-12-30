@@ -400,7 +400,10 @@ def test_a_public_sglang_server_can_still_turn_thinking_off(
         ("kimi-k3", None),
         ("kimi-k3.1-pro", None),
         ("moonshotai/Kimi-K3", None),
-        ("kimi-k2.6", 0),
+        ("kimi-k2.7-code", None),
+        ("kimi-k2.6", None),
+        ("kimi-k2.5", None),
+        ("kimi-k2", 0),
         ("Qwen/Qwen3.8-27B", 0),
     ],
 )
@@ -437,6 +440,7 @@ def test_a_request_shape_keeps_its_token_field_for_openai_models(
         ("kimi-k3", None, "disabled", "low", None),
         ("moonshotai/Kimi-K3.1-Pro", "high", "disabled", "high", None),
         ("kimi-k3", None, "enabled", None, "enabled"),
+        ("kimi-k2.7-code", None, "disabled", "low", None),
         ("kimi-k2.6", None, "disabled", None, "disabled"),
     ],
 )

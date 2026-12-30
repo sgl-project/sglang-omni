@@ -7,6 +7,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 func TestTaskPanelBackgroundRequest(t *testing.T) {
@@ -83,6 +85,8 @@ func TestTaskPanelCapsuleOrder(t *testing.T) {
 		t.Fatal("pending permission did not open safely")
 	}
 	a.panelFold()
+	check(four, "files · Needs your OK", uitext.HotkeyText(settings.DefaultTask))
+	a.updateSettings(func(s *settings.Settings) { s.Features.Task = settings.Hotkey{} })
 	check(four, "files · Needs your OK", "")
 	r.change(four, func(s *harness.Snapshot) {
 		s.State, s.Asks = harness.Working, nil

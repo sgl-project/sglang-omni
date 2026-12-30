@@ -67,6 +67,14 @@ PROFILES = (
         ),
     ),
     (
+        r"(?i)\s*(.*/)?kimi-k2\.7[^/]*$",
+        ModelProfile(custom_temperature=False, thinking_switch=False),
+    ),
+    (
+        r"(?i)\s*(.*/)?kimi-k2\.[56][^/]*$",
+        ModelProfile(custom_temperature=False),
+    ),
+    (
         r"(?i)\s*(.*/)?gpt-6[^/]*$",
         ModelProfile(sglang_extensions=False, custom_temperature=False),
     ),

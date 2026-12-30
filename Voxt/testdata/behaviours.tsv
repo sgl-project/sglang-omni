@@ -1,4 +1,6 @@
 feature	level	check	gap
+Accessibility drag guide in setup and Settings	L	TestAccessibilityGuide	Dragging into System Settings and confirming the grant need a Mac
+Accessibility revocation in setup and Settings	L	TestPermissionsAccessibilityRevoked	Revoking a real grant while the helper is running needs a Mac
 Transcribe	L	TestSessionEndToEnd	Pasting into a real app is checked by hand only
 Voice input while playing audio	L	TestRecordingKeepsPlaybackByDefault	Real output routes require a manual check
 Voice input during a meeting	L	TestMicTeeMeetingEcho	Room echoes and double talk over real speakers need a hardware check
@@ -342,6 +344,7 @@ The SGLive in Voxt: the keys that open it can become the ones that stop it, and 
 The SGLive in Voxt: Esc stops its task again while the helper does not watch the keys	L	TestSGLiveStopWithoutTheHelper	A real crash of the helper is not checked
 The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	L	TestSGLiveTypingBesideACard	The real bar and real keys are not checked
 The SGLive in Voxt: after a microphone that did not open, the next press asks again	L	TestSGLiveMicDoesNotOpen	A real microphone is not checked
+The SGLive in Voxt: the start and stop sounds play when its microphone turns on and off, not while Voxt records	L	TestSGLiveMicSounds	Whether its microphone hears the start sound as words is not checked
 The SGLive in Voxt: quitting does not wait for a question of the Keychain	L	TestSGLiveQuitsWhileTheKeychainAsks	The real Keychain is not checked
 The SGLive in Voxt: utterances go to the recognizer of Transcribe and leave nothing in the history	L	TestSGLiveHears	Measured by hand with Qwen3-ASR 1.7B
 The SGLive in Voxt: a model that cannot work closes the bar with one sentence, and a failure that may pass does not	L	TestSGLiveModelCannotWork	No real service was asked

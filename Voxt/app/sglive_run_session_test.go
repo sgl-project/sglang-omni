@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -149,4 +150,68 @@ func TestSGLiveTypingBesideACard(t *testing.T) {
 	keys(false, false)
 	b.gateway.Crash(t, b.run(1))
 	keys(true, true)
+}
+
+// TestSGLiveMicSounds: the sounds of a recording play when SGLive's microphone
+// turns on and off, however it does, and never into a recording.
+func TestSGLiveMicSounds(t *testing.T) {
+	b := newBarApp(t, "")
+	useTestSounds(t, b.app)
+	var heard []string
+	b.playSound = func(s sounds.Target) { heard = append(heard, s.Name) }
+	want := func(when string, names ...string) {
+		t.Helper()
+		if !slices.Equal(heard, names) {
+			t.Errorf("%s: %q, want %q", when, heard, names)
+		}
+		heard = nil
+	}
+	mic := func(on bool) {
+		t.Helper()
+		b.pump("the microphone", func() bool { return b.sgliveNow().Mic == on })
+	}
+
+	b.openSGLive(true)
+	want("while it starts")
+	mic(true)
+	want("opened", "pebble")
+	b.sgliveMicIs(b.bar.start, true)
+	want("the same state again")
+	b.gateway.ClickMic(t, b.run(1))
+	mic(false)
+	want("a click in the bar", "nib")
+	b.setSGLiveMic(true)
+	mic(true)
+	b.closeSGLive()
+	want("closed while it listens", "pebble", "nib")
+
+	b.openSGLive(true)
+	mic(true)
+	b.gateway.Crash(t, b.run(2))
+	b.phase(sgliveFailed)
+	want("a crash while it listens", "pebble", "nib")
+
+	b.openSGLive(true)
+	mic(true)
+	heard = nil
+	b.record(store.KindTranscribe)
+	b.said(`{"hold":true}`, 1)
+	want("a dictation starts", "pebble")
+	b.setSGLiveMic(false)
+	mic(false)
+	want("off during the dictation")
+	b.cancelSession()
+	b.said(`{"hold":false}`, 1)
+	b.setSGLiveMic(true)
+	mic(true)
+	want("on after the dictation", "pebble")
+
+	b.updateSettings(func(s *settings.Settings) { s.Audio.StopSound = sounds.None })
+	b.setSGLiveMic(false)
+	mic(false)
+	want("no stop sound chosen")
+	b.updateSettings(func(s *settings.Settings) { s.Audio.Sounds = false })
+	b.setSGLiveMic(true)
+	mic(true)
+	want("sounds off")
 }

@@ -123,7 +123,7 @@ class BarControl:
             self.tabs.page.monitor.composing = composing
         if composing:
             if self.executor:
-                self.executor.may_act.user_types()
+                self.executor.may_act.clear()
             else:
                 pass
             if self.pending_executor:
@@ -315,6 +315,8 @@ class BarControl:
             pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
+            if self.dictation_turn is not None:
+                self.dictation_turn.cancelled = True
             if self.dictating:
                 self.mark_speech_consumed(
                     "Dictation ended when the microphone was muted."

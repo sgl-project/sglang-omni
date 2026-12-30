@@ -15,7 +15,7 @@ import (
 // import MyGo's UI (shell.go's aliases do the same).
 type uiColor = ui.Color
 
-func (p *transcriptPreview) place(c *ui.Context, win *mygo.Window, in transcriptPreviewInput, fallback, limit float32) ui.Element {
+func (p *transcriptPreview) place(c *ui.Context, win *mygo.Window, in transcriptPreviewInput, fallback, limit float32, scale float64) ui.Element {
 	if win == nil || in.source == "" {
 		return ui.Element{}
 	}
@@ -25,7 +25,7 @@ func (p *transcriptPreview) place(c *ui.Context, win *mygo.Window, in transcript
 	}
 	height := fallback
 	if p.height > 0 {
-		height = float32(p.height)
+		height = float32(cardUnits(p.height, scale))
 	}
 	return ui.WebView(c, p.view).Height(min(height, limit)).MinWidth(0).Shrink(0)
 }
