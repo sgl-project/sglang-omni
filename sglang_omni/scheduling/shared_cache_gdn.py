@@ -270,7 +270,7 @@ def _fast_gdn_prep_and_verify(
                 conv_state_hist[s].copy_(x_all[:, s : s + 4].transpose(1, 2))
         conv_state.copy_(x_all[:, -4:].transpose(1, 2))
 
-    # Single cast of x_all to fp32 + contiguous vectorized conv1d over ALL k_ver tokens
+    # Single cast of x_all to fp32 + contiguous vectorized conv1d (preserves MTP acceptance rate)
     xf = x_all.float()
     co = (
         xf[:, 0:k_ver] * cw_t[0]
