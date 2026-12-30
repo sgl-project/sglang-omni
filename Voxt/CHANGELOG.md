@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
@@ -145,6 +146,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。

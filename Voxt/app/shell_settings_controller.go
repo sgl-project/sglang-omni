@@ -247,6 +247,7 @@ func (a *app) settingsShown(sub string) {
 		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
+		a.watchAccessibility()
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
