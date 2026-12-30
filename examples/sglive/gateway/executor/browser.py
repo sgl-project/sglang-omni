@@ -1260,7 +1260,7 @@ class BrowserActions:
             return None
 
     def words_wait(self) -> bool:
-        """Whether words began after the check of a step that sends, deletes or pays, and are not judged yet.
+        """Whether words that began after checking a send, deletion, payment or POST still need a verdict.
 
         The check reads the page after it has heard the words out, so words can begin before the press. Asking
         costs nothing when nobody speaks.

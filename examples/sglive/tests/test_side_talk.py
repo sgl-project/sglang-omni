@@ -770,6 +770,12 @@ def test_a_spoken_stop_phrase_asks_the_router(
         ("send it to Bob instead", "change", False),
         ("forget about it", "stop", False),
         ("yes", "ignore", True),
+        ("SGLive, yes.", "change", True),
+        ("小助手，确认。", "change", True),
+        ("sg live go ahead", "change", True),
+        ("小助手，确认一下地址", "change", False),
+        ("Yes, SGLive is the one in the corner.", "ignore", None),
+        ("小助手", "ignore", None),
     ],
 )
 def test_side_talk_does_not_answer_a_confirmation(
@@ -788,6 +794,7 @@ def test_side_talk_does_not_answer_a_confirmation(
             )
 
             async def judge(http, url, model, text, *context, **options) -> str:
+                assert "to_agent" not in options
                 asked.append(options.get("asked"))
                 if verdict is None:
                     raise httpx.ReadTimeout("no answer")
@@ -839,7 +846,7 @@ def test_side_talk_does_not_answer_a_question(
             asked = []
 
             async def judge(http, url, model, text, *context, **options) -> str:
-                asked.append(options.get("asked"))
+                asked.append(options.get("asked") if options.get("to_agent") else None)
                 if verdict is None:
                     raise httpx.ReadTimeout("no answer")
                 else:
@@ -867,6 +874,49 @@ def test_side_talk_does_not_answer_a_question(
                 assert not question.done() and gateway.pending_question is not None
             assert "Which one?" in asked and not client.of("stopped")
             question.cancel()
+
+    asyncio.run(run())
+
+
+def test_words_that_may_answer_a_question_hold_the_send_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "先别发" was read as said to someone else while a question was open, and the Send went out after the answer."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            said, answers = ["先别发", "王磊"], []
+
+            async def judge(http, url, model, text, *context, **options) -> str:
+                return "unsure" if text == "先别发" else "change"
+
+            async def reply(prompt: str, step: int) -> str:
+                if step > 1:
+                    return "done"
+                question = asyncio.create_task(
+                    gateway.ask_user("发给哪个小王？", gateway.executor)
+                )
+                await until(lambda: gateway.pending_question is not None)
+                await say(gateway, 0.6, 1.0)
+                await until(lambda: client.of("ignored"))
+                # The answer may take longer than a doubt lasts.
+                await asyncio.sleep(2.5)
+                said.pop(0)
+                await say(gateway, 0.6, 1.0)
+                answers.append(await asyncio.wait_for(question, 5))
+                return SEND
+
+            gateway.transcribe = AsyncMock(side_effect=lambda *a, **k: said[0])
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(speech, "DOUBT_S", 2.0)
+            monkeypatch.setattr(routing, "judge_for_task", judge)
+            monkeypatch.setattr(
+                first_words, "judge_for_task", AsyncMock(return_value="ignore")
+            )
+            gateway.start_text("发给小王", 0)
+            await until(lambda: asked_to_resume(client) or client.of("done"))
+            assert answers == ["王磊"] and asked_to_resume(client)
+            assert not await page.evaluate("presses")
 
     asyncio.run(run())
 
@@ -2017,16 +2067,25 @@ def test_an_answer_to_a_question_does_not_end_the_hold_of_a_stop_that_waits(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize(("line", "focus"), [(SEND, ""), ("key Enter", "message")])
+@pytest.mark.parametrize(
+    ("line", "focus"),
+    [
+        (SEND, ""),
+        ("key Enter", "message"),
+        ("click 600 700 Next", ""),
+        ("ask click 600 700 Next", ""),
+    ],
+)
 def test_a_stop_that_begins_after_the_check_of_a_send_keeps_it_back(
     monkeypatch: pytest.MonkeyPatch, line: str, focus: str
 ) -> None:
-    """The check hears the words out and then reads the page. "Stop there" began in that time, and the Send went out."""
+    """A stop during the last page read came too late for Send, Enter and a POST button named Next."""
     words = "停"
     said_s, first_half, verdict = SAID[words]
 
     async def run() -> None:
-        async with session(LIST_PAGE) as (gateway, client, page):
+        markup = LIST_PAGE.replace(">Save<", ">Next<")
+        async with session(markup) as (gateway, client, page):
             talks = []
             allowed = Executor.allowed
             if focus:
@@ -2035,15 +2094,14 @@ def test_a_stop_that_begins_after_the_check_of_a_send_keeps_it_back(
                 pass
 
             async def say() -> None:
-                await feed(gateway, LOUD, said_s, CHUNK_S)
+                await feed(gateway, LOUD, said_s - CHUNK_S, CHUNK_S)
                 await feed(gateway, QUIET, 1.0, CHUNK_S)
 
             async def allowed_then_words(self, action: dict, *args, **options) -> bool:
                 is_allowed = await allowed(self, action, *args, **options)
                 if not talks:
-                    # As when the last read of the page takes 50 ms: the first sound is in before the press.
+                    await gateway.on_mic(LOUD)
                     talks.append(asyncio.create_task(say()))
-                    await asyncio.sleep(0.05)
                 else:
                     pass
                 return is_allowed

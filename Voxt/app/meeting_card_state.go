@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
@@ -144,8 +145,11 @@ type meetingCardInput struct {
 	Question                     string
 	// After: the meeting ended, and its card says where it went. Saved: its summary is written, or none is.
 	After, Saved bool
-	Stopped      bool // it can still go on (meetingStop)
-	Font         string
+	// Finishing: the ended meeting's final pass still runs, Percent (0 to 100) done.
+	Finishing bool
+	Percent   int
+	Stopped   bool // it can still go on (meetingStop)
+	Font      string
 	// AutoTarget is the language Automatic translates into now.
 	AutoTarget string
 	Size       settings.CardFrame
@@ -204,7 +208,13 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	}
 	if !live && !starting {
 		state.TimeStays, state.Collapsed, state.Saved = true, false, input.Saved
-		if !input.Saved {
+		switch {
+		case input.Saved:
+		case input.Finishing && input.Percent > 0:
+			state.Note = fmt.Sprintf("%s %d%%", translator.T("Finishing the meeting…"), input.Percent)
+		case input.Finishing:
+			state.Note = translator.T("Finishing the meeting…")
+		default:
 			state.Note = translator.T("Writing the summary")
 		}
 		return state

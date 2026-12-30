@@ -8,6 +8,7 @@ import re
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import Awaitable, Sequence
 
 from gateway.config import settings
@@ -51,6 +52,7 @@ from gateway.executor.page_scripts import (
     PRESSES_BUTTON_JS,
     READ_ICON_JS,
     SNAP_JS,
+    SUBMITS,
     TEXT_INPUTS,
 )
 from gateway.executor.screen import (
@@ -93,6 +95,16 @@ DIALOGS = "dialog,[role=dialog],[role=alertdialog],[aria-modal=true]"
 
 
 APPROVE_ALL = settings.approve_all
+# A step that cannot be undone but neither sends, deletes nor pays waits at most this long.
+CAREFUL_WAIT_S = 1.5
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpeechCheck:
+    """The first wait and the look before the press share one time limit."""
+
+    started_at: float = field(default_factory=time.monotonic)
+    limit_s: float | None = CAREFUL_WAIT_S
 
 
 class DropdownOpen(PlaywrightError):
@@ -696,7 +708,8 @@ class PageChecks:
         activates = presses_focused(action)
         kind = action["action"]
         named = str(action.get("element") or "")
-        if action.get("ask"):
+        presses_button = activates or kind in ("click", "double_click", "long_press")
+        if action.get("ask") and (DESKTOP or not presses_button):
             return True
         elif presses_enter(action):
             # Note (Jiaxin Deng): in a field it sends a message or presses the button of the form.
@@ -706,7 +719,7 @@ class PageChecks:
             return DESKTOP and bool(re.search(r"[\r\n]", action["text"]))
         elif kind in ("key", "press_key", "hold") and not activates:
             return not CARET_KEYS.issuperset(shortcut_tokens(str(action.get("key"))))
-        elif not activates and kind not in ("click", "double_click", "long_press"):
+        elif not presses_button:
             return kind not in UNDONE
         elif MACOS:
             return any(
@@ -720,17 +733,21 @@ class PageChecks:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
                     f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    "const posts=b?.type==='submit'&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
+                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
                     "b.form.matches('form[method=post i]'));"
-                    f"return [posts||!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
+                    f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
                 )
             except PlaywrightError:
                 return True
             else:
+                if waits == "post":
+                    self.heard_out_at = SpeechCheck()
+                    return True
                 return bool(
-                    waits
+                    action.get("ask")
+                    or waits
                     or (labels and not is_harmless_button(labels, named))
                     or (link and await self.leaving_loses(destination=link))
                 )
@@ -903,13 +920,12 @@ class PageChecks:
         )
         # Note (Jiaxin Deng): taken before the wait. "停" began while a Send waited for the verdict on talk, was in
         # no list of that wait, and the press went out 0.33 s after its first sound.
-        heard_from = time.monotonic()
+        if final:
+            self.heard_out_at = SpeechCheck(limit_s=None)
         if (final or await self.may_lose(action, pressed)) and self.hear_out:
-            is_answered = await self.hear_out(final)
-        else:
-            is_answered = False
-        # After the user's answer the step is not heard out a second time.
-        self.heard_out_at = heard_from if final and not is_answered else None
+            # After the user's answer the step is not heard out a second time.
+            if await self.hear_out(self.heard_out_at or SpeechCheck()):
+                self.heard_out_at = None
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
             MACOS
@@ -1157,7 +1173,7 @@ class PageChecks:
         return True
 
     async def hear_late_words(self) -> bool:
-        """Waits for the verdict on words that began after the check of a step that sends, deletes or pays.
+        """Waits for words that began after checking a send, deletion, payment or POST.
 
         True when it waited, as the page may have changed meanwhile. It waits once for a step: as in that check,
         words that begin during the wait do not hold the step, or talk without a pause would never let it send.
@@ -1165,10 +1181,10 @@ class PageChecks:
         if not self.words_wait():
             return False
         else:
-            self.heard_out_at = None
-            await self.hear_out(True)
-            await self.may_act.wait()
-            return True
+            check, self.heard_out_at = self.heard_out_at, None
+            await self.hear_out(check)
+        await self.may_act.wait()
+        return True
 
     async def answered(self, reading: Awaitable):
         """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""

@@ -64,7 +64,12 @@ func (a *app) rebuildMeetingOverlay() {
 		snap.State = p // the press shows before the tracks have stopped or started
 	}
 	ended := after.snap.ID != "" && !a.meetingRecords() && snap.State != meeting.StateAsking
+	finishing, percent := false, 0
 	if ended {
+		// The live meeting is the one that ended while its final pass runs.
+		if a.meetSnap.ID == after.snap.ID && a.meetSnap.State == meeting.StateFinishing {
+			finishing, percent = true, int(a.meetSnap.Progress*100)
+		}
 		snap = after.snap
 	}
 	auto, _ := a.automaticMeetingTarget()
@@ -75,7 +80,7 @@ func (a *app) rebuildMeetingOverlay() {
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
+		After: ended, Saved: after.saved, Finishing: finishing, Percent: percent, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
 		Size: a.meetingCardSize(area), Scale: a.prefs.Appearance.Scale,
 		ActionError: a.meetAction,
 	})

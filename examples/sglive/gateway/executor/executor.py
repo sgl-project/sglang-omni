@@ -44,6 +44,7 @@ from gateway.executor.checks import (
     DropdownOpen,
     NeedlessMark,
     PageChecks,
+    SpeechCheck,
     Unanswered,
 )
 from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
@@ -210,7 +211,16 @@ PAGE_STEP_NOTES = {
 
 Emit = Callable[[dict], Awaitable[None]]
 Confirm = Callable[[dict], Awaitable[bool]]
-HearOut = Callable[[bool], Awaitable[bool]]
+
+
+class HearOut(Protocol):
+    async def __call__(self, check: SpeechCheck) -> bool:
+        pass
+
+
+class HearsWords(Protocol):
+    def __call__(self, check: SpeechCheck) -> bool:
+        pass
 
 
 class Ask(Protocol):
@@ -300,10 +310,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Waits for the verdict on words being spoken before a step that cannot be undone: for a bounded time, or until
     # the verdict when told that the step sends, deletes or pays.
     hear_out: HearOut | None = field(default=None, init=False)
-    # Whether words that began after a time are being said or wait for their verdict, and when the step checked
-    # last, if it sends, deletes or pays, had the words up to then heard out: see BrowserActions.words_wait.
-    hears_words: Callable[[float], bool] | None = field(default=None, init=False)
-    heard_out_at: float | None = field(default=None, init=False)
+    # A send, deletion, payment or POST can still be stopped during the final page read.
+    hears_words: HearsWords | None = field(default=None, init=False)
+    heard_out_at: SpeechCheck | None = field(default=None, init=False)
     untyped_dictation: UntypedDictation | None = field(default=None, init=False)
     metrics: list[StepMetric] = field(default_factory=list)
     # The controls of the window in front at the last screenshot; "click #N" refers to this list.
@@ -2859,7 +2868,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if pending_question is not None:
                     # Note (Jinyan): release the model stream before a human may take minutes to answer.
                     if self.hear_out is not None:
-                        await self.hear_out(False)
+                        await self.hear_out(SpeechCheck())
                     else:
                         pass
                     await self.may_act.wait()
