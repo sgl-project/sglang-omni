@@ -852,6 +852,8 @@ class CoordinatorSessions:
         still in flight. A control that is not ordered goes out at once and
         only holds the appends after it. A graph orders the client's
         controls and sends its node control edges' events at once.
+        A rejected control releases its place in the queue. A client retry
+        is a new operation and follows any appends accepted before the retry.
         Only the coordinator's acknowledgement of a delivered turn.done
         bypasses admission, even if a client sends the same event.
         """
@@ -934,7 +936,10 @@ class CoordinatorSessions:
                 or has_delivered_control
                 or control_type(event) == INTERRUPT
             ):
-                self.begin_session_close(session)
+                if session.is_node:
+                    self.begin_session_close(session)
+                else:
+                    self.owned_session_task(self.close_session_state(session))
             else:
                 pass
             raise

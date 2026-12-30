@@ -471,30 +471,32 @@ class SessionGraphRunner(CoordinatorSessions):
         else:
             pass
         for target_index, (target, edge) in enumerate(targets):
-            if (
-                control_type(event) == INTERRUPT
-                and target == graph.graph.reply_owner
-                and edge.source == GRAPH_INPUT
-            ):
-                await self.control_session(
-                    graph.nodes[target],
-                    event,
-                    should_preempt=False,
-                    is_ordered=True,
-                    preempted_request_ids=(),
-                )
-            else:
-                try:
+            try:
+                if (
+                    control_type(event) == INTERRUPT
+                    and target == graph.graph.reply_owner
+                    and edge.source == GRAPH_INPUT
+                ):
+                    await self.control_session(
+                        graph.nodes[target],
+                        event,
+                        should_preempt=False,
+                        is_ordered=True,
+                        preempted_request_ids=(),
+                    )
+                else:
                     await self.control_edge(
                         graph, target, edge, event, should_preempt=should_preempt
                     )
-                except QueueFullError:
-                    # note (shichangs): The client cannot replay a control that reached an earlier node.
-                    if target_index > 0 and not graph.is_closing:
-                        self.begin_session_close(self.get_session(graph.nodes[target]))
-                    else:
-                        pass
-                    raise
+            except QueueFullError:
+                # note (shichangs): Even the first node may have delivered to one of its owners.
+                if not graph.is_closing and (
+                    target_index > 0 or self.get_session(graph.nodes[target]).is_closing
+                ):
+                    self.begin_graph_close(graph)
+                else:
+                    pass
+                raise
 
     async def control_edge(
         self,
@@ -1608,6 +1610,7 @@ class SessionGraphRunner(CoordinatorSessions):
 
     def begin_graph_close(self, graph: SessionGraphRuntime) -> None:
         if graph.close_task is None:
+            graph.is_closing = True
             graph.close_task = self.owned_session_task(self.finish_graph_close(graph))
         else:
             pass
@@ -1635,7 +1638,6 @@ class SessionGraphRunner(CoordinatorSessions):
 
     async def finish_graph_close(self, graph: SessionGraphRuntime) -> None:
         """Stop input, close the nodes downstream first (nodes holds them upstream first), then stop routing."""
-        graph.is_closing = True
         graph.output_wake.set()
         reply_admission_task = graph.reply_admission_task
         if reply_admission_task is not None:

@@ -26,6 +26,7 @@ from tests.unit_test.fixtures.session_pipeline import (
     chunk,
     event_log,
     pipeline,
+    wait_until,
 )
 
 IN_FLIGHT_ACCEPT_TIMEOUT_S = 1
@@ -349,31 +350,34 @@ async def test_control_reaches_every_stage_of_the_route_or_the_named_stages(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("has_reached_source", [False, True])
-@pytest.mark.parametrize("is_graph", [False, True])
+@pytest.mark.parametrize("route", ["linear", "one_node", "two_nodes"])
 async def test_retry_control_only_before_the_first_owner(
     linear_pair: PipelineResources,
     monkeypatch: pytest.MonkeyPatch,
     has_reached_source: bool,
-    is_graph: bool,
+    route: Literal["linear", "one_node", "two_nodes"],
 ) -> None:
     """A rejected configure closed the session even when no stage had received it."""
     coordinator, events, _ = linear_pair
-    if is_graph:
+    if route != "linear":
         edge = ControlEdge("input", "configure")
-        graph = SessionGraph(
-            nodes={
+        if route == "one_node":
+            nodes = {
+                "pair": SessionNode(("source", "sink"), ("input",), controls=(edge,))
+            }
+        else:
+            nodes = {
                 "source": SessionNode(("source",), ("input",), controls=(edge,)),
-                "sink": SessionNode(
-                    ("sink",), (), controls=(edge, ControlEdge("input", "truncate"))
-                ),
-            },
-            publish={},
+                "sink": SessionNode(("sink",), (), controls=(edge,)),
+            }
+        monkeypatch.setattr(
+            coordinator, "session_graph", SessionGraph(nodes=nodes, publish={})
         )
-        monkeypatch.setattr(coordinator, "session_graph", graph)
     else:
         pass
     identity = await coordinator.open_session(OmniRequest(None))
     configure = control_chunk("configure")
+    reads = [session.read_task for session in coordinator.sessions.values()]
     submit_to_stage = coordinator.control_plane.submit_to_stage
 
     async def fill_after_source(
@@ -397,8 +401,11 @@ async def test_retry_control_only_before_the_first_owner(
             await coordinator.control_session(identity, configure)
     if has_reached_source:
         with pytest.raises(RuntimeError, match="session is closing"):
-            await coordinator.control_session(identity, control_chunk("truncate"))
+            await coordinator.control_session(identity, configure)
         assert control_owners(events) == [("source", "configure")]
+        await wait_until(lambda: not coordinator.graphs and not coordinator.sessions)
+        assert all(task is not None and task.done() for task in reads)
+        assert not coordinator.requests
     else:
         await coordinator.control_session(identity, configure)
         assert control_owners(events) == [
@@ -406,6 +413,48 @@ async def test_retry_control_only_before_the_first_owner(
             ("sink", "configure"),
         ]
     await coordinator.close_session(identity)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rejected_graph_interrupt_closes_the_reply_owner(
+    linear_pair: PipelineResources, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator, _, _ = linear_pair
+    node = SessionNode(
+        ("source", "sink"), ("input",), controls=(ControlEdge("input", "interrupt"),)
+    )
+    graph = SessionGraph(nodes={"reply": node}, publish={}, reply_owner="reply")
+    monkeypatch.setattr(coordinator, "session_graph", graph)
+    identity = await coordinator.open_session(OmniRequest(None))
+    monkeypatch.setattr(coordinator, "max_in_flight", 0)
+    with pytest.raises(QueueFullError):
+        await coordinator.control_session(identity, control_chunk("interrupt", turn=1))
+    assert coordinator.graphs[identity.id].is_closing
+    await wait_until(lambda: not coordinator.graphs and not coordinator.sessions)
+    assert not coordinator.requests
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rejected_control_retries_after_intervening_input(
+    linear_pair: PipelineResources, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coordinator, events, _ = linear_pair
+    identity = await coordinator.open_session(OmniRequest(None))
+    configure = control_chunk("configure")
+    with monkeypatch.context() as admission:
+        admission.setattr(coordinator, "max_in_flight", 0)
+        with pytest.raises(QueueFullError):
+            await coordinator.control_session(identity, configure)
+    await coordinator.append_session(identity, chunk(0))
+    await coordinator.control_session(identity, configure)
+    await coordinator.close_session(identity)
+    entries = event_log(events)
+    for stage in ("source", "sink"):
+        assert [
+            event[3]
+            for event in entries
+            if event[1] == stage and event[0] in ("append", "control")
+        ] == [0, "configure"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
