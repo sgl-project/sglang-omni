@@ -31,6 +31,11 @@ class TranscriptionAdapter(ABC):
         return False
 
     @property
+    def supports_word_timestamps(self) -> bool:
+        """Whether the model returns model-derived word timestamps."""
+        return False
+
+    @property
     def supports_keyterms(self) -> bool:
         """Whether the request builder puts keyterms into the model's prompt."""
         return False

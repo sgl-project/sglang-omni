@@ -294,7 +294,8 @@ def register_transcriptions(app: FastAPI) -> None:
                 detail=f"beam_width must be at most {MAX_BEAM_WIDTH}, got {beam_width}",
             )
         elif form.return_word_timestamps and (
-            beam_width == 1 or response_format not in {"json", "verbose_json"}
+            (beam_width == 1 and not adapter.supports_word_timestamps)
+            or response_format not in {"json", "verbose_json"}
         ):
             raise HTTPException(
                 status_code=400,
@@ -629,6 +630,7 @@ async def transcribe_planned_upload(
                 ),
             ),
             applied_keyterms=None if form.keyterms is None else len(form.keyterms),
+            words=result.words,
         )
     else:
         pass

@@ -375,6 +375,7 @@ class Client:
             diarization=last_chunk.diarization,
             image=image_base64,
             n_best=last_chunk.n_best,
+            words=last_chunk.words,
             no_speech_prob=last_chunk.no_speech_prob,
             language_probability=last_chunk.language_probability,
         )
@@ -953,6 +954,7 @@ class Client:
                 if n_best is None
                 else msgspec.convert(n_best, type=list[TranscriptHypothesis])
             )
+            chunk.words = result.get("words")
             no_speech_prob = result.get("no_speech_prob")
             chunk.no_speech_prob = (
                 no_speech_prob if isinstance(no_speech_prob, float) else None

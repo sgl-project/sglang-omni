@@ -25,7 +25,7 @@ from sglang_omni.client import (
     GenerateRequest,
     SamplingParams,
 )
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 from sglang_omni.serve.openai_errors import generation_error_status_code
 from sglang_omni.serve.protocol import (
     SglExt,
@@ -567,6 +567,7 @@ def assemble_speech_to_text_response(
     finish_reason: str | None = None,
     sglext: SglExt | None = None,
     applied_keyterms: int | None = None,
+    words: list[TranscriptWord] | None = None,
 ) -> Response:
     """Keep response schemas consistent across sibling endpoints."""
     normalized_response_format = validate_speech_to_text_response_format(
@@ -626,6 +627,7 @@ def assemble_speech_to_text_response(
         response.finish_reason = visible_finish_reason
         response.sglext = sglext
         response.applied_keyterms = applied_keyterms
+        response.words = words
         if normalized_response_format == "srt":
             return PlainTextResponse(
                 segments_to_srt(response.segments), headers=headers
@@ -650,6 +652,7 @@ def assemble_speech_to_text_response(
             finish_reason=visible_finish_reason,
             sglext=sglext,
             applied_keyterms=applied_keyterms,
+            words=words,
         ).model_dump(exclude_none=True),
         headers=headers,
     )

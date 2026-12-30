@@ -136,6 +136,7 @@ The response is `Unsupported language: 'xx'. Use one of ar, de, el, en, es, fr, 
 | `response_format` | `json` | `json`, `text` or `verbose_json`. `srt` and `vtt` are HTTP 400 because this pipeline does not return timestamps |
 | `temperature` | `0` | `0` is greedy decoding; a positive value samples |
 | `max_new_tokens` | the decoder's remaining length | Caps the transcript tokens. A capped transcript reports `finish_reason` `length`, also in the `X-Finish-Reason` header |
+| `return_word_timestamps` | `false` | With `json` or `verbose_json`, return CTC word timestamps at 80 ms resolution |
 | `stream` | `false` | Return SSE transcript deltas |
 
 `prompt` is accepted and has no effect. `verbose_json` adds the duration and one segment per transcribed chunk, and `language` when the request set one.
@@ -157,7 +158,7 @@ sgl-omni serve \
   --host 0.0.0.0 --port 8000
 ```
 
-Use the same `/v1/audio/transcriptions` requests and language codes as the Nano checkpoint. The word timestamp and boundary heads are loaded for alignment evaluation; the HTTP transcription endpoint does not yet return word timestamps.
+Use the same `/v1/audio/transcriptions` requests and language codes as the Nano checkpoint. With `return_word_timestamps=true` and `response_format=json` or `verbose_json`, the endpoint returns CTC word timestamps at 80 ms resolution. The boundary head is loaded for alignment evaluation, but API timestamps are not boundary-refined.
 
 ## Stream Transcription
 

@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 from sglang.srt.managers.schedule_batch import (
@@ -44,6 +44,7 @@ from sglang_omni.models.cohere_asr_v2.resample import (
 from sglang_omni.models.cohere_asr_v2.source_rate_audio import (
     prepare_audio_at_source_rate,
 )
+from sglang_omni.models.cohere_asr_v2.timestamps import CohereAsrV2TimestampAligner
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.exact_text_streaming import ExactTextStreamState
@@ -51,6 +52,13 @@ from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import DeferredAdmission, RequestOutput
 from sglang_omni.utils.audio import cached_resample
+
+if TYPE_CHECKING:
+    from sglang_omni.models.cohere_asr_v2.sglang_model import (
+        CohereAsrV2ForConditionalGeneration,
+    )
+else:
+    pass
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +124,9 @@ class CohereAsrV2RequestData(SGLangARRequestData):
     language: str | None = None
     engine_start_s: float = 0.0
     text_stream_state: ExactTextStreamState | None = None
+    alignment_features: torch.Tensor | None = None
+    alignment_sample_rate: int | None = None
+    alignment_dither: torch.Tensor | None = None
 
 
 def resolve_language(language: str | None) -> str | None:
@@ -157,8 +168,10 @@ def make_cohere_asr_v2_scheduler_adapters(
     tokenizer: PreTrainedTokenizerBase,
     feature_extractor: CohereAsrFeatureExtractor,
     hf_config: CohereAsrV2Config,
+    model: CohereAsrV2ForConditionalGeneration,
     decoder_max_length: int,
     audio_encoder_service: CohereAsrV2PreLMEncoderService | None,
+    alignment_tokenizer: PreTrainedTokenizerBase | None = None,
     device_mel_features: bool = False,
     device_resample: bool = False,
 ) -> tuple[
@@ -184,6 +197,17 @@ def make_cohere_asr_v2_scheduler_adapters(
     pad_token_id = int(hf_config.pad_token_id)
     vocab_size = int(hf_config.vocab_size)
     decode_transcript = TranscriptDecoder(tokenizer)
+    timestamp_aligner = (
+        CohereAsrV2TimestampAligner(
+            tokenizer=tokenizer,
+            alignment_tokenizer=alignment_tokenizer,
+            sampling_rate=sample_rate,
+            hop_length=feature_extractor.hop_length,
+            subsampling_factor=hf_config.encoder_config.subsampling_factor,
+        )
+        if alignment_tokenizer is not None
+        else None
+    )
     log_mel = HostLogMelExtractor(feature_extractor)
     # The fewest samples whose features keep one log-mel frame.
     min_audio_samples = log_mel.hop_length + log_mel.n_fft % 2
@@ -326,6 +350,9 @@ def make_cohere_asr_v2_scheduler_adapters(
             audio_duration_s=prepared.duration_s,
             language=language,
             engine_start_s=time.perf_counter(),
+            alignment_features=features,
+            alignment_sample_rate=waveform_data.get("audio_sample_rate"),
+            alignment_dither=waveform_data.get("audio_dither"),
             stage_payload=payload,
         )
         if audio_encoder_service is None:
@@ -339,6 +366,32 @@ def make_cohere_asr_v2_scheduler_adapters(
         payload = data.stage_payload
         text = decode_transcript(list(data.output_ids or [])).strip()
         engine_time_s = time.perf_counter() - data.engine_start_s
+        words = None
+        if (payload.request.params or {}).get("return_word_timestamps"):
+            if timestamp_aligner is None or model.alignment_head is None:
+                raise ValueError("This checkpoint has no word timestamp alignment head")
+            else:
+                pass
+            mel_features = model.mel_features(
+                [torch.as_tensor(data.alignment_features).squeeze(0)],
+                [data.alignment_sample_rate],
+                [data.alignment_dither],
+            )
+            word_timestamp_logits, _ = model.encode_alignment(mel_features)
+            attention_mask = torch.ones(
+                1,
+                mel_features[0].shape[0],
+                dtype=torch.bool,
+                device=word_timestamp_logits.device,
+            )
+            words = timestamp_aligner.align(
+                text=text,
+                language=data.language,
+                word_timestamp_logits=word_timestamp_logits,
+                attention_mask=attention_mask,
+            )
+        else:
+            pass
         return StagePayload(
             request_id=payload.request_id,
             request=payload.request,
@@ -346,6 +399,7 @@ def make_cohere_asr_v2_scheduler_adapters(
                 "text": text,
                 "language": data.language,
                 "duration_s": data.audio_duration_s,
+                "words": words,
                 "asr_latency_s": engine_time_s,
                 "usage": {"engine_time_s": engine_time_s},
                 "modality": "text",

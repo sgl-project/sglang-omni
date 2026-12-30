@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from pathlib import Path
 
 import torch
 from sglang.srt.server_args import ServerArgs
@@ -214,6 +215,12 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
         self.tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir)
         self.feature_extractor = CohereAsrFeatureExtractor.from_pretrained(
             checkpoint_dir
+        )
+        alignment_tokenizer_path = Path(checkpoint_dir) / "alignment_tokenizer"
+        self.alignment_tokenizer = (
+            AutoTokenizer.from_pretrained(alignment_tokenizer_path)
+            if alignment_tokenizer_path.is_dir()
+            else None
         )
         self.decoder_max_length = int(
             GenerationConfig.from_pretrained(checkpoint_dir).max_length
@@ -448,8 +455,10 @@ class CohereAsrV2EngineBuilder(AsrEngineBuilder[CohereAsrV2RequestData]):
             tokenizer=self.tokenizer,
             feature_extractor=self.feature_extractor,
             hf_config=model.config,
+            model=model,
             decoder_max_length=self.decoder_max_length,
             audio_encoder_service=self.audio_encoder_service,
+            alignment_tokenizer=self.alignment_tokenizer,
             device_mel_features=self.enable_device_mel_features,
             device_resample=self.enable_device_resample,
         )

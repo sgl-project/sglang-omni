@@ -880,6 +880,7 @@ class TranscriptionResponse(BaseModel):
     sglext: SglExt | None = None
     # How many keyterms reached the model; absent when the request sent none.
     applied_keyterms: int | None = None
+    words: list[TranscriptWord] | None = None
 
 
 class TranscriptionSegment(BaseModel):
@@ -903,6 +904,7 @@ class TranscriptionVerboseResponse(BaseModel):
     finish_reason: str | None = None
     sglext: SglExt | None = None
     applied_keyterms: int | None = None
+    words: list[TranscriptWord] | None = None
 
 
 class TranscriptionTextDeltaEvent(BaseModel):
