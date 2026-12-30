@@ -150,9 +150,10 @@ func ScriptMismatch(text, target string) bool {
 }
 
 // LanguageMismatch reports positive evidence that text is not in target.
-// Script mismatches count. For Latin text, common vocabulary can establish a
-// language; shared words score on every matching side, and unknown words and
-// language-neutral names are not evidence.
+// Script mismatches count. For Latin text, common vocabulary can establish
+// another language: it has more common words in text than target has words
+// there, and a larger share of text. Unknown words and language-neutral names
+// are not evidence.
 func LanguageMismatch(text, target string) bool {
 	if neutralName(text) {
 		return false
@@ -163,8 +164,40 @@ func LanguageMismatch(text, target string) bool {
 	if !isLatin(target) {
 		return false
 	}
-	candidates := latinLanguages(text)
-	return len(candidates) > 0 && !candidates[lang.Canonical(target)]
+	fits := latinFits(text)
+	fit := fits[lang.Canonical(target)]
+	for _, another := range fits {
+		if another.common > fit.words && another.share > fit.share {
+			return true
+		}
+	}
+	return false
+}
+
+// ratherIn says whether text is in language code and not in other. No third
+// language may have a larger share of text. Then code has either more common
+// words in it than other has words, or more than half of text and a larger
+// share than other: "Not now." is all English. If all of text fits both, the
+// common words decide: "No." is English rather than Portuguese, whose "no" is
+// "in the".
+func ratherIn(text, code, other string) bool {
+	if LanguageMismatch(text, code) {
+		return false
+	}
+	if ScriptMismatch(text, other) {
+		return true // Japanese, and not Chinese
+	}
+	fits := latinFits(text)
+	fit, otherFit := fits[lang.Canonical(code)], fits[lang.Canonical(other)]
+	for _, another := range fits {
+		if another.share > fit.share {
+			return false
+		}
+	}
+	if fit.common > otherFit.words {
+		return true
+	}
+	return fit.share > 0.5 && (fit.share > otherFit.share || fit.share == 1 && fit.common > otherFit.common)
 }
 
 // neutralName reports a single capitalized Latin token with no vocabulary
@@ -188,53 +221,136 @@ func neutralName(text string) bool {
 }
 
 // commonLatinWords identifies a language from function words and common
-// greetings. Shared words deliberately produce ties, not a forced mismatch,
-// so a word belongs in the list of every language it is common in: without
-// "me" in the Spanish list, "Me voy a casa." reads as English. A few that are
-// far more common in English (Polish "by", Vietnamese "to") are in its list
-// only; the other language has more words of its own instead. Words end at an
-// apostrophe, hence "ve", "t", "m", "ll" and "re" (from "I've", "don't",
-// "I'm", "I'll" and "you're").
+// greetings. A shared word stands with each of its languages, so that it does
+// not decide between them.
 var commonLatinWords = map[string][]string{
-	"en": {"the", "a", "an", "and", "or", "but", "if", "then", "else", "when", "where", "why", "how", "what", "who", "which", "is", "are", "am", "was", "were", "be", "been", "do", "does", "did", "have", "has", "had", "will", "would", "can", "could", "should", "may", "might", "must", "to", "of", "in", "on", "at", "by", "from", "with", "without", "this", "that", "these", "those", "i", "me", "my", "we", "us", "our", "you", "your", "he", "she", "it", "its", "they", "them", "their", "good", "morning", "goodbye", "hello", "hi", "night", "evening", "day", "week", "month", "year", "time", "work", "life", "world", "friends", "people", "person", "man", "woman", "new", "old", "big", "small", "long", "short", "high", "low", "early", "late", "right", "left", "next", "last", "first", "second", "best", "better", "worse", "worst", "nice", "happy", "sad", "easy", "hard", "free", "full", "sure", "real", "great", "little", "own", "same", "different", "thank", "thanks", "please", "yes", "no", "son", "comment", "con", "non", "est", "english", "come", "per", "super", "met", "grand", "court", "later", "ve", "t", "m", "ll", "re", "there", "here", "some", "any", "about", "just", "now", "again", "get", "got", "give", "let", "take", "tell", "told", "need", "more", "much", "many", "too", "way", "because", "before", "after", "his", "him", "today", "yesterday", "tomorrow", "maybe", "think", "always", "never", "something", "nothing", "everything", "anything", "really", "wait", "call", "neither", "clock"},
-	"fr": {"le", "la", "les", "des", "de", "du", "et", "ou", "est", "sont", "à", "au", "aux", "ce", "cette", "ces", "bonjour", "salut", "bonsoir", "bonne", "journée", "comment", "ça", "va", "merci", "je", "tu", "il", "elle", "une", "un", "nous", "vous", "ils", "elles", "pas", "oui", "non", "on", "a", "son", "français", "jour", "nuit", "semaine", "mois", "année", "temps", "travail", "vie", "monde", "gens", "homme", "femme", "bon", "nouveau", "vieux", "grand", "petit", "long", "court", "haut", "bas", "tôt", "tard", "premier", "dernier", "meilleur", "pire", "beau", "facile", "difficile", "libre", "plein", "sûr", "vrai", "super", "même", "autre", "en", "que", "y", "me", "an", "es", "là", "mes", "mai", "sera", "met", "vol", "livre", "grande", "but", "second", "week", "ben", "sol", "t", "m"},
-	"es": {"el", "la", "los", "las", "de", "del", "y", "o", "es", "son", "en", "con", "por", "para", "una", "un", "hola", "adiós", "gracias", "cómo", "como", "qué", "que", "sí", "no", "buenos", "buenas", "días", "noches", "señor", "señora", "yo", "tú", "usted", "nosotros", "ellos", "ellas", "a", "español", "día", "noche", "semana", "mes", "año", "tiempo", "trabajo", "vida", "mundo", "gente", "hombre", "mujer", "bueno", "nuevo", "viejo", "grande", "pequeño", "largo", "corto", "alto", "bajo", "temprano", "tarde", "primero", "último", "mejor", "peor", "bonito", "fácil", "difícil", "libre", "lleno", "seguro", "real", "genial", "mismo", "otro", "me", "he", "has", "mi", "tu", "su", "lo", "le", "les", "está", "va", "van", "ve", "da", "das", "dan", "di", "come", "sol", "ay", "diferente", "primo", "bello", "super"},
-	"de": {"guten", "tag", "hallo", "danke", "ich", "du", "ist", "nicht", "und", "der", "die", "das", "ein", "eine", "zu", "den", "mit", "für", "auf", "kein", "keine", "ja", "nein", "bitte", "morgen", "abend", "nacht", "heute", "gestern", "woche", "monat", "jahr", "zeit", "arbeit", "leben", "welt", "menschen", "gut", "neu", "alt", "groß", "klein", "lang", "kurz", "hoch", "früh", "spät", "erste", "letzte", "beste", "besser", "schlechter", "schön", "einfach", "schwer", "frei", "voll", "sicher", "echt", "super", "gleich", "anders", "deutsch", "in", "an", "am", "was", "will", "man", "es", "um", "da", "des", "je", "na", "nie", "sei", "los", "per", "mai", "dank", "person", "las", "haut", "werk", "tempo", "genial", "hi"},
-	"it": {"ciao", "buongiorno", "come", "stai", "il", "lo", "la", "gli", "le", "di", "a", "da", "in", "con", "su", "per", "non", "sono", "sei", "è", "grazie", "buon", "giorno", "sera", "notte", "oggi", "ieri", "domani", "settimana", "mese", "anno", "tempo", "vita", "mondo", "persone", "buono", "nuovo", "vecchio", "grande", "piccolo", "lungo", "corto", "alto", "basso", "presto", "tardi", "primo", "ultimo", "meglio", "peggio", "bello", "facile", "difficile", "libero", "pieno", "sicuro", "vero", "grande", "stesso", "diverso", "italiano", "i", "o", "un", "una", "del", "me", "mi", "tu", "no", "do", "ce", "va", "là", "qua", "mai", "ben", "certo", "gente", "largo", "super", "re", "ho"},
-	"pt": {"olá", "oi", "obrigado", "obrigada", "como", "você", "está", "bom", "dia", "de", "do", "da", "em", "um", "uma", "não", "é", "para", "com", "boa", "tarde", "noite", "hoje", "ontem", "amanhã", "semana", "mês", "ano", "tempo", "vida", "mundo", "pessoas", "novo", "velho", "grande", "pequeno", "longo", "curto", "alto", "baixo", "cedo", "primeiro", "último", "melhor", "pior", "bonito", "fácil", "difícil", "livre", "cheio", "certo", "real", "ótimo", "mesmo", "diferente", "português", "a", "o", "no", "na", "que", "ou", "à", "me", "por", "das", "la", "lo", "los", "las", "tu", "sei", "come", "gente", "time", "seguro", "sono", "sol", "largo", "primo", "super", "genial", "some"},
-	"nl": {"hallo", "goedemorgen", "dank", "je", "jij", "de", "het", "een", "van", "voor", "met", "niet", "is", "zijn", "en", "goed", "morgen", "avond", "nacht", "vandaag", "gisteren", "week", "maand", "jaar", "tijd", "werk", "leven", "wereld", "mensen", "nieuw", "oud", "groot", "klein", "lang", "kort", "hoog", "laag", "vroeg", "laat", "eerste", "laatste", "beste", "beter", "slechter", "mooi", "makkelijk", "moeilijk", "vrij", "vol", "zeker", "echt", "geweldig", "zelfde", "anders", "nederlands", "in", "of", "we", "me", "was", "had", "die", "dan", "na", "man", "ben", "ja", "per", "pas", "los", "les", "best", "hard", "been", "den", "super", "later", "hi", "late", "let", "t", "m", "ik", "hij", "heb", "dat", "wat", "maar", "ook", "nog", "geen", "naar"},
-	"tr": {"merhaba", "günaydın", "teşekkür", "nasılsın", "bir", "ve", "bu", "için", "de", "mi", "mı", "yok", "var", "ben", "sen", "gün", "gece", "bugün", "dün", "yarın", "hafta", "ay", "yıl", "zaman", "iş", "hayat", "dünya", "insanlar", "iyi", "yeni", "eski", "büyük", "küçük", "uzun", "kısa", "yüksek", "alçak", "erken", "geç", "sağ", "sol", "ilk", "son", "en", "daha", "kötü", "güzel", "kolay", "zor", "özgür", "dolu", "emin", "gerçek", "harika", "aynı", "farklı", "türkçe", "a", "i", "o", "in", "un", "da", "dan", "den", "na", "la", "le", "el", "an", "at", "on", "et", "su", "alt", "bas", "para", "elle", "can", "çok", "değil", "evet", "tamam", "şey"},
-	"pl": {"cześć", "dzień", "dobry", "dziękuję", "jak", "się", "jest", "nie", "tak", "do", "na", "to", "za", "że", "wieczór", "noc", "dziś", "wczoraj", "jutro", "tydzień", "miesiąc", "rok", "czas", "praca", "życie", "świat", "ludzie", "nowy", "stary", "duży", "mały", "długi", "krótki", "wysoki", "niski", "wcześnie", "późno", "pierwszy", "ostatni", "najlepszy", "lepszy", "gorszy", "ładny", "łatwy", "trudny", "wolny", "pełny", "pewny", "prawdziwy", "świetny", "samy", "inny", "polski", "i", "a", "o", "we", "on", "my", "no", "was", "ja", "je", "ich", "mi", "tu", "da", "sen", "sama", "para", "super", "halo", "był", "była", "było", "są", "jestem", "kto", "czy", "tylko", "już", "można"},
-	"vi": {"xin", "chào", "cảm", "ơn", "bạn", "khỏe", "không", "có", "của", "cho", "và", "là", "tôi", "buổi", "sáng", "chiều", "tối", "ngày", "hôm", "qua", "mai", "tuần", "tháng", "năm", "thời", "gian", "công", "việc", "cuộc", "sống", "thế", "giới", "người", "tốt", "mới", "cũ", "lớn", "nhỏ", "dài", "ngắn", "cao", "thấp", "sớm", "muộn", "đầu", "cuối", "nhất", "xấu", "đẹp", "dễ", "khó", "tự", "đầy", "chắc", "thật", "tuyệt", "cùng", "khác", "tiếng", "việt", "an", "con", "em", "da", "di", "do", "du", "in", "lo", "may", "à", "la", "anh", "đi", "đang", "được", "rồi", "chưa", "ở", "lên", "quá", "này", "một", "với", "ơi"},
-	"id": {"halo", "selamat", "pagi", "terima", "kasih", "apa", "kabar", "saya", "kamu", "di", "dan", "yang", "untuk", "dengan", "tidak", "itu", "ini", "siang", "malam", "hari", "kemarin", "besok", "minggu", "bulan", "tahun", "waktu", "kerja", "hidup", "dunia", "orang", "baik", "baru", "lama", "besar", "kecil", "panjang", "pendek", "tinggi", "rendah", "awal", "akhir", "pertama", "terakhir", "terbaik", "lebih", "buruk", "bagus", "mudah", "sulit", "bebas", "penuh", "pasti", "benar", "hebat", "sama", "berbeda", "indonesia", "dia", "tak", "para", "per", "pas", "zaman", "es", "bu", "lo", "tempo", "super", "hi"},
-	"ms": {"halo", "selamat", "pagi", "terima", "kasih", "apa", "kabar", "saya", "kamu", "di", "dan", "yang", "untuk", "dengan", "tidak", "itu", "ini", "siang", "malam", "hari", "kemarin", "besok", "minggu", "bulan", "tahun", "waktu", "kerja", "hidup", "dunia", "orang", "baik", "baru", "lama", "besar", "kecil", "panjang", "pendek", "tinggi", "rendah", "awal", "akhir", "pertama", "terakhir", "terbaik", "lebih", "buruk", "bagus", "mudah", "sulit", "bebas", "penuh", "pasti", "benar", "hebat", "sama", "berbeda", "melayu", "dia", "tak", "para", "per", "pas", "zaman", "had", "bas", "sen", "super", "best", "hi"},
+	"en": {"the", "a", "an", "and", "or", "but", "if", "then", "else", "when", "where", "why", "how", "what", "who", "which", "is", "are", "am", "was", "were", "be", "been", "do", "does", "did", "have", "has", "had", "will", "would", "can", "could", "should", "may", "might", "must", "to", "of", "in", "on", "at", "by", "from", "with", "without", "this", "that", "these", "those", "i", "me", "my", "we", "us", "our", "you", "your", "he", "she", "it", "its", "they", "them", "their", "good", "morning", "goodbye", "hello", "hi", "night", "evening", "day", "week", "month", "year", "time", "work", "life", "world", "friends", "people", "person", "man", "woman", "new", "old", "big", "small", "long", "short", "high", "low", "early", "late", "right", "left", "next", "last", "first", "second", "best", "better", "worse", "worst", "nice", "happy", "sad", "easy", "hard", "free", "full", "sure", "real", "great", "little", "own", "same", "different", "thank", "thanks", "please", "yes", "no", "english"},
+	"fr": {"le", "la", "les", "des", "de", "du", "et", "ou", "est", "sont", "à", "au", "aux", "ce", "cette", "ces", "bonjour", "salut", "bonsoir", "bonne", "journée", "comment", "ça", "va", "merci", "je", "tu", "il", "elle", "une", "un", "nous", "vous", "ils", "elles", "pas", "oui", "non", "on", "a", "son", "français", "jour", "nuit", "semaine", "mois", "année", "temps", "travail", "vie", "monde", "gens", "homme", "femme", "bon", "nouveau", "vieux", "grand", "petit", "long", "court", "haut", "bas", "tôt", "tard", "premier", "dernier", "meilleur", "pire", "beau", "facile", "difficile", "libre", "plein", "sûr", "vrai", "super", "même", "autre"},
+	"es": {"el", "la", "los", "las", "de", "del", "y", "o", "es", "son", "en", "con", "por", "para", "una", "un", "hola", "adiós", "gracias", "cómo", "como", "qué", "que", "sí", "no", "buenos", "buenas", "días", "noches", "señor", "señora", "yo", "tú", "usted", "nosotros", "ellos", "ellas", "a", "español", "día", "noche", "semana", "mes", "año", "tiempo", "trabajo", "vida", "mundo", "gente", "hombre", "mujer", "bueno", "nuevo", "viejo", "grande", "pequeño", "largo", "corto", "alto", "bajo", "temprano", "tarde", "primero", "último", "mejor", "peor", "bonito", "fácil", "difícil", "libre", "lleno", "seguro", "real", "genial", "mismo", "otro"},
+	"de": {"guten", "tag", "hallo", "danke", "ich", "du", "ist", "nicht", "und", "der", "die", "das", "ein", "eine", "zu", "den", "mit", "für", "auf", "kein", "keine", "ja", "nein", "bitte", "morgen", "abend", "nacht", "heute", "gestern", "woche", "monat", "jahr", "zeit", "arbeit", "leben", "welt", "menschen", "gut", "neu", "alt", "groß", "klein", "lang", "kurz", "hoch", "früh", "spät", "erste", "letzte", "beste", "besser", "schlechter", "schön", "einfach", "schwer", "frei", "voll", "sicher", "echt", "super", "gleich", "anders", "deutsch", "was"},
+	"it": {"ciao", "buongiorno", "come", "stai", "il", "lo", "la", "gli", "le", "di", "a", "da", "in", "con", "su", "per", "non", "sono", "sei", "è", "grazie", "buon", "giorno", "sera", "notte", "oggi", "ieri", "domani", "settimana", "mese", "anno", "tempo", "vita", "mondo", "persone", "buono", "nuovo", "vecchio", "grande", "piccolo", "lungo", "corto", "alto", "basso", "presto", "tardi", "primo", "ultimo", "meglio", "peggio", "bello", "facile", "difficile", "libero", "pieno", "sicuro", "vero", "grande", "stesso", "diverso", "italiano", "no"},
+	"pt": {"olá", "oi", "obrigado", "obrigada", "como", "você", "está", "bom", "dia", "de", "do", "da", "em", "um", "uma", "não", "é", "para", "com", "boa", "tarde", "noite", "hoje", "ontem", "amanhã", "semana", "mês", "ano", "tempo", "vida", "mundo", "pessoas", "novo", "velho", "grande", "pequeno", "longo", "curto", "alto", "baixo", "cedo", "primeiro", "último", "melhor", "pior", "bonito", "fácil", "difícil", "livre", "cheio", "certo", "real", "ótimo", "mesmo", "diferente", "português"},
+	"nl": {"hallo", "goedemorgen", "dank", "je", "jij", "de", "het", "een", "van", "voor", "met", "niet", "is", "zijn", "en", "goed", "morgen", "avond", "nacht", "vandaag", "gisteren", "week", "maand", "jaar", "tijd", "werk", "leven", "wereld", "mensen", "nieuw", "oud", "groot", "klein", "lang", "kort", "hoog", "laag", "vroeg", "laat", "eerste", "laatste", "beste", "beter", "slechter", "mooi", "makkelijk", "moeilijk", "vrij", "vol", "zeker", "echt", "geweldig", "zelfde", "anders", "nederlands"},
+	"tr": {"merhaba", "günaydın", "teşekkür", "nasılsın", "bir", "ve", "bu", "için", "de", "mi", "mı", "yok", "var", "ben", "sen", "gün", "gece", "bugün", "dün", "yarın", "hafta", "ay", "yıl", "zaman", "iş", "hayat", "dünya", "insanlar", "iyi", "yeni", "eski", "büyük", "küçük", "uzun", "kısa", "yüksek", "alçak", "erken", "geç", "sağ", "sol", "ilk", "son", "en", "daha", "kötü", "güzel", "kolay", "zor", "özgür", "dolu", "emin", "gerçek", "harika", "aynı", "farklı", "türkçe"},
+	"pl": {"cześć", "dzień", "dobry", "dziękuję", "jak", "się", "jest", "nie", "tak", "do", "na", "to", "za", "że", "wieczór", "noc", "dziś", "wczoraj", "jutro", "tydzień", "miesiąc", "rok", "czas", "praca", "życie", "świat", "ludzie", "nowy", "stary", "duży", "mały", "długi", "krótki", "wysoki", "niski", "wcześnie", "późno", "pierwszy", "ostatni", "najlepszy", "lepszy", "gorszy", "ładny", "łatwy", "trudny", "wolny", "pełny", "pewny", "prawdziwy", "świetny", "samy", "inny", "polski"},
+	"vi": {"xin", "chào", "cảm", "ơn", "bạn", "khỏe", "không", "có", "của", "cho", "và", "là", "tôi", "buổi", "sáng", "chiều", "tối", "ngày", "hôm", "qua", "mai", "tuần", "tháng", "năm", "thời", "gian", "công", "việc", "cuộc", "sống", "thế", "giới", "người", "tốt", "mới", "cũ", "lớn", "nhỏ", "dài", "ngắn", "cao", "thấp", "sớm", "muộn", "đầu", "cuối", "nhất", "xấu", "đẹp", "dễ", "khó", "tự", "đầy", "chắc", "thật", "tuyệt", "cùng", "khác", "tiếng", "việt", "con"},
+	"id": {"halo", "selamat", "pagi", "terima", "kasih", "apa", "kabar", "saya", "kamu", "di", "dan", "yang", "untuk", "dengan", "tidak", "itu", "ini", "siang", "malam", "hari", "kemarin", "besok", "minggu", "bulan", "tahun", "waktu", "kerja", "hidup", "dunia", "orang", "baik", "baru", "lama", "besar", "kecil", "panjang", "pendek", "tinggi", "rendah", "awal", "akhir", "pertama", "terakhir", "terbaik", "lebih", "buruk", "bagus", "mudah", "sulit", "bebas", "penuh", "pasti", "benar", "hebat", "sama", "berbeda", "indonesia"},
+	"ms": {"halo", "selamat", "pagi", "terima", "kasih", "apa", "kabar", "saya", "kamu", "di", "dan", "yang", "untuk", "dengan", "tidak", "itu", "ini", "siang", "malam", "hari", "kemarin", "besok", "minggu", "bulan", "tahun", "waktu", "kerja", "hidup", "dunia", "orang", "baik", "baru", "lama", "besar", "kecil", "panjang", "pendek", "tinggi", "rendah", "awal", "akhir", "pertama", "terakhir", "terbaik", "lebih", "buruk", "bagus", "mudah", "sulit", "bebas", "penuh", "pasti", "benar", "hebat", "sama", "berbeda", "melayu"},
 }
 
-func latinLanguages(text string) map[string]bool {
-	scores := map[string]int{}
-	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) }) {
-		for code, words := range commonLatinWords {
-			for _, common := range words {
-				if word == common {
-					scores[code]++
-					break
-				}
+// moreLatinWords count for a language beside its common words, but are no
+// evidence against another. They are common words of another language, or
+// englishWords, that it has too: without Spanish "me", "Me voy a casa." reads
+// as English. Dutch, Turkish, Polish and Vietnamese have a few more of their
+// own.
+// Words far more common in English are left out: Dutch "of", Italian "do",
+// Polish "a", "my", "no" and "on", Turkish "a", "an", "at", "in" and "on",
+// Vietnamese "an", "in" and "to".
+var moreLatinWords = map[string][]string{
+	"en": {"son", "comment", "con"},
+	"fr": {"en", "y", "me", "es", "mes", "que", "sera", "là", "week"},
+	"es": {"me", "he", "has", "mi", "tu", "su", "lo", "le", "les", "está", "va", "ve", "da", "come", "super"},
+	"de": {"in", "an", "am", "es", "um", "da", "des", "na", "nie", "man", "will", "sei", "los", "hi", "per", "person", "mai", "dank", "problem"},
+	"it": {"i", "o", "me", "un", "una", "del", "mi", "tu", "ce", "va", "mai", "super"},
+	"pt": {"a", "o", "no", "na", "me", "à", "ou", "que", "por", "das", "la", "lo", "las", "los", "tu", "sei", "sono", "come", "gente", "super"},
+	"nl": {"in", "we", "me", "was", "had", "die", "dan", "dat", "wat", "na", "man", "ja", "geen", "maar", "ook", "nog", "naar", "ik", "hij", "heb", "per", "pas", "best", "hard", "later", "hi", "super"},
+	"tr": {"i", "o", "da", "dan", "den", "et", "su", "alt", "can", "ne", "bana", "saat", "sonra", "çok", "evet", "tamam", "problem"},
+	"pl": {"i", "o", "we", "ja", "je", "ich", "mi", "tu", "co", "ty", "kto", "czy", "jestem", "super", "problem"},
+	"vi": {"em", "do", "lo", "may", "lên", "quá"},
+	"id": {"dia", "tak", "per", "pas", "es", "bu", "lo", "hi", "super"},
+	"ms": {"dia", "tak", "per", "had", "bas", "sen", "best", "hi", "super"},
+}
+
+// englishWords are more words of English, and the ends of "I've", "don't",
+// "I'm", "I'll" and "you're". They only tell how much of a text is English,
+// for other languages have English titles and names in them (Let It Go).
+var englishWords = []string{
+	"'ve", "'t", "'m", "'ll", "'re",
+	"able", "about", "actually", "afraid", "after", "again", "against", "ago", "agree", "agreed", "alive", "almost", "alone", "already", "always", "amazing", "angry", "another", "answer", "anybody", "anyone", "anything", "anyway", "around", "arrived",
+	"ask", "asked", "asking", "asleep", "awesome", "bad", "beautiful", "because", "before", "behind", "believe", "between", "birthday", "black", "book", "boss", "both", "bought", "boys", "breakfast", "bring", "broke", "broken", "brother", "brought",
+	"busy", "buy", "called", "calm", "cannot", "careful", "catch", "child", "children", "choice", "choose", "clean", "clear", "clock", "close", "closed", "clothes", "coffee", "cold", "coming", "cook", "country", "couple", "crazy", "cry", "cut", "dad",
+	"dance", "dangerous", "dark", "daughter", "days", "dead", "deal", "dear", "decided", "died", "dinner", "doctor", "dog", "doing", "done", "doubt", "down", "dream", "dress", "drink", "driving", "each", "eat", "eating", "eight", "either", "enjoy",
+	"enough", "ever", "every", "everybody", "everyone", "everything", "exactly", "except", "expect", "explain", "eyes", "fact", "family", "father", "fault", "feel", "feeling", "felt", "fight", "finally", "find", "finish", "finished", "fire", "five",
+	"fix", "follow", "food", "forever", "forget", "forgive", "forgot", "found", "friday", "friend", "fun", "funny", "gave", "get", "getting", "girl", "give", "given", "going", "gone", "got", "guess", "gun", "guy", "guys", "hair", "hands", "happen",
+	"happened", "happens", "hate", "having", "hear", "heard", "heart", "help", "here", "him", "himself", "his", "hit", "holiday", "honey", "hope", "hospital", "hours", "house", "hundred", "hungry", "hurry", "hurt", "husband", "imagine", "inside",
+	"instead", "interesting", "into", "join", "joke", "just", "keep", "kidding", "kids", "kill", "knew", "knows", "later", "laugh", "learn", "leave", "leaving", "less", "let", "lie", "listen", "look", "looking", "lose", "lost", "love", "lovely", "luck",
+	"lucky", "lunch", "made", "make", "making", "many", "married", "matter", "maybe", "mean", "meet", "met", "mind", "mine", "miss", "missed", "mistake", "mom", "monday", "money", "months", "more", "mother", "moved", "movie", "moving", "much", "myself",
+	"near", "need", "needs", "neither", "never", "nine", "nobody", "not", "nothing", "now", "often", "ones", "only", "opened", "ordered", "other", "others", "outside", "paid", "phone", "pick", "picture", "piece", "play", "playing", "pretty", "probably",
+	"problem", "promise", "proud", "put", "quick", "quiet", "quit", "quite", "rain", "read", "ready", "really", "relax", "remember", "remind", "room", "run", "running", "safe", "said", "save", "saw", "say", "saying", "says", "scared", "school", "seems",
+	"send", "sense", "sent", "serious", "seriously", "seven", "shoes", "show", "shut", "sick", "since", "sing", "sister", "sit", "sleep", "slow", "someone", "something", "sometimes", "soon", "speak", "speaking", "spend", "started", "stay", "stopped",
+	"strange", "street", "strong", "stuck", "stuff", "stupid", "such", "sunday", "supposed", "swear", "sweet", "take", "taken", "talk", "talking", "teacher", "tell", "there", "thing", "things", "think", "thinking", "though", "thought", "thousand",
+	"three", "through", "throw", "tired", "together", "told", "tomorrow", "tonight", "too", "took", "totally", "traffic", "tried", "trouble", "trust", "truth", "try", "trying", "turn", "twenty", "twice", "two", "understand", "understood", "until",
+	"used", "usually", "very", "visit", "voice", "wait", "waiting", "wake", "walk", "want", "wanted", "wants", "watch", "water", "way", "wear", "weather", "weeks", "weird", "welcome", "well", "went", "whatever", "while", "whole", "wife", "win", "wish",
+	"won", "wonder", "wonderful", "word", "words", "worked", "working", "works", "worries", "worry", "worth", "write", "writing", "wrong", "wrote", "yeah", "years", "yesterday", "yet", "young", "yours", "yourself",
+}
+
+// ownLetters are letters that only this one of the languages has. A word with
+// one counts like those of moreLatinWords.
+var ownLetters = map[string]string{
+	"tr": "ğış",
+	"pl": "ąćęłńśźż",
+	"vi": "ăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ",
+}
+
+// borrowedWords are English words that other languages use as well (Team Call,
+// Know-how), and the ends of "it's" and "I'd". They count in the share of every
+// language: "On part ?" is as French as it is English.
+var borrowedWords = []string{
+	"s", "d",
+	"all", "also", "any", "as", "back", "boy", "call", "car", "change", "check", "come", "court", "door", "drive", "email", "even", "excuse", "fine", "for", "four", "go", "grand", "half", "hand", "hang", "head",
+	"hey", "hold", "home", "hour", "idea", "job", "know", "live", "lot", "meeting", "message", "minute", "minutes", "move", "name", "number", "off", "office", "ok", "okay", "once", "one", "open", "out", "over", "part",
+	"per", "place", "plan", "possible", "question", "see", "side", "six", "so", "some", "sorry", "start", "still", "stop", "story", "super", "ten", "than", "today", "true", "under", "up", "use",
+}
+
+// latinFit says how well a text fits a language: how many of its words are
+// among the common ones, how many among these or moreLatinWords, and what
+// share of the text they are together with its englishWords and borrowedWords.
+type latinFit struct {
+	common, words int
+	share         float64
+}
+
+// latinFits says how well text fits each language that has common words.
+func latinFits(text string) map[string]latinFit {
+	words := latinWords(text)
+	fits := map[string]latinFit{}
+	for code, common := range commonLatinWords {
+		fit, others := latinFit{}, 0
+		for _, word := range words {
+			switch {
+			case slices.Contains(common, word):
+				fit.common++
+				fit.words++
+			case slices.Contains(moreLatinWords[code], word), strings.ContainsAny(word, ownLetters[code]):
+				fit.words++
+			case slices.Contains(borrowedWords, word), code == "en" && slices.Contains(englishWords, word):
+				others++
 			}
 		}
+		fit.share = float64(fit.words+others) / float64(max(1, len(words)))
+		fits[code] = fit
 	}
-	bestScore := 0
-	for _, score := range scores {
-		if score > bestScore {
-			bestScore = score
+	return fits
+}
+
+// latinWords are the words of text in lower case. They end at an apostrophe,
+// which stays with the end of an English short form: "I've" is "i" and "'ve",
+// so that it is not Turkish "ve", nor the "m" of "500 m" the end of "I'm".
+// "don't" and "won't" are the one word "'t".
+func latinWords(text string) []string {
+	apostrophe := func(r rune) bool { return r == '\'' || r == '’' }
+	var words []string
+	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !apostrophe(r) }) {
+		parts := strings.FieldsFunc(word, apostrophe)
+		if last := len(parts) - 1; last > 0 && slices.Contains(englishWords, "'"+parts[last]) {
+			parts[last] = "'" + parts[last]
+			if parts[last] == "'t" {
+				parts = parts[last:]
+			}
 		}
+		words = append(words, parts...)
 	}
-	candidates := map[string]bool{}
-	for code, score := range scores {
-		if score == bestScore {
-			candidates[code] = true
-		}
-	}
-	return candidates
+	return words
 }
 
 // Written says whether most of text's words are in the script of the
@@ -269,7 +385,7 @@ func TranslateInto(target, main, text string, others ...string) string {
 	if !Written(text, target) {
 		return target
 	}
-	if Written(text, main) && (!LanguageMismatch(text, main) || LanguageMismatch(text, target)) {
+	if Written(text, main) && !ratherIn(text, target, main) {
 		return target
 	}
 	return targetCode(main)
@@ -303,7 +419,7 @@ func inOther(text, other, main string) bool {
 	if !reads(text, main) {
 		return true
 	}
-	return isLatin(main) && LanguageMismatch(text, main) && !LanguageMismatch(text, other)
+	return isLatin(main) && ratherIn(text, other, main)
 }
 
 // minHanOnly is the length from which text in Chinese characters alone is

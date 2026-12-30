@@ -518,11 +518,19 @@ func TestTranslateInto(t *testing.T) {
 		{"en", "es", "Hola, gracias por el trabajo.", "en"},
 		{"en", "es", "Me voy a casa.", "en"}, // "me" and "a" are English too
 		{"en", "es", "Call me later.", "es"},
+		{"es", "de", "Send me a message.", "es"}, // neither
 		{"en", "de", "Was gibt es Neues?", "en"},
+		{"en", "de", "Was macht 小明?", "en"},
 		{"en", "de", "I was in a meeting.", "de"},
 		{"en", "pt", "A reunião começou.", "en"},
 		{"en", "pt", "Give me a minute.", "pt"},
 		{"en", "pt", "O check-in abre às três.", "en"},
+		{"es", "ms", "Siapa tu?", "es"}, // "tu" is Spanish too
+		{"it", "en", "Come si dice?", "en"},
+		{"it", "en", "Non a casa.", "en"},
+		{"fr", "en", "C'est clair.", "en"},
+		{"nl", "en", "Let op, de vloer is nat.", "en"},
+		{"ja", "zh", "明日の会議は三時です。", "zh-Hans"},
 		{"fr", "en", "Voxt", "fr"},
 		{"en", "", "Good morning", "en"},
 	} {
@@ -553,6 +561,8 @@ func TestTranslateIntoOthers(t *testing.T) {
 		{"en", "ja", "en zh", "明日の会議は三時です", "en"},
 		{"zh-Hans", "en", "zh fr", "Bonjour, je suis en retard ce matin.", "en"},
 		{"zh-Hans", "en", "zh fr", "Good morning, where is the meeting?", "zh-Hans"},
+		{"zh-Hans", "pt", "zh en", "No.", "pt"},
+		{"zh-Hans", "pt", "zh en", "A reunião começou.", "zh-Hans"},
 		{"en", "zh", "", "明日の会議は三時です", "en"},
 	} {
 		if got := TranslateInto(tc.target, tc.main, tc.text, strings.Fields(tc.others)...); got != tc.want {
