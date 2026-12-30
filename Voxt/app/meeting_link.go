@@ -193,6 +193,8 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	a.followMeeting(s, prev)
 	if prev.State == meeting.StateFinishing && prev.ID != "" && (s.State == meeting.StateDone || s.State == meeting.StateIdle) {
 		a.followAfterMeeting(prev.ID) // filed: the card says where it went, once its summary is written
+	} else if prev.State == meeting.StateFinishing && s.State == meeting.StateInterrupted && s.ID == a.meetOvAfter.snap.ID {
+		a.meetingCardUnfinished() // the pass stopped: the card says so instead of going
 	} else if prev.State == meeting.StateFinishing && s.State != meeting.StateFinishing {
 		a.closeMeetingCard()
 	}

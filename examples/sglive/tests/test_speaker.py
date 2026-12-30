@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import numpy as np
 import pytest
+from gateway.executor.checks import SpeechCheck
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.session import first_words, routing, speaker
 from gateway.session.gateway import Gateway
@@ -121,7 +122,7 @@ def test_only_the_person_who_asked_for_a_task_stops_it(
             if not is_stopped:
                 # Its first words were read as a stop, which must neither hold the task nor keep a send back.
                 assert gateway.executor.may_act.is_set()
-                await gateway.hear_out(True)
+                await gateway.hear_out(SpeechCheck(limit_s=None))
                 assert not gateway.paused_change
             else:
                 pass

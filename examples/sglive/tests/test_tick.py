@@ -1013,6 +1013,42 @@ def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "submitter", ["<button>Next</button>", "<input type=image alt=Next>"]
+)
+def test_a_stop_after_the_check_keeps_a_post_tap_back(
+    monkeypatch: pytest.MonkeyPatch,
+    submitter: str,
+) -> None:
+    """A tap on Next submitted a POST form after speech began during the last page read."""
+    allowed = TickExecutor.allowed
+
+    async def speak_after_check(
+        executor: TickExecutor,
+        action: dict[str, str | float],
+        target: None,
+        *,
+        decision_permission: int | None,
+    ) -> bool:
+        result = await allowed(
+            executor, action, target, decision_permission=decision_permission
+        )
+        executor.hears_words = lambda check: True
+        return result
+
+    async def check(phone: Phone, page: Page) -> None:
+        await run_on_phone(page, "Next", [CLICK], AsyncMock())
+        assert await page.evaluate("hits") == 0
+
+    monkeypatch.setattr(TickExecutor, "allowed", speak_after_check)
+    on_a_phone(
+        "<script>window.hits=0</script><form method=post onsubmit='hits++;return false'>"
+        "<style>button,input{position:fixed;inset:0;width:100%;height:100%}</style>"
+        f"{submitter}</form>",
+        check,
+    )
+
+
 @pytest.mark.parametrize("after", ["Review", "Next", "Pay", "Send"])
 def test_a_double_tap_checks_the_second_button(after: str) -> None:
     async def check(phone: Phone, page: Page) -> None:
