@@ -80,6 +80,11 @@ def batch_accessibility_reads(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(
             ax.AX, "AXUIElementCopyMultipleAttributeValues", read_multiple
         )
+        monkeypatch.setattr(
+            ax.AX,
+            "AXUIElementCopyParameterizedAttributeValue",
+            lambda *args: (ax.AX.kAXErrorAttributeUnsupported, None),
+        )
     else:
         pass
 
@@ -7526,6 +7531,39 @@ def test_page_controls_come_first_and_a_full_toolbar_cannot_crowd_them_out(
     assert [control["name"] for control in found][:2] == ["buy", "tool0"]
     assert len(found) == ax.MAX_CONTROLS
     assert found[0]["in_page"] and not found[1]["in_page"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_long_page_lists_the_small_buttons_that_are_on_the_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heart of a post was missing from the list, and a click beside it opened the post."""
+    posts = [f"post {i}" for i in range(3 * ax.MAX_VISITS)]
+    tree = {
+        "window": {"AXRole": "AXWindow", "AXChildren": ["Reload", "web"]},
+        "Reload": {"AXRole": "AXButton", "AXTitle": "Reload", "rect": (0, 0, 9, 9)},
+        "web": {"AXRole": "AXWebArea", "AXChildren": [*posts, "bar"]},
+        "bar": {"AXRole": "AXGroup", "AXChildren": ["heart"]},
+        "heart": {"AXRole": "AXButton", "AXTitle": "Like", "rect": (30, 60, 79, 81)},
+        "card": {"AXRole": "AXGroup", "AXChildren": posts, "rect": (0, 10, 90, 90)},
+    }
+    for post in posts:
+        tree[post] = {"AXRole": "AXGroup"}
+    for node in tree.values():
+        node["AXEnabled"] = True
+    show_tree(monkeypatch, tree)
+
+    def search(element, name, query, out):
+        assert (element, name) == ("web", "AXUIElementsForSearchPredicate")
+        assert query["AXVisibleOnly"] and query["AXResultsLimit"] > 0
+        return ax.AX.kAXErrorSuccess, ["card", "heart"]
+
+    monkeypatch.setattr(ax.AX, "AXUIElementCopyParameterizedAttributeValue", search)
+    found = ax.controls(1, (0, 0, 100, 100))
+    assert [(c["name"], c["in_page"]) for c in found] == [
+        ("Like", True),
+        ("Reload", False),
+    ]
 
 
 # A switch as macOS 26 and macOS 27 report it.
