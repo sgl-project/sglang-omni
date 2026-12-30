@@ -7,6 +7,7 @@ import contextlib
 import queue
 import threading
 import time
+import weakref
 from collections.abc import Iterator
 from types import SimpleNamespace
 
@@ -419,7 +420,7 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
     monkeypatch: pytest.MonkeyPatch,
     fail_multi_item: bool,
 ) -> None:
-    """Launching a later batch must not publish or cache unfinished encoder states."""
+    """A failed launch retained its batched input across the next launch and retries."""
     model = StubModel()
     service = make_service(model, max_batch_size=2 if fail_multi_item else 1)
     service.close()
@@ -427,6 +428,17 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
     service.pipeline_batches = True
     model.encoder.fail_multi_item = fail_multi_item
     order: list[str] = []
+
+    forward = model.encoder.forward
+
+    def track_input(features: torch.Tensor) -> torch.Tensor:
+        if features.shape[0] > 1:
+            weakref.finalize(features, order.append, "release-failed-input")
+        else:
+            order.append("encode-single")
+        return forward(features)
+
+    monkeypatch.setattr(model.encoder, "forward", track_input)
 
     class Stream:
         def synchronize(self) -> None:
@@ -451,7 +463,7 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
             item=make_item(fingerprint=f"pipeline-{i}", fill=float(i)),
             future=concurrent.futures.Future(),
         )
-        for i in range(2)
+        for i in range(3 if fail_multi_item else 2)
     ]
     for entry in entries:
         service.queue.put(entry)
@@ -464,7 +476,8 @@ def test_pipelined_worker_delivers_completed_outputs_and_preserves_retry(
         )
         torch.testing.assert_close(cached_entry(service, f"pipeline-{i}"), actual)
     if fail_multi_item:
-        assert model.encode_calls == 3
+        assert model.encode_calls == 4
+        assert order[0] == "release-failed-input"
     else:
         assert order.index("record-1") < order.index("sync-0") < order.index("sync-1")
     assert service.worker_error is None
