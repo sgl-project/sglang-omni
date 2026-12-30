@@ -187,6 +187,11 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	if s.State == meeting.StateFinishing && prev.State != meeting.StateFinishing {
 		a.afterMeeting(s)
 	}
+	if s.State == meeting.StateFinishing && a.meetOvAfter.snap.ID == s.ID {
+		// Progress and the current stage keep arriving after the card opened.
+		a.meetOvAfter.snap = s
+		a.meetOvAfter.snap.State = meeting.StateDone
+	}
 	if a.mv.read && (s.ID != prev.ID || s.State != prev.State) {
 		a.loadMeetings() // the meeting's row was written or its status changed (#3990)
 	}
@@ -194,7 +199,13 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	if prev.State == meeting.StateFinishing && prev.ID != "" && (s.State == meeting.StateDone || s.State == meeting.StateIdle) {
 		a.followAfterMeeting(prev.ID) // filed: the card says where it went, once its summary is written
 	} else if prev.State == meeting.StateFinishing && s.State != meeting.StateFinishing {
-		a.closeMeetingCard()
+		if s.State == meeting.StateInterrupted && a.meetOvAfter.snap.ID == prev.ID {
+			// A failed pass stays visible with the existing Continue processing
+			// entry point; closing it hid the failure from the user.
+			a.meetOvAfter.snap.State = s.State
+		} else {
+			a.closeMeetingCard()
+		}
 	}
 	if s.State.Active() != prev.State.Active() {
 		if s.State.Active() {

@@ -325,6 +325,8 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 					actions.meetingSetModeID(problem.ActionID)
 				case meetingProblemActionResume:
 					actions.meetingPauseResume()
+				case meetingProblemActionReprocess:
+					actions.continueMeeting(problem.ActionID)
 				default:
 					actions.allowMeetingSystemAudio()
 				}

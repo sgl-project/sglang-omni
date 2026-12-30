@@ -128,8 +128,9 @@ type meetingActionError struct {
 // Card actions offered for meetingActionError. Empty keeps the card's existing
 // system-audio permission action.
 const (
-	meetingProblemActionMode   = "mode"
-	meetingProblemActionResume = "resume"
+	meetingProblemActionMode      = "mode"
+	meetingProblemActionResume    = "resume"
+	meetingProblemActionReprocess = "reprocess"
 )
 
 // meetingCardInput is what the card shows a meeting with, besides its snapshot.
@@ -144,8 +145,10 @@ type meetingCardInput struct {
 	Question                     string
 	// After: the meeting ended, and its card says where it went. Saved: its summary is written, or none is.
 	After, Saved bool
-	Stopped      bool // it can still go on (meetingStop)
-	Font         string
+	// Now supplies the current time for the final pass's remaining-time estimate.
+	Now     time.Time
+	Stopped bool // it can still go on (meetingStop)
+	Font    string
 	// AutoTarget is the language Automatic translates into now.
 	AutoTarget string
 	Size       settings.CardFrame
@@ -205,7 +208,17 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 	if !live && !starting {
 		state.TimeStays, state.Collapsed, state.Saved = true, false, input.Saved
 		if !input.Saved {
-			state.Note = translator.T("Writing the summary")
+			state.Note = meetingFinishingNote(translator, snapshot, input.Now)
+		}
+		if input.After && snapshot.State == meeting.StateInterrupted {
+			state.Saved = false
+			state.Note = ""
+			state.Problem = &meetingProblemViewState{
+				Key: "meeting.finalize.failed", Text: translator.T("The meeting was not fully organized. Continue processing to finish it."),
+				Short: translator.T("This meeting didn’t finish"), Action: translator.T("Continue processing"),
+				ActionKind: meetingProblemActionReprocess, ActionID: snapshot.ID,
+			}
+			state.Dot = meetingDotProblem
 		}
 		return state
 	}
@@ -295,6 +308,31 @@ func buildMeetingOverlayViewState(translator *i18n.Translator, snapshot meeting.
 		}
 	}
 	return state
+}
+
+// meetingFinishingNote names the actual post-meeting stage. A remaining-time
+// estimate is useful only once enough of the final pass has completed to make
+// the measured rate representative; otherwise no estimate is shown.
+func meetingFinishingNote(translator *i18n.Translator, snapshot meeting.Snapshot, now time.Time) string {
+	switch snapshot.Stage {
+	case meeting.StageSaving:
+		return translator.T("Saving the meeting")
+	case meeting.StageSummary:
+		return translator.T("Writing the summary")
+	case meeting.StageTranscribing:
+		progress := min(max(snapshot.Progress, 0), 1)
+		note := translator.T("Transcribing the recording · %d%%", int(progress*100))
+		if progress >= 0.2 && !snapshot.Since.IsZero() && now.After(snapshot.Since) {
+			elapsed := now.Sub(snapshot.Since)
+			remaining := time.Duration(float64(elapsed) * (1 - progress) / progress).Round(time.Second)
+			if remaining >= time.Second {
+				note += " · " + translator.T("about %s left", formatMeetingOverlayElapsed(remaining))
+			}
+		}
+		return note
+	default:
+		return translator.T("Finishing the meeting…")
+	}
 }
 
 func meetingCardQuestion(translator *i18n.Translator, id string) *meetingQuestionViewState {

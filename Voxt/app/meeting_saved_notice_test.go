@@ -7,16 +7,16 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 )
 
-// Once a meeting ends its card says the summary is being written, then
-// where the meeting is, with Open; it goes by itself. A pass that failed
-// closes it.
+// Once a meeting ends its card follows the final pass, then says where the
+// meeting is, with Open; it goes by itself. A pass that failed stays visible
+// with its Continue processing entry point.
 func TestMeetingCardAfterTheEnd(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	timers := detectClock(t, a)
 	giveAIService(t, a)
 	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording})
 	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing, Progress: 0.4})
-	if v := a.meetOvView; !v.Visible || v.Note != "Writing the summary" || v.Controls || v.Dot != meetingDotOff {
+	if v := a.meetOvView; !v.Visible || v.Note != "Transcribing the recording · 40%" || v.Controls || v.Dot != meetingDotOff {
 		t.Fatalf("while it is written: %+v", v)
 	}
 	a.meetingChanged(meeting.Snapshot{State: meeting.StateIdle})
@@ -36,9 +36,13 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 	}
 
 	b, _, _ := newTestApp(t)
-	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing})
-	if v := b.meetOvView; !v.Saved { // no LLM service: nothing is written
-		t.Fatalf("without a summary: %+v", v)
+	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing})
+	if v := b.meetOvView; v.Saved { // no LLM service: the final transcript still runs
+		t.Fatalf("without a summary, saved too early: %+v", v)
+	}
+	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateDone})
+	if v := b.meetOvView; !v.Saved {
+		t.Fatalf("without a summary, not saved after the pass: %+v", v)
 	}
 	b.openSavedMeeting()
 	if b.router.Path() != "/meetings/m1" || b.mv.detail == nil || b.mv.detail.id != "m1" || b.meetOvView.Visible {
@@ -48,8 +52,8 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 	c, _, _ := newTestApp(t)
 	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing})
 	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateInterrupted})
-	if c.meetOvView.Visible {
-		t.Fatalf("interrupted: %+v", c.meetOvView)
+	if v := c.meetOvView; !v.Visible || v.Problem == nil || v.Problem.ActionKind != meetingProblemActionReprocess {
+		t.Fatalf("interrupted: %+v", v)
 	}
 	// The next meeting takes the card over.
 	b.meetingChanged(meeting.Snapshot{ID: "m2", State: meeting.StateRecording})
