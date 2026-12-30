@@ -162,6 +162,9 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 	a.clearSGLiveStartNotice()
 	b.process, b.stopKeys = process, ""
 	a.showSGLive(sgliveView{Phase: sgliveOpen})
+	if a.meetingActive() {
+		process.SetRawMic(true)
+	}
 	if b.wantMic {
 		b.wantMic = false
 		a.setSGLiveMic(true)
