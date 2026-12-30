@@ -252,6 +252,34 @@ async def test_second_client_stop_keeps_the_turn_muted() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("is_split_across_chunks", [False, True])
+async def test_stopped_turn_delivers_its_delegation_once(
+    is_split_across_chunks: bool,
+) -> None:
+    call = Call()
+    await call.step(state="response", tokens=(1,), text="我来查")
+    await call.session.stop()
+    if is_split_across_chunks:
+        await call.step(state="response", delegation_started=True)
+        await call.step(state="response", turn_eos=True, delegations=("查天气",))
+    else:
+        await call.step(
+            state="response",
+            delegation_started=True,
+            turn_eos=True,
+            delegations=("查天气",),
+        )
+    assert call.kinds()[2:] == [
+        (TURN_INTERRUPTED, 1),
+        (TURN_STARTED, 2),
+        (TOOL_CALL, 2),
+        (TURN_DONE, 2),
+    ]
+    assert len(call.service.streams) == 1
+    await call.session.close()
+
+
+@pytest.mark.asyncio
 async def test_frames_wait_until_the_reply_has_played_to_within_the_lead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
