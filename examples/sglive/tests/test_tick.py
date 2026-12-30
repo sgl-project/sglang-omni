@@ -1014,13 +1014,19 @@ def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
 
 
 @pytest.mark.parametrize(
-    "submitter", ["<button>Next</button>", "<input type=image alt=Next>"]
+    "submitter",
+    [
+        "<button>Next</button>",
+        "<input type=image alt=Next>",
+        "<button role=switch aria-checked=false>Email updates</button>",
+        "<button><span role=button style='position:absolute;inset:0'>Next</span></button>",
+    ],
 )
 def test_a_stop_after_the_check_keeps_a_post_tap_back(
     monkeypatch: pytest.MonkeyPatch,
     submitter: str,
 ) -> None:
-    """A tap on Next submitted a POST form after speech began during the last page read."""
+    """A tap submitted a POST form after speech began during the last page read."""
     allowed = TickExecutor.allowed
 
     async def speak_after_check(
