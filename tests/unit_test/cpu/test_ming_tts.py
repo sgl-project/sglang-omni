@@ -345,6 +345,7 @@ def test_cpu_audio_decode_stage_streams_and_decodes_float32(
     )
 
     assert pipeline.stage_named(REFERENCE_ENCODE_STAGE).factory.dtype == "float32"
+    assert stages.resolve_audio_vae_dtype("auto") == torch.float32
     torch.testing.assert_close(
         torch.cat((*opening, *closing)), complete, rtol=1e-3, atol=1e-3
     )

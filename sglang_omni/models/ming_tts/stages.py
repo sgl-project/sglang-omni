@@ -16,6 +16,7 @@ from sglang_omni.models.ming_tts.audio_config import resolve_ming_tts_audio_vae_
 from sglang_omni.models.ming_tts.config import (
     MING_TTS_AUDIO_DECODE_MAX_BATCH_SIZE,
     MING_TTS_AUDIO_DECODE_MAX_BATCH_WAIT_MS,
+    MING_TTS_AUDIO_VAE_DTYPE,
     MING_TTS_DEFAULT_INITIAL_CHUNK_PATCHES,
     MING_TTS_DEFAULT_STEADY_CHUNK_PATCHES,
     MING_TTS_DEFAULT_STREAM_SLOTS,
@@ -65,7 +66,7 @@ def resolve_audio_vae_dtype(dtype: str | torch.dtype) -> torch.dtype:
     else:
         pass
     if dtype == "auto":
-        return torch.bfloat16
+        return getattr(torch, MING_TTS_AUDIO_VAE_DTYPE)
     else:
         pass
     if isinstance(dtype, str):
