@@ -633,6 +633,28 @@ func TestKeyboardLit(t *testing.T) {
 			}
 		}
 	}
+	for _, row := range keyboardRows {
+		for _, k := range row {
+			switch k.id {
+			case "shift-left", "shift-right":
+				if k.legend != "⇧" || k.name != "shift" {
+					t.Errorf("%s: got legend %q name %q, want ⇧ / shift", k.id, k.legend, k.name)
+				}
+			case "control-left":
+				if k.legend != "⌃" || k.name != "control" {
+					t.Errorf("%s: got legend %q name %q, want ⌃ / control", k.id, k.legend, k.name)
+				}
+			case "option-left", "option-right":
+				if k.legend != "⌥" || k.name != "option" {
+					t.Errorf("%s: got legend %q name %q, want ⌥ / option", k.id, k.legend, k.name)
+				}
+			case "command-left", "command-right":
+				if k.legend != "⌘" || k.name != "command" {
+					t.Errorf("%s: got legend %q name %q, want ⌘ / command", k.id, k.legend, k.name)
+				}
+			}
+		}
+	}
 }
 
 // TestOnboardingWalk walks the whole guide with its own buttons, from
