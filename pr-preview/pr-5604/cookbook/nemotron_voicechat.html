@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 29, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 6c9d340c1269. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5604 at commit 0ad6a7c4cbde. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -335,7 +335,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -666,6 +667,10 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-capacity-and-kv-budgets">Session capacity and KV budgets</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-offline-example">Running the offline example</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-codec-chunk-sizes">Streaming codec chunk sizes</a></li>
 </ul>
@@ -690,7 +695,7 @@
   <section class="tex2jax_ignore mathjax_ignore" id="nemotronlabs-voicechat">
 <h1>NemotronLabs VoiceChat<a class="headerlink" href="#nemotronlabs-voicechat" title="Link to this heading">#</a></h1>
 <p><a class="reference external" href="https://huggingface.co/nvidia/NVIDIA-NemotronLabs-VoiceChat-11B">NVIDIA-NemotronLabs-VoiceChat-11B</a> is an 11B end-to-end full-duplex speech-to-speech model. It is frame-locked at 12.5 Hz: every 80 ms of caller audio advances a Fast Conformer perception encoder, a Nemotron-H thinker that emits one text token and one function token per frame, an EAR-TTS talker that turns each text token into 31 RVQ codes, and an RVQ-VAE codec that renders the codes to 22.05 kHz audio. The model decides when to speak; there is no external VAD.</p>
-<p>SGLang-Omni supports offline recordings and live duplex conversations over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>.</p>
+<p>SGLang-Omni supports offline recordings and live duplex conversations over <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>. The offline example runs the pipeline in-process without a server; live conversations need a server with the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant or the tool-calling configuration. The session protocol is in the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
 <p>The checkpoint is a single 44 GB fp32 <code class="docutils literal notranslate"><span class="pre">model.safetensors</span></code> with a NeMo-style <code class="docutils literal notranslate"><span class="pre">config.json</span></code>. Download it with:</p>
@@ -701,10 +706,34 @@
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>hf<span class="w"> </span>download<span class="w"> </span>nvidia/NVIDIA-Nemotron-Nano-9B-v2<span class="w"> </span>config.json<span class="w"> </span>tokenizer.json<span class="w"> </span>tokenizer_config.json<span class="w"> </span>special_tokens_map.json
 </pre></div>
 </div>
-<p>If they are missing and the Hub is unreachable, start-up fails with an error naming the repo and this command.</p>
-<p>The four stages share one GPU. Measured on one H200 (143.8 GB) with the offline example, the run peaks at about 129 GB: the talker engine reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.35</span></code> (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower <code class="docutils literal notranslate"><span class="pre">--talker.engine.mem_fraction_static</span></code> if the GPU is smaller or shared; the perception encoder and codec need only a few GB each.</p>
-<p>On CUDA the talker captures its decode step as a CUDA graph by default; the thinker, and the talker on other platforms, decode eagerly. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph’s attention reduces in a different order, and the code sampler breaks near-ties differently. Set <code class="docutils literal notranslate"><span class="pre">--talker.engine.disable_cuda_graph</span> <span class="pre">true</span></code> to decode the talker eagerly.</p>
-<p><code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_cuda_graph</span> <span class="pre">false</span></code> captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default.</p>
+<p>If they are missing and the Hub is unreachable, start-up fails when it loads them.</p>
+<p>By default on a GPU, the four stages share one device. Measured on one H200 (143.8 GB), the offline pipeline peaks at about 129 GB: the talker engine reserves <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.35</span></code> (about 47 GB, most of it KV pool) and the thinker takes what remains (about 73 GB, 17.7 GB of it bf16 weights). Lower <code class="docutils literal notranslate"><span class="pre">--talker.engine.mem_fraction_static</span></code> if the GPU is smaller or shared; the perception encoder and codec need only a few GB each. On CPU, the engines have no default memory fraction; see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
+</section>
+<section id="server-configuration">
+<h2>Server configuration<a class="headerlink" href="#server-configuration" title="Link to this heading">#</a></h2>
+<p>The offline example under <a class="reference internal" href="#running-the-offline-example"><span class="std std-ref">Running the offline example</span></a> starts no server; it starts the four stages itself and sends one request through an in-process client. Live conversations use the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant, which serves only <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> and refuses to start without <code class="docutils literal notranslate"><span class="pre">--enable-realtime</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-NemotronLabs-VoiceChat-11B<span class="w"> </span>--variant<span class="w"> </span>session<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--enable-realtime<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The HTTP port opens after the stages load. During the silent warmup session, <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 503. It returns HTTP 200 when startup has finished and the coordinator reports running. This checks readiness only. Try the conversation below to verify inference.</p>
+<p><code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_WARMUP_TIMEOUT</span></code> bounds warmup in seconds and defaults to 600. With <code class="docutils literal notranslate"><span class="pre">--skip-server-warmup</span></code>, the first conversation may compile kernels on live audio and fail with <code class="docutils literal notranslate"><span class="pre">session</span> <span class="pre">append</span> <span class="pre">timed</span> <span class="pre">out</span></code>. Run this check in another terminal and wait for HTTP 200.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fS<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p>To hold a first conversation, start the guide’s browser demo against this server:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>playground/realtime/app.py<span class="w"> </span>--api-base<span class="w"> </span>http://127.0.0.1:8000<span class="w"> </span>--port<span class="w"> </span><span class="m">8080</span>
+</pre></div>
+</div>
+<p>Once the terminal prints <code class="docutils literal notranslate"><span class="pre">Running</span> <span class="pre">on</span></code>, open <a class="reference external" href="http://localhost:8080">http://localhost:8080</a> and click <strong>Start talking</strong>. The <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a> describes an additional readiness check on <code class="docutils literal notranslate"><span class="pre">/v1/realtime/capabilities</span></code>, the settings and the protocol.</p>
+<p>On CUDA and Intel XPU, the <code class="docutils literal notranslate"><span class="pre">session</span></code> variant enables decode graphs for both the thinker and the talker by default.</p>
+<section id="session-capacity-and-kv-budgets">
+<h3>Session capacity and KV budgets<a class="headerlink" href="#session-capacity-and-kv-budgets" title="Link to this heading">#</a></h3>
+<p>The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant accepts one connection by default. Set <code class="docutils literal notranslate"><span class="pre">--max_sessions</span></code> to change the limit. The thinker and talker each get <code class="docutils literal notranslate"><span class="pre">max_sessions</span> <span class="pre">+</span> <span class="pre">1</span></code> request slots. The extra slot lets the engine retain session KV while it processes a request.</p>
+<p>On every device except CPU, such as CUDA and Intel XPU, the thinker defaults to <code class="docutils literal notranslate"><span class="pre">mem_fraction_static=0.40</span></code> and the talker to <code class="docutils literal notranslate"><span class="pre">0.25</span></code>. On CPU, both fractions are unset; see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>. Each engine sets its own KV budget. With its default fraction and neither <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> nor <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> set, the engine requests <code class="docutils literal notranslate"><span class="pre">(max_sessions</span> <span class="pre">+</span> <span class="pre">1)</span> <span class="pre">×</span> <span class="pre">6144</span></code> positions. An explicit <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code> overrides that budget. Changing the fraction without setting a token limit leaves the stage default of 16,384 positions, below the formula for two or more sessions. Actual capacity depends on available memory.</p>
+<p>Both engines accept <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code>. The hybrid Nemotron-H thinker refuses <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> at startup on every device. The talker accepts a byte budget instead of <code class="docutils literal notranslate"><span class="pre">max_total_tokens</span></code>, but not both. Off CPU, a talker byte budget also needs its default memory fraction cleared, for example <code class="docutils literal notranslate"><span class="pre">--talker.engine.mem_fraction_static</span> <span class="pre">none</span> <span class="pre">--talker.engine.kv_cache_bytes</span> <span class="pre">8GiB</span></code>. The talker still defaults to a token cap of 16,384. With a byte budget it keeps that cap, which is below the formula for two or more sessions.</p>
+</section>
 </section>
 <section id="running-the-offline-example">
 <h2>Running the offline example<a class="headerlink" href="#running-the-offline-example" title="Link to this heading">#</a></h2>
@@ -721,6 +750,8 @@
 <li><p>Leave trailing silence after the caller’s last words. The model answers only while it hears silence, so a clip that ends immediately after the question yields a short or empty reply.</p></li>
 </ul>
 <p>The reply text is the thinker’s spoken tokens only; frames where the model is listening carry a marker token and are dropped from the text.</p>
+<p>The offline talker enables decode graphs by default on CUDA and Intel XPU. The offline thinker decodes eagerly by default. On one H100 with the offline pipeline, the talker graph cuts end-to-end latency 1.66–1.76x on 8–44 s inputs and keeps the reply text identical. The reply audio stays within run-to-run variation but is not bit-identical to eager decode after about 7 s: past that context length the graph’s attention reduces in a different order, and the code sampler breaks near-ties differently. Set <code class="docutils literal notranslate"><span class="pre">--talker.engine.disable_cuda_graph</span> <span class="pre">true</span></code> to decode the talker eagerly.</p>
+<p><code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_cuda_graph</span> <span class="pre">false</span></code> captures the thinker as well, roughly halving its decode step and the time to first text. Greedy reply text can then change where two candidate tokens tie in bf16 (7 of 44 test clips), so it is off by default. On CPU, both engines run without graphs.</p>
 <p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-voicechat-speech-to-speech-two-xpus"><span class="std std-ref">Nemotron VoiceChat XPU recipe</span></a>. For Intel CPUs, see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
 <section id="streaming-codec-chunk-sizes">
 <h3>Streaming codec chunk sizes<a class="headerlink" href="#streaming-codec-chunk-sizes" title="Link to this heading">#</a></h3>
@@ -764,7 +795,7 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
 <p>The thinker and talker backbones run in bf16, without graphs; perception, the talker’s sampling head and the codec stay in fp32. In the <code class="docutils literal notranslate"><span class="pre">session</span></code> and tool-calling variants the thinker’s linear layers run in INT8 instead, converted from the checkpoint at startup, because a live frame leaves no time to read the bf16 weights from memory. <code class="docutils literal notranslate"><span class="pre">--thinker.engine.quantization</span> <span class="pre">unquant</span></code> restores bf16 there, and <code class="docutils literal notranslate"><span class="pre">--thinker.engine.quantization</span> <span class="pre">w8a8_int8</span></code> selects INT8 for offline runs.</p>
 <p>Each stage runs in its own process with a quarter of a NUMA node’s cores as OpenMP threads, at most 32. Set <code class="docutils literal notranslate"><span class="pre">--thinker.env.OMP_NUM_THREADS</span></code>, or the same flag for <code class="docutils literal notranslate"><span class="pre">perception</span></code>, <code class="docutils literal notranslate"><span class="pre">talker</span></code> or <code class="docutils literal notranslate"><span class="pre">code2wav</span></code>, to change it. An engine runs two OpenMP pools, so keep its thread count at no more than half of the cores it may use: beyond that OpenMP threads sleep at every barrier, and a 14 s clip took 82 s with 96 thinker threads against 24 s with 32. The same limit applies to a core list you set in <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code>.</p>
 <p>Only <code class="docutils literal notranslate"><span class="pre">tp_size=1</span></code> is supported, on every device.</p>
-<p>The KV pools hold <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> contexts of 6144 tokens rather than a share of host memory. An explicit <code class="docutils literal notranslate"><span class="pre">--talker.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--talker.engine.kv_cache_bytes</span></code> takes precedence, and the same flags work for <code class="docutils literal notranslate"><span class="pre">thinker</span></code>.</p>
+<p>The KV pools hold <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> contexts of 6144 tokens rather than a share of host memory. An explicit <code class="docutils literal notranslate"><span class="pre">--talker.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--talker.engine.kv_cache_bytes</span></code> takes precedence. For the thinker, use <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code>: the hybrid thinker refuses <code class="docutils literal notranslate"><span class="pre">kv_cache_bytes</span></code> on CPU as well. See <a class="reference internal" href="#session-capacity-and-kv-budgets"><span class="std std-ref">Session capacity and KV budgets</span></a>.</p>
 <p>Measured on an Intel Xeon 6980P (2 sockets, 256 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, on an otherwise idle host. Offline values cover three runs each of <code class="docutils literal notranslate"><span class="pre">interruptions.wav</span></code> (30 s) and <code class="docutils literal notranslate"><span class="pre">turn_taking.wav</span></code> (41 s):</p>
 <div class="pst-scrollable-table-container"><table class="table">
 <thead>
@@ -802,7 +833,15 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
 </section>
 <section id="realtime-conversation">
 <h2>Realtime conversation<a class="headerlink" href="#realtime-conversation" title="Link to this heading">#</a></h2>
-<p>VoiceChat also serves live full-duplex voice sessions on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code> with its <code class="docutils literal notranslate"><span class="pre">session</span></code> variant. Launching, settings and the protocol are in <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">session</span></code> variant serves live conversations on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>. Its rules beyond the shared protocol:</p>
+<ul class="simple">
+<li><p>Audio is 16 kHz mono PCM16 in and 22.05 kHz out, in 80 ms units; the server pads a trailing partial unit.</p></li>
+<li><p>The server refuses nonempty <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. An empty string leaves the checkpoint’s system prompt in place.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">conversation.item.truncate</span></code> are not supported: the capabilities report <code class="docutils literal notranslate"><span class="pre">supports_cancel</span></code> and <code class="docutils literal notranslate"><span class="pre">supports_truncate</span></code> as <code class="docutils literal notranslate"><span class="pre">false</span></code>, and the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#browser-demo"><span class="std std-ref">browser demo</span></a>’s stop button is a local mute.</p></li>
+<li><p>At the <code class="docutils literal notranslate"><span class="pre">max_sessions</span></code> connection limit (1 by default), the server rejects further WebSocket upgrades with HTTP 503 even if <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200.</p></li>
+<li><p>A conversation that fills its 6144 positions ends with <code class="docutils literal notranslate"><span class="pre">context_exhausted</span></code>; see <a class="reference internal" href="#known-limitations"><span class="std std-ref">Known limitations</span></a>.</p></li>
+</ul>
+<p>For launch flags, settings and the full protocol, see the <a class="reference internal" href="../developer_reference/full_duplex_guide.html#native-full-duplex-nemotron-voicechat"><span class="std std-ref">Full-Duplex Guide</span></a>.</p>
 </section>
 <section id="offline-request-parameters">
 <h2>Offline request parameters<a class="headerlink" href="#offline-request-parameters" title="Link to this heading">#</a></h2>
@@ -848,13 +887,17 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
 <li><p>A conversation holds at most 6144 positions in the thinker and in the talker: the system prompt, then one per 80 ms frame, so about eight minutes; a duplex session that reaches it ends with <code class="docutils literal notranslate"><span class="pre">context_exhausted</span></code>. The checkpoint was trained on conversations of at most about two minutes, and context beyond that may not be retained reliably.</p></li>
 <li><p>Single speaker (<code class="docutils literal notranslate"><span class="pre">Aria</span></code>, the checkpoint’s baked-in prompt latents).</p></li>
 <li><p>Classifier-free guidance is off (<code class="docutils literal notranslate"><span class="pre">guidance_scale=0</span></code>) although the checkpoint config enables it at 0.2.</p></li>
-<li><p>Talker output is not bit-identical to NeMo’s offline script even with deterministic sampling on both sides (about 82 % of quantizer cells and 63 of 150 frames agree on a 12 s fixture; transcripts and amplitude envelopes match). Known causes: the backbone and KV cache run in bfloat16 because SGLang’s attention backends and <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code>’s Gemma RMSNorm have no fp32 path, while NeMo runs the whole talker in fp32; NeMo’s offline script enables classifier-free guidance by default; and NeMo’s offline recipe walks the system-prompt region before frame 0 (realtime convention here; see <code class="docutils literal notranslate"><span class="pre">prompt_region_steps</span></code>). The thinker is frame-exact with NeMo.</p></li>
+<li><p>Talker output is not bit-identical to NeMo’s offline script even with deterministic sampling on both sides (about 82 % of quantizer cells and 63 of 150 frames agree on a 12 s fixture; transcripts and amplitude envelopes match). Known causes: the backbone and KV cache run in bfloat16 because SGLang’s attention backends and <code class="docutils literal notranslate"><span class="pre">sgl_kernel</span></code>’s Gemma RMSNorm have no fp32 path, while NeMo runs the whole talker in fp32; NeMo’s offline script enables classifier-free guidance by default; and NeMo’s offline recipe walks the system-prompt region before frame 0 (realtime convention here). The thinker is frame-exact with NeMo.</p></li>
 <li><p>NeMo decodes the perception encoder’s flush row as a 151st frame; this pipeline computes it but does not decode it, so replies are one frame (80 ms) shorter.</p></li>
 </ul>
 </section>
 <section id="tests">
 <h2>Tests<a class="headerlink" href="#tests" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">tests/unit_test/nemotron_voicechat/</span></code> runs on CPU without weights: request frame counts, streaming codec equivalence with whole-utterance decoding, and checkpoint-shim isolation.</p>
+<p>The session variant and tool calling are covered by <code class="docutils literal notranslate"><span class="pre">test_duplex_config.py</span></code>, <code class="docutils literal notranslate"><span class="pre">test_duplex_realtime.py</span></code>, <code class="docutils literal notranslate"><span class="pre">test_duplex_ar.py</span></code>, <code class="docutils literal notranslate"><span class="pre">test_duplex_hooks.py</span></code>, <code class="docutils literal notranslate"><span class="pre">test_duplex_decode_promotion.py</span></code>, <code class="docutils literal notranslate"><span class="pre">test_tools.py</span></code> and the session codec cases in <code class="docutils literal notranslate"><span class="pre">test_streaming_codec.py</span></code>. Together they cover session capacity and warmup, the WebSocket framing, the per-session adapter and hook state, decode promotion, and the tool protocol. Cases that need a CUDA or Intel GPU carry the <code class="docutils literal notranslate"><span class="pre">accelerator</span></code> marker; on a CPU-only host, deselect them with <code class="docutils literal notranslate"><span class="pre">-m</span> <span class="pre">&quot;not</span> <span class="pre">accelerator&quot;</span></code> as CI does.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>tests/unit_test/nemotron_voicechat/<span class="w"> </span>-q<span class="w"> </span>-m<span class="w"> </span><span class="s2">"not accelerator"</span>
+</pre></div>
+</div>
 </section>
 </section>
 
@@ -906,6 +949,10 @@ sgl-omni<span class="w"> </span>config<span class="w"> </span>explain<span class
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#session-capacity-and-kv-budgets">Session capacity and KV budgets</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#running-the-offline-example">Running the offline example</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#streaming-codec-chunk-sizes">Streaming codec chunk sizes</a></li>
 </ul>
@@ -949,7 +996,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 29, 2026.
+  Last updated on Dec 30, 2026.
   <br/>
 </p>
   </div>

@@ -3,8 +3,14 @@
     {
       "page": "cookbook/amphionlive.html",
       "title": "AmphionLive-1.0",
-      "added": 60,
+      "added": 61,
       "removed": 1
+    },
+    {
+      "page": "developer_reference/ci_labels.html",
+      "title": "CI Workflows and Labels",
+      "added": 9,
+      "removed": 16
     }
   ],
   "added": [],
