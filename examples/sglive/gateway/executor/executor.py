@@ -75,14 +75,7 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import (
-    CHECK_DONE,
-    DOUBT_DONE,
-    DOUBT_SAVED,
-    NO_LIST_NOTE,
-    NOTE_PLACE,
-    OUT_OF_STEPS,
-)
+from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE, OUT_OF_STEPS
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -327,8 +320,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     acted_at_s: float = 0.0
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
-    # The size of the display in the units of the listed controls.
-    listed_size: tuple[float, float] = (1, 1)
     image_size: tuple[int, int] = field(
         default_factory=lambda: (VIEWPORT["width"], VIEWPORT["height"])
     )
@@ -530,17 +521,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
-        self.thoughts = ()
         self.seen_lines = {}
-        if self.changed is not None:
-            # The place in a mail that was opened before the change, for example, is still needed.
-            self.changed.keep_seen(self.changed.page_lines, [])
-            self.seen_lines, self.changed = dict(self.changed.seen_lines), None
-        self.openers, self.earlier_names = {}, set()
-        self.names, self.saves = {}, []
-        self.user_request = task
-        if MACOS:
-            self.page.reads_page = model_profile(self.model).page_controls
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
@@ -554,7 +535,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         review = None
         review_context = None
         unconfirmed_done = False
-        doubted = doubted_saved = False
         checks = 0
         # The history line of the done that this step compares with the screen.
         checked_done: int | None = None
@@ -833,7 +813,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     observed_at = None
                     if MACOS:
                         self.image_size = fence.image_size
-                        self.listed_size = fence.size
                         if observation_outcome == "reused":
                             shot, controls = accepted.data, capture.controls
                             native_sample = accepted
@@ -1733,12 +1712,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             # Note (Jiaxin Deng): the history names the control. A bare "#3" means another control once the
                             # window changes, and the model then clicked "Add New Tab" a second time.
                             keys = action.get("modifiers")
-                            option = action.get("option")
-                            name = f'"{entry["name"]}"'
-                            if entry.get("place"):
-                                # Which one of the same buttons it was.
-                                name += f' in "{entry["place"]}"'
-                            line = f'{entry["role"]} {name} ({action["action"]}{f" with {keys}" if keys else ""}{f" {option}" if option else ""})'
+                            line = f'{entry["role"]} "{entry["name"]}" ({action["action"]}{f" with {keys}" if keys else ""})'
                         elif (
                             DESKTOP
                             and not (MACOS or CLIENT)
@@ -1931,34 +1905,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         can_check = (
                             CHECKS and checks < MAX_CHECKS and step + 1 < MAX_STEPS
                         )
-                        unsaved = "" if doubted_saved else self.unsaved()
-                        unlooked = [] if doubted else self.all_unlooked()
-                        doubts = bool(unsaved or unlooked)
                         if action["action"] == "done" and (
                             len(results) > communication_results
                             or (can_check and checked_done is None)
-                            or doubts
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
                             history.append(
                                 CHECK_DONE
                                 if can_check
-                                else (
-                                    DOUBT_SAVED.format(
-                                        answer=action.get("answer"), saves=unsaved
-                                    )
-                                    if unsaved
-                                    else (
-                                        DOUBT_DONE.format(
-                                            answer=action.get("answer"),
-                                            unlooked=", ".join(unlooked),
-                                        )
-                                        if doubts
-                                        else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
-                                        "do it now. If this screenshot shows them all done, write done again"
-                                    )
-                                )
+                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
+                                "do it now. If this screenshot shows them all done, write done again"
                             )
                             checked_done = len(history) - 1 if can_check else None
                             noted_rows = []
@@ -1966,11 +1923,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             list_asked_again = False
                             unconfirmed_done = True
                             guessed = action.get("answer") or guessed
-                            if doubts:
-                                doubted_saved = doubted_saved or bool(unsaved)
-                                doubted = doubted or not unsaved
-                                # With what it thought in sight, it only repeats that.
-                                self.thoughts = ()
                             last_screen_history_index = len(history) - 1
                             break
                         typed = [

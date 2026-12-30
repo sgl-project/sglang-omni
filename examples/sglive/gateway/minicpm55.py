@@ -200,8 +200,8 @@ ASK = {
 }
 
 
-# Asked apart from the call, about each thing the microphone hears: in the call, talk to other people started tasks.
-WHOM_PROMPT = """SGLive is a voice assistant that works on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a radio, a video or other people in the room. Whom are these words for? Answer with one word. assistant: a request, a wish, a correction or a question about something on the computer, a message to pass on to somebody. person: another person in the room, often addressed by name, or asked for something that needs hands. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud and asks for nothing.
+# Asked apart from the call, about the talk that the microphone hears: in the call, talk to other people started tasks.
+WHOM_PROMPT = """SGLive is a voice assistant that works on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a radio, a video or other people in the room. Whom are these words for? Answer with one word. assistant: a request, a wish, a correction or a question about something that a computer can do or find, such as files, pages, forms, lists, messages, dates, tickets, music, a shop and its basket, also when it is very short or goes on from something before. person: another person in the room, often addressed by name, or asked for something that needs hands. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud and asks for nothing.
 Examples:
 Find me a flight to Rome. -> assistant
 Delete the second line, please. -> assistant
@@ -248,9 +248,12 @@ Forget the second one, only send the first. -> change
 STOP_OR_CHANGE = 'The user says: "{}" stop or change?'
 SGLIVE, OTHERS = "assistant", "others"
 ASKED_LATER = "Not done: SGLive asked its question after these words. Ask it out loud and wait for the answer."
+REPLACED = "Not used: a newer request counts. Say nothing about this."
 NOT_FOR_YOU = "Not started: these words were not for SGLive. Say nothing."
-# Utterances closer together than this are judged as one: a pause can cut a request in two.
+# Utterances closer together than this are judged as one talk: "Can you book the table?" alone sounds like a request.
 SAME_TALK_S = 3.0
+# A second of silence between two of them, 16-bit at 16 kHz
+PAUSE = bytes(32000)
 # The most a call waits for the answer; without one the words count as the user's request.
 WHOM_WAIT_S = 1.0
 # For the end of an utterance that the model already made a call about
@@ -301,8 +304,9 @@ class MiniCPMFront(SophonFront):
         self.reminded_of: float | None = None
         # perf_counter times of the last request taken and the last question asked
         self.taken_at = self.asked_at = 0.0
-        # One question for each utterance of the talk that goes on: whom it is for
-        self.whom: list[asyncio.Task[str]] = []
+        # The utterances of the talk that goes on, and the question whom all of it is for
+        self.talk: list[bytes] = []
+        self.whom: asyncio.Task[str] | None = None
         # The gateway's speech_generation of the words last asked about
         self.asked_about = 0
         self.last_words = b""
@@ -353,7 +357,7 @@ class MiniCPMFront(SophonFront):
 
     async def close_call(self, output: str) -> None:
         # What it says now answers this, not the talk before it.
-        self.whom = []
+        self.forget_talk()
         await self.tell(output)
         self.open_call = None
 
@@ -384,7 +388,7 @@ class MiniCPMFront(SophonFront):
     def on_speech_start(self) -> None:
         ended = self.gateway.last_speech_end or self.last_speech_end or 0.0
         if time.perf_counter() - ended > SAME_TALK_S:
-            self.whom = []
+            self.forget_talk()
         self.is_new_utterance = True
         # A sound too short to be asked about must not stand for the words before it.
         self.last_words = b""
@@ -405,14 +409,21 @@ class MiniCPMFront(SophonFront):
         ):
             return
         self.asked_about = gateway.speech_generation
-        if not self.is_new_utterance and self.whom:
-            self.whom.pop().cancel()
+        if not self.is_new_utterance and self.talk:
+            self.talk.pop()
         self.is_new_utterance = False
         self.last_words = b"".join(gateway.speech)
-        self.whom.append(asyncio.create_task(self.whom_for(self.last_words)))
+        self.talk.append(self.last_words)
+        if self.whom is not None:
+            self.whom.cancel()
+        self.whom = asyncio.create_task(self.whom_for(PAUSE.join(self.talk)))
+
+    def forget_talk(self) -> None:
+        """What is said next is judged by itself."""
+        self.talk, self.whom = [], None
 
     async def whom_for(self, pcm: bytes) -> str:
-        """OTHERS when the sound is not for SGLive and its transcript is for somebody else. Plain requests can look like words for nobody, so these pass."""
+        """OTHERS when neither the sound nor its transcript is for SGLive."""
         sound = recording(pcm)
         before = NO_REQUEST
         if self.request:
@@ -425,7 +436,7 @@ class MiniCPMFront(SophonFront):
                 return SGLIVE
             question = f"Heard: {await written}\n{before}\n{WHOM.format('')}"
             read = await self.ask_chat(WHOM_PROMPT, question)
-            return SGLIVE if SGLIVE in read or "nobody" in read else OTHERS
+            return SGLIVE if SGLIVE in read else OTHERS
         except (httpx.HTTPError, LookupError, ValueError):
             return SGLIVE
         finally:
@@ -455,19 +466,20 @@ class MiniCPMFront(SophonFront):
 
     def talk_for(self) -> str:
         """Whom all that was just heard is for, as far as it is known."""
-        answers = {
-            t.result() if t.done() and not t.cancelled() else SGLIVE for t in self.whom
-        }
-        return SGLIVE if SGLIVE in answers or not answers else OTHERS
+        whom = self.whom
+        if whom is None or not whom.done() or whom.cancelled():
+            return SGLIVE
+        else:
+            return whom.result()
 
     async def words_for(self) -> str:
         """The same for the words that a call is about, which waits for the answer."""
         self.ask_whom()
-        asked: list[asyncio.Task[str]] = []
-        while self.whom and asked != self.whom:
+        asked = None
+        while self.whom is not None and asked is not self.whom:
             # The user who goes on talking is asked about anew.
-            asked = list(self.whom)
-            await asyncio.wait(asked, timeout=WHOM_WAIT_S)
+            asked = self.whom
+            await asyncio.wait([asked], timeout=WHOM_WAIT_S)
         return self.talk_for()
 
     def show_again(self, after_s: float | None = None) -> None:
@@ -536,9 +548,8 @@ class MiniCPMFront(SophonFront):
             return
         elif is_stop(said):
             await self.gateway.stop("voice", ended)
-            if self.gateway.front is not front or self.open_call not in (None, call):
+            if self.gateway.front is not front or self.open_call != call:
                 return
-            self.open_call = call
             await self.close_call(HAS_STOPPED[self.task_lang])
         else:
             await self.tell(reminder)
@@ -599,16 +610,22 @@ class MiniCPMFront(SophonFront):
         if self.running() and is_early and not asked and not is_clear_stop:
             event = await self.to_the_end(event, next_call)
             if next_call.is_set():
-                newer = "Not used: your newer call counts. Say nothing about this."
-                await super().send(sophon.tool_result(call_id, newer))
+                await super().send(sophon.tool_result(call_id, REPLACED))
                 return
             name, words = event.get("name"), call_words(event)
             is_clear_stop = name == "stop" and re.search(STOP_WORDS, words.lower())
         if (name == "computer" and not asked) or (name == "stop" and not is_clear_stop):
             whom = await self.words_for()
         elif is_clear_stop and self.running() and not asked:
-            if await self.is_change(words) and gateway.front is front:
-                gateway.executor.may_act.set()
+            executor = gateway.executor
+            is_change = await self.is_change(words)
+            if gateway.front is front and gateway.executor is not executor:
+                # A newer task began while this waited: the words were for the one before it.
+                self.settle()
+                await super().send(sophon.tool_result(call_id, REPLACED))
+                return
+            elif is_change and gateway.front is front:
+                executor.may_act.set()
                 changed = json.dumps({"request": words})
                 event = {**event, "name": "computer", "arguments": changed}
         if gateway.front is not front:
@@ -616,8 +633,12 @@ class MiniCPMFront(SophonFront):
         elif whom == OTHERS:
             self.settle()
             await super().send(sophon.tool_result(call_id, NOT_FOR_YOU))
-        elif name == "computer" and self.asked_at != asked_at and clear_yes(words):
-            # The question came up while this waited: the yes was for something else.
+        elif (
+            name == "computer"
+            and self.asked_at != asked_at
+            and (clear_yes(words) or clear_no(words))
+        ):
+            # The question came up while this waited: the yes or no was for something else.
             self.settle()
             await super().send(sophon.tool_result(call_id, ASKED_LATER))
         else:
@@ -688,7 +709,8 @@ class MiniCPMFront(SophonFront):
                 if self.running() or is_second_part:
                     # A correction comes alone, and a pause can cut a request in two; the new task needs all of it.
                     words = whole_request(self.request, words.strip())
-                self.request, self.whom = words, []
+                self.request = words
+                self.forget_talk()
             name, arguments = "computer_task", {"instruction": words}
         elif name == "answer":
             asked_aloud = next(

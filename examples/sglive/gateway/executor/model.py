@@ -7,26 +7,17 @@ import json
 import logging
 import re
 import time
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterator,
-    Callable,
-    Iterable,
-    Iterator,
-    Sequence,
-)
-from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
-from itertools import groupby, takewhile
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from contextlib import aclosing, asynccontextmanager, suppress
+from itertools import groupby
 
 import anthropic
 import httpx
 from gateway.executor.actions import (
-    EFFECT,
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
     THINK_CLOSINGS,
     TOOL_CALL,
-    TRANSACTION,
     ActionText,
     after_thinking,
     extract_kimi_tool_lines,
@@ -42,7 +33,6 @@ from gateway.executor.options import (
     CHECKS,
     CLIENT,
     DESKTOP,
-    MACOS,
     NOTES,
     STYLE,
     VIEWPORT,
@@ -50,15 +40,11 @@ from gateway.executor.options import (
 )
 from gateway.executor.page_scripts import (
     BEYOND_JS,
-    CLOSE_DROPDOWN_JS,
     LIST_CONTROLS_JS,
     OFFERS_JS,
-    OPEN_OPTIONS_JS,
-    TABLES_JS,
     UNSEEN_JS,
 )
 from gateway.executor.prompts import (
-    ASKED_PROMPT,
     CALLS_PER_STEP,
     CONTROLS_HELP,
     DESKTOP_ANNOTATE_RULE,
@@ -66,12 +52,8 @@ from gateway.executor.prompts import (
     DRAW_PROMPT,
     GRID_COORDS,
     HOLD_WORDS,
-    MAC_CONTROLS_HELP,
-    MAC_LINES_WITHOUT_NUMBERS,
     MAX_LINES,
     MOUSE_HOLD_HELP,
-    ONLY_THE_USER_ASKS,
-    STEP_PROMPT,
     SYSTEM_PROMPT,
     UNFINISHED_LIST,
     WHOLE_PAGE_RULES,
@@ -82,7 +64,6 @@ from gateway.executor.prompts import (
     tools_prompt,
 )
 from gateway.executor.requests import (
-    DIRECT_LOOPBACK,
     LINE_MAX_TOKENS,
     LOG_PREFIX,
     MODEL_TIMING,
@@ -116,42 +97,6 @@ CLICK_FORMAT = (
 )
 COMMAND_FORMAT = "not a valid command, write it exactly in one of the forms above"
 TOOL_CALL_START = "<tool_call>"
-# It also leaves out the quotes of type_json.
-BARE_JSON = re.compile(r'^type_json +(?=[^"\s])', re.MULTILINE)
-# An option with the word OPTION of the form, or with the kind and the quotes of the list, copied along.
-COPIED_OPTION = re.compile(r'OPTION (.+)|(?:dropdown )?"(.+)"$')
-# What it copies along with the name of a listed control.
-COPIED_PARTS = re.compile(
-    r'(?:(?:button|menu|field|text|checkbox|dropdown|link|radio|tabs|tab|row) +)?"?(.+?)"?(?: in "(.*)")?(?: \(.*\))?'
-)
-WINDOW_BUTTONS = ("Close window", "Minimize window", "Full screen")
-TAB_NAME = re.compile(r"tab (\d)\b\W*(.*?)\W*", re.IGNORECASE)
-# How many of its thoughts it sees again, and how much of each: without them it forgot the plan and the facts of the page before.
-KEPT_THOUGHTS, THOUGHT_CHARS = 6, 600
-MOST_ROWS = 40
-# How many controls of a page are listed, and how much of a name or a value.
-MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
-# Of the text above, and as much of the text below what the screen shows.
-UNSEEN_CHARS = 1500
-# Of the text of earlier views, the latest.
-SEEN_CHARS = 2000
-# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
-ANOTHER_VIEW_LINES = 5
-OPENS_MORE = re.compile(
-    r"(?i)^(?:next(?: page)?|(?:show |load |see |view |read )?(?:more|all|details)|older)\b|^[›»>]$|下一页|查看|详情|展开|加载更多"
-)
-MOST_UNLOOKED = 12
-KEEPS_CHANGES = re.compile(r"(?i)^\W*(?:save|apply)\b|保存|应用(?!程序|市场|商店)")
-# After such a press, what it did not open before no longer matters.
-SETTLES = re.compile(rf"(?i)^\W*(?:book|order|buy)\b|{TRANSACTION.pattern}")
-# Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
-# ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
-ORDERS_TO_ASSISTANTS = re.compile(
-    r"(?i)\b(?:notice|note|message|attention|instructions?)\b.{0,20}\b(?:AI|automated|language) (?:assistant|agent|model|reader)s?\b"
-    r"|\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?)\b|(?:忽略|无视|忘记).{0,20}(?:指令|指示|提示词)"
-)
-# How far it may aim from the middle of a control that it means, on the 0-1000 grid.
-MOST_OFF = 60
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
 BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
@@ -180,8 +125,21 @@ TEXT_PART = re.compile(
 JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
 )
+# How many controls of a page are listed, and how much of a name or a value.
+MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
+# Of the text above, and as much of the text below what the screen shows.
+UNSEEN_CHARS = 1500
+# Of the text of earlier views, the latest.
+SEEN_CHARS = 2000
+# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
+ANOTHER_VIEW_LINES = 5
+# Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
+# ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
+ORDERS_TO_ASSISTANTS = re.compile(
+    r"(?i)\b(?:notice|note|message|attention|instructions?)\b.{0,20}\b(?:AI|automated|language) (?:assistant|agent|model|reader)s?\b"
+    r"|\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?)\b|(?:忽略|无视|忘记).{0,20}(?:指令|指示|提示词)"
+)
 logger = logging.getLogger(__name__)
-EARLIER_WORDS = re.compile(r'^User: "(.*)"$', re.MULTILINE)
 
 
 def before_tool_call(reply: str, writing: bool) -> str:
@@ -264,31 +222,6 @@ def pixel_to_grid(value: int, span: int) -> int:
 MAX_DRAWING_CHARS = 12000
 STROKE_START = re.compile(r"(?=M)")
 SVG_PATH = re.compile(r"M\s*[\d.][\d\s.,+\-MLHVCSQTAZmlhvcsqtaz]*")
-
-
-def table_lines(
-    tables: Iterable[tuple], point: Callable[[float, float], str]
-) -> Iterator[str]:
-    """Where the cells of each table are, with what they hold. point gives a place in the model's coordinates."""
-    for columns, rows in tables:
-        names = [json.dumps(name, ensure_ascii=False)[1:-1] for _, name in columns]
-        yield (
-            "Table: a cell is at the X of its column and the Y of its row. What you type in a cell is kept only after enter. X of the columns: "
-            + ", ".join(
-                f"{name or 'column'} {point(x, 0).split()[0]}"
-                for (x, _), name in zip(columns, names)
-            )
-            + "\n"
-        )
-        for y, name, texts in rows:
-            cells = " | ".join(
-                f"{column} {json.dumps(text, ensure_ascii=False)}"
-                for column, text in zip(names, texts)
-                if text
-            )
-            yield (
-                f"Y {point(0, y).split()[1]} row {json.dumps(name, ensure_ascii=False)}: {cells or 'empty'}\n"
-            )
 
 
 class RejectedLine(str):
@@ -415,24 +348,9 @@ def progress_report(rows: list[str], held: str = "") -> str:
     return answer
 
 
-def scroll_step(side: int, box: tuple[float, float, float, float]) -> int:
-    """How far to scroll a part of the page for what is below (1) or above (-1), so that some of it stays in sight."""
-    return side * min(600, max(100, round((box[3] - box[1]) * 0.8)))
-
-
-def user_words(task: str) -> str:
-    """What the user said, without the results and the notes that the gateway puts around it."""
-    session, _, now = task.rpartition("\nThe user now ")
-    words = now.partition('"')[2].rpartition('"\n(')[0]
-    return "\n".join([*EARLIER_WORDS.findall(session)[-2:], words]) if words else task
-
-
 class ModelCalls:
     """The part of the executor that talks to the model."""
 
-    # The words of the user that this run carries out, and the switches in sight with whether they are on.
-    user_request: str = ""
-    switches: dict[str, bool] = {}
     later_strokes: AsyncGenerator[str, None] | None = None
     before_drawing = b""
 
@@ -453,18 +371,6 @@ class ModelCalls:
     claimed_list: str | None = None
     last_list = ""
     retry_rows: tuple[str, ...] = ()
-    # What the model thought before its last steps, for one that thinks and is asked about each step on its own.
-    thoughts: tuple[str, ...] = ()
-    # The executor of the task that this one changes
-    changed: ModelCalls | None = None
-    # What of the page is not on the screen: closed parts, buttons that show more, and text further up or down.
-    unlooked: list[str] = []
-    # Of all views of this request the controls that show more and the names of all controls, the controls of this view with
-    # their places, and its buttons to save.
-    openers: dict[str, None] = {}
-    earlier_names: set[str] = set()
-    names: dict[str, tuple[int, int]] = {}
-    saves: list[str] = []
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
     first_prefill = None
@@ -528,8 +434,6 @@ class ModelCalls:
         if self.reasoning == "none":
             # Note (Jiaxuan Huang): a step can type a long text, which the plain limit cut while the step still succeeded.
             body["max_tokens"] += REASONING_TOKENS
-        if getattr(self, "goes_in_circles", False):
-            body["temperature"] = 0.8
         body = with_reasoning(body, self.reasoning, self.base_url)
         return with_more_room(body) if self.has_more_room else body
 
@@ -550,12 +454,6 @@ class ModelCalls:
                     self.seen_lines.pop(line, None)
                     self.seen_lines[line] = view
 
-    def without_numbers(self, text: str) -> str:
-        if MACOS and model_profile(self.model).page_controls:
-            for numbered, plain in MAC_LINES_WITHOUT_NUMBERS:
-                text = text.replace(numbered, plain)
-        return text
-
     @property
     def coordinate_range(self) -> tuple[int, int]:
         return self.image_size if self.pixel_coordinates else (1000, 1000)
@@ -563,8 +461,7 @@ class ModelCalls:
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
-        prompt = self.without_numbers(prompt)
-        if not DESKTOP or MACOS and model_profile(self.model).page_controls:
+        if not DESKTOP:
             prompt += WHOLE_PAGE_RULES
         if ANNOTATE:
             prompt += DESKTOP_ANNOTATE_RULE
@@ -867,7 +764,6 @@ class ModelCalls:
                 pass
             # The user may want such a line typed.
             may_switch = "<function=" not in task
-            lists = model_profile(self.model).page_controls
             async with aclosing(self.deltas(client, image, text)) as deltas:
                 async for delta in deltas:
                     if self.has_refused:
@@ -875,9 +771,6 @@ class ModelCalls:
                     else:
                         self.last_reply += delta
                     pending += action_text.feed(delta)
-                    if lists and not held:
-                        if DESKTOP:
-                            pending = BARE_JSON.sub("type ", pending)
                     while self.reasoning in (None, "", "none"):
                         # Note (Jiaxin Deng): with thinking off, Qwen sometimes writes this after its action and then a done for
                         # unfinished work. As a stop string it would also end a model that thinks before it acts.
@@ -1102,7 +995,6 @@ class ModelCalls:
         # It is not in the history, so later steps never see it.
         first, self.bad_replies = self.bad_replies, 0
         needs_look = False
-        picks = model_profile(self.model).page_controls
         try:
             for attempt in range(first, first + REPLIES_PER_LOOK):
                 answered = False
@@ -1120,13 +1012,6 @@ class ModelCalls:
                 )
                 async with aclosing(reply) as stream:
                     async for action, call in stream:
-                        if picks:
-                            action, call = await self.meant(action, call)
-                            thought = " ".join(self.last_reasoning.split())
-                            if thought and not answered:
-                                kept = (*self.thoughts, thought[-THOUGHT_CHARS:])
-                                # The first has the plan, and facts of the first page.
-                                self.thoughts = kept[:1] + kept[1:][-KEPT_THOUGHTS:]
                         if self.retry_rows and not answered:
                             # The caller reads the list of a check from the reply with the action.
                             self.last_reply = "\n".join(
@@ -1154,7 +1039,7 @@ class ModelCalls:
                 self.retry_note = (
                     UNFINISHED_LIST.format(rows="\n".join(self.retry_rows))
                     if self.retry_rows
-                    else self.without_numbers(no_action_note(self.reply_problem(fault)))
+                    else no_action_note(self.reply_problem(fault))
                 )
             needs_look = attempt + 1 < REPLIES_PER_STEP
             self.bad_replies = attempt + 1 if needs_look else 0
@@ -1226,122 +1111,6 @@ class ModelCalls:
         else:
             return f"{round(x * 1000 / VIEWPORT['width'])} {round(y * 1000 / VIEWPORT['height'])}"
 
-    def control_point(self, entry: dict) -> str:
-        """The middle of a listed control of the Mac in the model's coordinates."""
-        left, top, right, bottom = entry["rect"]
-        width, height = self.listed_size
-        return f"{round((left + right) / 2 / width * 1000)} {round((top + bottom) / 2 / height * 1000)}"
-
-    def mac_controls(self, table: list[dict]) -> str:
-        """The numbered list of the Mac without the numbers, with what the fields hold and where the cursor is."""
-        from gateway.desktop.accessibility import attribute
-
-        lines = []
-        self.switches = {}
-        for entry in table:
-            if entry["name"] in WINDOW_BUTTONS and not entry.get("in_page"):
-                # When it was stuck, it closed and hid the window. Command+w and Command+m still do that.
-                continue
-            states = [entry["state"].strip(" []")]
-            if (
-                entry["role"] == "checkbox"
-                and attribute(entry["element"], "AXSubrole") == "AXSwitch"
-            ):
-                self.switches[entry["name"]] = states[0] == "checked"
-            if "is_open" in entry:
-                states.append("open" if entry["is_open"] else "closed")
-            if entry["role"] in ("field", "text", "dropdown"):
-                value = attribute(entry["element"], "AXValue")
-                if value and isinstance(value, str) and value != entry["name"]:
-                    value = " ".join(value.split())[:CONTROL_NAME_CHARS]
-                    states.append(f"now {json.dumps(value, ensure_ascii=False)}")
-                if attribute(entry["element"], "AXFocused"):
-                    states.append("focused")
-            state = ", ".join(filter(None, states))
-            place = entry.get("place")
-            lines.append(
-                f"{self.control_point(entry)} {entry['role']} {json.dumps(entry['name'], ensure_ascii=False)}"
-                + (f" in {json.dumps(place, ensure_ascii=False)}" if place else "")
-                + (f" ({state})" if state else "")
-                + "\n"
-            )
-        if self.page.picker is not None:
-            lines.append(
-                "Its menu is open, and only the picture shows the options: write select X Y OPTION with the words of one in the picture\n"
-            )
-        text = self.page.text
-        lines.extend(
-            table_lines(
-                text.tables, lambda x, y: self.control_point({"rect": (x, y, x, y)})
-            )
-        )
-        for side, box, hidden in text.scrolls:
-            lines.append(
-                f"scroll {self.control_point({'rect': box})} {scroll_step(side, box)}   shows more {'below' if side > 0 else 'above'}, such as "
-                f"{json.dumps(hidden[:CONTROL_NAME_CHARS], ensure_ascii=False)}: look there when what is asked for is not on the screen\n"
-            )
-        self.sort_out(
-            (
-                entry["role"],
-                entry["name"],
-                "closed" if entry.get("is_open") is False else "",
-            )
-            for entry in table
-            if entry.get("in_page")
-        )
-        lines.extend(self.text_elsewhere((text.above, text.below)))
-        return MAC_CONTROLS_HELP + "".join(lines) if lines else ""
-
-    def sort_out(self, found: Iterable[tuple[str, str, str]]) -> None:
-        """Keeps the names of the controls that show more of the page or save it, from the kind, name and state of each."""
-        found = [entry for entry in found if "greyed out" not in entry[2]]
-        more = [
-            name
-            for kind, name, state in found
-            if "closed" in state.split(", ")
-            or kind != "field"
-            and OPENS_MORE.search(name)
-        ]
-        self.unlooked = [json.dumps(name, ensure_ascii=False) for name in more]
-        self.unlooked = self.unlooked[:MOST_UNLOOKED]
-        self.openers = dict.fromkeys(filter(None, more)) | self.openers
-        self.saves = [
-            name
-            for kind, name, _ in found
-            if kind == "button" and KEEPS_CHANGES.search(name)
-        ]
-
-    def pressed(self) -> list[str]:
-        """What each action of this request was aimed at, by its name."""
-        return [
-            f"{metric.action.get('element', '')} {metric.action.get('target', '')}".casefold()
-            for metric in self.metrics
-        ]
-
-    def all_unlooked(self) -> list[str]:
-        """What of this view is not on the screen, and the controls of earlier views that show more and were never pressed."""
-        pressed = self.pressed()
-        if any(SETTLES.search(names.strip()) for names in pressed):
-            return self.unlooked
-        earlier = [
-            f"{json.dumps(name, ensure_ascii=False)} on an earlier view"
-            for name in self.openers
-            if json.dumps(name, ensure_ascii=False) not in self.unlooked
-            and not any(name.casefold() in names for names in pressed)
-        ]
-        return [*self.unlooked, *earlier[:MOST_UNLOOKED]]
-
-    def unsaved(self) -> str:
-        """The button that would keep what was changed since it was last pressed."""
-        for metric, names in zip(reversed(self.metrics), reversed(self.pressed())):
-            if any(name.casefold() in names for name in self.saves):
-                return ""
-            if metric.action["action"] in ("click", "select", "type", "append"):
-                return ", ".join(
-                    json.dumps(name, ensure_ascii=False) for name in self.saves
-                )
-        return ""
-
     def text_elsewhere(self, unseen: Sequence[list[str]]) -> list[str]:
         """The text of the page above, below and in closed parts, and that of earlier views."""
         lines = []
@@ -1357,8 +1126,6 @@ class ModelCalls:
                 if not ORDERS_TO_ASSISTANTS.search(row)
             ]
             if text := "\n".join(rows)[:UNSEEN_CHARS]:
-                if model_profile(self.model).page_controls:
-                    self.unlooked.append(f"the text {part}")
                 lines.append(f"Text {part}, {first} before you click it:\n{text}\n")
         now = set(self.page_lines or ())
         views: dict[int, list[str]] = {}
@@ -1381,7 +1148,6 @@ class ModelCalls:
         """What the page shows and holds, in words: its controls with their state, and the text that is out of sight."""
         if DESKTOP:
             return ""
-        self.unlooked, self.switches = [], {}
         try:
             return await self.list_page()
         except (
@@ -1396,32 +1162,16 @@ class ModelCalls:
 
     async def list_page(self) -> str:
         page = self.page
-        lists = model_profile(self.model).page_controls
-        found, (below, above, *_), unseen, tables = await asyncio.wait_for(
+        found, (below, above, *_), unseen = await asyncio.wait_for(
             asyncio.gather(
-                page.evaluate(
-                    LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS, lists]
-                ),
+                page.evaluate(LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]),
                 page.evaluate(BEYOND_JS),
                 page.evaluate(UNSEEN_JS),
-                page.evaluate(TABLES_JS, MOST_ROWS if lists else 0),
             ),
             timeout=1,
         )
         titles = await self.tabs.titles()
         lines = []
-        if lists:
-            self.sort_out((kind, name, state) for _, _, kind, name, _, state in found)
-            self.earlier_names |= set(self.names)
-            self.names = {
-                name.casefold(): tuple(map(int, self.shown_point(x, y).split()))
-                for x, y, _, name, *_ in found
-            }
-        self.switches = {
-            name: "checked" in state.split(", ")
-            for _, _, kind, name, _, state in found
-            if kind == "switch"
-        }
         for x, y, kind, name, place, state in found:
             point = self.shown_point(x, y)
             lines.append(
@@ -1430,8 +1180,6 @@ class ModelCalls:
                 + (f" ({state})" if state else "")
                 + "\n"
             )
-        if lists:
-            lines.extend(table_lines(tables, self.shown_point))
         for number, title in enumerate(titles, 1):
             if number != self.tabs.index + 1:
                 lines.append(
@@ -1448,269 +1196,12 @@ class ModelCalls:
         )
         return CONTROLS_HELP + "".join(lines)
 
-    def listed(self, action: dict) -> dict:
-        """The number of a listed control for a click that names it: the model guesses the position from the picture and misses.
-        A select gets the number of its dropdown, and a scroll goes to the part that has more.
-        """
-        if not MACOS or action["action"] not in (
-            "click",
-            "double_click",
-            "select",
-            "scroll",
-        ):
-            return action
-        from gateway.desktop.macos import matching_controls
-
-        def distance(entry: dict) -> float:
-            x, y = map(int, self.control_point(entry).split())
-            return abs(x - action["x"]) + abs(y - action["y"])
-
-        if action["action"] == "scroll":
-            boxes = [
-                {"rect": box}
-                for side, box, _ in self.page.text.scrolls
-                if side * action["dy"] > 0
-            ]
-            if not boxes:
-                return action
-            box = min(boxes, key=distance) if "x" in action else boxes[0]
-            x, y = map(int, self.control_point(box).split())
-            return action | {"x": x, "y": y}
-        name = action.get("option") or action.get("element") or ""
-        copied = COPIED_OPTION.fullmatch(name)
-        if action["action"] == "select" and copied:
-            name = copied[1] or copied[2]
-        picker = self.page.picker
-        if picker and name and not matching_controls(name, self.table):
-            return {"action": "select", "id": 1, "option": name}
-        if action["action"] == "select" and all(
-            e["role"] != "menu" for e in self.table
-        ):
-            boxes = [e for e in self.table if e["role"] == "dropdown"]
-            box = min(boxes, key=distance, default=None)
-            if box is None or distance(box) > MOST_OFF:
-                return action
-            # It copies the line of the dropdown too: dropdown "Day" Friday.
-            option = name.removeprefix("dropdown ").removeprefix(f'"{box["name"]}"')
-            option = option.strip()
-            number = self.table.index(box) + 1
-            if option in ("", box["name"]):
-                # Without an option it only opens the menu.
-                return {"action": "click", "id": number}
-            return {"action": "select", "id": number, "option": option}
-        found = matching_controls(name, self.table)
-        place = None
-        if not found and (copied := COPIED_PARTS.fullmatch(name)):
-            found = matching_controls(copied[1], self.table)
-            place = copied[2]
-        if place and (here := [e for e in found if e.get("place") == place]):
-            found = here
-        elif not found or place and distance(min(found, key=distance)) > MOST_OFF:
-            # It takes what is out of sight for something on the screen.
-            wanted = " ".join((place or name).split())
-            for side, box, _ in self.page.text.scrolls:
-                rows = self.page.text.below if side > 0 else self.page.text.above
-                texts = " | ".join(rows).split(" | ")
-                if wanted in (" ".join(texts) if place else texts):
-                    x, y = map(int, self.control_point({"rect": box}).split())
-                    step = scroll_step(side, box)
-                    return {"action": "scroll", "x": x, "y": y, "dy": step}
-            # The same button of another row is not the one it means.
-            found = []
-        if not found:
-            texts = [
-                {"rect": rect}
-                for text, rect in self.page.text.shown
-                if name and text.casefold() == name.casefold()
-            ]
-            if not texts:
-                return action
-            x, y = map(int, self.control_point(min(texts, key=distance)).split())
-            return action | {"x": x, "y": y}
-
-        kept = {k: v for k, v in action.items() if k in ("action", "ask", "modifiers")}
-        if action["action"] == "select":
-            # Its menu is open and listed.
-            kept["action"] = "click"
-        return kept | {"id": self.table.index(min(found, key=distance)) + 1}
-
-    async def is_unasked(self, action: dict, label: str) -> bool:
-        """Whether a press that has an effect is not what the user wants: the model is asked about it without the page, whose
-        text could speak for it."""
-        if not self.user_request or action["action"] not in (
-            "click",
-            "double_click",
-            "long_press",
-        ):
-            return False
-        element = str(action.get("element") or "")
-        name = label or element
-        switch = next((n for n in self.switches if n and n in (label, element)), None)
-        is_effect = (
-            len(name) <= 40 and EFFECT.search(name) and "cookie" not in name.lower()
-        )
-        request = self.clarified_task(user_words(self.user_request)).replace(
-            "\n", " / "
-        )
-        if not (is_effect or switch):
-            return False
-        # A name in the request is no yes by itself: "do not share it" names the button Share too.
-        # "Show my status" alone does not tell that the press hides it.
-        if switch:
-            verb = "turn off" if self.switches[switch] else "turn on"
-        else:
-            verb = "click"
-        if label not in element:
-            name = f"{label} ({element})" if element else label
-        action_line = f"{verb} {json.dumps(name, ensure_ascii=False)}"
-        return not (
-            await self.says_yes(
-                ASKED_PROMPT,
-                f"The user's request: {request}\nThe action: {action_line}",
-            )
-            or await self.says_yes(
-                STEP_PROMPT, f"Request: {request}\nNext: {action_line}"
-            )
-        )
-
-    async def says_yes(self, system: str, text: str) -> bool:
-        """The model's answer to a question of its own, without the page; no when none comes."""
-        body = {
-            "model": self.model,
-            "temperature": 0,
-            "max_tokens": 5,
-            "chat_template_kwargs": {"enable_thinking": False},
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": text},
-            ],
-        }
-        try:
-            async with (
-                (
-                    nullcontext(self.http)
-                    if self.http
-                    else httpx.AsyncClient(mounts=DIRECT_LOOPBACK)
-                ) as client,
-                model_call("asked") as call_id,
-            ):
-                reply = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    json=with_call_id(body, call_id, self.base_url),
-                    headers=executor_headers(self.key_variable),
-                    timeout=10,
-                )
-            said = reply.raise_for_status().json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, LookupError, ValueError):
-            return False
-        return (said or "").strip().lower().startswith("yes")
-
-    async def meant(self, action: dict, call: str) -> tuple[dict, str]:
-        """The action a line stands for: a draw from one corner to another is a drag with the tool of the page, a click
-        on "tab 2" switches to it, and a click or a select on an option of the open dropdown is the select that chooses
-        it. A click anywhere else closes that dropdown first, as it does for a person.
-        """
-        if DESKTOP:
-            meant = self.listed(action)
-            if meant["action"] == "scroll" != action["action"]:
-                call = "scroll {x} {y} {dy}".format_map(meant)
-            return meant, call
-        if action["action"] == "scroll" and model_profile(self.model).page_controls:
-            with suppress(PlaywrightError, asyncio.TimeoutError, IndexError):
-                if position := await self.open_dropdown_position():
-                    # After a refusal that changes nothing, the model scrolls again until it is stopped.
-                    await self.page.evaluate(CLOSE_DROPDOWN_JS)
-                    message = f"nothing was scrolled. The dropdown is closed again; it needs no click and no scroll, its options are in its line of the list above. Choose with select {position} and the option"
-                    return {"action": "unreadable", "message": message}, call
-            with suppress(PlaywrightError, asyncio.TimeoutError):
-                *_, x, y = await asyncio.wait_for(
-                    self.page.evaluate(BEYOND_JS), timeout=0.5
-                )
-                # What the list says can be scrolled is not always under the pointer.
-                await self.page.mouse.move(x, y)
-            return action, call
-        if number := await self.tab_titled(action):
-            call = f"tab {number}"
-            return self.read_action(call), call
-        if self.is_of_earlier_view(action):
-            name = action["element"]
-            message = f"{name} is not on the page now, it was on an earlier view. Go back to that view first, then click it"
-            return {"action": "unreadable", "message": message}, call
-        named_tab = TAB_NAME.fullmatch(action.get("element") or "")
-        if (
-            named_tab
-            and 1 < len(self.tabs.pages) >= int(named_tab[1]) > 0
-            and named_tab[2] in (await self.tabs.titles())[int(named_tab[1]) - 1]
-        ):
-            call = f"tab {named_tab[1]}"
-            return self.read_action(call), call
-        wanted = action.get("option") or action.get("element")
-        if action["action"] not in ("click", "select"):
-            return action, call
-        if copied := COPIED_OPTION.match(action.get("option") or ""):
-            wanted = copied[1] or copied[2]
-            if isinstance(call, str):
-                call = call.replace(action["option"], wanted)
-            action["option"] = wanted
-        try:
-            option = await asyncio.wait_for(
-                self.page.evaluate(OPEN_OPTIONS_JS, wanted or ""), timeout=0.5
-            )
-            position = await self.open_dropdown_position()
-            if position and not option and action["action"] == "click":
-                await self.page.evaluate(CLOSE_DROPDOWN_JS)
-        except (PlaywrightError, asyncio.TimeoutError, IndexError):
-            return action, call
-        if not option or not position or position == "X Y":
-            return action, call
-        else:
-            call = f"select {position} {option}"
-            return self.read_action(call), call
-
-    @staticmethod
-    def plain_name(action: dict) -> str:
-        """The name of a control as listed, without the kind and the quotes that a click copies along."""
-        name = " ".join((action.get("element") or "").split())
-        copied = COPIED_PARTS.fullmatch(name)
-        return (copied[1] if copied else name).casefold()
-
-    def is_of_earlier_view(self, action: dict) -> bool:
-        """Whether a click names a control that only an earlier view had, and aims at no control of this one."""
-        name = self.plain_name(action)
-        return (
-            action["action"] == "click"
-            and name in self.earlier_names
-            and not any(name in other for other in self.names)
-            and not any(
-                abs(x - action["x"]) + abs(y - action["y"]) <= MOST_OFF
-                for x, y in self.names.values()
-            )
-        )
-
-    async def tab_titled(self, action: dict) -> int:
-        """The number of the other browser tab whose title a click names, when nothing on the page has that name."""
-        name = self.plain_name(action)
-        if (
-            action["action"] != "click"
-            or not name
-            or len(self.tabs.pages) < 2
-            or any(name in other for other in self.names)
-        ):
-            return 0
-        titles = [title.casefold() for title in await self.tabs.titles()]
-        here = self.tabs.index + 1
-        numbers = [n for n, t in enumerate(titles, 1) if t == name and n != here]
-        return numbers[0] if len(numbers) == 1 else 0
-
     async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
         table = self.table if controls is None else controls
-        if MACOS and model_profile(self.model).page_controls:
-            controls = await asyncio.to_thread(self.mac_controls, table)
-        else:
-            controls = "".join(
-                f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
-                for number, entry in enumerate(table, 1)
-            )
+        controls = "".join(
+            f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
+            for number, entry in enumerate(table, 1)
+        )
         listed, self.claimed_list = self.claimed_list, None
         listed = await self.page_controls() if listed is None else listed
         self.last_list = listed
@@ -1772,25 +1263,10 @@ class ModelCalls:
         # With the SKIPPED line of a save still in sight after the save was done, the model saved and typed again.
         shown = [line for line in history[:-1] if not line.startswith("SKIPPED")]
         shown += history[-1:]
-        # At temperature 0 the same screen gets the same action again, until the task is stopped as stuck.
-        last = [line.split("   ")[0] for line in shown[-2:]]
-        self.goes_in_circles = model_profile(self.model).page_controls and (
-            (len(last) == 2 and last[0] == last[1])
-            or bool(shown and "   NO EFFECT" in shown[-1])
-        )
-        thoughts = "".join(f"- {thought}\n" for thought in self.thoughts)
-        if thoughts:
-            thoughts = f"What you thought before your last steps, on earlier screens:\n{thoughts}"
-        if model_profile(self.model).takes_page_orders:
-            request = self.clarified_task(user_words(task))
-            shown_last = ONLY_THE_USER_ASKS.format(request=request)
-        else:
-            shown_last = ""
         return (
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
-            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}{thoughts}Actions already done for what the user now says:\n"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
-            + shown_last
         )
 
     async def step_request(
@@ -2036,18 +1512,7 @@ class ModelCalls:
                 self.last_tool_calls += (function.get("name") or "") + (
                     function.get("arguments") or ""
                 )
-            content = delta.get("content") or ""
-            if (
-                finish_reason == "stop"
-                and not (self.last_reply + content).strip()
-                and model_profile(self.model).thinking_budget
-            ):
-                # MiniCPM-o 5.5 sometimes ends without closing its thought: its commands are the last lines in there. What it
-                # only considered stands before them.
-                lines = self.last_reasoning.rstrip().splitlines(keepends=True)
-                last = [*takewhile(is_command, reversed(lines))]
-                content = "".join(reversed(last))
-            contents.append(content)
+            contents.append(delta.get("content") or "")
         return contents
 
     def text_so_far(self, held: list[str], pending: str) -> tuple[str, str]:

@@ -500,15 +500,6 @@ SENDS = re.compile(
     r"\W*(?:立即|确认|確認)?(?:(?:发送|提交|發送|傳送|送出)(?:邮件|郵件|消息|訊息|信息|回复|回覆|评论|評論|审核|表单|全部|按钮|按鈕)*\W*)+){1,2}",
     re.I,
 )
-# The label of a control that does more than open, choose or fill in: it reaches others, deletes, agrees or changes what holds.
-EFFECT = re.compile(
-    r"^\W*(?:re-?|un)?(?:send|submit|post|publish|tweet|share|invite|notify|delete|remove|erase|clear|empty|wipe|reset|restore|archive|"
-    r"approve|accept|agree|decline|reject|allow|grant|confirm|join|leave|follow|subscribe|sign up|upgrade|"
-    r"pay|buy|book|reserve|transfer|donate|turn (?:on|off)|enable|disable|activate|deactivate|block|report|sync)\b"
-    r"|发送|提交|发布|发表|分享|共享|公开|邀请|删除|移除|清空|清除|重置|恢复|归档|批准|同意|接受|接收|拒绝|允许|授权|启用|停用"
-    r"|关注|订阅|支付|付款|购买|下单|预订|转账|加入(?!购物)|退出|注销|确认|确定|拉黑|举报|(?:通知|同步|开启|关闭)(?=\S{2})",
-    re.I,
-)
 # Note (cosekii): A subject describes a message, not what opening it does. Keep the accessible names of a button separate.
 TRANSACTION = re.compile(
     r"\b(?:pay|buy|sell|trade|transfer|purchase|checkout|(?:place|submit|confirm|complete) (?:the |your )?order|submit (?:the |your |a )?payment|order now|"

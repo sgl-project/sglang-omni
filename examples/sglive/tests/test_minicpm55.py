@@ -120,7 +120,10 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(hooks, "words_for", asked_meanwhile):
             await self.say_and_call("a", "computer", request="yes")
-        assert self.results() == [("a", minicpm55.ASKED_LATER)]
+            gateway.pending_confirm = None
+            await self.say_and_call("b", "computer", request="no, don't")
+        late = minicpm55.ASKED_LATER
+        assert self.results() == [("a", late), ("b", late)]
         assert not gateway.pending_confirm.done()
 
     async def test_a_lost_call_gets_no_late_answer_and_its_task_stays_held(
@@ -149,6 +152,15 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             await hooks.stop_or_remind("reminder")
         stop.assert_awaited_once()
         assert len(self.results()) == count
+
+        async def start_another(*_) -> bool:
+            gateway.executor = Mock()
+            return True
+
+        gateway.front = front
+        with patch.object(hooks, "is_change", start_another):
+            await self.say_and_call("c", "stop", words="Stop, make it two")
+        assert self.results()[-1] == ("c", minicpm55.REPLACED)
 
     async def test_a_very_short_sound_does_not_stand_for_the_words_before(self) -> None:
         hooks = self.gateway.hooks
@@ -317,16 +329,33 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             await hear("nobody", "person")
             await self.say_and_call("c", "computer", spoke=False, request="bring it")
             assert self.results()[-1] == ("c", minicpm55.NOT_FOR_YOU)
-            # In doubt it is a request.
             await hear("person", "nobody")
             await self.say_and_call("b", "computer", spoke=False, request="find it")
-            assert "find it" in hooks.request
+            assert self.results()[-1] == ("b", minicpm55.NOT_FOR_YOU)
+            # A talk is judged as a whole, until a pause or a request ends it.
+            hooks.forget_talk()
+            await hear("person", "person")
+            sizes = [len(hooks.talk)]
+            ended = time.perf_counter()
+            hooks.last_speech_end = gateway.last_speech_end = ended
+            hooks.on_speech_start()
+            gateway.speech = [b"\0" * 2560]
+            gateway.speech_generation += 1
+            hooks.ask_whom()
+            sizes.append(len(hooks.talk))
+            gateway.speech_generation += 1
+            hooks.ask_whom()
+            sizes.append(len(hooks.talk))
+            gateway.speech = []
+            hooks.last_speech_end = gateway.last_speech_end = ended - 9
+            hooks.on_speech_start()
+            assert sizes == [1, 2, 2] and not hooks.talk
             # The words go on while the call waits for the answer about the first ones.
-            hooks.whom = [asyncio.create_task(asyncio.sleep(9, minicpm55.SGLIVE))]
+            hooks.whom = asyncio.create_task(asyncio.sleep(9, minicpm55.SGLIVE))
             waiting = asyncio.create_task(hooks.words_for())
             await asyncio.sleep(0.01)
-            hooks.whom.pop().cancel()
-            hooks.whom.append(asyncio.create_task(asyncio.sleep(0, minicpm55.OTHERS)))
+            hooks.whom.cancel()
+            hooks.whom = asyncio.create_task(asyncio.sleep(0, minicpm55.OTHERS))
             assert await waiting == minicpm55.OTHERS
             await hear("person", "Assistant")
             await self.say_and_call("d", "computer", spoke=False, request="open it")

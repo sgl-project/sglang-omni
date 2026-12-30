@@ -87,8 +87,8 @@ def test_a_model_with_a_thinking_switch_and_no_levels_thinks_within_a_budget() -
     "name", ["MiniCPM-o-5.5", "/models/MiniCPM-o-5_5", "/home/minicpm55/model"]
 )
 def test_minicpm_is_known_by_its_folder_names(name):
-    assert model_profile(name).page_controls
+    assert model_profile(name).takes_sound
 
 
 def test_other_minicpm_models_keep_the_default():
-    assert not model_profile("openbmb/MiniCPM-o-2_6").page_controls
+    assert not model_profile("openbmb/MiniCPM-o-2_6").takes_sound

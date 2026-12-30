@@ -22,14 +22,8 @@ class ModelProfile:
     # Whether it still works well with thinking off. Kimi K3 has only effort levels: without thinking it writes its
     # reasoning into the reply, often in place of the commands.
     thinking_switch: bool = True
-    # Whether it reads the state and the place of small controls badly, so that a page is listed for it beside the
-    # screenshot, and a click on an option of an open dropdown chooses that option.
-    page_controls: bool = False
     # The most tokens of a thought, for a model whose server has a switch for thinking and no effort levels.
     thinking_budget: int = 0
-    # Whether it takes what a page or a message asks for as the user's words, so that it hears these last in each step, and
-    # is asked about a press that has an effect without seeing the page.
-    takes_page_orders: bool = False
     # Whether its server takes sound in a chat request, so that what the microphone heard can be put to it apart from the call.
     takes_sound: bool = False
     # Whether a speech recognition model takes the vocabulary as its prompt.
@@ -92,12 +86,7 @@ PROFILES = (
     (r"(?i)\s*(.*/)?gpt-(?!oss)[^/]*$", ModelProfile(sglang_extensions=False)),
     (
         r"(?i).*minicpm(-?o)?[-_]?5[._]?5",
-        ModelProfile(
-            page_controls=True,
-            thinking_budget=400,
-            takes_page_orders=True,
-            takes_sound=True,
-        ),
+        ModelProfile(thinking_budget=400, takes_sound=True),
     ),
     # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
     # Other ASR models reject a prompt or take it as the instruction.

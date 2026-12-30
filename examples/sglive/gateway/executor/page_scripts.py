@@ -361,7 +361,7 @@ PAGE_LINES_JS = (
 )
 # What can be clicked or filled on the screen, one line for each: its middle, kind, name and state.
 LIST_CONTROLS_JS = (
-    f"([most,longest,beside])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
+    f"([most,longest])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
     f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],{EDITABLE},video,summary';"
     "const flat=(t,n=longest)=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>n?t.slice(0,n)+'…':t};"
     "const points=e=>/pointer|cell|grab/.test(getComputedStyle(e).cursor);"
@@ -370,7 +370,7 @@ LIST_CONTROLS_JS = (
     "const made=e=>points(e)&&parent(e)&&!points(parent(e))&&!up(e,listed);"
     f"const field=e=>e.matches('textarea,{EDITABLE},input:not([type=checkbox],[type=radio],[type=button],"
     "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
-    "const kind=e=>e.matches('[role=switch]')?'switch':e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
+    "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
     "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
     "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
     "const name=e=>inPrivate(e)&&!field(e)?'':flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
@@ -389,9 +389,6 @@ LIST_CONTROLS_JS = (
     "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
     # A label hides what the control itself says, such as the date on a button that is called "Start date".
     "else if(!box&&!inPrivate(e)){const own=flat(renderedText(e));if(/[\\p{L}\\p{N}]/u.test(own)&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
-    # The amount between a minus and a plus button is in neither of them.
-    "if(beside&&e.matches('button,[role=button]')){const number=[e.previousElementSibling,e.nextElementSibling]"
-    ".map(o=>o&&!o.matches(listed)?flat(renderedText(o)):'').find(t=>/^\\d{1,4}$/.test(t));if(number)s.push('beside the number '+number)}"
     "if(box?e.checked:on('checked')==='true')s.push('checked');else if(box||on('checked')==='false')s.push('not checked');"
     "if(on('pressed'))s.push(on('pressed')==='true'?'on':'off');"
     "if(on('selected')==='true'||(on('current')||'false')!=='false')s.push('selected');"
@@ -486,25 +483,6 @@ AREA_PLACES_JS = (
     f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
     "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
 )
-# Tables with headers for both their columns and their rows, such as a spreadsheet: the middle and header of each column on
-# the screen, then the middle and texts of each row that has any, and of the first that has none.
-TABLES_JS = (
-    f"most=>{{{PRIVATE_FIELD_JS}"
-    "const flat=t=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>40?t.slice(0,40)+'…':t};"
-    "const seen=(x,y,table)=>x>=0&&y>=0&&x<innerWidth&&y<innerHeight&&table.contains(document.elementFromPoint(x,y));"
-    "const isHead=c=>c.matches('th,[role=columnheader],[role=rowheader]');"
-    "return [...document.querySelectorAll('table,[role=grid]')].map(table=>{"
-    "const rows=[...table.querySelectorAll('tr,[role=row]')].map(r=>({r,cells:[...r.children].filter(c=>c.matches('td,th,[role=gridcell],[role=columnheader],[role=rowheader]'))}));"
-    "const top=rows.find(({cells})=>cells.length>1&&cells.slice(1).every(isHead));"
-    "if(!top||!rows.some(row=>row!==top&&row.cells.length>1&&isHead(row.cells[0])&&!isHead(row.cells[1])))return null;"
-    "const columns=top.cells.map((c,i)=>{const b=c.getBoundingClientRect(),x=b.x+b.width/2;return {i,x,name:flat(c.innerText),on:i>0&&seen(x,b.y+b.height/2,table)}}).filter(c=>c.on);"
-    "if(!columns.length)return null;let blank=false;const lines=[];"
-    "for(const {r,cells} of rows){if(cells===top.cells||cells.length<2||lines.length>=most)continue;"
-    "const b=r.getBoundingClientRect(),y=b.y+b.height/2;if(!seen(columns[0].x,y,table))continue;"
-    "const texts=columns.map(c=>flat(cells[c.i]?.innerText));if(!texts.some(Boolean)){if(blank)continue;blank=true}"
-    "lines.push([y,flat(cells[0].innerText),texts])}"
-    "return lines.length?[columns.map(c=>[c.x,c.name]),lines]:null}).filter(Boolean)}"
-)
 # How far the page goes on below and above the screen: the page itself, or a part of it that scrolls. That is the part under
 # the pointer, else the one in the middle, else the first that has more; its middle comes last, for the wheel.
 BEYOND_JS = (
@@ -540,15 +518,6 @@ UNSEEN_JS = (
     ".filter(([,text])=>text).map(([name,text])=>`${name}: ${text.slice(0,400)}`);"
     "return [...[rows.above,rows.below].map(part=>part.map(r=>r.text)),closed]}"
 )
-# The option of the open dropdown that a click names, alone or with its kind, such as "Omar option".
-OPEN_OPTIONS_JS = (
-    f"wanted=>{{const e=({INNERMOST_JS})([]),flat=t=>t.replace(/\\s+/g,' ').trim().toLowerCase();"
-    f"const field=({OPEN_SELECT_JS})(e);if(!field)return '';const name=flat(wanted);"
-    "const bare=name.replace(/^option |(?: option| in .*| from .*|选项|選項)$/g,'').replace(/^['\"“‘]|['\"”’]$/g,'');"
-    "const labels=[...field.options].map(o=>o.label);"
-    "return labels.find(l=>flat(l)===name)||labels.find(l=>flat(l)===bare)||''}"
-)
-CLOSE_DROPDOWN_JS = f"()=>{{const field=({OPEN_SELECT_JS})(({INNERMOST_JS})([]));if(field){{field.blur();field.focus()}}}}"
 # Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
     f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"

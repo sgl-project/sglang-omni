@@ -677,13 +677,6 @@ class Routing:
         self.executor = executor or self.make_executor(vision, self.on_executor_event)
         if previous_executor is not None and previous_executor is not self.executor:
             previous_executor.is_superseded = True
-            last = self.memory.events[-1] if self.memory.events else None
-            if (
-                last
-                and last.kind == EventKind.INTERRUPTION
-                and last.text == "superseded"
-            ):
-                self.executor.changed = previous_executor
         else:
             pass
         self.executor.click_count = click_count

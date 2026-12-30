@@ -169,8 +169,7 @@ python -m gateway --port 8900 --front-frames-on-change \
 
 * The model hears the user and decides with three tools: `computer(request)`, `answer(words)` and `stop(words)`. A call stays open until its task ends or asks something, and its result tells the model what to say.
 * The served model name must contain `minicpm-o-5.5` or a similar spelling, because the settings for this model are looked up by name (`gateway/model_profiles.py`). `--vision-reasoning low` turns its thinking on, limited to 400 tokens a step.
-* Each step gets a list of the controls on the page with their places and states beside the screenshot, because the model reads small controls badly from the picture.
-* What the microphone hears is also sent to the chat server, which says whether the words were for SGLive. Talk to other people in the room starts no task.
+* What the microphone hears is also sent to the chat server, which says whether the words were for SGLive, so that most talk to other people in the room starts no task. Everything said within 3 s of each other is judged as one talk, so pause for a moment between a talk to somebody and a request.
 * Use headphones, so that it does not hear itself.
 * Tests without model services: `python -m pytest tests/test_minicpm55.py`.
 

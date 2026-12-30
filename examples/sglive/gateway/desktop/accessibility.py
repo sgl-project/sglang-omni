@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
-import itertools
 import time
 from collections import deque
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterator
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
 import AppKit
@@ -83,30 +81,6 @@ CONTAINERS = {
 MAX_VISITS = 400
 MAX_DEPTH = 40
 MAX_ROW_VISITS = 20
-PLACE_CHARS, SHORT_CHARS = 90, 12
-# For a model that gets the whole page as text. Every element takes one read then, not six.
-LOOK_VISITS, LOOK_FOUND, LOOK_LISTED = 2000, 300, 120
-LOOK_ATTRIBUTES = (
-    "AXRole",
-    "AXSubrole",
-    "AXTitle",
-    "AXDescription",
-    "AXPlaceholderValue",
-    "AXValue",
-    "AXPosition",
-    "AXSize",
-    "AXEnabled",
-    "AXHidden",
-    "AXSelected",
-    "AXExpanded",
-    "AXParent",
-    "AXChildren",
-    "AXVisibleChildren",
-)
-# What was read in the current look(), by element; None outside of one.
-LOOK_VALUES: ContextVar[dict | None] = ContextVar("LOOK_VALUES", default=None)
-MOST_SCROLLS = 3
-MOST_ROWS, TABLE_TEXT_CHARS = 40, 40
 TREE_BUDGET_SECONDS = 0.25
 # Reading every text of a window costs more, and is done only for a click that would otherwise ask the user.
 MAX_TEXT_VISITS = 5000
@@ -147,69 +121,11 @@ class Control(TypedDict):
     state: str
     in_page: NotRequired[bool]
     inactive_tab: NotRequired[bool]
-    # From reachable(): what stands beside it, for one of several with its name, or that no other has its name.
-    place: NotRequired[str]
-    alone: NotRequired[bool]
-    # From look(): whether a part that it opens and closes is open.
-    is_open: NotRequired[bool]
-
-
-# The middle and header of each column on the screen, then the middle, header and texts of each row.
-Table = tuple[list[tuple[float, str]], list[tuple[float, str, list[str]]]]
-
-
-@dataclass
-class PageText:
-    """The text of a web page by row, with what is out of sight."""
-
-    lines: list[str] = field(default_factory=list)
-    above: list[str] = field(default_factory=list)
-    below: list[str] = field(default_factory=list)
-    # The boxes that go on above (-1) or below (1), on the display, each with the first text that is out of sight there.
-    scrolls: list[tuple[int, Rectangle, str]] = field(default_factory=list)
-    # The plain texts on the screen, with their place on the display.
-    shown: list[tuple[str, Rectangle]] = field(default_factory=list)
-    # As TABLES_JS gives them for a page in the browser, with places on the display.
-    tables: list[Table] = field(default_factory=list)
-
-
-def read_together(element: AXUIElementRef) -> dict | None:
-    error, values = AX.AXUIElementCopyMultipleAttributeValues(
-        element, LOOK_ATTRIBUTES, 0, None
-    )
-    if error != AX.kAXErrorSuccess or values is None:
-        return None
-    return {
-        name: value
-        for name, value in zip(LOOK_ATTRIBUTES, values)
-        # A missing one is an error in its place.
-        if not (
-            isinstance(value, AX.AXValueRef)
-            and AX.AXValueGetType(value) == AX.kAXValueAXErrorType
-        )
-    }
-
-
-@contextmanager
-def read_once() -> Iterator[None]:
-    """Every read of an element crosses to the app, so in here all its attributes come at once and are kept."""
-    token = LOOK_VALUES.set({})
-    try:
-        with objc.autorelease_pool():
-            yield
-    finally:
-        LOOK_VALUES.reset(token)
 
 
 def attribute(
     element: AXUIElementRef, name: str
 ) -> str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None:
-    known = LOOK_VALUES.get()
-    if known is not None and name in LOOK_ATTRIBUTES:
-        if element not in known:
-            known[element] = read_together(element)
-        if known[element] is not None:
-            return known[element].get(name)
     calls = AX_CALLS.get()
     if calls is not None:
         calls[0] += 1
@@ -222,9 +138,6 @@ def attribute(
 def attributes(
     element: AXUIElementRef, names: tuple[str, ...]
 ) -> list[str | int | AX.AXValueRef | AXUIElementRef | list[AXUIElementRef] | None]:
-    if LOOK_VALUES.get() is not None:
-        # All of them are kept from one read.
-        return [attribute(element, name) for name in names]
     calls = AX_CALLS.get()
     if calls is not None:
         calls[0] += 1
@@ -278,10 +191,6 @@ def explicit_label(element: AXUIElementRef) -> str:
 
 def row_text(row: AXUIElementRef) -> str:
     """The first text in a row, which is what names it on the screen."""
-    return next(row_texts(row), "")
-
-
-def row_texts(row: AXUIElementRef) -> Iterator[str]:
     stack = [row]
     for _ in range(MAX_ROW_VISITS):
         if not stack:
@@ -293,8 +202,9 @@ def row_texts(row: AXUIElementRef) -> Iterator[str]:
         ):
             text = explicit_label(element) or attribute(element, "AXValue")
             if isinstance(text, str) and text.strip():
-                yield " ".join(text.split())[:100]
+                return " ".join(text.split())[:100]
         stack.extend(reversed(visible_children(element)[:MAX_ROW_VISITS]))
+    return ""
 
 
 def switch_name(element: AXUIElementRef) -> str:
@@ -518,11 +428,7 @@ def has_page(pid: int) -> bool:
 
 
 def controls(
-    pid: int,
-    display: Rectangle,
-    deadline: float | None = None,
-    most: int = MAX_CONTROLS,
-    visits: int = MAX_VISITS,
+    pid: int, display: Rectangle, deadline: float | None = None
 ) -> list[Control]:
     with objc.autorelease_pool():
         app = AX.AXUIElementCreateApplication(pid)
@@ -544,10 +450,10 @@ def controls(
         seen = set()
         limit = time.monotonic() + TREE_BUDGET_SECONDS
         deadline = min(limit, deadline) if deadline is not None else limit
-        for _ in range(visits):
+        for _ in range(MAX_VISITS):
             if (
                 not (page or queue)
-                or len(found) == most
+                or len(found) == MAX_CONTROLS
                 or time.monotonic() >= deadline
             ):
                 break
@@ -574,7 +480,7 @@ def controls(
                 children = visible_children(element)
             if children:
                 target = page if in_page or raw_role == "AXWebArea" else queue
-                target.extend(children[: visits - len(target)])
+                target.extend(children[: MAX_VISITS - len(target)])
             role = ROLES.get(raw_role)
             if not role or is_disabled(element) or subrole == "AXSecureTextField":
                 continue
@@ -627,7 +533,7 @@ def controls(
                     pass
                 group.append(control)
         # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
-        outside = (outside + rows)[: most - len(found)]
+        outside = (outside + rows)[: MAX_CONTROLS - len(found)]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
         # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
         for group in (found, outside):
@@ -649,323 +555,6 @@ def hit(x: float, y: float) -> AXUIElementRef | None:
         AX.AXUIElementCreateSystemWide(), x, y, None
     )
     return element if error == AX.kAXErrorSuccess else None
-
-
-def reachable(controls: list[Control], display: Rectangle) -> list[Control]:
-    """Without the controls that something covers or that are scrolled away. An open menu takes every click, so then
-    only its items, which the list of a window lacks."""
-    left, top, _, _ = display
-    found = []
-    deadline = time.monotonic() + TREE_BUDGET_SECONDS
-    for control in controls:
-        if time.monotonic() >= deadline:
-            found.append(control)
-            continue
-        x1, y1, x2, y2 = control["rect"]
-        point = left + (x1 + x2) / 2, top + (y1 + y2) / 2
-        at_point = hit(*point)
-        if (
-            control["role"] != "menu"
-            and at_point is not None
-            and attribute(at_point, "AXRole") == "AXMenuItem"
-            and (items := menu_items(attribute(at_point, "AXParent"), display))
-        ):
-            return items
-        try:
-            press_control(control, *point, False, check_only=True)
-        except ControlMoved:
-            continue
-        except PlaywrightError:
-            pass
-        found.append(control)
-    read: list[tuple[AXUIElementRef, list[tuple[str, Rectangle]]]] = []
-
-    def texts_beside(
-        control: Control, parent: AXUIElementRef, same: Sequence[Control] = ()
-    ) -> list[str]:
-        """Chrome leaves the plain boxes of a page out of the tree, so the texts at the height of a control are its row.
-        With another of the same controls at that height they are cards in a grid, each with its texts at the same side.
-        """
-        lines = next((known for around, known in read if around == parent), None)
-        if lines is None:
-            # The label of a control in another part of the page is not in the row.
-            names = {other["name"] for other in controls}
-            lines = [line for line in text_lines(parent) if line[0] not in names]
-            read.append((parent, lines))
-        x1, y1, _, y2 = control["rect"]
-        places = [
-            (text, (x3 - left, y3 - top, x4 - left, y4 - top))
-            for text, (x3, y3, x4, y4) in lines
-        ]
-        beside = [(t, box) for t, box in places if box[1] < y2 and box[3] > y1]
-        across = {
-            other["rect"][0]
-            for other in same
-            if other["rect"][1] < y2 and other["rect"][3] > y1
-        }
-        if len(across) < 2:
-            return [text for text, _ in beside]
-        every = sorted({other["rect"][0] for other in same})
-        width = min(b - a for a, b in itertools.pairwise(every))
-        first = [b[0] for _, b in beside if min(across) - width < b[0]]
-        start = min([*first, min(across)]) - min(across) + x1
-        column = [(t, b) for t, b in places if start - 2 <= b[0] < start + width - 2]
-        card, edge = [], y1
-        for text, box in sorted(column, key=lambda item: (-item[1][3], -item[1][0])):
-            # The title is above, and a wider gap is the one between two cards.
-            if box[1] < y2 and box[3] > edge - (box[3] - box[1]):
-                card.insert(0, text)
-                edge = min(edge, box[1])
-        return card
-
-    twins: dict[tuple[str, str], list[tuple[Control, list]]] = {}
-    for control in controls:
-        twins.setdefault((control["role"], control["name"]), []).append((control, []))
-    for same in twins.values():
-        if len(same) == 1:
-            control = same[0][0]
-            control["alone"] = True
-            if control["role"] == "button" and control.get("in_page"):
-                # The number between a minus and a plus, which the model did not see change.
-                parent = attribute(control["element"], "AXParent")
-                if parent is not None and time.monotonic() < deadline:
-                    beside = " ".join(texts_beside(control, parent))
-                    if len(beside) <= SHORT_CHARS:
-                        control["place"] = beside
-            continue
-        for control, around in same:
-            element = control["element"]
-            while (
-                len(around) < MAX_DEPTH
-                and time.monotonic() < deadline
-                and (element := attribute(element, "AXParent")) is not None
-            ):
-                around.append(element)
-        for control, around in same:
-            others = [chain for other, chain in same if other is not control]
-            own = [e for e in around if not any(e in chain for chain in others)]
-            if time.monotonic() >= deadline:
-                break
-            elif own:
-                texts = list(itertools.islice(row_texts(own[-1]), 4))
-            elif around:
-                texts = texts_beside(control, around[0], [other for other, _ in same])
-            else:
-                texts = []
-            control["place"] = " ".join(texts)[:PLACE_CHARS]
-    return found
-
-
-def page_around(controls: list[Control]) -> AXUIElementRef | None:
-    page = next((c["element"] for c in controls if c.get("in_page")), None)
-    if page is None:
-        # Nothing to press in it, as far as Chrome tells.
-        read = list(LOOK_VALUES.get() or ())
-        page = next((e for e in read if attribute(e, "AXRole") == "AXWebArea"), None)
-    while page is not None and attribute(page, "AXRole") != "AXWebArea":
-        page = attribute(page, "AXParent")
-    return page
-
-
-def page_text(controls: list[Control], display: Rectangle) -> PageText:
-    """Every text of the web page that the controls are in. Chrome cuts the box of what is scrolled away down to a line of
-    one point at the edge of the part that scrolls."""
-    text = PageText()
-    page = page_around(controls)
-    box = bounds(page) if page is not None else None
-    if box is None:
-        return text
-    left, top, _, _ = display
-    # The rows in the order of the page: what they are in, where they are, their text, and that with what fields hold.
-    rows: list[tuple[AXUIElementRef, int, list[str], list[str]]] = []
-    ticks: list[str] = []
-    stack = [(page, box, 0, page)]
-    seen = set()
-    tables = []
-    deadline = time.monotonic() + TREE_BUDGET_SECONDS
-    while stack and len(seen) < LOOK_VISITS and time.monotonic() < deadline:
-        element, box, side, row = stack.pop()
-        role = role_of(element)
-        # A column has the cells of the rows once more.
-        if element in seen or role == "AXColumn":
-            continue
-        seen.add(element)
-        if role == "AXTable":
-            tables.append(element)
-        rect = bounds(element)
-        if rect is not None and not side:
-            if rect[3] - rect[1] <= 1.5 or rect[3] <= box[1] or rect[1] >= box[3]:
-                side = 1 if rect[1] + rect[3] >= box[1] + box[3] else -1
-            else:
-                box = rect
-        shown, held = "", ""
-        if role == "AXStaticText":
-            shown = attribute(element, "AXValue")
-        elif role in ("AXCheckBox", "AXRadioButton"):
-            name, ticked = explicit_label(element), attribute(element, "AXValue") == 1
-            held = f"{name} ({'checked' if ticked else 'not checked'})"
-            ticks.append(f"{'ticked' if ticked else 'not ticked'}: {name}")
-        elif role in TEXT_ROLES:
-            if attribute(element, "AXSubrole") != "AXSecureTextField":
-                held = attribute(element, "AXValue") or "(empty)"
-        elif role == "AXPopUpButton" and attribute(element, "AXValue"):
-            held = attribute(element, "AXValue")
-        elif role in PRESSED_ROLES:
-            shown = explicit_label(element)
-        else:
-            inner = element if role == "AXRow" else row
-            stack.extend(
-                (child, box, side, inner)
-                for child in reversed(visible_children(element))
-            )
-            continue
-        shown, held = (
-            " ".join(part.split()) if isinstance(part, str) else ""
-            for part in (shown, held)
-        )
-        if rect is None or rect[2] - rect[0] <= 1.5 or not (shown or held):
-            continue
-        around = row if row != page else attribute(element, "AXParent")
-        if not rows or rows[-1][:2] != (around, side):
-            rows.append((around, side, [], []))
-        rows[-1][2].extend([shown] if shown else [])
-        rows[-1][3].append(shown or held)
-        x1, y1, x2, y2 = rect if not side else box
-        place = (x1 - left, y1 - top, x2 - left, y2 - top)
-        if not side:
-            if role == "AXStaticText":
-                text.shown.append((shown, place))
-        elif len(text.scrolls) < MOST_SCROLLS and not any(
-            side == other and abs(x1 + x2 - 2 * left - near[0] - near[2]) < 100
-            for other, near, _ in text.scrolls
-        ):
-            text.scrolls.append((side, place, shown or held))
-    text.lines = [" | ".join(row[2]) for row in rows if row[2]] + ticks
-    text.above, text.below = (
-        [" | ".join(row[3]) for row in rows if row[1] == side] for side in (-1, 1)
-    )
-    text.tables = [table for element in tables if (table := cells_of(element, display))]
-    return text
-
-
-def cells_of(table: AXUIElementRef, display: Rectangle) -> Table | None:
-    """The cells on the screen of a table with headers for both its columns and its rows, such as a spreadsheet."""
-    heads = attribute(table, "AXColumnHeaderUIElements") or []
-    names = attribute(table, "AXRowHeaderUIElements") or []
-    if not heads or not names:
-        return None
-    left, top, _, _ = display
-
-    def middle(cell: AXUIElementRef) -> tuple[float, float] | None:
-        # What is scrolled away has a box of one point.
-        x1, y1, x2, y2 = bounds(cell) or (0, 0, 0, 0)
-        if min(x2 - x1, y2 - y1) <= 1.5:
-            return None
-        return (x1 + x2) / 2 - left, (y1 + y2) / 2 - top
-
-    def words(cell: AXUIElementRef) -> str:
-        return " ".join(row_texts(cell))[:TABLE_TEXT_CHARS]
-
-    rows = [
-        [c for c in visible_children(row) if role_of(c) == "AXCell"]
-        for row in visible_children(table)
-        if role_of(row) == "AXRow"
-    ]
-    if not rows or any(cell not in heads for cell in rows[0][1:]):
-        return None
-    columns = [
-        (index, place[0], words(cell))
-        for index, cell in enumerate(rows[0])
-        if index and (place := middle(cell))
-    ]
-    lines = []
-    has_empty = False
-    for cells in rows[1:]:
-        place = middle(cells[0]) if cells and cells[0] in names else None
-        if place is None or len(lines) == MOST_ROWS:
-            continue
-        texts = [words(cells[i]) if i < len(cells) else "" for i, *_ in columns]
-        if any(texts) or not has_empty:
-            lines.append((place[1], words(cells[0]), texts))
-        # The first empty row shows where the next one goes.
-        has_empty = has_empty or not any(texts)
-    return ([(x, name) for _, x, name in columns], lines) if columns and lines else None
-
-
-def look(
-    pid: int, display: Rectangle, deadline: float | None = None
-) -> tuple[list[Control], list[Control], PageText]:
-    """The controls that a click reaches, all that were found and the text of the page."""
-    with read_once():
-        found = [
-            control
-            for control in controls(pid, display, deadline, LOOK_FOUND, LOOK_VISITS)
-            if control["rect"][3] - control["rect"][1] > 1.5
-        ]
-        for control in found:
-            is_open = attribute(control["element"], "AXExpanded")
-            if is_open is not None and not is_picker(control):
-                control["is_open"] = bool(is_open)
-        text = page_text(found, display)
-        listed = reachable(found[:LOOK_LISTED], display)
-        return listed, found, text
-
-
-def find_again(control: Control, pid: int, display: Rectangle) -> AXUIElementRef | None:
-    """The element of a control, also when the page was drawn again after a change, with new elements for the same."""
-    if attribute(control["element"], "AXRole"):
-        return control["element"]
-    with read_once():
-        same = [
-            found["element"]
-            for found in controls(pid, display, None, LOOK_FOUND, LOOK_VISITS)
-            if (found["role"], found["name"]) == (control["role"], control["name"])
-        ]
-    return same[0] if len(same) == 1 else None
-
-
-def is_picker(control: Control) -> bool:
-    """Whether a control is a select of a web page. Chrome tells its chosen option, as an item in it, but not the others."""
-    return (
-        bool(control.get("in_page"))
-        and attribute(control["element"], "AXRole") == "AXPopUpButton"
-        and any(
-            attribute(child, "AXRole") == "AXMenuItem"
-            for child in attribute(control["element"], "AXChildren") or ()
-        )
-    )
-
-
-def text_lines(parent: AXUIElementRef) -> list[tuple[str, Rectangle]]:
-    """The texts right under an element, each with its place."""
-    lines = []
-    for child in visible_children(parent)[:MAX_VISITS]:
-        if attribute(child, "AXRole") in ("AXStaticText", "AXGroup", "AXHeading"):
-            text, rect = row_text(child), bounds(child)
-            if text and rect:
-                lines.append((text, rect))
-    return lines
-
-
-def menu_items(menu: AXUIElementRef | None, display: Rectangle) -> list[Control]:
-    left, top, right, bottom = display
-    items = []
-    for item in attribute(menu, "AXChildren") or () if menu is not None else ():
-        name = label(item)
-        rect = bounds(item) if name and not is_disabled(item) else None
-        if rect is not None and top <= (rect[1] + rect[3]) / 2 < bottom:
-            x1, y1, x2, y2 = rect
-            items.append(
-                Control(
-                    role="menu",
-                    name=name,
-                    element=item,
-                    state="",
-                    in_page=False,
-                    rect=(x1 - left, y1 - top, x2 - left, y2 - top),
-                )
-            )
-    return items
 
 
 def in_place(control: Control, x: float, y: float) -> bool:
