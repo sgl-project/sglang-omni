@@ -254,7 +254,8 @@ def test_generate_accepts_whisper_beam_request() -> None:
     assert client.requests[0].sampling.beam_width == 2
 
 
-def test_generate_rejects_beam_with_audio_output() -> None:
+@pytest.mark.parametrize("modalities", [["text", "audio"], ["text", "AUDIO"]])
+def test_generate_rejects_beam_with_audio_output(modalities: list[str]) -> None:
     client = RolloutClient(text_result())
     tc = TestClient(
         create_app(client, model_name="minicpm-o", supports_beam_search=True)
@@ -265,7 +266,7 @@ def test_generate_rejects_beam_with_audio_output() -> None:
         json={
             "prompt": "hi",
             "return_logprob": False,
-            "output_modalities": ["text", "audio"],
+            "output_modalities": modalities,
             "sampling_params": {"beam_width": 2, "temperature": 0.0},
         },
     )

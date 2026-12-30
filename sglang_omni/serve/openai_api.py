@@ -1106,6 +1106,14 @@ def common_model_info_value(
 AUDIO_INPUT_CONTENT_PART_TYPES = frozenset({"audio_url", "input_audio"})
 
 
+def modalities_request_audio(modalities: list[str] | None) -> bool:
+    if not modalities:
+        return False
+    else:
+        pass
+    return any(modality.lower() == "audio" for modality in modalities)
+
+
 def content_has_audio_input(content: object) -> bool:
     if not isinstance(content, list):
         return False
@@ -1171,7 +1179,7 @@ def register_chat_completions(app: FastAPI) -> None:
                 status_code=400,
                 detail="beam_width > 1 does not support logprobs",
             )
-        elif beam_width > 1 and req.modalities and "audio" in req.modalities:
+        elif beam_width > 1 and modalities_request_audio(req.modalities):
             raise HTTPException(
                 status_code=400,
                 detail="beam_width > 1 does not support audio output",
@@ -1760,11 +1768,7 @@ def register_generate(app: FastAPI) -> None:
                 status_code=400,
                 detail="beam_width > 1 needs temperature 0; beam search is deterministic",
             )
-        elif (
-            beam_width > 1
-            and req.output_modalities
-            and "audio" in req.output_modalities
-        ):
+        elif beam_width > 1 and modalities_request_audio(req.output_modalities):
             raise HTTPException(
                 status_code=400,
                 detail="beam_width > 1 does not support audio output",

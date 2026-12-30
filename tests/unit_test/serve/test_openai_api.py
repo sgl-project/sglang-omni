@@ -988,7 +988,8 @@ def test_chat_accepts_beam_for_model_with_beam_support() -> None:
     assert response.json()["choices"][0]["message"]["content"] == "beam"
 
 
-def test_chat_rejects_beam_with_audio_output() -> None:
+@pytest.mark.parametrize("modalities", [["text", "audio"], ["text", "AUDIO"]])
+def test_chat_rejects_beam_with_audio_output(modalities: list[str]) -> None:
     app = create_app(
         Client(TextDeltaCoordinator(["beam"])),
         model_name="minicpm-o",
@@ -1001,7 +1002,7 @@ def test_chat_rejects_beam_with_audio_output() -> None:
             "messages": [{"role": "user", "content": "hello"}],
             "beam_width": 2,
             "temperature": 0.0,
-            "modalities": ["text", "audio"],
+            "modalities": modalities,
         },
     )
 
