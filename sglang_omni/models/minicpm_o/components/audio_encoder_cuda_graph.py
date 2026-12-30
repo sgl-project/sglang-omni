@@ -179,8 +179,8 @@ class MiniCPMOAudioEncoderCudaGraphRunner:
                         f"MiniCPM-o audio encoder graph rows={rows} frames={frames} ran out of memory during capture and stays eager: {exc}"
                     )
                     skipped.append((rows, frames))
-            # note (Jiaxuan Huang): later warmups reuse the first one's cached blocks, so one flush at the end returns them all.
-            capture_batch.flush_allocator()
+                # note (Jiaxuan Huang): cached warmup blocks would count as used in the next bucket's free-memory check.
+                capture_batch.flush_allocator()
         logger.info(
             f"MiniCPM-o audio encoder graphs: {len(self.graphs)} captured, {len(skipped)} eager {skipped} (rows={self.batch_buckets}, frames={self.mel_frame_buckets})"
         )

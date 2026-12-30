@@ -563,17 +563,23 @@ def test_batches_outside_the_frame_budget_or_row_buckets_stay_eager(
 @pytest.mark.parametrize(
     "config_cls", [MiniCPMOPipelineConfig, MiniCPMOSpeechPipelineConfig]
 )
-@pytest.mark.parametrize("is_cuda", [True, False])
+@pytest.mark.parametrize(
+    ("is_cuda", "device", "default"),
+    [(True, "cuda", True), (True, "cpu", False), (False, "cuda", False)],
+)
 def test_encoder_graphs_default_to_cuda_and_yield_to_the_stage_setting(
     monkeypatch: pytest.MonkeyPatch,
     config_cls: type[MiniCPMOPipelineConfig],
     is_cuda: bool,
+    device: str,
+    default: bool,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_cuda", lambda: is_cuda)
     config = config_cls(model_path="unused")
     stage = config.stage_named("audio_encoder")
 
     encoder_cls = Mock()
+    encoder_cls.return_value.device = torch.device(device)
     monkeypatch.setattr(stages, "MiniCPMOAudioEncoder", encoder_cls)
     monkeypatch.setattr(stages, "create_encoder_executor", Mock())
     monkeypatch.setattr(stages, "resolve_concrete_device", Mock())
@@ -585,6 +591,6 @@ def test_encoder_graphs_default_to_cuda_and_yield_to_the_stage_setting(
         )
         return encoder_cls.return_value.enable_cuda_graphs.called
 
-    assert enabled() is is_cuda
-    stage.factory.enable_encoder_cuda_graph = not is_cuda
-    assert enabled() is not is_cuda
+    assert enabled() is default
+    stage.factory.enable_encoder_cuda_graph = not default
+    assert enabled() is not default

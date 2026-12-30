@@ -308,7 +308,9 @@ def create_audio_encoder_executor(
     )
     if enable_encoder_cuda_graph is None:
         # note (Jiaxuan Huang): encoder graphs are measured on CUDA only, so other accelerators opt in.
-        enable_encoder_cuda_graph = current_platform.is_cuda()
+        enable_encoder_cuda_graph = (
+            current_platform.is_cuda() and encoder.device.type == "cuda"
+        )
     else:
         pass
     if enable_encoder_cuda_graph:
