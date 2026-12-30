@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit ee2f8e50ecd6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit 50046b20edb6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -667,12 +668,26 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#start-the-server-on-cuda">Start the server on CUDA</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice cloning</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-editing">Speech Editing</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling">Sampling</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-server-limits">Native server limits</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#precision-and-comparison-with-torch-mps">Precision and comparison with Torch MPS</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling">Sampling</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-sampling-settings">Torch sampling settings</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#batching-and-reproducibility">Batching and reproducibility</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-offload">Stage Offload</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dit-q-k-fusion">DiT Q/K fusion</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#seedtts-evaluation">SeedTTS Evaluation</a></li>
@@ -691,54 +706,137 @@
                   
   <section class="tex2jax_ignore mathjax_ignore" id="auk">
 <h1>AuK<a class="headerlink" href="#auk" title="Link to this heading">#</a></h1>
-<p><a class="reference external" href="https://huggingface.co/tencent/AuK">AuK</a> and <a class="reference external" href="https://huggingface.co/tencent/AuK-Flash">AuK-Flash</a> support instruction-driven speech generation and editing. They share a four-stage pipeline: preprocessing → conditioning → DiT sampling → VAE decoding. AuK-Flash is the DMD-distilled four-step recipe.</p>
-<p>The released checkpoints use:</p>
-<div class="pst-scrollable-table-container"><table class="table">
-<thead>
-<tr class="row-odd"><th class="head"><p>Component</p></th>
-<th class="head"><p>Configuration</p></th>
-</tr>
-</thead>
-<tbody>
-<tr class="row-even"><td><p>Conditioner</p></td>
-<td><p>Frozen Qwen2.5-Omni-3B Thinker, text and audio only</p></td>
-</tr>
-<tr class="row-odd"><td><p>DiT</p></td>
-<td><p>Flux-style MMDiT: 10 double-stream blocks, 20 single-stream blocks, dim=1536, 24 heads</p></td>
-</tr>
-<tr class="row-even"><td><p>VAE</p></td>
-<td><p>Shared reference encoder and audio decoder; 50 Hz, 64-channel latents</p></td>
-</tr>
-</tbody>
-</table>
-</div>
-<div class="pst-scrollable-table-container"><table class="table">
-<thead>
-<tr class="row-odd"><th class="head"><p>Checkpoint</p></th>
-<th class="head"><p>Sampling</p></th>
-</tr>
-</thead>
-<tbody>
-<tr class="row-even"><td><p><a class="reference external" href="https://huggingface.co/tencent/AuK"><code class="docutils literal notranslate"><span class="pre">tencent/AuK</span></code></a></p></td>
-<td><p>Euler, NFE=32, CFG=2.0, sway=-1.0</p></td>
-</tr>
-<tr class="row-odd"><td><p><a class="reference external" href="https://huggingface.co/tencent/AuK-Flash"><code class="docutils literal notranslate"><span class="pre">tencent/AuK-Flash</span></code></a></p></td>
-<td><p>Released four-step time grid, CFG=0. Factory <code class="docutils literal notranslate"><span class="pre">nfe</span></code> / <code class="docutils literal notranslate"><span class="pre">cfg_strength</span></code> / <code class="docutils literal notranslate"><span class="pre">sway_sampling_coef</span></code> are ignored</p></td>
-</tr>
-</tbody>
-</table>
-</div>
-<p>Both checkpoints use Qwen2.5-Omni-3B weights under the <a class="reference external" href="https://huggingface.co/Qwen/Qwen2.5-Omni-3B/blob/f75b40e3da2003cdd6e1829b1f420ca70797c34e/LICENSE">Qwen Research License</a>: research and evaluation only; commercial use requires a separate license. The source-code licenses do not grant commercial rights to those weights. Built with Qwen.</p>
+<p><a class="reference external" href="https://huggingface.co/tencent/AuK">AuK</a> and <a class="reference external" href="https://huggingface.co/tencent/AuK-Flash">AuK-Flash</a> generate 24 kHz speech from a voice description, clone a voice from one clip, or edit speech from an instruction. Both return the complete audio after decoding. AuK uses 32 sampling steps by default. The DMD-distilled AuK-Flash uses a fixed four-step schedule.</p>
 <section id="prerequisites">
 <h2>Prerequisites<a class="headerlink" href="#prerequisites" title="Link to this heading">#</a></h2>
-<p>Follow <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a>, then run from the repository root:</p>
+<p>Follow <a class="reference internal" href="../get_started/installation.html"><span class="std std-doc">Installation</span></a> for CUDA. For <a class="reference internal" href="#apple-silicon"><span class="std std-ref">Apple Silicon</span></a>, <a class="reference internal" href="../other_platforms/installation_xpu.html#auk-speech-generation-and-editing-single-xpu"><span class="std std-ref">Intel XPU</span></a>, or <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>, use the platform-specific launch command, then return to <a class="reference internal" href="#speech-generation"><span class="std std-ref">Speech Generation</span></a>.</p>
+<p>Both checkpoints use Qwen2.5-Omni-3B weights under the <a class="reference external" href="https://huggingface.co/Qwen/Qwen2.5-Omni-3B/blob/f75b40e3da2003cdd6e1829b1f420ca70797c34e/LICENSE">Qwen Research License</a> for research and evaluation only. Commercial use requires a separate license. The source-code licenses do not grant commercial rights to those weights. Built with Qwen.</p>
+<section id="start-the-server-on-cuda">
+<h3>Start the server on CUDA<a class="headerlink" href="#start-the-server-on-cuda" title="Link to this heading">#</a></h3>
+<p>From the repository root, start one server on port 8000. For the four-step model, replace <code class="docutils literal notranslate"><span class="pre">tencent/AuK</span></code> with <code class="docutils literal notranslate"><span class="pre">tencent/AuK-Flash</span></code>.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
 </pre></div>
 </div>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>sglang_omni.cli<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>tencent/AuK-Flash<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</section>
+</section>
+<section id="speech-generation">
+<h2>Speech Generation<a class="headerlink" href="#speech-generation" title="Link to this heading">#</a></h2>
+<p>In another terminal, check readiness. Wait for HTTP 200 with <code class="docutils literal notranslate"><span class="pre">&quot;status&quot;:</span> <span class="pre">&quot;healthy&quot;</span></code> before sending a request.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:8000/health
 </pre></div>
 </div>
-<p>For Intel GPUs, follow the <a class="reference internal" href="../other_platforms/installation_xpu.html#auk-speech-generation-and-editing-single-xpu"><span class="std std-ref">AuK XPU recipe</span></a>. For Intel Xeon CPUs, see <a class="reference internal" href="#intel-cpu"><span class="std std-ref">Intel CPU</span></a>.</p>
+<p>Without reference audio, set a positive duration in <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code>. Use <code class="docutils literal notranslate"><span class="pre">instructions</span></code> to describe the voice or omit it for the default, <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">clear,</span> <span class="pre">natural</span> <span class="pre">voice.</span></code></p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "Welcome home.",</span>
+<span class="s1">    "instructions": "warm, relaxed female voice",</span>
+<span class="s1">    "stage_params": {"auk_engine": {"gen_seconds": 3}},</span>
+<span class="s1">    "seed": 1234,</span>
+<span class="s1">    "response_format": "wav"</span>
+<span class="s1">  }'</span><span class="w"> </span>--output<span class="w"> </span>speech.wav
+</pre></div>
+</div>
+<p>Play <code class="docutils literal notranslate"><span class="pre">speech.wav</span></code> to check the three-second result. To use the <a class="reference internal" href="../basic_usage/tts.html#python"><span class="std std-ref">Python client</span></a>, send the same JSON body as above and save the response to <code class="docutils literal notranslate"><span class="pre">speech.wav</span></code> instead of <code class="docutils literal notranslate"><span class="pre">output.wav</span></code> so the cloning and editing examples below can read it. See <a class="reference internal" href="../basic_usage/tts.html#request-parameters"><span class="std std-ref">TTS request parameters</span></a> for shared fields.</p>
+<section id="voice-cloning">
+<h3>Voice cloning<a class="headerlink" href="#voice-cloning" title="Link to this heading">#</a></h3>
+<p>Use <code class="docutils literal notranslate"><span class="pre">speech.wav</span></code> from the first request to say a new sentence in the same voice. Both servers accept a base64 WAV data URL in <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code>. Set <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> to the words in the clip. AuK ignores <code class="docutils literal notranslate"><span class="pre">instructions</span></code> when cloning.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fsS<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>cloned.wav<span class="w"> </span>--data-binary<span class="w"> </span>@-<span class="w"> </span><span class="s">&lt;&lt;EOF</span>
+<span class="s">{</span>
+<span class="s">  "input": "Hello again.",</span>
+<span class="s">  "ref_audio": "data:audio/wav;base64,$(base64 &lt; speech.wav | tr -d '\r\n')",</span>
+<span class="s">  "ref_text": "Welcome home.",</span>
+<span class="s">  "seed": 1234,</span>
+<span class="s">  "response_format": "wav"</span>
+<span class="s">}</span>
+<span class="s">EOF</span>
+</pre></div>
+</div>
+<p>Use only one reference clip. On Torch, see <a class="reference internal" href="../basic_usage/tts.html#voice-cloning"><span class="std std-ref">Voice Cloning</span></a> for the equivalent <code class="docutils literal notranslate"><span class="pre">references</span></code> format and <a class="reference internal" href="../basic_usage/tts.html#start-a-tts-server"><span class="std std-ref">media access rules</span></a> for local paths and URLs. On native MLX, the clip must be at least 30 ms long and fit within <code class="docutils literal notranslate"><span class="pre">--max-seconds</span></code>. MLX does not fetch remote audio or accept structured <code class="docutils literal notranslate"><span class="pre">references</span></code>.</p>
+<p>If you omit <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code>, supply the transcript in <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> (or <code class="docutils literal notranslate"><span class="pre">references[0].text</span></code> on Torch). AuK estimates the duration from the UTF-8 byte lengths of the two texts.</p>
+<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>target_seconds = reference_seconds × UTF8_bytes(input) / UTF8_bytes(ref_text)
+</pre></div>
+</div>
+<p>An explicit <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code> takes priority. AuK rounds the target up to a 20 ms frame and caps it at 30 seconds by default. To change the cap on Torch, set both <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seconds</span></code> and <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.max_seconds</span></code>. On native MLX, use <code class="docutils literal notranslate"><span class="pre">--max-seconds</span></code> up to 30 seconds.</p>
+</section>
+</section>
+<section id="speech-editing">
+<h2>Speech Editing<a class="headerlink" href="#speech-editing" title="Link to this heading">#</a></h2>
+<p>Send the editing instruction in <code class="docutils literal notranslate"><span class="pre">prompt</span></code> to <code class="docutils literal notranslate"><span class="pre">/generate</span></code> and the clip in <code class="docutils literal notranslate"><span class="pre">metadata.tts_params.ref_audio</span></code>. This example uses Python with <code class="docutils literal notranslate"><span class="pre">requests</span></code> and works with either server. Start with <code class="docutils literal notranslate"><span class="pre">speech.wav</span></code> from <a class="reference internal" href="#speech-generation"><span class="std std-ref">Speech Generation</span></a> or substitute a noisy WAV file.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">base64</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">requests</span>
+
+<span class="n">reference</span> <span class="o">=</span> <span class="n">base64</span><span class="o">.</span><span class="n">b64encode</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">"speech.wav"</span><span class="p">)</span><span class="o">.</span><span class="n">read_bytes</span><span class="p">())</span><span class="o">.</span><span class="n">decode</span><span class="p">(</span><span class="s2">"ascii"</span><span class="p">)</span>
+<span class="n">response</span> <span class="o">=</span> <span class="n">requests</span><span class="o">.</span><span class="n">post</span><span class="p">(</span>
+    <span class="s2">"http://localhost:8000/generate"</span><span class="p">,</span>
+    <span class="n">json</span><span class="o">=</span><span class="p">{</span>
+        <span class="s2">"prompt"</span><span class="p">:</span> <span class="s2">"Remove the background noise."</span><span class="p">,</span>
+        <span class="s2">"metadata"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"tts_params"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"ref_audio"</span><span class="p">:</span> <span class="sa">f</span><span class="s2">"data:audio/wav;base64,</span><span class="si">{</span><span class="n">reference</span><span class="si">}</span><span class="s2">"</span><span class="p">}},</span>
+        <span class="s2">"output_modalities"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"audio"</span><span class="p">],</span>
+        <span class="s2">"return_logprob"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span>
+    <span class="p">},</span>
+    <span class="n">timeout</span><span class="o">=</span><span class="mi">600</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">response</span><span class="o">.</span><span class="n">raise_for_status</span><span class="p">()</span>
+<span class="n">Path</span><span class="p">(</span><span class="s2">"edited.wav"</span><span class="p">)</span><span class="o">.</span><span class="n">write_bytes</span><span class="p">(</span><span class="n">base64</span><span class="o">.</span><span class="n">b64decode</span><span class="p">(</span><span class="n">response</span><span class="o">.</span><span class="n">json</span><span class="p">()[</span><span class="s2">"audio"</span><span class="p">][</span><span class="s2">"data"</span><span class="p">]))</span>
+</pre></div>
+</div>
+<p>The response contains a base64 WAV in <code class="docutils literal notranslate"><span class="pre">audio.data</span></code>. AuK does not produce token log probabilities. By default, editing uses the source clip’s complete 20 ms frames up to the duration cap. Set <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> to override the duration. A raw instruction without a clip or duration defaults to five seconds.</p>
+</section>
+<section id="apple-silicon">
+<h2>Apple Silicon<a class="headerlink" href="#apple-silicon" title="Link to this heading">#</a></h2>
+<p>Build the standalone native MLX server from the repository root. The first build requires <code class="docutils literal notranslate"><span class="pre">uv</span></code>, Xcode, and the Metal compiler; if the Metal toolchain is missing, run <code class="docutils literal notranslate"><span class="pre">xcodebuild</span> <span class="pre">-downloadComponent</span> <span class="pre">MetalToolchain</span></code>. Replace the paths below with local copies of <code class="docutils literal notranslate"><span class="pre">tencent/AuK-Flash</span></code> (or <code class="docutils literal notranslate"><span class="pre">tencent/AuK</span></code>) and <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen2.5-Omni-3B</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span>build/auk
+<span class="nv">MLX_ENABLE_TF32</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>build/auk/bin/auk_server<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>/models/AuK-Flash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--text-encoder-path<span class="w"> </span>/models/Qwen2.5-Omni-3B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Continue with the <a class="reference internal" href="#speech-generation"><span class="std std-ref">readiness check and first request</span></a>. The server reads <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code>, <code class="docutils literal notranslate"><span class="pre">auk_flash.safetensors</span></code> or <code class="docutils literal notranslate"><span class="pre">auk_base.safetensors</span></code>, and <code class="docutils literal notranslate"><span class="pre">vae.safetensors</span></code> from the AuK checkpoint. It reads the Thinker text and audio tensors and tokenizer from Qwen2.5-Omni-3B. Serving requires no conversion step or Python.</p>
+<section id="native-server-limits">
+<h3>Native server limits<a class="headerlink" href="#native-server-limits" title="Link to this heading">#</a></h3>
+<p>The native server returns WAV or PCM for <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> and JSON for <code class="docutils literal notranslate"><span class="pre">/generate</span></code>. It averages the channels of reference WAVs (8 to 32-bit PCM or 32 or 64-bit float). It keeps the model loaded until shutdown. It does not support quantized weights or integrate with Voxt.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Option</p></th>
+<th class="head"><p>Behavior</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--max-queued-requests</span></code></p></td>
+<td><p>One request runs at a time. Two more may wait by default. Further requests receive HTTP 503.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--request-timeout-s</span></code></p></td>
+<td><p>Unfinished requests receive HTTP 504 after 600 seconds by default.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">--model-name</span></code></p></td>
+<td><p>When set, a different request <code class="docutils literal notranslate"><span class="pre">model</span></code> receives HTTP 404.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">--cache-limit-gb</span></code></p></td>
+<td><p>Limits the reusable MLX buffer cache during loading and synthesis to 1 GiB by default. Set to 0 to disable caching. The server clears the cache when idle. This limit excludes model memory.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Keep both directions of the connection open until the response finishes. A disconnect or TCP half-close cancels synthesis at the next computation boundary.</p>
+</section>
+<section id="precision-and-comparison-with-torch-mps">
+<h3>Precision and comparison with Torch MPS<a class="headerlink" href="#precision-and-comparison-with-torch-mps" title="Link to this heading">#</a></h3>
+<p>Matrix operations use BF16 by default. Set <code class="docutils literal notranslate"><span class="pre">--dtype</span> <span class="pre">float32</span></code> for FP32. Text residuals, hidden-state fusion, rotary positions, VAE computation and Euler integration stay in FP32. Use <code class="docutils literal notranslate"><span class="pre">MLX_ENABLE_TF32=0</span></code> for FP32 comparisons. Sampling follows each checkpoint’s released recipe.</p>
+<p>For a local Torch MPS comparison, use the ordinary Omni server with each batched stage’s <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. Run the two servers separately. For each run, set <code class="docutils literal notranslate"><span class="pre">SERVER_PID</span></code> to the running server’s process ID and use a separate output directory.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model<span class="w"> </span>tencent/AuK-Flash<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--inline-ref-audio<span class="w"> </span>--server-pid<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output-dir<span class="w"> </span>results/native-flash
+</pre></div>
+</div>
+<p>The AuK profile sends one request at a time after one warmup request, with <code class="docutils literal notranslate"><span class="pre">seed=1234</span></code>. <code class="docutils literal notranslate"><span class="pre">--inline-ref-audio</span></code> sends each reference WAV as a data URI, which the native server requires. <code class="docutils literal notranslate"><span class="pre">--server-pid</span></code> writes <code class="docutils literal notranslate"><span class="pre">memory.json</span></code>, the physical footprint of the server’s whole process tree sampled every 250 ms. Start a fresh server for each independent trial. The two backends use their own random generators, so equal seeds do not imply equal noise or waveforms.</p>
+<p>Native AuK model checks run locally, outside Mac CI. Use the shared <a class="reference internal" href="../developer_reference/tts_bench.html"><span class="std std-doc">TTS evaluation tools</span></a> for ASR scoring of generated audio.</p>
+</section>
 </section>
 <section id="intel-cpu">
 <h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
@@ -800,85 +898,41 @@ hf<span class="w"> </span>download<span class="w"> </span>Qwen/Qwen2.5-Omni-3B
 <p>With FP32 throughout, both checkpoints reproduce the <a class="reference internal" href="#upstream-parity"><span class="std std-ref">upstream</span></a> conditioning exactly and its latents to within 1e-4 on the parity requests. In the default BF16, 30 SeedTTS English cloning samples gave 1.2% WER for each checkpoint, scored with Whisper-large-v3. No listening test was run on CPU.</p>
 <p>As on other devices, <code class="docutils literal notranslate"><span class="pre">stream:</span> <span class="pre">true</span></code> returns the audio in one piece after decoding.</p>
 </section>
-<section id="apple-silicon">
-<h2>Apple Silicon<a class="headerlink" href="#apple-silicon" title="Link to this heading">#</a></h2>
-<p>AuK and AuK-Flash run on the standalone native MLX server. Build it, then point it at local copies of the published <code class="docutils literal notranslate"><span class="pre">tencent/AuK-Flash</span></code> (or <code class="docutils literal notranslate"><span class="pre">tencent/AuK</span></code>) and <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen2.5-Omni-3B</span></code> repositories:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span>build/auk
-<span class="nv">MLX_ENABLE_TF32</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>build/auk/bin/auk_server<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--model-path<span class="w"> </span>/models/AuK-Flash<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--text-encoder-path<span class="w"> </span>/models/Qwen2.5-Omni-3B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
-</pre></div>
-</div>
-<p>Use the AuK checkpoint instead for the base model. The server reads both directories as published: <code class="docutils literal notranslate"><span class="pre">config.yaml</span></code>, <code class="docutils literal notranslate"><span class="pre">auk_flash.safetensors</span></code> or <code class="docutils literal notranslate"><span class="pre">auk_base.safetensors</span></code> and <code class="docutils literal notranslate"><span class="pre">vae.safetensors</span></code> from the AuK checkpoint, and the Thinker text and audio tensors with the tokenizer from Qwen2.5-Omni-3B. No conversion step or Python is needed.</p>
-<p>The server supports <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code>, answered with a WAV or PCM file, and <code class="docutils literal notranslate"><span class="pre">/generate</span></code>, answered with JSON holding a base64 WAV. Both follow the speech API the other native TTS servers share: one request runs at a time, <code class="docutils literal notranslate"><span class="pre">--max-queued-requests</span></code> more (2 by default) may wait and the rest get 503, and a request not finished within <code class="docutils literal notranslate"><span class="pre">--request-timeout-s</span></code> seconds (600 by default) gets 504. A <code class="docutils literal notranslate"><span class="pre">model</span></code> field is checked only against a name chosen with <code class="docutils literal notranslate"><span class="pre">--model-name</span></code>; another name gets 404. Reference audio is a base64 <code class="docutils literal notranslate"><span class="pre">data:</span></code> URL holding a WAV file (8 to 32-bit PCM or 32 or 64-bit float), its channels averaged. Client disconnects cancel synthesis at the next computation boundary. Keep both directions of the connection open until the response finishes; a TCP half-close is treated as cancellation. <code class="docutils literal notranslate"><span class="pre">--max-seconds</span></code> sets the duration cap, up to 30 seconds. <code class="docutils literal notranslate"><span class="pre">--cache-limit-gb</span></code> caps MLX’s reusable buffer cache in GiB (default: 1); set it to 0 to disable caching. It applies during loading and synthesis and does not cap total model memory. The server clears it whenever no request is running or waiting.</p>
-<p>The speech-generation example below works with either server. For cloning or editing on the native server, embed the WAV in <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> instead of using the HTTP URLs shown in the Torch examples. Native serving does not support structured <code class="docutils literal notranslate"><span class="pre">references</span></code>, remote audio fetching, streaming, or quantized weights. It keeps the model loaded until shutdown and is not integrated into the Voxt app.</p>
-<p>BF16 is the default matrix precision; <code class="docutils literal notranslate"><span class="pre">--dtype</span> <span class="pre">float32</span></code> selects FP32. Text residuals, hidden-state fusion, rotary positions, VAE computation and Euler integration stay in FP32. Use <code class="docutils literal notranslate"><span class="pre">MLX_ENABLE_TF32=0</span></code> for FP32 comparisons. Sampling follows each checkpoint’s released recipe.</p>
-<p>For a local Torch MPS comparison, use the ordinary Omni server with each stage’s <code class="docutils literal notranslate"><span class="pre">max_batch_size</span></code> set to 1 and DiT CUDA graphs, compilation, and fused Q/K normalization disabled. Run the two servers separately and send both the same Seed-TTS requests with the shared benchmark:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w"> </span>run<span class="w"> </span>tts/seedtts-en<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--model<span class="w"> </span>tencent/AuK-Flash<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--inline-ref-audio<span class="w"> </span>--server-pid<span class="w"> </span><span class="s2">"</span><span class="nv">$SERVER_PID</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--output-dir<span class="w"> </span>results/native-flash
-</pre></div>
-</div>
-<p>The AuK profile sends one request at a time after one warmup request, with <code class="docutils literal notranslate"><span class="pre">seed=1234</span></code>. <code class="docutils literal notranslate"><span class="pre">--inline-ref-audio</span></code> sends each reference WAV as a data URI, which the native server requires. <code class="docutils literal notranslate"><span class="pre">--server-pid</span></code> writes <code class="docutils literal notranslate"><span class="pre">memory.json</span></code>, the physical footprint of the server’s whole process tree sampled every 250 ms. Start a fresh server for each independent trial. The two backends use their own random generators, so equal seeds do not imply equal noise or waveforms.</p>
-<p>Native AuK model checks run locally, outside Mac CI. Use the shared <a class="reference internal" href="../developer_reference/tts_bench.html"><span class="std std-doc">TTS evaluation tools</span></a> for ASR scoring of generated audio.</p>
-</section>
-<section id="speech-generation">
-<h2>Speech Generation<a class="headerlink" href="#speech-generation" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> takes the text in <code class="docutils literal notranslate"><span class="pre">input</span></code>. Without reference audio, <code class="docutils literal notranslate"><span class="pre">instructions</span></code> describes the voice and defaults to <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">clear,</span> <span class="pre">natural</span> <span class="pre">voice.</span></code> An explicit target duration is required in this mode:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">    "input": "Welcome home.",</span>
-<span class="s1">    "instructions": "warm, relaxed female voice",</span>
-<span class="s1">    "stage_params": {"auk_engine": {"gen_seconds": 3}},</span>
-<span class="s1">    "seed": 1234,</span>
-<span class="s1">    "response_format": "wav"</span>
-<span class="s1">  }'</span><span class="w"> </span>--output<span class="w"> </span>speech.wav
-</pre></div>
-</div>
-<p>For voice cloning, provide <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> or one structured reference. The model uses a same-voice instruction and ignores the voice description. HTTP(S) URLs, audio data URLs, and server-local paths are accepted. To use a <code class="docutils literal notranslate"><span class="pre">file://</span></code> URL, start the server with <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span> <span class="pre">/abs/reference-dir</span></code> and reference a file within that directory, such as <code class="docutils literal notranslate"><span class="pre">file:///abs/reference-dir/reference.wav</span></code>. Without this flag, <code class="docutils literal notranslate"><span class="pre">file://</span></code> references return HTTP 400.</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">    "input": "Welcome home.",</span>
-<span class="s1">    "ref_audio": "https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",</span>
-<span class="s1">    "ref_text": "We asked over twenty different people, and they all said it was his.",</span>
-<span class="s1">    "seed": 1234,</span>
-<span class="s1">    "response_format": "wav"</span>
-<span class="s1">  }'</span><span class="w"> </span>--output<span class="w"> </span>speech.wav
-</pre></div>
-</div>
-<p>When <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code> is omitted, voice cloning requires the reference transcript (<code class="docutils literal notranslate"><span class="pre">ref_text</span></code>, or <code class="docutils literal notranslate"><span class="pre">references[0].text</span></code>). Target duration is estimated as:</p>
-<div class="highlight-text notranslate"><div class="highlight"><pre><span></span>target_seconds = reference_seconds × UTF8_bytes(input) / UTF8_bytes(ref_text)
-</pre></div>
-</div>
-<p>Explicit <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code> takes priority and must be positive. Target duration rounds up to 20 ms frames and is capped at 30 seconds by default. To change the cap, set <code class="docutils literal notranslate"><span class="pre">max_seconds</span></code> on both stages: <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_seconds</span></code> and <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.max_seconds</span></code>.</p>
-</section>
-<section id="speech-editing">
-<h2>Speech Editing<a class="headerlink" href="#speech-editing" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">/generate</span></code> accepts a raw AuK instruction in <code class="docutils literal notranslate"><span class="pre">prompt</span></code> and returns JSON. Set <code class="docutils literal notranslate"><span class="pre">output_modalities</span></code> to <code class="docutils literal notranslate"><span class="pre">[&quot;audio&quot;]</span></code> and <code class="docutils literal notranslate"><span class="pre">return_logprob</span></code> to <code class="docutils literal notranslate"><span class="pre">false</span></code> (AuK does not produce token log probabilities). Supply reference audio through <code class="docutils literal notranslate"><span class="pre">metadata.tts_params.ref_audio</span></code>:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>http://localhost:8000/generate<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
-<span class="s1">    "prompt": "Remove the background noise.",</span>
-<span class="s1">    "metadata": {"tts_params": {"ref_audio": "https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"}},</span>
-<span class="s1">    "output_modalities": ["audio"],</span>
-<span class="s1">    "return_logprob": false</span>
-<span class="s1">  }'</span>
-</pre></div>
-</div>
-<p>Override duration with <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code>. Otherwise, editing uses the source’s complete 20 ms frames, subject to the duration cap. Raw requests without reference audio or explicit duration default to 5 seconds.</p>
-</section>
 <section id="sampling">
 <h2>Sampling<a class="headerlink" href="#sampling" title="Link to this heading">#</a></h2>
+<p>The pipeline preprocesses the request, conditions on text and optional audio, samples latents with the DiT, then decodes them with the VAE.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Component</p></th>
+<th class="head"><p>Configuration</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Conditioner</p></td>
+<td><p>Frozen Qwen2.5-Omni-3B Thinker, text and audio only</p></td>
+</tr>
+<tr class="row-odd"><td><p>DiT</p></td>
+<td><p>Flux-style MMDiT with 10 double-stream blocks, 20 single-stream blocks, dimension 1536 and 24 heads</p></td>
+</tr>
+<tr class="row-even"><td><p>VAE</p></td>
+<td><p>Shared reference encoder and audio decoder with 50 Hz, 64-channel latents</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<section id="torch-sampling-settings">
+<h3>Torch sampling settings<a class="headerlink" href="#torch-sampling-settings" title="Link to this heading">#</a></h3>
 <p>Base AuK uses Euler integration with factory defaults <code class="docutils literal notranslate"><span class="pre">nfe=32</span></code>, <code class="docutils literal notranslate"><span class="pre">cfg_strength=2.0</span></code>, and <code class="docutils literal notranslate"><span class="pre">sway_sampling_coef=-1.0</span></code>. Override them with <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.*</span></code> flags. Flash locks to the released four-step grid with CFG disabled, so those flags have no effect on <code class="docutils literal notranslate"><span class="pre">tencent/AuK-Flash</span></code>. Request overrides of these settings and <code class="docutils literal notranslate"><span class="pre">max_seconds</span></code> are rejected. Qwen uses BF16 autocast; the VAE runs in FP32.</p>
 <p>The DiT stores its weights in BF16 and runs without autocast by default (<code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.weight_dtype</span> <span class="pre">bfloat16</span></code>), which removes the per-step FP32-to-BF16 weight casts. Set <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.weight_dtype</span> <span class="pre">float32</span></code> to keep FP32 weights with BF16 autocast instead; that is the upstream-exact recipe the parity test compares against, at roughly 1.3x the sampling time. The ODE state is integrated in FP32 in both modes.</p>
 <p>Two further sampling-speed options are on by default. <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.enable_dit_torch_compile</span></code> compiles each transformer block once for all blocks of its kind, folding the modulation, gating, and normalization chain into the matmul stream. <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.enable_dit_cuda_graph</span></code> captures one whole Euler step as a CUDA graph and replays it for every NFE step: only the noised latent and the timestep change between steps, so one capture serves a whole trajectory, and every later request whose shape it covers. Set either to <code class="docutils literal notranslate"><span class="pre">false</span></code> to fall back. The graph removes op-issue time and nothing else, so what it is worth depends on whether issuing a step costs more than running it; benchmark it on your own card before assuming it does. On Intel XPU the graph defaults to <code class="docutils literal notranslate"><span class="pre">false</span></code>, since replaying a padded step there measures slower than compiled eager.</p>
 <p>Graph capture requires padding, so a batch pads up to a declared capture shape – a <code class="docutils literal notranslate"><span class="pre">(batch,</span> <span class="pre">frames,</span> <span class="pre">reference</span> <span class="pre">frames,</span> <span class="pre">text</span> <span class="pre">tokens)</span></code> tuple – and only to one that covers it on every axis. The default list is the cross product of five frame rungs (192 to 768 frames, roughly 4s to 15s of audio), two conditioning profiles (an instruction alone, and a cloned voice carrying its reference’s own tokens), and batch sizes 1 and 2; set your own with <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.dit_cuda_graph_capture_shapes</span></code>. A batch no declared shape covers – a long reference, a wide batch – runs the step eagerly and unpadded, since padding only pays for itself when it buys a replay.</p>
 <p>Padded rows are computed and discarded, not blended in: the attention bias sends masked keys to <code class="docutils literal notranslate"><span class="pre">-inf</span></code>, the convolutional position embedding masks its own input, and rope positions come from the real lengths, so a padded batch produces what the unpadded one does. <code class="docutils literal notranslate"><span class="pre">enable_dit_cuda_graph</span></code> is refused on a checkpoint whose config disables <code class="docutils literal notranslate"><span class="pre">attn_mask_enabled</span></code>, since that bias is what makes padding neutral. Block compilation and every declared capture are paid at startup rather than under the first request that needs each shape, because entering a capture synchronizes the whole device and empties the allocator cache while the conditioning and decode stages are running in the same process. A shape left without enough free device memory to capture logs a warning and runs eagerly; trim the list if startup time or graph memory matters. Sampling stays reproducible for a fixed input shape, but a different padded width is a different numerical path.</p>
-<p><code class="docutils literal notranslate"><span class="pre">seed</span></code> initializes separate request-local generators for target noise and reference VAE posterior sampling, without changing the process RNG. Sampling is reproducible for fixed inputs; different batch shapes or compute backends can still produce numerical differences. Multiple structured references are rejected.</p>
+</section>
+<section id="batching-and-reproducibility">
+<h3>Batching and reproducibility<a class="headerlink" href="#batching-and-reproducibility" title="Link to this heading">#</a></h3>
+<p><code class="docutils literal notranslate"><span class="pre">seed</span></code> initializes separate request-local generators for target noise and reference VAE posterior sampling, without changing the process RNG. Sampling is reproducible for fixed inputs. Different batch shapes or compute backends can still produce numerical differences.</p>
 <p>Conditioning and DiT sampling use dynamic batching, with default maximum batch sizes of 8 and 16. VAE decoding groups equal-length latents (up to 4 requests) to preserve boundary behavior. The stages can overlap on separate CUDA streams and share VAE weights within the same process/device. Conditioning loads the Qwen encoder, the VAE and the two hidden-state fusion parameters; only the sampling stage loads the DiT. Set <code class="docutils literal notranslate"><span class="pre">--conditioning.factory.max_batch_size</span></code>, <code class="docutils literal notranslate"><span class="pre">--auk_engine.factory.max_batch_size</span></code>, or <code class="docutils literal notranslate"><span class="pre">--decode.factory.max_batch_size</span></code> to tune them. Audio is returned after decoding completes; incremental audio streaming is not implemented.</p>
+</section>
 </section>
 <section id="stage-offload">
 <h2>Stage Offload<a class="headerlink" href="#stage-offload" title="Link to this heading">#</a></h2>
@@ -989,12 +1043,26 @@ python<span class="w"> </span>-m<span class="w"> </span>pytest<span class="w"> <
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#start-the-server-on-cuda">Start the server on CUDA</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-generation">Speech Generation</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice cloning</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speech-editing">Speech Editing</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling">Sampling</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon">Apple Silicon</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#native-server-limits">Native server limits</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#precision-and-comparison-with-torch-mps">Precision and comparison with Torch MPS</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#sampling">Sampling</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#torch-sampling-settings">Torch sampling settings</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#batching-and-reproducibility">Batching and reproducibility</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-offload">Stage Offload</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dit-q-k-fusion">DiT Q/K fusion</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#seedtts-evaluation">SeedTTS Evaluation</a></li>

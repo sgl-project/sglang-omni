@@ -1,0 +1,280 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/qwen3_tts/platforms.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit 50046b20edb6. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/qwen3_tts/platforms.html</h1><p class="links"><a href="../../../index.html">All changed pages</a> &middot; <a href="../../../../cookbook/qwen3_tts/platforms.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>11 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>1 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>1 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-qwen3-tts-platform-deployment">
+<h1 data-eq="1">Qwen3-TTS Platform Deployment</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/qwen3_tts.html"><span class="std std-doc">Back to the Qwen3-TTS quick start</span></a>.</p>
+<p data-eq="3">For NVIDIA GPUs, use the <a class="reference internal" href="../../../../cookbook/qwen3_tts.html#prerequisites"><span class="std std-ref">quick start</span></a>. For Ascend, first follow <a class="reference internal" href="../../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation</span></a>. For Intel GPUs, see the <a class="reference internal" href="../../../../other_platforms/installation_xpu.html#qwen3-tts-text-to-speech-single-xpu"><span class="std std-ref">XPU recipe</span></a>.</p>
+<section id="b-ascend-npu-baseline">
+<h2 data-eq="4">Ascend NPU baseline</h2>
+<p data-eq="5">All four NPU examples enable Talker graphs, asynchronous vocoder decoding, and incremental codec graphs. Custom NPU configurations use synchronous decoding by default.</p>
+<p data-eq="6">Graph capture and replay have been validated on Ascend 910 with SGLang 0.5.21, PyTorch 2.10.0, and torch_npu 2.10.0. The 0.6B Base configuration has been validated with 16 concurrent requests; the other examples keep <code class="docutils literal notranslate"><span class="pre">max_running_requests:</span> <span class="pre">1</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span><span class="c1"># 0.6B Base</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_0_6b_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="8">Use <code class="docutils literal notranslate"><span class="pre">qwen3_tts_1_7b_npu.yaml</span></code>, <code class="docutils literal notranslate"><span class="pre">qwen3_tts_0_6b_customvoice_npu.yaml</span></code>, or <code class="docutils literal notranslate"><span class="pre">qwen3_tts_1_7b_voicedesign_npu.yaml</span></code> for the other supported checkpoints.</p>
+<p data-eq="9">To disable graph capture, pass <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for the Talker and <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.incremental_codec_cuda_graph</span> <span class="pre">false</span></code> for the vocoder. Use <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.async_decode</span> <span class="pre">false</span></code> for synchronous decoding.</p>
+<p data-eq="10">The 0.6B and 1.7B files intentionally have separate <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> starting values. Calibrate configurations that retain the single-request baseline on the target NPU before increasing <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> or any vocoder batch limit.</p>
+</section>
+<section id="b-apple-silicon-native-mlx">
+<h2 data-eq="11">Apple Silicon (Native MLX)</h2>
+<p class="mk mk-chg" data-mk="b-3335"><code class="docutils literal notranslate"><span class="pre">qwen3_tts_server</span></code> from the native MLX runtime (<code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native</span></code>) serves the CustomVoice <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> API on an Apple Silicon Mac, from the bf16 <a class="reference external" href="https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16"><code class="docutils literal notranslate"><span class="pre">mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16</span></code></a> checkpoint, as one C++ process without CUDA, PyTorch or Python.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span>~/omni-runtime
+
+hf<span class="w"> </span>download<span class="w"> </span>mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>6415d95f88be018ff9e46813119dc3bc12261328<span class="w"> </span>--local-dir<span class="w"> </span>qwen3-tts-0.6b-customvoice
+
+~/omni-runtime/bin/qwen3_tts_server<span class="w"> </span>--model-path<span class="w"> </span>qwen3-tts-0.6b-customvoice<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="13">The <a class="reference internal" href="../../../../basic_usage/tts.html#curl"><span class="std std-ref">CustomVoice request</span></a> works with the native model ID substituted, with the same speakers, <code class="docutils literal notranslate"><span class="pre">language</span></code> values, sampling defaults (<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 2048), <code class="docutils literal notranslate"><span class="pre">stage_params.tts_engine</span></code> overrides and prompt: the whole text is in the prompt, as the CUDA server’s CustomVoice requests are. The native server differs from the CUDA server in that:</p>
+<ul class="simple">
+<li><p data-eq="14"><code class="docutils literal notranslate"><span class="pre">response_format</span></code> is <code class="docutils literal notranslate"><span class="pre">wav</span></code> or <code class="docutils literal notranslate"><span class="pre">pcm</span></code>; <code class="docutils literal notranslate"><span class="pre">stream_format</span></code> must be <code class="docutils literal notranslate"><span class="pre">audio</span></code>.</p></li>
+<li><p data-eq="15">The prompt and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> must fit the talker’s 8192 positions, as on CUDA: a larger <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> returns 400, and the default 2048 shrinks to fit. <code class="docutils literal notranslate"><span class="pre">instructions</span></code> are at most 4096 characters, and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> must be above 0.</p></li>
+<li><p data-eq="16"><code class="docutils literal notranslate"><span class="pre">seed</span></code> repeats a request’s audio on the same chip and MLX version; it does not reproduce CUDA’s audio.</p></li>
+<li><p data-eq="17">A streamed request decodes a first chunk of <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> frames (default 5, at most 25; <code class="docutils literal notranslate"><span class="pre">0</span></code> starts at 25, as on CUDA), then 25-frame chunks, each with 25 frames of left context; a whole request decodes in the CUDA vocoder’s 300-frame chunks. Streamed and whole audio can differ slightly near chunk edges. <code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code> and <code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code> are checked and then ignored.</p></li>
+<li><p data-eq="18">Started with <code class="docutils literal notranslate"><span class="pre">--model-name</span></code>, it returns 404 for any other <code class="docutils literal notranslate"><span class="pre">model</span></code>; without that flag, <code class="docutils literal notranslate"><span class="pre">model</span></code> is ignored, as on CUDA.</p></li>
+<li><p data-eq="19">Errors are <code class="docutils literal notranslate"><span class="pre">{&quot;detail&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>.</p></li>
+<li><p data-eq="20">Requests run one at a time and <code class="docutils literal notranslate"><span class="pre">--max-queued-requests</span></code> (default 2) more wait; the rest get 503, and <code class="docutils literal notranslate"><span class="pre">/health</span></code> shows the queue.</p></li>
+<li><p data-eq="21">A request not finished <code class="docutils literal notranslate"><span class="pre">--request-timeout-s</span></code> (default 600) seconds after it arrives, time in the queue included, is cancelled: it returns 504, or its stream ends early. A client that disconnects cancels its request.</p></li>
+<li><p data-eq="22">A request body over 1 MiB returns 413.</p></li>
+</ul>
+<p class="mk mk-del" data-mk="b-8680">Measured on an Apple M5 MacBook (24 GB), warm: 0.46 s from launch to a healthy <code class="docutils literal notranslate"><span class="pre">/health</span></code>, 0.22 s (p50) to the first streamed audio, real-time factor 0.50 over 17 requests, and a peak memory footprint of 5.6 GB for a 5 s utterance and 13.2 GB for a 20 s one. The peak is the speech decoder’s float32 upsampling over a 300-frame chunk, as in mlx-audio. Transcribed back with Qwen3-ASR-0.6B, 10 English sentences give 0% WER and 5 Chinese sentences 0% CER. With the same seed and MLX build, its audio codes are bit-identical to mlx-audio 0.5.8’s Qwen3-TTS on all 22 requests compared, in both the CUDA server’s prompt layout and mlx-audio’s own; so is its 16-bit PCM up to 72 frames (5.8 s), beyond which the decoder’s 72-frame sliding window, which the CUDA vocoder applies and mlx-audio does not, changes the samples. Mac CI checks six seeded requests’ codes (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> cap) against <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-0.6b-customvoice.json</span></code>.</p>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-qwen3-tts-platform-deployment">
+<h1 data-eq="1">Qwen3-TTS Platform Deployment</h1>
+<p data-eq="2"><a class="reference internal" href="../../../../cookbook/qwen3_tts.html"><span class="std std-doc">Back to the Qwen3-TTS quick start</span></a>.</p>
+<p data-eq="3">For NVIDIA GPUs, use the <a class="reference internal" href="../../../../cookbook/qwen3_tts.html#prerequisites"><span class="std std-ref">quick start</span></a>. For Ascend, first follow <a class="reference internal" href="../../../../other_platforms/installation_npu.html"><span class="std std-doc">NPU installation</span></a>. For Intel GPUs, see the <a class="reference internal" href="../../../../other_platforms/installation_xpu.html#qwen3-tts-text-to-speech-single-xpu"><span class="std std-ref">XPU recipe</span></a>.</p>
+<section id="h-ascend-npu-baseline">
+<h2 data-eq="4">Ascend NPU baseline</h2>
+<p data-eq="5">All four NPU examples enable Talker graphs, asynchronous vocoder decoding, and incremental codec graphs. Custom NPU configurations use synchronous decoding by default.</p>
+<p data-eq="6">Graph capture and replay have been validated on Ascend 910 with SGLang 0.5.21, PyTorch 2.10.0, and torch_npu 2.10.0. The 0.6B Base configuration has been validated with 16 concurrent requests; the other examples keep <code class="docutils literal notranslate"><span class="pre">max_running_requests:</span> <span class="pre">1</span></code>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="7"><span></span><span class="c1"># 0.6B Base</span>
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-Base<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--config<span class="w"> </span>examples/configs/qwen3_tts_0_6b_npu.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="8">Use <code class="docutils literal notranslate"><span class="pre">qwen3_tts_1_7b_npu.yaml</span></code>, <code class="docutils literal notranslate"><span class="pre">qwen3_tts_0_6b_customvoice_npu.yaml</span></code>, or <code class="docutils literal notranslate"><span class="pre">qwen3_tts_1_7b_voicedesign_npu.yaml</span></code> for the other supported checkpoints.</p>
+<p data-eq="9">To disable graph capture, pass <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for the Talker and <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.incremental_codec_cuda_graph</span> <span class="pre">false</span></code> for the vocoder. Use <code class="docutils literal notranslate"><span class="pre">--vocoder.factory.async_decode</span> <span class="pre">false</span></code> for synchronous decoding.</p>
+<p data-eq="10">The 0.6B and 1.7B files intentionally have separate <code class="docutils literal notranslate"><span class="pre">mem_fraction_static</span></code> starting values. Calibrate configurations that retain the single-request baseline on the target NPU before increasing <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> or any vocoder batch limit.</p>
+</section>
+<section id="h-apple-silicon-native-mlx">
+<h2 data-eq="11">Apple Silicon (Native MLX)</h2>
+<p class="mk mk-chg" data-mk="h-3335"><code class="docutils literal notranslate"><span class="pre">qwen3_tts_server</span></code> serves <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> on Apple Silicon from the <a class="reference external" href="https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16">0.6B</a> and <a class="reference external" href="https://huggingface.co/mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16">1.7B</a> CustomVoice BF16 checkpoints. The native MLX server runs as one C++ process without CUDA, PyTorch or Python.</p>
+<p class="mk mk-add" data-mk="h-3912">Build the runtime and start the 0.6B server.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span>~/omni-runtime
+
+hf<span class="w"> </span>download<span class="w"> </span>mlx-community/Qwen3-TTS-12Hz-0.6B-CustomVoice-bf16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>6415d95f88be018ff9e46813119dc3bc12261328<span class="w"> </span>--local-dir<span class="w"> </span>qwen3-tts-0.6b-customvoice
+
+~/omni-runtime/bin/qwen3_tts_server<span class="w"> </span>--model-path<span class="w"> </span>qwen3-tts-0.6b-customvoice<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p class="mk mk-add" data-mk="h-4846">For 1.7B, use the same runtime with the following checkpoint and model name. Reliable <a class="reference internal" href="../../../../cookbook/qwen3_tts.html#customvoice"><span class="std std-ref">style control</span></a> through <code class="docutils literal notranslate"><span class="pre">instructions</span></code> requires this checkpoint.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre class="mk mk-add" data-mk="h-5242"><span></span>hf<span class="w"> </span>download<span class="w"> </span>mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-bf16<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--revision<span class="w"> </span>52f4770fd9726457eae3d3b6aa92047a25a10776<span class="w"> </span>--local-dir<span class="w"> </span>qwen3-tts-1.7b-customvoice
+
+~/omni-runtime/bin/qwen3_tts_server<span class="w"> </span>--model-path<span class="w"> </span>qwen3-tts-1.7b-customvoice<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="13">The <a class="reference internal" href="../../../../basic_usage/tts.html#curl"><span class="std std-ref">CustomVoice request</span></a> works with the native model ID substituted, with the same speakers, <code class="docutils literal notranslate"><span class="pre">language</span></code> values, sampling defaults (<code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> 2048), <code class="docutils literal notranslate"><span class="pre">stage_params.tts_engine</span></code> overrides and prompt: the whole text is in the prompt, as the CUDA server’s CustomVoice requests are. The native server differs from the CUDA server in that:</p>
+<ul class="simple">
+<li><p data-eq="14"><code class="docutils literal notranslate"><span class="pre">response_format</span></code> is <code class="docutils literal notranslate"><span class="pre">wav</span></code> or <code class="docutils literal notranslate"><span class="pre">pcm</span></code>; <code class="docutils literal notranslate"><span class="pre">stream_format</span></code> must be <code class="docutils literal notranslate"><span class="pre">audio</span></code>.</p></li>
+<li><p data-eq="15">The prompt and <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> must fit the talker’s 8192 positions, as on CUDA: a larger <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> returns 400, and the default 2048 shrinks to fit. <code class="docutils literal notranslate"><span class="pre">instructions</span></code> are at most 4096 characters, and <code class="docutils literal notranslate"><span class="pre">repetition_penalty</span></code> must be above 0.</p></li>
+<li><p data-eq="16"><code class="docutils literal notranslate"><span class="pre">seed</span></code> repeats a request’s audio on the same chip and MLX version; it does not reproduce CUDA’s audio.</p></li>
+<li><p data-eq="17">A streamed request decodes a first chunk of <code class="docutils literal notranslate"><span class="pre">initial_codec_chunk_frames</span></code> frames (default 5, at most 25; <code class="docutils literal notranslate"><span class="pre">0</span></code> starts at 25, as on CUDA), then 25-frame chunks, each with 25 frames of left context; a whole request decodes in the CUDA vocoder’s 300-frame chunks. Streamed and whole audio can differ slightly near chunk edges. <code class="docutils literal notranslate"><span class="pre">stream_codec_output</span></code> and <code class="docutils literal notranslate"><span class="pre">suppress_bootstrap_silence</span></code> are checked and then ignored.</p></li>
+<li><p data-eq="18">Started with <code class="docutils literal notranslate"><span class="pre">--model-name</span></code>, it returns 404 for any other <code class="docutils literal notranslate"><span class="pre">model</span></code>; without that flag, <code class="docutils literal notranslate"><span class="pre">model</span></code> is ignored, as on CUDA.</p></li>
+<li><p data-eq="19">Errors are <code class="docutils literal notranslate"><span class="pre">{&quot;detail&quot;:</span> <span class="pre">&quot;...&quot;}</span></code>.</p></li>
+<li><p data-eq="20">Requests run one at a time and <code class="docutils literal notranslate"><span class="pre">--max-queued-requests</span></code> (default 2) more wait; the rest get 503, and <code class="docutils literal notranslate"><span class="pre">/health</span></code> shows the queue.</p></li>
+<li><p data-eq="21">A request not finished <code class="docutils literal notranslate"><span class="pre">--request-timeout-s</span></code> (default 600) seconds after it arrives, time in the queue included, is cancelled: it returns 504, or its stream ends early. A client that disconnects cancels its request.</p></li>
+<li><p data-eq="22">A request body over 1 MiB returns 413.</p></li>
+</ul>
+<section id="h-performance-on-apple-silicon">
+<h3 class="mk mk-add" data-mk="h-9791">Performance on Apple Silicon</h3>
+<p class="mk mk-add" data-mk="h-9829">The server quantizes the talker’s layers to 8 bits and the code predictor’s to 4 when it loads the checkpoint; <code class="docutils literal notranslate"><span class="pre">--full-precision</span></code> keeps the BF16 weights. Measured warm on an Apple M4 (32 GB), one request at a time, with short English sentences. The peak memory footprint is that of <code class="docutils literal notranslate"><span class="pre">qwen3_tts_synthesize</span></code>, from a 4 to 6 s utterance to a 28 to 59 s one.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="mk mk-add row-odd" data-mk="h-10409"><th class="head"><p>Checkpoint</p></th>
+<th class="head"><p>Weights</p></th>
+<th class="head"><p>First streamed audio (p50)</p></th>
+<th class="head"><p>Real-time factor (p50)</p></th>
+<th class="head"><p>Peak memory footprint</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="mk mk-add row-even" data-mk="h-10688"><td><p>0.6B</p></td>
+<td><p>Quantized at load (default)</p></td>
+<td><p>0.16 s</p></td>
+<td><p>0.32</p></td>
+<td><p>2.6 to 2.8 GB</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-10854"><td><p>0.6B</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--full-precision</span></code></p></td>
+<td><p>0.32 s</p></td>
+<td><p>0.67</p></td>
+<td><p>2.9 to 3.2 GB</p></td>
+</tr>
+<tr class="mk mk-add row-even" data-mk="h-11083"><td><p>1.7B</p></td>
+<td><p>Quantized at load (default)</p></td>
+<td><p>0.24 s</p></td>
+<td><p>0.47</p></td>
+<td><p>4.2 to 4.3 GB</p></td>
+</tr>
+<tr class="mk mk-add row-odd" data-mk="h-11249"><td><p>1.7B</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">--full-precision</span></code></p></td>
+<td><p>0.47 s</p></td>
+<td><p>0.97</p></td>
+<td><p>4.9 to 5.4 GB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p class="mk mk-add" data-mk="h-11503"><code class="docutils literal notranslate"><span class="pre">check_model_golden.py</span></code> checks six seeded requests’ codes per checkpoint (English, Chinese, Japanese, Korean, the Beijing dialect speaker, and a <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> cap) against <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/ci/model_golden/qwen3-tts-12hz-{0.6b,1.7b}-customvoice.json</span></code>. It needs the checkpoints, so Mac CI does not run it.</p>
+</section>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-3335", "b-3335"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>

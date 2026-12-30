@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit ee2f8e50ecd6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit 50046b20edb6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -668,6 +669,7 @@
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#thinking-in-chat">Thinking in chat</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-agent-fc">Full-duplex Agent (FC)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fc-session-and-tool-flow">FC session and tool flow</a></li>
@@ -732,6 +734,10 @@
 </div>
 <p>The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--thinker.engine.max_running_requests</span></code> if the server runs out of memory. To serve without the draft, add <code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_speculative_decoding</span> <span class="pre">true</span></code>.</p>
 <p>Add <code class="docutils literal notranslate"><span class="pre">&quot;return_spec_tokens_details&quot;:</span> <span class="pre">true</span></code> to a chat request to get the acceptance statistics in <code class="docutils literal notranslate"><span class="pre">sglext.spec_tokens_details</span></code>.</p>
+</section>
+<section id="thinking-in-chat">
+<h2>Thinking in chat<a class="headerlink" href="#thinking-in-chat" title="Link to this heading">#</a></h2>
+<p>Set <code class="docutils literal notranslate"><span class="pre">&quot;chat_template_kwargs&quot;:</span> <span class="pre">{&quot;enable_thinking&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;thinking_budget&quot;:</span> <span class="pre">400}</span></code> in a chat request to let the model think before it answers. <code class="docutils literal notranslate"><span class="pre">thinking_budget</span></code> is optional and limits the thought to that many tokens, after which the answer starts. It is refused on a server with a draft model, and together with a <code class="docutils literal notranslate"><span class="pre">beam_width</span></code> above 1. The thought comes back in <code class="docutils literal notranslate"><span class="pre">reasoning_content</span></code> and the answer in <code class="docutils literal notranslate"><span class="pre">content</span></code>, also when streaming.</p>
 </section>
 <section id="full-duplex-agent-fc">
 <h2>Full-duplex Agent (FC)<a class="headerlink" href="#full-duplex-agent-fc" title="Link to this heading">#</a></h2>
@@ -1051,6 +1057,7 @@
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#thinking-in-chat">Thinking in chat</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#full-duplex-agent-fc">Full-duplex Agent (FC)</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server configuration</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#fc-session-and-tool-flow">FC session and tool flow</a></li>

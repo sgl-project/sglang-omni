@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit ee2f8e50ecd6. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit 50046b20edb6. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -709,7 +710,7 @@ git<span class="w"> </span>-C<span class="w"> </span><span class="s2">"</span><s
 sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/moss_speech.yaml<span class="w"> </span>--model-name<span class="w"> </span>moss-speech<span class="w"> </span>--port<span class="w"> </span><span class="m">8008</span>
 </pre></div>
 </div>
-<p>The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer attention, and decode CUDA Graphs. It sets <code class="docutils literal notranslate"><span class="pre">ar_engine.engine.max_running_requests</span></code> to 16 (C16). The model config defaults to four concurrent AR requests. The KV cache uses the memory left in the <code class="docutils literal notranslate"><span class="pre">ar_engine</span></code> budget, so long replies do not wait for each other. Preprocessing encodes spoken questions and voice references, and the vocoder generates audio one reply at a time. Text replies skip the vocoder. Both codec stages download <code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Speech-Codec</span></code> at the revision above. To use another copy, set <code class="docutils literal notranslate"><span class="pre">preprocessing.factory.codec_path</span></code> and <code class="docutils literal notranslate"><span class="pre">audio_vocoder.factory.codec_path</span></code> to a local directory or a Hugging Face repository. Set <code class="docutils literal notranslate"><span class="pre">--ar_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for eager execution.</p>
+<p>The example uses one CUDA GPU with BF16 autoregressive weights, FlashInfer attention, and decode CUDA Graphs. It sets <code class="docutils literal notranslate"><span class="pre">ar_engine.engine.max_running_requests</span></code> to 16 (C16). The model config defaults to four concurrent AR requests. The KV cache uses the memory left in the <code class="docutils literal notranslate"><span class="pre">ar_engine</span></code> budget, so long replies do not wait for each other. Preprocessing encodes spoken questions and voice references, and the vocoder generates audio one reply at a time. Text replies skip the vocoder. Both codec stages download <code class="docutils literal notranslate"><span class="pre">OpenMOSS-Team/MOSS-Speech-Codec</span></code> at the revision above. To use another copy, set <code class="docutils literal notranslate"><span class="pre">preprocessing.factory.codec_path</span></code> and <code class="docutils literal notranslate"><span class="pre">audio_vocoder.factory.codec_path</span></code> to a local directory or to <code class="docutils literal notranslate"><span class="pre">&lt;repo_id&gt;&#64;&lt;40-character</span> <span class="pre">commit&gt;</span></code>. Set <code class="docutils literal notranslate"><span class="pre">--ar_engine.engine.disable_cuda_graph</span> <span class="pre">true</span></code> for eager execution.</p>
 </section>
 <section id="send-text-and-spoken-questions">
 <h2>Send text and spoken questions<a class="headerlink" href="#send-text-and-spoken-questions" title="Link to this heading">#</a></h2>
