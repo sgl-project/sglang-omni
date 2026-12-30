@@ -369,7 +369,7 @@ func (a *ASR) final(ctx context.Context, l *lease, pcm []byte, language string, 
 		if err != nil {
 			return "", "", err
 		}
-		r.text = a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms)
+		r.text = a.trimEchoHead(ctx, l, req, a.trimEcho(ctx, l, req, a.plainText(r.text), r.length, b.terms), b.terms)
 		firstDetected = cmp.Or(firstDetected, r.language)
 		if a.pinsDetected() {
 			language = cmp.Or(language, r.language)

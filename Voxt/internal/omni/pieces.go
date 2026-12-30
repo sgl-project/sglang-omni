@@ -130,7 +130,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 				maxTokens: t.tokenBudget(asr.Duration(piece, sampleRate)), layout: t.AudioLayout, known: known, pieceEnd: end}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
-				r.text = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
+				r.text = s.a.trimEchoHead(s.ctx, s.l, req, s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms), b.terms)
 			}
 		} else if sent, ok := s.a.speechOnly(s.ctx, piece); ok {
 			padded := padPiece(sent, &t)
@@ -138,7 +138,7 @@ func (s *live) recognisePieces(planningContext context.Context, language string,
 				maxTokens: t.tokenBudget(asr.Duration(sent, sampleRate)), layout: t.AudioLayout, independentChunks: s.a.wantsPlainText()}
 			r, err = transcribe(s.ctx, s.l, req, s.a.rt.cfg.StallTimeout)
 			if err == nil {
-				r.text = s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms)
+				r.text = s.a.trimEchoHead(s.ctx, s.l, req, s.a.trimEcho(s.ctx, s.l, req, s.a.plainText(r.text), r.length, b.terms), b.terms)
 			}
 		}
 		took := time.Since(begin)
