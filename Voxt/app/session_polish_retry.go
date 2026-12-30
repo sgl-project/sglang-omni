@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
 type polishRetry struct {
@@ -22,8 +21,7 @@ func (a *app) retryPolish() {
 		a.openAnswer(a.sess) // the notice's Polish again opens the existing card
 	}
 	card := a.answer
-	if a.mgr == nil || !card.open || card.kind != store.KindTranscribe || card.id != a.sess.ID ||
-		card.polishing || card.polishResolved || !a.sess.CanRetryPolish() {
+	if a.mgr == nil || card.id != a.sess.ID || card.polishing || card.polishResolved || !a.sess.CanRetryPolish() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -57,8 +55,8 @@ func (a *app) finishPolishRetry(id, polished string, err error) {
 		a.overlaySync()
 		return
 	}
-	if a.sess.ID != id || a.sess.State.Live() {
-		return // a new dictation superseded this retry
+	if a.sess.ID != id { // a new dictation superseded this retry
+		return
 	}
 	a.answer.text, a.answer.highlights = polished, nil
 	a.answer.polishResolved, a.answer.msg = true, ""

@@ -155,7 +155,6 @@ type answerCard struct {
 	conv      string // the first session of its conversation (store.Entry.Conversation)
 	kind      store.Kind
 	text      string
-	spoken    string // the text a polish retry cleans up (Snapshot.Spoken)
 	// polishing and polishResolved are the card-local polish retry's lifecycle.
 	polishing, polishResolved bool
 	highlights                []dict.Span

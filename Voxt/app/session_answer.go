@@ -25,7 +25,7 @@ import (
 func (a *app) openAnswer(s session.Snapshot) {
 	card := answerCard{
 		temporary: !a.inSession(s.Kind),
-		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, spoken: s.Spoken, title: s.Title, target: s.Target, taskField: s.TaskField, replace: s.Replace, overAt: s.OverAt, readOnly: s.ReadOnly,
+		open:      true, id: s.ID, conv: s.ID, kind: s.Kind, text: s.Result, title: s.Title, target: s.Target, taskField: s.TaskField, replace: s.Replace, overAt: s.OverAt, readOnly: s.ReadOnly,
 		highlights: s.Highlights, input: session.TextInput{Raw: s.Raw, Selection: s.Selection, Typed: s.Typed}, lang: s.TargetLanguage, llmID: s.LLM.ID,
 		why: uitext.WhyInCard(s.Delivery, s.Selection != "" || s.Over != "", s.Target.Name), attach: s.ImageHint,
 	}

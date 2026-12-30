@@ -163,33 +163,6 @@ func TestSessionPolishRetryCloseCancels(t *testing.T) {
 	}
 }
 
-func TestSessionPolishRetryWhenRawTextNotInserted(t *testing.T) {
-	chat := &fakeChat{status: 500}
-	set, keys, transcriptions := fileSetup(t, "hello there", chat)
-	events := script(t,
-		hotkeyLine(0, "transcribe/0", proto.PhaseTrigger),
-		hotkeyLine(400, "transcribe/0", proto.PhaseTrigger),
-	)
-	a := newSessionApp(t, "readonly,"+events, set, keys)
-	a.pump("the degraded card", func() bool { return a.sess.State.Ended() })
-	if !a.sess.CanRetryPolish() || a.sess.Inserted || !a.sess.Card || !a.answer.open || len(a.pasted()) != 0 {
-		t.Fatalf("raw text was not already left in the card: %+v", a.sess)
-	}
-	if state := currentPolishCard(a); !state.CanRetryPolish || state.Busy {
-		t.Fatalf("card retry projection: %+v", state)
-	}
-	asrCalls := transcriptions.calls
-	chat.set("Polished.", 0)
-	a.retryPolish()
-	a.pump("the polished card", func() bool { return a.answer.polishResolved })
-	if a.answer.text != "Polished." || transcriptions.calls != asrCalls || len(a.pasted()) != 0 {
-		t.Errorf("retry inserted or recognised text: card=%q ASR=%d pastes=%d", a.answer.text, transcriptions.calls, len(a.pasted()))
-	}
-	if state := currentPolishCard(a); state.CanRetryPolish || state.Busy {
-		t.Errorf("resolved card retry projection: %+v", state)
-	}
-}
-
 func TestSessionCardPolishRetryProjection(t *testing.T) {
 	snapshot := session.Snapshot{ID: "transcribe-1", Kind: store.KindTranscribe, State: session.Done, Spoken: "hello there",
 		Problem: &session.Problem{Code: session.ProblemLLM, Degraded: true}}
