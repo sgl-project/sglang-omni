@@ -513,7 +513,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(typed.done())
             self.resume.set()
             while gateway.pending:
-                await asyncio.wait_for(gateway.pending, timeout=5)
+                # The next words may cancel a request that has acted and is only cleaning up.
+                done, _ = await asyncio.wait([gateway.pending], timeout=5)
+                self.assertTrue(done)
         return [call.args[0] for call in gateway.broadcast.await_args_list]
 
     async def test_a_sound_does_not_interrupt_a_routing_text(self) -> None:
