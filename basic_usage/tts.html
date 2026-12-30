@@ -823,9 +823,9 @@ model you are serving.</p>
 <td><p>No</p></td>
 <td><p>Omni model with a default voice; optional <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> as a base64 data URI</p></td>
 </tr>
-<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK</span></a></p></td>
+<tr class="row-odd"><td><p><a class="reference internal" href="../cookbook/auk.html"><span class="std std-doc">AuK and AuK-Flash</span></a></p></td>
 <td><p>No</p></td>
-<td><p>Serial, non-streaming engine; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required for speech</p></td>
+<td><p>Torch supports dynamic batching; <code class="docutils literal notranslate"><span class="pre">stage_params.auk_engine.gen_seconds</span></code> is required without a reference clip; both Torch and native MLX infer duration from one reference clip and its transcript when <code class="docutils literal notranslate"><span class="pre">gen_seconds</span></code> is omitted</p></td>
 </tr>
 </tbody>
 </table>
