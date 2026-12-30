@@ -12,7 +12,6 @@ import pytest
 import requests
 from pydantic import JsonValue
 
-from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
 from benchmarks.dataset.seedtts import load_seedtts_samples
 from benchmarks.metrics.performance import print_speed_summary
 from benchmarks.tasks.tts import preload_reference_audio
@@ -23,7 +22,7 @@ from benchmarks.tasks.tts_seedtts import (
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from tests import utils
 from tests.test_model.tts_ci_config import select_tts_ci_preset
-from tests.utils.npu_ci import NpuServer, managed_npu_server
+from tests.utils.npu_ci import NpuServer, managed_npu_server, seedtts_snapshot
 
 pytestmark = [
     pytest.mark.benchmark,
@@ -54,7 +53,7 @@ def tts_server(tts_output: Path) -> Iterator[NpuServer]:
 
 @pytest.mark.parametrize("text", ["Hello from Ascend.", "你好，欢迎测试语音合成。"])
 def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
-    sample = load_seedtts_samples(SEEDTTS_DATASET_ID, max_samples=1)[0]
+    sample = load_seedtts_samples(seedtts_snapshot(), max_samples=1)[0]
     audio = preload_reference_audio([sample])[sample.ref_audio]
     with requests.Session() as session:
         session.trust_env = False
@@ -83,7 +82,7 @@ def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
 @pytest.mark.parametrize("stream", [False, True], ids=["nonstream", "stream"])
 def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> None:
     config = TtsSeedttsBenchmarkConfig(
-        meta=SEEDTTS_DATASET_ID,
+        meta=seedtts_snapshot(),
         model=tts_server.model_path,
         base_url=tts_server.base_url,
         server_config=os.environ["OMNI_NPU_TTS_CONFIG"],

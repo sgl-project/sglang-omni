@@ -218,6 +218,7 @@ jobs:
       OMNI_RUN_NPU_TESTS: '1'
       OMP_NUM_THREADS: '8'
       HF_HUB_OFFLINE: '1'
+      HF_HUB_CACHE: /root/.cache/huggingface/hub
       HF_MODULES_CACHE: /tmp/hf_modules
       HF_DATASETS_CACHE: /tmp/hf_datasets
       OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-1.7B-Base
@@ -269,12 +270,6 @@ jobs:
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
           npu-smi info > npu-ci-results/npu-smi.txt
           bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
-
-      - name: Prepare full SeedTTS dataset
-        timeout-minutes: 20
-        env:
-          HF_HUB_OFFLINE: '0'
-        run: python -m benchmarks.dataset.prepare --dataset seedtts
 
       - name: Run model tests
         env:
