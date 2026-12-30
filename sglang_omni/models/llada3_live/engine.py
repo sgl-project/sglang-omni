@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date
-from pathlib import Path
 
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
@@ -13,7 +12,11 @@ from torch import nn
 
 from sglang_omni.admission import REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.models.llada3_live.config import CONTEXT_LENGTH
+from sglang_omni.models.llada3_live.config import (
+    CONTEXT_LENGTH,
+    THINKER_STAGE,
+    component_directory,
+)
 from sglang_omni.models.llada3_live.duplex_live.llada_live_frontend import (
     LLaDA3LiveAdapter,
     LLaDA3LiveEngine,
@@ -27,8 +30,6 @@ from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineB
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
-
-THINKER_SUBDIRECTORY = "thinker"
 
 
 class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
@@ -51,7 +52,7 @@ class LLaDA3LiveThinkerBuilder(TtsEngineBuilder[SGLangARRequestData]):
         self.engine: LLaDA3LiveEngine
 
     def resolve_checkpoint(self, model_path: str) -> str:
-        return str(Path(super().resolve_checkpoint(model_path)) / THINKER_SUBDIRECTORY)
+        return str(component_directory(model_path, THINKER_STAGE))
 
     def pre_infra_setup(self, checkpoint_dir: str) -> None:
         register_llada_live_backbone()

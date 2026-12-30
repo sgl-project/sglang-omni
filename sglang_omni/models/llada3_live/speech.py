@@ -8,7 +8,6 @@ import base64
 import threading
 from collections.abc import Coroutine
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal, Protocol, TypedDict
 
 import numpy as np
@@ -17,6 +16,7 @@ from sglang_omni.models.llada3_live.config import (
     DECISION_FORMAT,
     DELEGATION_FUNCTION,
     OUTPUT_SAMPLE_RATE_HZ,
+    component_directory,
 )
 from sglang_omni.models.llada3_live.duplex_live.mtp_speech import MTPSpeech, Speech
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -42,11 +42,8 @@ from sglang_omni.scheduling.session import (
     SessionHooks,
     SessionScheduler,
 )
-from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
-TALKER_SUBDIRECTORY = "talker"
-ROUTER_SUBDIRECTORY = "router"
 SPEAKING_STATES = ("response", "backchannel")
 PCM16_SCALE = 32768
 TRUNCATED_REPLY_ERROR = "the reply ended inside a UTF-8 character"
@@ -499,11 +496,10 @@ def create_talker_executor(
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
-    checkpoint = Path(resolve_checkpoint(model_path))
     # A session synthesizes one stream at a time, so a slot per session is enough.
     service = MTPSpeech(
-        checkpoint / TALKER_SUBDIRECTORY,
-        checkpoint / ROUTER_SUBDIRECTORY,
+        component_directory(model_path, "talker"),
+        component_directory(model_path, "router"),
         device=str(resolve_concrete_device(device, gpu_id)),
         slots=max_sessions,
     )

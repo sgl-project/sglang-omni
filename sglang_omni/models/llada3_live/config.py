@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """LLaDA3.0-Live full-duplex pipeline settings."""
 
+import json
 from collections.abc import Mapping
 from datetime import date
+from pathlib import Path
 from typing import ClassVar
 
 from pydantic import Field
@@ -13,6 +15,7 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.utils.checkpoint import resolve_checkpoint
 
 PACKAGE = "sglang_omni.models.llada3_live"
 ARCHITECTURE = "LLaDA3LiveForConditionalGeneration"
@@ -30,6 +33,20 @@ MAX_SESSIONS = 8
 DELEGATION_FUNCTION = "start_task"
 # {"state": str, "text": str, "attributes": [str], "turn_eos": bool, "delegation_started": bool, "delegations": [str]}; the Thinker's decision for one input chunk
 DECISION_FORMAT = "llada3_live_decision"
+
+
+def component_directory(model_path: str, component: str) -> Path:
+    """The directory the release's root config names for its thinker, talker or router."""
+    root = Path(resolve_checkpoint(model_path))
+    component_paths = json.loads((root / "config.json").read_text()).get(
+        "component_paths"
+    )
+    if component_paths is None:
+        raise ValueError(
+            f"{model_path} is not the LLaDA3.0-Live release root: its config.json names no component_paths"
+        )
+    else:
+        return root / component_paths[component]
 
 
 def stages() -> list[StageConfig]:
