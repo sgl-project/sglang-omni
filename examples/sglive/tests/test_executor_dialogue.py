@@ -331,6 +331,51 @@ def test_an_accent_or_a_curly_apostrophe_keeps_the_english_prefix(
     assert events[-1]["answer"] == "No action was performed for this request. " + answer
 
 
+@pytest.mark.parametrize(
+    "earlier,request_text,note,retry_note",
+    [
+        (
+            "回复这封信，说明天见",
+            "Send the report",
+            "No action was performed for this request. ",
+            "Trying a different approach (1/2)",
+        ),
+        (
+            "Open the inbox",
+            "把报告发出去",
+            "本次没有执行任何操作。",
+            "换个办法再试（1/2）",
+        ),
+    ],
+)
+def test_notes_are_in_the_language_of_the_current_request(
+    monkeypatch: pytest.MonkeyPatch,
+    earlier: str,
+    request_text: str,
+    note: str,
+    retry_note: str,
+) -> None:
+    """An earlier request of the session in Chinese made the notes of an English request Chinese."""
+    task = (
+        f'Session so far:\nUser: "{earlier}"\nThe user now says: "{request_text}"\n'
+        "(Speech transcript; fix misheard names, for example SGLang.)"
+    )
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot There is no Send button.\n", f"done {answer}\n", f"done {answer}\n"],
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert {
+        "type": "assistant_message",
+        "kind": "progress",
+        "text": retry_note,
+    } in events
+    assert events[-1]["answer"] == note + answer
+
+
 def chat_screen(
     sent: bool = False,
     caret: bool = False,

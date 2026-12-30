@@ -192,6 +192,8 @@ class ScreenPrefill(FramePrefill):
 
 
 SENT_NOTE = "   (it happened and cannot be undone)"
+# The words of the request in a task that also holds the session so far.
+CURRENT_REQUEST = re.compile(r'.*The user now (?:says|asks): "(.*?)"\n\(', re.DOTALL)
 SAYS_SENT = re.compile(
     r"\b(?:sent|submitted|replied)\b|已经?(?:发送|发出|回复|提交|發送|回覆)|(?:发送|發送|提交)(?:了|成功)",
     re.I,
@@ -433,6 +435,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         deferred_progress: list[str] = []
+        # An earlier request of the session may be in another language.
+        request = CURRENT_REQUEST.match(task)
+        chinese = any(
+            "\u4e00" <= char <= "\u9fff" for char in (request[1] if request else task)
+        )
 
         async def accept() -> None:
             if self.accept_request is not None:
@@ -1766,7 +1773,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pending_frame = None
                             last_note = ""
                             last_screen_result = ""
-                            chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
                             retry_note = (
                                 f"换个办法再试（{give_up_retries}/2）"
                                 if chinese
@@ -1899,9 +1905,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 answer = action.get("answer") or guessed
                                 prefix = (
                                     "本次没有执行任何操作。"
-                                    if any(
-                                        "\u4e00" <= char <= "\u9fff" for char in task
-                                    )
+                                    if chinese
                                     else "No action was performed for this request. "
                                 )
                                 await self.emit(
