@@ -20,11 +20,12 @@ type shellViewState struct {
 	ReadingFont string `json:"reading_font,omitempty"`
 	// AccentPalette is the chosen colour ("#0d9384"); Transparent clears
 	// the window's root fill (the transparent theme).
-	AccentPalette string      `json:"accent_palette,omitempty"`
-	Transparent   bool        `json:"transparent,omitempty"`
-	Still         bool        `json:"still"` // no animations: tests and snapshots, Reduce motion
-	Toasts        []string    `json:"toasts,omitempty"`
-	Undos         []undoToast `json:"undos,omitempty"`
+	AccentPalette     string      `json:"accent_palette,omitempty"`
+	BackgroundPalette string      `json:"background_palette,omitempty"`
+	Transparent       bool        `json:"transparent,omitempty"`
+	Still             bool        `json:"still"` // no animations: tests and snapshots, Reduce motion
+	Toasts            []string    `json:"toasts,omitempty"`
+	Undos             []undoToast `json:"undos,omitempty"`
 
 	Nav     *navViewState           `json:"nav,omitempty"`
 	Notices []noticeViewState       `json:"notices,omitempty"`

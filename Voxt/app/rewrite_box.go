@@ -161,7 +161,8 @@ type rewriteBoxViewState struct {
 	ShowTip                         bool
 	Radius                          float32
 	Alpha                           float32
-	Palette, CardTint, ReadingFont  string
+	Palette, CardTint               string
+	Background, ReadingFont         string
 	DarkFace                        bool // note (luojiaxuan): settings.Overlay.Dark
 	BlackFace                       bool // settings.Appearance.Theme == black
 	scale                           float64

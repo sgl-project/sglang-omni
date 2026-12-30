@@ -176,6 +176,12 @@ func normalize(s Settings) Settings {
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
 	}
+	ap.Background = strings.ToLower(strings.TrimSpace(ap.Background))
+	if ap.Background != "" {
+		if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Background, "#"), 16, 24); err != nil || len(ap.Background) != 7 || ap.Background[0] != '#' {
+			ap.Background = ""
+		}
+	}
 	ap.CardTint = strings.ToLower(strings.TrimSpace(ap.CardTint))
 	if len(ap.CardTint) != 7 || ap.CardTint[0] != '#' {
 		ap.CardTint = ""

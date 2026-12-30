@@ -57,7 +57,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 		}
 		row := ui.Row(c.Key("place")).Absolute().Left(0).Right(0).Height(h).Justify(ui.Center)
 		row.Top(row.Animate("y", y, previewMove)).Children(func() {
-			c.SetTheme(sessionCardTheme(state.Palette, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
+			c.SetTheme(sessionCardThemeWithBackground(state.Palette, state.Background, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
 			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
 				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)

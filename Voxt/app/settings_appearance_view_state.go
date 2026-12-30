@@ -29,9 +29,51 @@ type settingsAppearanceViewState struct {
 	Sidebar      []sidebarSetting                     `json:"sidebar"`
 	// Palette is the saved colour ("#0d9384"), DefaultPalette the one
 	// Reset color restores.
-	CardTint       string `json:"card_tint,omitempty"`
-	Palette        string `json:"palette"`
-	DefaultPalette string `json:"default_palette"`
+	CardTint       string                   `json:"card_tint,omitempty"`
+	Palette        string                   `json:"palette"`
+	DefaultPalette string                   `json:"default_palette"`
+	Background     string                   `json:"background"`
+	Presets        []palettePresetViewState `json:"presets"`
+}
+
+type palettePresetViewState struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Accent     string `json:"accent"`
+	Background string `json:"background"`
+}
+
+var palettePresetColors = []struct {
+	id, accent, background string
+}{
+	{"default", settings.DefaultPalette, ""},
+	{"teal", settings.DefaultPalette, "#eaf5f1"},
+	{"midnight", "#2bcfac", "#101817"},
+	{"violet", "#6b4fd8", "#f3efff"},
+	{"amber", "#a35a00", "#fff5df"},
+}
+
+func palettePresetStates(translator *i18n.Translator) []palettePresetViewState {
+	presets := make([]palettePresetViewState, 0, len(palettePresetColors))
+	for _, preset := range palettePresetColors {
+		name := ""
+		switch preset.id {
+		case "default":
+			name = translator.T("Classic")
+		case "teal":
+			name = translator.T("Teal")
+		case "midnight":
+			name = translator.T("Midnight")
+		case "violet":
+			name = translator.T("Violet")
+		case "amber":
+			name = translator.T("Amber")
+		}
+		presets = append(presets, palettePresetViewState{
+			ID: preset.id, Name: name, Accent: preset.accent, Background: preset.background,
+		})
+	}
+	return presets
 }
 
 // themeOrder is settings.Themes in the picker's order.
@@ -93,5 +135,6 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		Sidebar:      sidebar,
 		Features:     sidebarFeatureStates(translator, features),
 		CardTint:     appearance.CardTint, Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
+		Background: appearance.Background, Presets: palettePresetStates(translator),
 	}
 }

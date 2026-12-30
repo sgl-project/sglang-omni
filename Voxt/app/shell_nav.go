@@ -315,15 +315,17 @@ func navItem(c *ui.Context, path, title string, selected bool) ui.Element {
 	k := tok(t)
 	// MyGo draws sidebar icons with Accent and AccentText.
 	side := *t
-	side.Accent = k.Text70
-	side.AccentText = k.Text
+	side.Accent, side.AccentText = k.Text70, k.Text
+	if selected {
+		side.Accent, side.AccentText = t.Accent, k.OnAccent
+	}
 	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
 	side.Spacing = px(t, 4)
 	c.SetTheme(&side)
 	item := ui.SidebarItem(c, path, navIcon(path).Get(selected), title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
 	c.SetTheme(t)
 	if selected {
-		item.Background(k.Pressed).FontWeight(600)
+		item.Background(k.Accent).TextColor(k.OnAccent).FontWeight(600)
 	}
 	return item
 }

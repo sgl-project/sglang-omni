@@ -26,6 +26,7 @@ type settingsAppearanceActions interface {
 	setSGLiveOn(on bool)
 	setCardTint(color string)
 	setPaletteColor(color string) // "#0d9384"
+	setPaletteColors(accent, background string)
 }
 
 type settingsPrivacyActions interface {

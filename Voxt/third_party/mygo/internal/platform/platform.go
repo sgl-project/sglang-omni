@@ -47,6 +47,20 @@ type TitleBar struct{ Height, Left, Right int }
 // Color is an 8-bit RGBA color.
 type Color struct{ R, G, B, A uint8 }
 
+// ColorPanelOptions configures a system color panel. Changed runs on the
+// main thread whenever the user changes the color. Alpha is ignored: the
+// panel chooses an opaque color.
+type ColorPanelOptions struct {
+	Color   Color
+	Changed func(Color)
+}
+
+// ColorPanelController is implemented by backends with a native color
+// panel. ShowColorPanel returns false when the backend has none.
+type ColorPanelController interface {
+	ShowColorPanel(ColorPanelOptions) bool
+}
+
 // VibrancyStyle shapes a window's material: insets from the edges of its
 // content, in DIPs, a corner radius, and the dark or the light appearance
 // whatever the app's.

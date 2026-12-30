@@ -191,6 +191,11 @@ Opening once per major version	L	TestOpeningPlaysOncePerVersion	A real quit and 
 Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
+Custom accent colour on selected navigation	L	TestSelectedNavigationUsesAccent	none
+Accent colour on buttons, switches, links, checkboxes and progress	L	TestAccentControlRules	none
+Custom background contrast and recommended palettes	L	TestCustomBackgroundKeepsTextAndLineContrast	none
+Recommended background and accent pairs	L	TestPalettePresetAppliesBackgroundAndAccent	none
+Custom background in the colour editor	L	TestBackgroundColourEditorAndSearch	none
 Settings and appearance	L	TestAppearanceFont	none
 Main window reading font	L	TestMainWindowReceivesReadingFont	none
 Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none

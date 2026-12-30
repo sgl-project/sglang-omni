@@ -58,13 +58,22 @@ func pillMenuFrame(pill mygo.Rectangle, top bool, rows int) mygo.Rectangle {
 }
 
 func sessionLanguageMenuContent(state func() sessionMenuViewState, palette func() string, dark func() bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
+	return sessionLanguageMenuContentWithBackground(state, func() (string, string) { return palette(), "" }, dark, actions, local)
+}
+
+func sessionLanguageMenuContentWithBackground(state func() sessionMenuViewState, palette func() (string, string), dark func() bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
 	return func(context *ui.Context) {
-		sessionLanguageMenuView(context, state(), palette(), dark(), actions, local)
+		accent, background := palette()
+		sessionLanguageMenuViewWithBackground(context, state(), accent, background, dark(), actions, local)
 	}
 }
 
 func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, palette string, dark bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
-	context.SetTheme(overlayTheme(palette, dark))
+	sessionLanguageMenuViewWithBackground(context, state, palette, "", dark, actions, local)
+}
+
+func sessionLanguageMenuViewWithBackground(context *ui.Context, state sessionMenuViewState, palette, background string, dark bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
+	context.SetTheme(overlayThemeColors(palette, background, dark, false))
 	defer context.Root().Background(ui.Transparent)
 	k := tok(context.Theme())
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {
