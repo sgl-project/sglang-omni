@@ -156,6 +156,10 @@ def split_last_sentence(text: str) -> tuple[str, str]:
     return text[:cut].strip(), text[cut:].strip()
 
 
+def names_sglive(text: str) -> bool:
+    return bool(re.search(OWN_NAME, in_simplified(text), re.IGNORECASE))
+
+
 def is_stop(text: str) -> bool:
     """A stop command, as the whole text or its last sentence: "停。改搜 vLLM。" is a new request."""
     text = in_simplified(text)

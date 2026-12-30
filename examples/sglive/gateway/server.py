@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -122,6 +123,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     started = False
     try:
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
+        # A daemon, because SGLive must be able to quit during the download.
+        threading.Thread(target=gateway.speakers.load, daemon=True).start()
         if CLIENT:
             gateway.tabs = Tabs([ClientScreen(gateway.broadcast)])
         elif DESKTOP:

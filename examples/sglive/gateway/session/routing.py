@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import anthropic
 import httpx
+import numpy as np
 from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
@@ -68,11 +69,13 @@ from gateway.session.phrases import (
     in_simplified,
     is_stop,
     match_dictation_start,
+    names_sglive,
     resume_answer,
     split_last_sentence,
 )
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
+from gateway.session.speaker import VOICE
 from gateway.session.speech import HEARD_LIMIT_S, VAD_EARLY_S, Heard, TaskChange
 from gateway.session.tts import CJK_CHARACTER, EventBroadcaster
 from gateway.warmup import is_own_server
@@ -633,6 +636,9 @@ class Routing:
             raise asyncio.CancelledError
         self.cancel_held_change()
         self.cancel_question()
+        self.speakers.begin_task(
+            VOICE.get([]), is_change=self.locked_task() is not None
+        )
         if self.task and not self.task.done():
             old = self.executor
             await self.stop("superseded", since)
@@ -734,7 +740,16 @@ class Routing:
             start_turn(self.broadcast, request_id)
         else:
             pass
+        VOICE.set([])
         is_recognizing = isinstance(utterance, bytes)
+        # Beside the recognizer, which takes longer. A sound that leads with an earlier one can hold two voices.
+        voice = (
+            asyncio.create_task(self.speakers.voice_in(utterance))
+            if self.speakers.model is not None
+            and isinstance(utterance, bytes)
+            and not carried_bytes
+            else None
+        )
         heard_text = (heard.partial if heard else "") or self.first_words.heard_text
         try:
             from_text = isinstance(utterance, str)
@@ -803,6 +818,15 @@ class Routing:
                             pass
                     else:
                         pass
+                if voice is not None:
+                    VOICE.set(await voice)
+                    if self.is_other_voice(VOICE.get(), heard.text or text):
+                        heard.is_other_voice = True
+                        heard.text = text = ""
+                    else:
+                        pass
+                else:
+                    pass
                 if self.pending is not asyncio.current_task():
                     return
                 else:
@@ -810,6 +834,7 @@ class Routing:
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
+                    VOICE.set([])
                 else:
                     pass
             else:
@@ -826,9 +851,10 @@ class Routing:
                 )
             elif self.pending is asyncio.current_task():
                 await final.wait()
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "no_speech"}
+                reason = (
+                    "other_voice" if heard and heard.is_other_voice else "no_speech"
                 )
+                await self.broadcast({"type": "ignored", "text": "", "reason": reason})
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1043,6 +1069,14 @@ class Routing:
             logger.warning(f"No verdict on words during a task ({type(exc).__name__})")
             return None
 
+    def is_other_voice(self, voice: list[np.ndarray], words: str) -> bool:
+        """Whether words during a task are of someone who did not ask for it. They still count when they name SGLive."""
+        return (
+            self.locked_task() is not None
+            and self.speakers.is_someone_else(voice)
+            and not names_sglive(words)
+        )
+
     async def read_ahead(self, audio: bytes) -> str:
         try:
             async with asyncio.timeout(HEARD_LIMIT_S):
@@ -1066,7 +1100,8 @@ class Routing:
             # Note (Jiaxin Deng): a stop read for a task that had ended paused the next one, 4 times of 4.
             return self.locked_task() is not task and not self.awaits_verdict(part)
 
-        if not text or is_over():
+        voice = await self.speakers.voice_in(part.audio)
+        if not text or is_over() or self.is_other_voice(voice, text):
             return
         elif is_stop(text):
             self.first_words.hold(part, text)
