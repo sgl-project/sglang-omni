@@ -1789,6 +1789,52 @@ def test_enter_in_a_field_of_a_checkout_page_asks_first(
     on_shop({url: content}, check)
 
 
+@pytest.mark.parametrize(
+    "markup,change",
+    [
+        (
+            "<button id=first>Pay $20</button><button id=second>Pay $200</button>",
+            "document.querySelector('#second').focus()",
+        ),
+        (
+            "<button id=first>Pay for the full order including shipping and applicable sales tax: $20</button>",
+            "document.querySelector('#first').textContent += '0'",
+        ),
+        (
+            "<form><input id=first><button disabled>Send</button></form>",
+            "document.querySelector('button').disabled = false",
+        ),
+    ],
+)
+def test_checkout_key_rejects_a_target_change_before_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+    markup: str,
+    change: str,
+) -> None:
+    """Enter could activate a different button, a new amount or a newly enabled Send."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#first")
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        presses_checkout = runner.presses_checkout
+
+        async def change_target(action: dict[str, str], activates: bool) -> bool:
+            checkout = await presses_checkout(action, activates)
+            await page.evaluate(change)
+            return checkout
+
+        monkeypatch.setattr(runner, "presses_checkout", change_target)
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "key", "key": "Enter"}, None)
+        confirm.assert_not_awaited()
+        assert not runner.handles
+
+    on_shop({SHOP: markup}, check)
+
+
 def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
     async def check(page) -> None:
         asked: list[dict] = []

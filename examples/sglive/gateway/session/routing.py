@@ -2710,6 +2710,20 @@ class Routing:
         key_target: tuple[int, int] | None = None,
     ) -> bool | None:
         """Only continue a dictated edit after its preceding action succeeded."""
+        if action["action"] == "press_key" and not DESKTOP:
+            # note (shichangs): Routed keys bypass Executor.run. Keep confirmation handles until the key is sent or cancelled.
+            async with self.executor.reading():
+                return await self.run_fast(action, route_ms, more, key_target)
+        else:
+            return await self.run_fast(action, route_ms, more, key_target)
+
+    async def run_fast(
+        self,
+        action: dict,
+        route_ms: float,
+        more: bool,
+        key_target: tuple[int, int] | None,
+    ) -> bool | None:
         page, kind = self.tabs.page, action["action"]
         target, focus = self.task_target
         self.fast_action_id += 1
