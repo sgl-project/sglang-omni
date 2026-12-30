@@ -770,6 +770,12 @@ def test_a_spoken_stop_phrase_asks_the_router(
         ("send it to Bob instead", "change", False),
         ("forget about it", "stop", False),
         ("yes", "ignore", True),
+        ("SGLive, yes.", "change", True),
+        ("小助手，确认。", "change", True),
+        ("sg live go ahead", "change", True),
+        ("小助手，确认一下地址", "change", False),
+        ("Yes, SGLive is the one in the corner.", "ignore", None),
+        ("小助手", "ignore", None),
     ],
 )
 def test_side_talk_does_not_answer_a_confirmation(
@@ -788,6 +794,7 @@ def test_side_talk_does_not_answer_a_confirmation(
             )
 
             async def judge(http, url, model, text, *context, **options) -> str:
+                assert "to_agent" not in options
                 asked.append(options.get("asked"))
                 if verdict is None:
                     raise httpx.ReadTimeout("no answer")
@@ -839,7 +846,7 @@ def test_side_talk_does_not_answer_a_question(
             asked = []
 
             async def judge(http, url, model, text, *context, **options) -> str:
-                asked.append(options.get("asked"))
+                asked.append(options.get("asked") if options.get("to_agent") else None)
                 if verdict is None:
                     raise httpx.ReadTimeout("no answer")
                 else:

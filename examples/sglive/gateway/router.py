@@ -890,6 +890,20 @@ TALK_BEFORE_LINE = (
 )
 
 
+REPLY_PROMPT = (
+    "You listen while an agent, which the user calls {names}, does one task on the user's {target}. The agent has just "
+    "asked the user something and waits for the reply. The microphone hears everything in the room, and the user often "
+    "talks with other people (a meeting, a call), sometimes about the agent or its task. Decide only who the newly heard "
+    "words are said to. They are a speech transcript, so a word can be misheard (for example {vocabulary}) and the words "
+    "can break off mid-sentence. Answer with exactly one word: agent or other.\n"
+    "agent: said to the agent. A reply to what it asked is often short and has no name in it: a value, a choice, a yes or "
+    "a no, or an order about the task.\n"
+    "other: said to a person who is there or on the phone, or to nobody: words that go on to a person, that answer what a "
+    "person said, that tell a story or explain something, also when they contain a word that could reply to the agent.\n"
+    "When it is unclear who the words are for, other."
+)
+
+
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -904,15 +918,44 @@ async def judge_for_task(
     resume_question: bool = False,
     asked: str | None = None,
     talk_before: str | None = None,
+    to_agent: bool = False,
 ) -> str:
     """Classify words against the task and what it has asked the user, if anything.
 
     talk_before: the part heard just before these words, which was judged as talk among people.
+    to_agent: a change also needs a second reading, of who the words are said to, to name the agent. That reading
+    raises like the first when it fails, so words are never taken for a reply without it.
 
     Raises ValueError when the model gives no usable verdict twice: that is not an ignore, as the words may be a stop.
     "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
     """
     context = (task_words, actions, screen, vocabulary, reasoning)
+    if to_agent:
+        # Note (Jiaxin Deng): one reading took words said to people for the reply when their content fitted the question,
+        # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
+        heard = f'The agent asked: "{asked}"\nHeard now: "{text}"'
+        who = asyncio.ensure_future(
+            ask_about_task(http, base_url, model, REPLY_PROMPT, heard, *context)
+        )
+        try:
+            verdict = await judge_for_task(
+                http,
+                base_url,
+                model,
+                text,
+                *context,
+                asked=asked,
+                talk_before=talk_before,
+            )
+            if verdict != "change":
+                return verdict
+            else:
+                words = re.findall(r"[a-z]+", (await who)[0].lower())
+                return "change" if words[:1] == ["agent"] else "ignore"
+        finally:
+            who.cancel()
+    else:
+        pass
     earlier, last = split_last_sentence(text)
     if asked:
         opening = f'The task waits for the user\'s reply to: "{asked}". Words that reply to it are a change.\n'

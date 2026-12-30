@@ -59,6 +59,7 @@ from gateway.session.options import (
 )
 from gateway.session.phrases import (
     APPROVES_ALL,
+    CALLED_FIRST,
     DICTATION_MENTION,
     DICTATION_OFF,
     MIC_CHECK,
@@ -1020,7 +1021,7 @@ class Routing:
             return None
 
     async def verdict_while_waiting(
-        self, text: str, asked: str | None = None
+        self, text: str, asked: str | None = None, to_agent: bool = False
     ) -> str | None:
         """The router's verdict on spoken words that used to act on the task unjudged. None when it gives none."""
         try:
@@ -1036,6 +1037,7 @@ class Routing:
                     VOCABULARY,
                     EXECUTOR_REASONING,
                     **({"asked": asked} if asked else {}),
+                    **({"to_agent": True} if to_agent else {}),
                 )
         except Exception as exc:
             # Note (Jiaxin Deng): whatever went wrong, the caller gets no verdict and then stops or keeps its question
@@ -1371,7 +1373,10 @@ class Routing:
             if REQUEST_ID.get() is None:
                 # Note (Jiaxin Deng): routing an unclear reply such as "不可以" as a new request could submit anyway, so
                 # anything but a plain yes only declines.
-                answer = in_simplified(text).strip().rstrip("。.!！")
+                # Note (Jiaxin Deng): "SGLive, yes." went to the router as more than a yes and came back as a change, which
+                # declined. What follows the name must still be nothing but the yes.
+                answer = CALLED_FIRST.sub("", in_simplified(text), count=1)
+                answer = answer.strip().rstrip("。.!！")
                 # Only an answer that says nothing else, or "我都确认，但是先别发" would approve.
                 # Note (Jiaxin Deng): ASR can drop the question mark of "我都确认？", so it never answers for money or a loss.
                 is_for_all = self.confirm_is_extra and bool(
@@ -1478,7 +1483,7 @@ class Routing:
                     ),
                     ASKED,
                 )
-                verdict = await self.verdict_while_waiting(text, asked)
+                verdict = await self.verdict_while_waiting(text, asked, to_agent=True)
                 if not self.owns_question(question_id, pending):
                     return
                 elif verdict == "stop":
