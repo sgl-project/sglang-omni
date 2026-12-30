@@ -182,12 +182,13 @@ def test_only_a_licensed_draft_is_on_by_default() -> None:
         ), draft
 
 
-def test_minicpm_o_5_5_thinker_draft_is_pinned_and_off_by_default() -> None:
+def test_minicpm_o_5_5_dspark_draft_is_pinned_and_off_by_default() -> None:
     (draft,) = [
-        draft for draft in DRAFT_REGISTRY if draft.model_path == "openbmb/MiniCPM-o-5_5"
+        draft
+        for draft in DRAFT_REGISTRY
+        if draft.model_path == "openbmb/MiniCPM-o-5_5" and draft.algorithm == "DSPARK"
     ]
     assert draft.stage == "thinker"
-    assert draft.algorithm == "DSPARK"
     assert draft.draft_model_path == "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
     assert draft.draft_model_revision == "efff87e91521f08351929323db606f89cfd15f85"
     assert draft.license == "apache-2.0"
