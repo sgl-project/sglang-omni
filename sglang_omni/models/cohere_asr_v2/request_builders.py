@@ -296,8 +296,15 @@ def make_cohere_asr_v2_scheduler_adapters(
             waveform_data = {}
         encoder_frames = encoder_frames_by_mel_frames[mel_frames]
 
+        transcript_mode = params.get("transcript_mode", DEFAULT_TRANSCRIPT_MODE)
+        if transcript_mode not in ("verbatim", "clean"):
+            raise ValueError(
+                f"Unsupported transcript_mode: {transcript_mode!r}; use verbatim or clean"
+            )
+        else:
+            pass
         prompt_token_ids = build_decoder_prompt_ids(
-            tokenizer, language, DEFAULT_TRANSCRIPT_MODE
+            tokenizer, language, transcript_mode
         )
         if mel_frames == 1:
             # note (zhaochenyang20): one frame's per-clip variance divides by zero, so every feature is NaN and decoding repeats <unk>: the transcript is empty after any number of tokens.
@@ -377,7 +384,9 @@ def make_cohere_asr_v2_scheduler_adapters(
                 [data.alignment_sample_rate],
                 [data.alignment_dither],
             )
-            word_timestamp_logits, _ = model.encode_alignment(mel_features)
+            word_timestamp_logits, word_boundary_logits = model.encode_alignment(
+                mel_features
+            )
             attention_mask = torch.ones(
                 1,
                 mel_features[0].shape[0],
@@ -389,6 +398,7 @@ def make_cohere_asr_v2_scheduler_adapters(
                 language=data.language,
                 word_timestamp_logits=word_timestamp_logits,
                 attention_mask=attention_mask,
+                word_boundary_logits=word_boundary_logits,
             )
         else:
             pass

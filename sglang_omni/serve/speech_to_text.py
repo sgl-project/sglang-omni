@@ -79,6 +79,7 @@ class SpeechToTextForm:
     beam_search_length_penalty: float | None = None
     beam_search_early_stopping: str | None = None
     return_word_timestamps: bool = False
+    transcript_mode: str | None = None
 
 
 async def parse_speech_to_text_form(
@@ -106,6 +107,7 @@ async def parse_speech_to_text_form(
     beam_search_length_penalty: float | None = Form(default=None, allow_inf_nan=False),
     # true, false or never; the Whisper request builder validates it.
     beam_search_early_stopping: str | None = Form(default=None),
+    transcript_mode: str | None = Form(default=None),
 ) -> SpeechToTextForm:
     if keyterms_json is not None and keyterm_fields is not None:
         raise HTTPException(
@@ -148,6 +150,13 @@ async def parse_speech_to_text_form(
         )
     else:
         keyterms = [term.strip() for term in decoded_keyterms]
+    if transcript_mode not in (None, "verbatim", "clean"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported transcript_mode: {transcript_mode!r}; use verbatim or clean",
+        )
+    else:
+        pass
     return SpeechToTextForm(
         file=file,
         model=model,
@@ -163,6 +172,7 @@ async def parse_speech_to_text_form(
         return_no_speech_prob=return_no_speech_prob,
         return_language_probability=return_language_probability,
         return_word_timestamps=return_word_timestamps,
+        transcript_mode=transcript_mode,
         beam_width=beam_width,
         beam_search_diversity_rate=beam_search_diversity_rate,
         beam_search_diversity_mode=beam_search_diversity_mode,
@@ -236,6 +246,7 @@ def build_speech_to_text_generate_request(
     detect_language: bool = False,
     segment_timestamps: bool = False,
     return_word_timestamps: bool = False,
+    transcript_mode: str | None = None,
     beam_width: int | None = None,
     beam_search_diversity_rate: float | None = None,
     beam_search_diversity_mode: str | None = None,
@@ -267,6 +278,10 @@ def build_speech_to_text_generate_request(
         pass
     if return_word_timestamps:
         params["return_word_timestamps"] = True
+    else:
+        pass
+    if transcript_mode is not None:
+        params["transcript_mode"] = transcript_mode
     else:
         pass
     if beam_width is not None:

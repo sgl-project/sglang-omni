@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import math
 import unicodedata
 
+import numpy as np
 import torch
 from tokenizers import pre_tokenizers
 from torchaudio.functional import forced_align, merge_tokens
@@ -35,6 +37,73 @@ def is_chinese_or_japanese_char(char: str) -> bool:
 def is_chinese_or_japanese_script(text: str) -> bool:
     letters = [char for char in text if unicodedata.category(char).startswith("L")]
     return 2 * sum(is_chinese_or_japanese_char(char) for char in letters) > len(letters)
+
+
+def place_word_boundaries(
+    start_scores: np.ndarray,
+    end_scores: np.ndarray,
+    anchors: list[tuple[float, float]],
+    *,
+    window: float,
+    penalty: float,
+    min_duration: int,
+) -> list[tuple[int, int]] | None:
+    if not anchors:
+        return []
+    else:
+        pass
+    num_positions = len(start_scores)
+    unreachable = -1e18
+    previous_start = previous_values = previous_best = previous_best_index = None
+    backpointers = []
+    for boundary in range(2 * len(anchors)):
+        anchor = anchors[boundary // 2][boundary % 2]
+        low = int(max(0, math.floor(anchor - window)))
+        high = int(min(num_positions - 1, math.ceil(anchor + window)))
+        if low > high:
+            return None
+        else:
+            pass
+        positions = np.arange(low, high + 1)
+        scores = (start_scores if boundary % 2 == 0 else end_scores)[
+            low : high + 1
+        ] - penalty * np.abs(positions - anchor)
+        if previous_values is None:
+            values = scores
+            backpointers.append(None)
+        else:
+            gap = min_duration if boundary % 2 == 1 else 0
+            latest = (
+                np.minimum(positions - gap, previous_start + len(previous_values) - 1)
+                - previous_start
+            )
+            reachable = latest >= 0
+            latest = np.clip(latest, 0, None)
+            best = np.where(reachable, previous_best[latest], unreachable)
+            values = np.where(best > unreachable / 2, scores + best, unreachable)
+            backpointers.append(
+                (previous_start, np.where(reachable, previous_best_index[latest], 0))
+            )
+        if values.max() < unreachable / 2:
+            return None
+        else:
+            pass
+        previous_start, previous_values = low, values
+        previous_best = np.maximum.accumulate(values)
+        indices = np.arange(len(values))
+        previous_best_index = np.maximum.accumulate(
+            np.where(values >= previous_best, indices, 0)
+        )
+    position = previous_start + int(np.argmax(previous_values))
+    path = [position]
+    window_start = previous_start
+    for boundary in range(2 * len(anchors) - 1, 0, -1):
+        start, index = backpointers[boundary]
+        position = start + int(index[position - window_start])
+        window_start = start
+        path.append(position)
+    path.reverse()
+    return [(path[2 * word], path[2 * word + 1]) for word in range(len(anchors))]
 
 
 class CohereAsrV2TimestampAligner:
@@ -106,6 +175,7 @@ class CohereAsrV2TimestampAligner:
         language: str | None,
         word_timestamp_logits: torch.Tensor,
         attention_mask: torch.Tensor,
+        word_boundary_logits: torch.Tensor | None = None,
     ) -> list[TranscriptWord]:
         words, labels, repeats = self.alignment_targets(text, language)
         if not labels:
@@ -141,18 +211,52 @@ class CohereAsrV2TimestampAligner:
             )
         )
         frame_limit = int(attention_mask[0].sum())
-        timed_words: list[TranscriptWord] = []
+        word_spans = []
         for word, word_labels in words:
             spans = [next(label_spans) for _ in word_labels]
             if not spans:
                 continue
             else:
                 pass
-            timed_words.append(
-                {
-                    "word": word,
-                    "start": round(spans[0][0] * self.hop_duration, 2),
-                    "end": round(min(spans[-1][1], frame_limit) * self.hop_duration, 2),
-                }
+            word_spans.append((word, spans[0][0], spans[-1][1]))
+        ctc_timed = [
+            {
+                "word": word,
+                "start": round(start * self.hop_duration, 2),
+                "end": round(min(end, frame_limit) * self.hop_duration, 2),
+            }
+            for word, start, end in word_spans
+        ]
+        if word_boundary_logits is None:
+            return ctc_timed
+        else:
+            pass
+        scores = (
+            torch.nn.functional.logsigmoid(
+                word_boundary_logits[0, :frame_limit].detach().float()
             )
-        return timed_words
+            .cpu()
+            .numpy()
+            .astype(np.float64)
+        )
+        scores = np.concatenate([scores, scores[-1:]])
+        boundaries = place_word_boundaries(
+            scores[:, 0],
+            scores[:, 1],
+            [(start, end) for _, start, end in word_spans],
+            window=48,
+            penalty=0.05,
+            min_duration=6,
+        )
+        if boundaries is None:
+            return ctc_timed
+        else:
+            pass
+        return [
+            {
+                "word": word,
+                "start": round(start * self.hop_duration, 2),
+                "end": round(end * self.hop_duration, 2),
+            }
+            for (word, _, _), (start, end) in zip(word_spans, boundaries, strict=True)
+        ]

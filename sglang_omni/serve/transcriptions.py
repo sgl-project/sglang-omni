@@ -569,6 +569,7 @@ async def transcribe_planned_upload(
             segment_timestamps=segment_timestamps,
             beam_width=form.beam_width,
             return_word_timestamps=form.return_word_timestamps,
+            transcript_mode=form.transcript_mode,
             beam_search_diversity_rate=form.beam_search_diversity_rate,
             beam_search_diversity_mode=form.beam_search_diversity_mode,
             beam_search_length_penalty=form.beam_search_length_penalty,
@@ -655,6 +656,7 @@ async def transcribe_planned_upload(
                 max_concurrent=chunking.max_concurrent_chunks,
                 condition_on_previous_text=chunking.condition_on_previous_text,
                 adapter=adapter,
+                transcript_mode=form.transcript_mode,
             ),
         )
     except ClientError as exc:
@@ -797,6 +799,7 @@ def build_chunk_generate_request(
     temperature: float | None,
     repetition_penalty: float | None,
     max_new_tokens: int | None,
+    transcript_mode: str | None = None,
     stream: bool = False,
 ) -> GenerateRequest:
     return build_transcription_generate_request(
@@ -811,6 +814,7 @@ def build_chunk_generate_request(
         temperature=temperature,
         repetition_penalty=repetition_penalty,
         max_new_tokens=max_new_tokens,
+        transcript_mode=transcript_mode,
         stream=stream,
     )
 
@@ -855,6 +859,7 @@ async def transcribe_audio_chunks(
     max_concurrent: int,
     condition_on_previous_text: bool,
     adapter: TranscriptionAdapter,
+    transcript_mode: str | None = None,
 ) -> ChunkedTranscriptionResult:
     """Transcribe the chunks of a plan and aggregate their texts and metadata.
 
@@ -897,6 +902,7 @@ async def transcribe_audio_chunks(
                 temperature=temperature,
                 repetition_penalty=repetition_penalty,
                 max_new_tokens=max_new_tokens,
+                transcript_mode=transcript_mode,
             )
             retry_suffix = "-retry" if retry else ""
             chunk_request_id = f"{request_id}-chunk-{span.index}{retry_suffix}"
