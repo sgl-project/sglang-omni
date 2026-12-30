@@ -213,53 +213,50 @@ func TestCardLookShots(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, look := range cardLooks {
-		for _, material := range []string{settings.CardMaterialFrosted, settings.CardMaterialOpaque} {
-			a, _, _ := newTestApp(t)
-			look.set(a)
-			a.prefs.Appearance.CardMaterial = material
-			save := func(name string, tt *ui.Tester) {
-				t.Helper()
-				frames(tt)
-				path := filepath.Join(out, name+"-"+look.name+"-"+material+".png")
-				f, err := os.Create(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer f.Close()
-				if err := png.Encode(f, tt.Image()); err != nil {
-					t.Fatal(err)
-				}
+		a, _, _ := newTestApp(t)
+		look.set(a)
+		save := func(name string, tt *ui.Tester) {
+			t.Helper()
+			frames(tt)
+			path := filepath.Join(out, name+"-"+look.name+".png")
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, st := range []struct {
-				name string
-				s    session.Snapshot
-			}{
-				{"transcribe", session.Snapshot{ID: "shot-transcribe", Kind: store.KindTranscribe, State: session.Done, Card: true, Result: "The transcript result card."}},
-				{"translate", session.Snapshot{ID: "shot-translate", Kind: store.KindTranslate, State: session.Done, Card: true, Result: "The translation result card."}},
-			} {
-				snap(a, st.s)
-				save(st.name, hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad))
+			defer f.Close()
+			if err := png.Encode(f, tt.Image()); err != nil {
+				t.Fatal(err)
 			}
-
-			a.box = rewriteBox{open: true, shown: true}
-			snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording})
-			save("rewrite-empty", hudTester(a.boxView, boxWinW, boxWinH))
-			a.box.session = "shot-empty"
-			snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording, Selection: "the selected text"})
-			save("rewrite-selection", hudTester(a.boxView, boxWinW, boxWinH))
-			a.box.thumbs = []*ui.Bitmap{shotBitmap(t)}
-			a.box.images = [][]byte{{1}}
-			save("rewrite-image", hudTester(a.boxView, boxWinW, boxWinH))
-			a.box = rewriteBox{open: true, shown: true}
-			snap(a, session.Snapshot{ID: "shot-long", Kind: store.KindRewrite, State: session.Done, Card: true,
-				Result: "First paragraph of a long rewrite answer.\n\nSecond paragraph with enough words to make the answer scroll rather than shrink into an unreadable card."})
-			save("rewrite-long", hudTester(a.boxView, boxWinW, boxWinH))
-
-			state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
-				Card: &taskViewState{ID: "shot-task", Title: "Task result", Give: "A finished task answer."}}
-			save("vocode", hudTester(func(c *ui.Context) {
-				taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
-			}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad))
 		}
+		for _, st := range []struct {
+			name string
+			s    session.Snapshot
+		}{
+			{"transcribe", session.Snapshot{ID: "shot-transcribe", Kind: store.KindTranscribe, State: session.Done, Card: true, Result: "The transcript result card."}},
+			{"translate", session.Snapshot{ID: "shot-translate", Kind: store.KindTranslate, State: session.Done, Card: true, Result: "The translation result card."}},
+		} {
+			snap(a, st.s)
+			save(st.name, hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad))
+		}
+
+		a.box = rewriteBox{open: true, shown: true}
+		snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording})
+		save("rewrite-empty", hudTester(a.boxView, boxWinW, boxWinH))
+		a.box.session = "shot-empty"
+		snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording, Selection: "the selected text"})
+		save("rewrite-selection", hudTester(a.boxView, boxWinW, boxWinH))
+		a.box.thumbs = []*ui.Bitmap{shotBitmap(t)}
+		a.box.images = [][]byte{{1}}
+		save("rewrite-image", hudTester(a.boxView, boxWinW, boxWinH))
+		a.box = rewriteBox{open: true, shown: true}
+		snap(a, session.Snapshot{ID: "shot-long", Kind: store.KindRewrite, State: session.Done, Card: true,
+			Result: "First paragraph of a long rewrite answer.\n\nSecond paragraph with enough words to make the answer scroll rather than shrink into an unreadable card."})
+		save("rewrite-long", hudTester(a.boxView, boxWinW, boxWinH))
+
+		state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
+			Card: &taskViewState{ID: "shot-task", Title: "Task result", Give: "A finished task answer."}}
+		save("vocode", hudTester(func(c *ui.Context) {
+			taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
+		}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad))
 	}
 }
