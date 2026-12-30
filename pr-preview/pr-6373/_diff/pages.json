@@ -1,10 +1,58 @@
 {
   "changed": [
     {
+      "page": "cookbook/fishaudio_drama3.html",
+      "title": "Fish Audio Drama 3",
+      "added": 4,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/fishaudio_drama3/platforms.html",
+      "title": "Fish Audio Drama 3 Platform Deployment",
+      "added": 28,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/haru.html",
+      "title": "Haru",
+      "added": 2,
+      "removed": 4
+    },
+    {
+      "page": "cookbook/minicpm_o_5_5.html",
+      "title": "MiniCPM-o 5.5",
+      "added": 11,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/nemotron_voicechat.html",
+      "title": "NemotronLabs VoiceChat",
+      "added": 30,
+      "removed": 8
+    },
+    {
+      "page": "cookbook/personaplex.html",
+      "title": "PersonaPlex",
+      "added": 20,
+      "removed": 10
+    },
+    {
       "page": "cookbook/sophon_realtime_v2.html",
       "title": "Sophon-Realtime v2",
       "added": 9,
       "removed": 6
+    },
+    {
+      "page": "developer_reference/full_duplex_guide.html",
+      "title": "Full-Duplex Guide",
+      "added": 3,
+      "removed": 3
+    },
+    {
+      "page": "other_platforms/installation_xpu.html",
+      "title": "Installation \u2014 Intel XPU",
+      "added": 3,
+      "removed": 4
     }
   ],
   "added": [],

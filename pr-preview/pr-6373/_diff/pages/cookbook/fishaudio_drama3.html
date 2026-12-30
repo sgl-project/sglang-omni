@@ -1,0 +1,636 @@
+<!DOCTYPE html><html lang="en"><head><meta name="robots" content="noindex, nofollow"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Diff: cookbook/fishaudio_drama3.html</title><style>
+:root { --bg: #fbfbf9; --fg: #1d2126; --muted: #5f6872; --line: #d9dcd6; --panel: #fff; --accent: #2b6f8f; --code-bg: #f1f3ef;
+  --add-bg: #e3f5e6; --add-line: #2f9e4f; --del-bg: #fbe7e6; --del-line: #d1434b; --chg-bg: #fdf3d2; --chg-line: #d19a12; --mov-bg: #e6eefb; --mov-line: #3b6fd1; }
+@media (prefers-color-scheme: dark) { :root { --bg: #15181c; --fg: #e4e7ea; --muted: #99a3ad; --line: #2e343b; --panel: #1b1f24; --accent: #7cbbd9; --code-bg: #20252b;
+  --add-bg: #173424; --add-line: #4fc26f; --del-bg: #3a1c1e; --del-line: #f07178; --chg-bg: #3a3014; --chg-line: #e3b341; --mov-bg: #1a2740; --mov-line: #6c9ef0; color-scheme: dark; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0 16px 16px; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 10px 0 8px; border-bottom: 1px solid var(--line); }
+.toolbar h1 { font-size: 1rem; margin: 0; font-weight: 600; word-break: break-all; }
+.toolbar .links { font-size: 0.85rem; color: var(--muted); }
+.toolbar a { color: var(--accent); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 0.8rem; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px 2px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel); font-variant-numeric: tabular-nums; }
+.chip i { width: 10px; height: 10px; border-radius: 2px; border-left: 3px solid var(--l); background: var(--b); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-left: auto; font-size: 0.82rem; }
+button { font: inherit; font-size: 0.82rem; color: var(--fg); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.counter { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+.panes { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+.pane { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; flex-direction: column; }
+.pane-head { padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 0.8rem; color: var(--muted); }
+.pane-head strong { color: var(--fg); }
+.pane-body { height: calc(100vh - var(--top, 160px) - 16px); min-height: 240px; overflow: auto; padding: 4px 18px 40px; }
+.empty { color: var(--muted); font-style: italic; padding: 24px 0; }
+@media (max-width: 900px) { .panes { grid-template-columns: 1fr; } .pane-body { height: auto; max-height: 70vh; } .controls { margin-left: 0; } }
+.article { max-width: 72ch; }
+.article h1 { font-size: 1.6rem; margin: 0.9em 0 0.4em; }
+.article h2 { font-size: 1.25rem; margin: 1.6em 0 0.5em; padding-top: 0.6em; border-top: 1px solid var(--line); }
+.article h3 { font-size: 1.05rem; margin: 1.3em 0 0.4em; }
+.article p { margin: 0.55em 0; }
+.article a { color: var(--accent); }
+.article ul, .article ol { padding-left: 1.3em; }
+.article li > p { margin: 0.15em 0; }
+.article code { font-family: ui-monospace, Consolas, monospace; font-size: 0.86em; background: var(--code-bg); padding: 0.08em 0.3em; border-radius: 4px; }
+.article pre { font-family: ui-monospace, Consolas, monospace; font-size: 0.8rem; line-height: 1.5; background: var(--code-bg); padding: 10px 12px; border-radius: 6px; overflow-x: auto; margin: 0.6em 0; }
+.article pre code, .article pre span { background: none; padding: 0; font-size: inherit; }
+.article table { border-collapse: collapse; width: 100%; font-size: 0.86rem; margin: 0.6em 0; }
+.article th, .article td { border: 1px solid var(--line); padding: 0.3rem 0.5rem; vertical-align: top; text-align: left; }
+.article th { background: var(--code-bg); }
+.article td p, .article th p { margin: 0; }
+.article img { max-width: 100%; }
+.mk { --mk-bg: transparent; --mk-line: transparent; position: relative; background: var(--mk-bg); box-shadow: inset 4px 0 0 var(--mk-line); padding-left: 10px; margin-left: -14px; border-radius: 3px; }
+.mk-add { --mk-bg: var(--add-bg); --mk-line: var(--add-line); } .mk-del { --mk-bg: var(--del-bg); --mk-line: var(--del-line); }
+.mk-chg { --mk-bg: var(--chg-bg); --mk-line: var(--chg-line); } .mk-mov { --mk-bg: var(--mov-bg); --mk-line: var(--mov-line); }
+p.mk, h1.mk, h2.mk, h3.mk, h4.mk, dd.mk, dt.mk { padding-top: 3px; padding-bottom: 3px; padding-right: 3.6em; }
+.mk::after { content: ""; position: absolute; top: 3px; right: 6px; font-size: 0.64rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--mk-line); }
+.mk-add::after { content: "added"; } .mk-del::after { content: "removed"; } .mk-chg::after { content: "changed"; } .mk-mov::after { content: "moved"; }
+pre.mk { padding-left: 12px; margin-left: -14px; padding-right: 12px; }
+tr.mk { background: none; box-shadow: none; padding: 0; margin: 0; } tr.mk::after { content: none; }
+tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:first-child { box-shadow: inset 4px 0 0 var(--mk-line); }
+.mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mk[data-partner] { cursor: pointer; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6373 at commit d51d85452c7d. Nothing here is an approval.</div><div class="toolbar"><div><h1>cookbook/fishaudio_drama3.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../cookbook/fishaudio_drama3.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>0 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>4 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-fish-audio-drama-3">
+<h1 data-eq="1">Fish Audio Drama 3</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/fishaudio/drama-3">Fish Audio Drama 3</a> is Fish Audio’s text-to-speech model for multi-character scenes and long-form content. It supports multi-speaker generation, voice cloning and natural-language control, and SGLang-Omni serves it through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> endpoint.</p>
+<p><img alt="Fish Audio Drama 3 overview" src="../../../_images/fishaudio-drama3-overview.png" /></p>
+<ul class="simple">
+<li><p data-eq="3"><strong>35B parameters, 3B active per token</strong>: a mixture-of-experts backbone with a codebook-MTP audio decoder; the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">technical report</a> has the architecture</p></li>
+<li><p data-eq="4"><strong>37.0 GB of engine weights</strong> in the default FP8 checkpoint; the <a class="reference internal" href="#b-int4-checkpoint"><span class="std std-ref">int4 checkpoint</span></a> needs 20.8 GB</p></li>
+<li><p data-eq="5"><strong>Speaker tags</strong> <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:0|&gt;</span></code> … <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:15|&gt;</span></code> — one text can carry up to 16 characters</p></li>
+<li><p data-eq="6"><strong>Long text</strong> is chunked automatically and can be streamed per chunk</p></li>
+<li><p class="mk mk-chg" data-mk="b-1569"><strong>Shared request fields, streaming and clients</strong> are in <a class="reference internal" href="../../../basic_usage/tts.html"><span class="std std-doc">TTS Model Usage</span></a>; this page covers the CUDA server, and the native Apple Silicon server is under <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a></p></li>
+</ul>
+<p data-eq="7">Figure from the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">Fish Audio Drama 3 Technical Report</a>, reproduced from the report’s vector drawing.</p>
+<p><span id="b-installation-and-startup"></span></p>
+<section id="b-prerequisites">
+<h2 data-eq="8">Prerequisites</h2>
+<p data-eq="9">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>. Then, from the repository root, add the Fish Audio dependencies:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span>-v<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[fishaudio]"</span>
+</pre></div>
+</div>
+<p data-eq="11">Download the checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>hf<span class="w"> </span>download<span class="w"> </span>fishaudio/drama-3
+</pre></div>
+</div>
+<p data-eq="13">The default checkpoint holds 37.0 GB of engine weights, and the GPU must also fit the KV cache, the preprocessing stage and the vocoder. <a class="reference internal" href="#b-choose-a-model"><span class="std std-ref">Choose a model</span></a> lists the smaller int4 checkpoint and the multi-GPU option.</p>
+</section>
+<section id="b-server-configuration">
+<h2 data-eq="14">Server Configuration</h2>
+<p data-eq="15">Drama 3 runs as three stages: preprocessing, which prepares the text and any reference audio; the engine, which generates the audio codec frames; and the vocoder, which turns those frames into audio. The stages can sit on different GPUs. This command places all three on GPU 0. A stage moves to another GPU only when its <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag says so; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#deployment-performance"><span class="std std-ref">Deployment Performance</span></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="17">Startup captures CUDA graphs, so it takes longer than loading the weights alone. In another terminal, wait until <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="18"><span></span>curl<span class="w"> </span>-i<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p><span id="b-attention-backend"></span></p>
+<p class="mk mk-chg" data-mk="b-5004">Drama 3 runs its attention on the <code class="docutils literal notranslate"><span class="pre">triton</span></code> backend only. The server refuses to start with any other attention backend, for example <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span> <span class="pre">fa3</span></code>.</p>
+<p><span id="b-synthesize-speech"></span></p>
+</section>
+<section id="b-synthesizing-speech">
+<h2 data-eq="19">Synthesizing Speech</h2>
+<p data-eq="20">Plain TTS:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="21"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "Hello, how are you?"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>output.wav
+</pre></div>
+</div>
+<p data-eq="22">Open <code class="docutils literal notranslate"><span class="pre">output.wav</span></code> in an audio player. The response is a WAV file by default. For Python or the OpenAI SDK, use the <a class="reference internal" href="../../../basic_usage/tts.html#python"><span class="std std-ref">TTS client examples</span></a> with the request fields on this page.</p>
+</section>
+<section id="b-choose-a-model">
+<h2 data-eq="23">Choose a model</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="24"><th class="head"><p>Checkpoint</p></th>
+<th class="head"><p>Engine weights</p></th>
+<th class="head"><p>Use it when</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="25"><td><p><a class="reference external" href="https://huggingface.co/fishaudio/drama-3"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code></a></p></td>
+<td><p>37.0 GB</p></td>
+<td><p>The default: FP8 MoE experts, remaining weights in bf16.</p></td>
+</tr>
+<tr class="row-odd" data-eq="26"><td><p><a class="reference external" href="https://huggingface.co/fishaudio/drama-3-int4"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></a></p></td>
+<td><p>20.8 GB</p></td>
+<td><p>GPU memory is tight. 4-bit GPTQ weights on GPTQ-Marlin kernels; needs compute capability 8.0 or newer, such as A100.</p></td>
+</tr>
+<tr class="row-even" data-eq="27"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/fish-audio-drama-3-4bit</span></code> and <code class="docutils literal notranslate"><span class="pre">-8bit</span></code></p></td>
+<td><p>24 GB and 42 GB on disk</p></td>
+<td><p>Apple Silicon, through the native MLX server. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28">The int4 checkpoint is about 8% slower per request and its WER stays at the FP8 level; <a class="reference internal" href="../../../cookbook/fishaudio_drama3/benchmarks.html#fp8-and-int4-checkpoints"><span class="std std-ref">Benchmarks</span></a> has the measurements. When the FP8 checkpoint does not fit one GPU, <code class="docutils literal notranslate"><span class="pre">--tts_engine.tp_size</span></code> splits the engine across 2 or 4 GPUs; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#tensor-parallelism"><span class="std std-ref">Tensor Parallelism</span></a>.</p>
+<section id="b-int4-checkpoint">
+<h3 data-eq="29">Int4 Checkpoint</h3>
+<p data-eq="30"><a class="reference external" href="https://huggingface.co/fishaudio/drama-3-int4"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></a> is a 4-bit GPTQ quantization of Drama 3. Thanks so much to <a class="reference external" href="https://x.com/_akhaliq">AK</a> for the quantization! The server reads its quantization from the checkpoint, so it starts with the same command:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>hf<span class="w"> </span>download<span class="w"> </span>fishaudio/drama-3-int4
+
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3-int4<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">The engine’s weights take 20.8 GB of GPU memory instead of 37.0 GB, which leaves more of the engine’s share for the KV cache. GPTQ-Marlin needs compute capability 8.0 or newer, such as A100. <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#int4-weight-layout"><span class="std std-ref">Int4 weight layout</span></a> lists which modules are quantized and which stay in bf16.</p>
+<p><span id="b-example-usage"></span></p>
+</section>
+</section>
+<section id="b-voice-modes">
+<h2 data-eq="33">Voice modes</h2>
+<p data-eq="34">Drama 3 takes the shared speech request fields, documented in <a class="reference internal" href="../../../basic_usage/tts.html#request-parameters"><span class="std std-ref">Request Parameters</span></a>. The modes below are what sets it apart. Every sample on this page clones the same reference voice, <code class="docutils literal notranslate"><span class="pre">en0</span></code>. It is a 3.9 s clip, <code class="docutils literal notranslate"><span class="pre">common_voice_en_10119832.wav</span></code>, the file the cloning example sends. Its transcript is <code class="docutils literal notranslate"><span class="pre">We</span> <span class="pre">asked</span> <span class="pre">over</span> <span class="pre">twenty</span> <span class="pre">different</span> <span class="pre">people,</span> <span class="pre">and</span> <span class="pre">they</span> <span class="pre">all</span> <span class="pre">said</span> <span class="pre">it</span> <span class="pre">was</span> <span class="pre">his.</span></code> Listen to it here:</p>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393249/en0.wav" type="audio/wav">
+</audio>
+<section id="b-voice-cloning">
+<h3 data-eq="35">Voice cloning</h3>
+<p data-eq="36">Send a reference clip and its transcript in <code class="docutils literal notranslate"><span class="pre">references</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="37"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "Get the trust fund to the bank early.",</span>
+<span class="s1">    "references": [{</span>
+<span class="s1">      "audio_path": "https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",</span>
+<span class="s1">      "text": "We asked over twenty different people, and they all said it was his."</span>
+<span class="s1">    }]</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>output_voice_cloning.wav
+</pre></div>
+</div>
+<p data-eq="38">Each reference may be at most 60 seconds long by default, and a request may carry any number of references within the prompt limit; see <a class="reference internal" href="#b-known-limitations"><span class="std std-ref">Known limitations</span></a>. For the accepted audio sources and the <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> and <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> shorthand, see <a class="reference internal" href="../../../basic_usage/tts.html#voice-cloning"><span class="std std-ref">Voice Cloning</span></a>.</p>
+</section>
+<section id="b-point-tags">
+<h3 data-eq="39">Point tags</h3>
+<p data-eq="40">A point tag is a cue in square brackets, such as <code class="docutils literal notranslate"><span class="pre">[sighs]</span></code> or <code class="docutils literal notranslate"><span class="pre">[laughs]</span></code>, written into the text at the position where the event should land. Figure 1 shows the same idea as inline direction. This page documents the two tags in the sample; the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">technical report</a> describes fine-grained direction.</p>
+<p data-eq="41">The sample is a plain <code class="docutils literal notranslate"><span class="pre">/v1/tts</span></code> request rather than a <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> one, so the text goes in <code class="docutils literal notranslate"><span class="pre">text</span></code>. It sends one reference (<code class="docutils literal notranslate"><span class="pre">en0</span></code>) and no history:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="42"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"[sighs] Fine. If we miss it, it's on you. [laughs] Well, maybe that's fair."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393205/A1_point_tags.wav" type="audio/wav">
+</audio>
+</section>
+<section id="b-editing-as-continuation">
+<h3 data-eq="43">Editing as continuation</h3>
+<p data-eq="44">Pass the text of earlier takes in <code class="docutils literal notranslate"><span class="pre">previous_takes</span></code>. The model reads them as context and generates the new text as a continuation, so an edited line stays consistent with the take it replaces.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="45"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by noon."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"previous_takes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"The quarterly report is due on Wednesday, so please finish it by noon."</span><span class="p">]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393156/K1_edit_word_with_context.wav" type="audio/wav">
+</audio>
+<p data-eq="46">A second edit can chain onto the first. Here <code class="docutils literal notranslate"><span class="pre">by</span> <span class="pre">noon</span></code> becomes <code class="docutils literal notranslate"><span class="pre">by</span> <span class="pre">five</span></code>, with both earlier takes in the context:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="47"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by five."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"previous_takes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="s2">"The quarterly report is due on Wednesday, so please finish it by noon."</span><span class="p">,</span>
+<span class="w">    </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by noon."</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393164/K5_second_edit_chained.wav" type="audio/wav">
+</audio>
+</section>
+</section>
+<section id="b-streaming">
+<h2 data-eq="48">Streaming</h2>
+<p data-eq="49">Add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code> to either request above to receive audio while generation is still running. Long text is chunked automatically and streamed chunk by chunk. With the server running, use the <a class="reference internal" href="../../../basic_usage/tts.html#raw-wav-and-pcm"><span class="std std-ref">raw WAV and PCM examples</span></a> in TTS Model Usage; Drama 3 needs no <code class="docutils literal notranslate"><span class="pre">model</span></code> or <code class="docutils literal notranslate"><span class="pre">voice</span></code> field. The guide also includes the <a class="reference internal" href="../../../basic_usage/tts.html#python-streaming-client"><span class="std std-ref">Python streaming client</span></a> and <a class="reference internal" href="../../../basic_usage/tts.html#sse-event-framing"><span class="std std-ref">SSE</span></a> clients.</p>
+<p data-eq="50">For many streams at once, see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#high-concurrency"><span class="std std-ref">High Concurrency</span></a>; under sustained load, the opt-in <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#incremental-streaming-codec"><span class="std std-ref">incremental streaming codec</span></a> reuses each stream’s decoder state.</p>
+<p data-eq="51">In a voice conversation, the streaming cascade profile <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code> speaks each reply with Drama 3; see <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#fish-audio-drama-3-as-the-speech-model"><span class="std std-ref">Fish Audio Drama 3 as the speech model</span></a>.</p>
+</section>
+<section id="b-common-options">
+<h2 data-eq="52">Common options</h2>
+<p data-eq="53">Shared fields such as <code class="docutils literal notranslate"><span class="pre">input</span></code>, <code class="docutils literal notranslate"><span class="pre">response_format</span></code>, <code class="docutils literal notranslate"><span class="pre">stream</span></code> and the sampling controls are described in <a class="reference internal" href="../../../basic_usage/tts.html#request-parameters"><span class="std std-ref">Request Parameters</span></a>. Drama 3 applies these defaults and model-specific fields:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Field</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Drama 3 behavior</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Shared field.</p></td>
+</tr>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code></p></td>
+<td><p>Shared field.</p></td>
+</tr>
+<tr class="row-even" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Limits how many candidate tokens the sampler may pick from. Leave it unset: the main token is then drawn with no top-k cap, and a cap of 30 lets a stream fall silent after its first phrase. The codebook heads always cap at 30, whatever the request asks.</p></td>
+</tr>
+<tr class="row-odd" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>the remaining context, up to 2048 frames</p></td>
+<td><p>A prompt and its <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> must fit the engine’s context length.</p></td>
+</tr>
+<tr class="row-even" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Any number of clips within the prompt limit; each item has <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">previous_takes</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Earlier takes for <a class="reference internal" href="#b-editing-as-continuation"><span class="std std-ref">editing as continuation</span></a>.</p></td>
+</tr>
+<tr class="row-even" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Accepted only with reference sampling on; otherwise a non-zero value is refused. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#defaults-parameters"><span class="std std-ref">Defaults Parameters</span></a>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<td><p>not supported</p></td>
+<td><p>The server refuses a request that sets it.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="63">Engine-side defaults, such as CUDA graphs, Triton sampling and vocoder placement, are server settings rather than request fields. <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#defaults-parameters"><span class="std std-ref">Defaults Parameters</span></a> lists each one with the flag that changes it.</p>
+<p><span id="b-serving-limits"></span></p>
+<section id="b-known-limitations">
+<h3 data-eq="64">Known limitations</h3>
+<ul class="simple">
+<li><p class="mk mk-chg" data-mk="b-24932"><strong>Attention backend.</strong> Only <code class="docutils literal notranslate"><span class="pre">triton</span></code>; any other <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code> stops startup.</p></li>
+<li><p data-eq="65"><strong>Reference audio length.</strong> Each reference given as audio may be at most 60 seconds long; a longer one fails the request with HTTP 400 before it is encoded. Raise the limit with <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_reference_audio_seconds</span></code> and the preprocessing reserve with it; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#reference-audio-length"><span class="std std-ref">Reference Audio Length</span></a>.</p></li>
+<li><p data-eq="66"><strong>Prompt length.</strong> A prompt may have at most 8192 rows, counting the text tokens and about 21.5 rows per second of reference audio. A longer one fails with HTTP 400. Change the cap with <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.max_prompt_rows</span></code>; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#prompt-length"><span class="std std-ref">Prompt Length</span></a>.</p></li>
+<li><p data-eq="67"><strong>Validated kernel architectures.</strong> The fastest sampling and decoder kernels run on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs. Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#kernel-fallbacks"><span class="std std-ref">Kernel fallbacks</span></a>.</p></li>
+<li><p data-eq="68"><strong>Request <code class="docutils literal notranslate"><span class="pre">seed</span></code>.</strong> Not supported; the server refuses a request that sets it.</p></li>
+<li><p data-eq="69"><strong>Native MLX server.</strong> Reference audio only as base64 WAV, at most 4 references of 30 s together, one request at a time. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>.</p></li>
+</ul>
+</section>
+</section>
+<section id="b-advanced-guides">
+<h2 data-eq="70">Advanced Guides</h2>
+<p><span id="b-deployment"></span>
+<span id="b-deployment-performance"></span>
+<span id="b-tensor-parallelism"></span>
+<span id="b-high-concurrency"></span>
+<span id="b-production-serving"></span>
+<span id="b-non-streaming-requests"></span>
+<span id="b-defaults-parameters"></span>
+<span id="b-apple-silicon-native-mlx"></span>
+<span id="b-optional-native-expert-offload"></span>
+<span id="b-reference-parity-and-performance"></span>
+<span id="b-incremental-streaming-codec"></span>
+<span id="b-reference-audio-length"></span>
+<span id="b-prompt-length"></span></p>
+<ul class="simple">
+<li><p data-eq="71"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html"><span class="std std-doc">Tuning</span></a>: vocoder placement, tensor parallelism, high concurrency, non-streaming decode limits, engine defaults, kernel fallbacks, and the incremental streaming codec.</p></li>
+<li><p data-eq="72"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html"><span class="std std-doc">Reference</span></a>: the reference-length and prompt-length limits in detail, and the int4 weight layout.</p></li>
+<li><p class="mk mk-chg" data-mk="b-28271"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>: the native Apple Silicon MLX server and expert offload.</p></li>
+<li><p data-eq="73"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/benchmarks.html"><span class="std std-doc">Benchmarks</span></a>: streaming and non-streaming measurements on H200, the FP8 and int4 comparison, tensor-parallel layouts, and native MLX parity.</p></li>
+</ul>
+</section>
+</section></div></div></section><section class="pane"><div class="pane-head"><strong>This pull request</strong> &middot; added, changed and moved blocks marked</div><div class="pane-body" id="right"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="h-fish-audio-drama-3">
+<h1 data-eq="1">Fish Audio Drama 3</h1>
+<p data-eq="2"><a class="reference external" href="https://huggingface.co/fishaudio/drama-3">Fish Audio Drama 3</a> is Fish Audio’s text-to-speech model for multi-character scenes and long-form content. It supports multi-speaker generation, voice cloning and natural-language control, and SGLang-Omni serves it through the OpenAI-compatible <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> endpoint.</p>
+<p><img alt="Fish Audio Drama 3 overview" src="../../../_images/fishaudio-drama3-overview.png" /></p>
+<ul class="simple">
+<li><p data-eq="3"><strong>35B parameters, 3B active per token</strong>: a mixture-of-experts backbone with a codebook-MTP audio decoder; the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">technical report</a> has the architecture</p></li>
+<li><p data-eq="4"><strong>37.0 GB of engine weights</strong> in the default FP8 checkpoint; the <a class="reference internal" href="#h-int4-checkpoint"><span class="std std-ref">int4 checkpoint</span></a> needs 20.8 GB</p></li>
+<li><p data-eq="5"><strong>Speaker tags</strong> <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:0|&gt;</span></code> … <code class="docutils literal notranslate"><span class="pre">&lt;|speaker:15|&gt;</span></code> — one text can carry up to 16 characters</p></li>
+<li><p data-eq="6"><strong>Long text</strong> is chunked automatically and can be streamed per chunk</p></li>
+<li><p class="mk mk-chg" data-mk="h-1569"><strong>Shared request fields, streaming and clients</strong> are in <a class="reference internal" href="../../../basic_usage/tts.html"><span class="std std-doc">TTS Model Usage</span></a>; this page covers the CUDA server, while Intel CPU and the native Apple Silicon server are under <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a></p></li>
+</ul>
+<p data-eq="7">Figure from the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">Fish Audio Drama 3 Technical Report</a>, reproduced from the report’s vector drawing.</p>
+<p><span id="h-installation-and-startup"></span></p>
+<section id="h-prerequisites">
+<h2 data-eq="8">Prerequisites</h2>
+<p data-eq="9">Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> by following <a class="reference internal" href="../../../get_started/installation.html"><span class="std std-doc">Installation</span></a>. Then, from the repository root, add the Fish Audio dependencies:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="10"><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span>-v<span class="w"> </span>-e<span class="w"> </span><span class="s2">".[fishaudio]"</span>
+</pre></div>
+</div>
+<p data-eq="11">Download the checkpoint:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="12"><span></span>hf<span class="w"> </span>download<span class="w"> </span>fishaudio/drama-3
+</pre></div>
+</div>
+<p data-eq="13">The default checkpoint holds 37.0 GB of engine weights, and the GPU must also fit the KV cache, the preprocessing stage and the vocoder. <a class="reference internal" href="#h-choose-a-model"><span class="std std-ref">Choose a model</span></a> lists the smaller int4 checkpoint and the multi-GPU option.</p>
+</section>
+<section id="h-server-configuration">
+<h2 data-eq="14">Server Configuration</h2>
+<p data-eq="15">Drama 3 runs as three stages: preprocessing, which prepares the text and any reference audio; the engine, which generates the audio codec frames; and the vocoder, which turns those frames into audio. The stages can sit on different GPUs. This command places all three on GPU 0. A stage moves to another GPU only when its <code class="docutils literal notranslate"><span class="pre">--&lt;stage&gt;.gpu</span></code> flag says so; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#deployment-performance"><span class="std std-ref">Deployment Performance</span></a>.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="16"><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="17">Startup captures CUDA graphs, so it takes longer than loading the weights alone. In another terminal, wait until <code class="docutils literal notranslate"><span class="pre">/health</span></code> returns HTTP 200:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="18"><span></span>curl<span class="w"> </span>-i<span class="w"> </span>http://localhost:8000/health
+</pre></div>
+</div>
+<p><span id="h-attention-backend"></span></p>
+<p class="mk mk-chg" data-mk="h-5021">Drama 3 runs its attention on the <code class="docutils literal notranslate"><span class="pre">triton</span></code> backend only, or on <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> on Intel CPU. The server refuses to start with any other attention backend, for example <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span> <span class="pre">fa3</span></code>.</p>
+<p><span id="h-synthesize-speech"></span></p>
+</section>
+<section id="h-synthesizing-speech">
+<h2 data-eq="19">Synthesizing Speech</h2>
+<p data-eq="20">Plain TTS:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="21"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "Hello, how are you?"</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>output.wav
+</pre></div>
+</div>
+<p data-eq="22">Open <code class="docutils literal notranslate"><span class="pre">output.wav</span></code> in an audio player. The response is a WAV file by default. For Python or the OpenAI SDK, use the <a class="reference internal" href="../../../basic_usage/tts.html#python"><span class="std std-ref">TTS client examples</span></a> with the request fields on this page.</p>
+</section>
+<section id="h-choose-a-model">
+<h2 data-eq="23">Choose a model</h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="24"><th class="head"><p>Checkpoint</p></th>
+<th class="head"><p>Engine weights</p></th>
+<th class="head"><p>Use it when</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="25"><td><p><a class="reference external" href="https://huggingface.co/fishaudio/drama-3"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code></a></p></td>
+<td><p>37.0 GB</p></td>
+<td><p>The default: FP8 MoE experts, remaining weights in bf16.</p></td>
+</tr>
+<tr class="row-odd" data-eq="26"><td><p><a class="reference external" href="https://huggingface.co/fishaudio/drama-3-int4"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></a></p></td>
+<td><p>20.8 GB</p></td>
+<td><p>GPU memory is tight. 4-bit GPTQ weights on GPTQ-Marlin kernels; needs compute capability 8.0 or newer, such as A100.</p></td>
+</tr>
+<tr class="row-even" data-eq="27"><td><p><code class="docutils literal notranslate"><span class="pre">mlx-community/fish-audio-drama-3-4bit</span></code> and <code class="docutils literal notranslate"><span class="pre">-8bit</span></code></p></td>
+<td><p>24 GB and 42 GB on disk</p></td>
+<td><p>Apple Silicon, through the native MLX server. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="28">The int4 checkpoint is about 8% slower per request and its WER stays at the FP8 level; <a class="reference internal" href="../../../cookbook/fishaudio_drama3/benchmarks.html#fp8-and-int4-checkpoints"><span class="std std-ref">Benchmarks</span></a> has the measurements. When the FP8 checkpoint does not fit one GPU, <code class="docutils literal notranslate"><span class="pre">--tts_engine.tp_size</span></code> splits the engine across 2 or 4 GPUs; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#tensor-parallelism"><span class="std std-ref">Tensor Parallelism</span></a>.</p>
+<section id="h-int4-checkpoint">
+<h3 data-eq="29">Int4 Checkpoint</h3>
+<p data-eq="30"><a class="reference external" href="https://huggingface.co/fishaudio/drama-3-int4"><code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code></a> is a 4-bit GPTQ quantization of Drama 3. Thanks so much to <a class="reference external" href="https://x.com/_akhaliq">AK</a> for the quantization! The server reads its quantization from the checkpoint, so it starts with the same command:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="31"><span></span>hf<span class="w"> </span>download<span class="w"> </span>fishaudio/drama-3-int4
+
+sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3-int4<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p data-eq="32">The engine’s weights take 20.8 GB of GPU memory instead of 37.0 GB, which leaves more of the engine’s share for the KV cache. GPTQ-Marlin needs compute capability 8.0 or newer, such as A100. <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#int4-weight-layout"><span class="std std-ref">Int4 weight layout</span></a> lists which modules are quantized and which stay in bf16.</p>
+<p><span id="h-example-usage"></span></p>
+</section>
+</section>
+<section id="h-voice-modes">
+<h2 data-eq="33">Voice modes</h2>
+<p data-eq="34">Drama 3 takes the shared speech request fields, documented in <a class="reference internal" href="../../../basic_usage/tts.html#request-parameters"><span class="std std-ref">Request Parameters</span></a>. The modes below are what sets it apart. Every sample on this page clones the same reference voice, <code class="docutils literal notranslate"><span class="pre">en0</span></code>. It is a 3.9 s clip, <code class="docutils literal notranslate"><span class="pre">common_voice_en_10119832.wav</span></code>, the file the cloning example sends. Its transcript is <code class="docutils literal notranslate"><span class="pre">We</span> <span class="pre">asked</span> <span class="pre">over</span> <span class="pre">twenty</span> <span class="pre">different</span> <span class="pre">people,</span> <span class="pre">and</span> <span class="pre">they</span> <span class="pre">all</span> <span class="pre">said</span> <span class="pre">it</span> <span class="pre">was</span> <span class="pre">his.</span></code> Listen to it here:</p>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393249/en0.wav" type="audio/wav">
+</audio>
+<section id="h-voice-cloning">
+<h3 data-eq="35">Voice cloning</h3>
+<p data-eq="36">Send a reference clip and its transcript in <code class="docutils literal notranslate"><span class="pre">references</span></code>:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="37"><span></span>curl<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>http://localhost:8000/v1/audio/speech<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-H<span class="w"> </span><span class="s2">"Content-Type: application/json"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s1">'{</span>
+<span class="s1">    "input": "Get the trust fund to the bank early.",</span>
+<span class="s1">    "references": [{</span>
+<span class="s1">      "audio_path": "https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav",</span>
+<span class="s1">      "text": "We asked over twenty different people, and they all said it was his."</span>
+<span class="s1">    }]</span>
+<span class="s1">  }'</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--output<span class="w"> </span>output_voice_cloning.wav
+</pre></div>
+</div>
+<p data-eq="38">Each reference may be at most 60 seconds long by default, and a request may carry any number of references within the prompt limit; see <a class="reference internal" href="#h-known-limitations"><span class="std std-ref">Known limitations</span></a>. For the accepted audio sources and the <code class="docutils literal notranslate"><span class="pre">ref_audio</span></code> and <code class="docutils literal notranslate"><span class="pre">ref_text</span></code> shorthand, see <a class="reference internal" href="../../../basic_usage/tts.html#voice-cloning"><span class="std std-ref">Voice Cloning</span></a>.</p>
+</section>
+<section id="h-point-tags">
+<h3 data-eq="39">Point tags</h3>
+<p data-eq="40">A point tag is a cue in square brackets, such as <code class="docutils literal notranslate"><span class="pre">[sighs]</span></code> or <code class="docutils literal notranslate"><span class="pre">[laughs]</span></code>, written into the text at the position where the event should land. Figure 1 shows the same idea as inline direction. This page documents the two tags in the sample; the <a class="reference external" href="https://github.com/fishaudio/fish-speech/tree/main/docs/assets/Fish_Audio_Drama_3_Technical_Report.pdf">technical report</a> describes fine-grained direction.</p>
+<p data-eq="41">The sample is a plain <code class="docutils literal notranslate"><span class="pre">/v1/tts</span></code> request rather than a <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> one, so the text goes in <code class="docutils literal notranslate"><span class="pre">text</span></code>. It sends one reference (<code class="docutils literal notranslate"><span class="pre">en0</span></code>) and no history:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="42"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"[sighs] Fine. If we miss it, it's on you. [laughs] Well, maybe that's fair."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393205/A1_point_tags.wav" type="audio/wav">
+</audio>
+</section>
+<section id="h-editing-as-continuation">
+<h3 data-eq="43">Editing as continuation</h3>
+<p data-eq="44">Pass the text of earlier takes in <code class="docutils literal notranslate"><span class="pre">previous_takes</span></code>. The model reads them as context and generates the new text as a continuation, so an edited line stays consistent with the take it replaces.</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="45"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by noon."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"previous_takes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"The quarterly report is due on Wednesday, so please finish it by noon."</span><span class="p">]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393156/K1_edit_word_with_context.wav" type="audio/wav">
+</audio>
+<p data-eq="46">A second edit can chain onto the first. Here <code class="docutils literal notranslate"><span class="pre">by</span> <span class="pre">noon</span></code> becomes <code class="docutils literal notranslate"><span class="pre">by</span> <span class="pre">five</span></code>, with both earlier takes in the context:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre data-eq="47"><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by five."</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"references"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"audio_path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://huggingface.co/datasets/zhaochenyang20/seed-tts-eval-mini/resolve/main/en/prompt-wavs/common_voice_en_10119832.wav"</span><span class="p">,</span><span class="w"> </span><span class="nt">"text"</span><span class="p">:</span><span class="w"> </span><span class="s2">"We asked over twenty different people, and they all said it was his."</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"previous_takes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="s2">"The quarterly report is due on Wednesday, so please finish it by noon."</span><span class="p">,</span>
+<span class="w">    </span><span class="s2">"The quarterly report is due on Thursday, so please finish it by noon."</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<audio controls>
+  <source src="https://github.com/user-attachments/files/33393164/K5_second_edit_chained.wav" type="audio/wav">
+</audio>
+</section>
+</section>
+<section id="h-streaming">
+<h2 data-eq="48">Streaming</h2>
+<p data-eq="49">Add <code class="docutils literal notranslate"><span class="pre">&quot;stream&quot;:</span> <span class="pre">true</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;response_format&quot;:</span> <span class="pre">&quot;pcm&quot;</span></code> to either request above to receive audio while generation is still running. Long text is chunked automatically and streamed chunk by chunk. With the server running, use the <a class="reference internal" href="../../../basic_usage/tts.html#raw-wav-and-pcm"><span class="std std-ref">raw WAV and PCM examples</span></a> in TTS Model Usage; Drama 3 needs no <code class="docutils literal notranslate"><span class="pre">model</span></code> or <code class="docutils literal notranslate"><span class="pre">voice</span></code> field. The guide also includes the <a class="reference internal" href="../../../basic_usage/tts.html#python-streaming-client"><span class="std std-ref">Python streaming client</span></a> and <a class="reference internal" href="../../../basic_usage/tts.html#sse-event-framing"><span class="std std-ref">SSE</span></a> clients.</p>
+<p data-eq="50">For many streams at once, see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#high-concurrency"><span class="std std-ref">High Concurrency</span></a>; under sustained load, the opt-in <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#incremental-streaming-codec"><span class="std std-ref">incremental streaming codec</span></a> reuses each stream’s decoder state.</p>
+<p data-eq="51">In a voice conversation, the streaming cascade profile <code class="docutils literal notranslate"><span class="pre">qwen3-asr-inkling-2-mini-drama3-vivian-tts-tool</span></code> speaks each reply with Drama 3; see <a class="reference internal" href="../../../developer_reference/full_duplex_guide.html#fish-audio-drama-3-as-the-speech-model"><span class="std std-ref">Fish Audio Drama 3 as the speech model</span></a>.</p>
+</section>
+<section id="h-common-options">
+<h2 data-eq="52">Common options</h2>
+<p data-eq="53">Shared fields such as <code class="docutils literal notranslate"><span class="pre">input</span></code>, <code class="docutils literal notranslate"><span class="pre">response_format</span></code>, <code class="docutils literal notranslate"><span class="pre">stream</span></code> and the sampling controls are described in <a class="reference internal" href="../../../basic_usage/tts.html#request-parameters"><span class="std std-ref">Request Parameters</span></a>. Drama 3 applies these defaults and model-specific fields:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd" data-eq="54"><th class="head"><p>Field</p></th>
+<th class="head"><p>Default</p></th>
+<th class="head"><p>Drama 3 behavior</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even" data-eq="55"><td><p><code class="docutils literal notranslate"><span class="pre">temperature</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">1.0</span></code></p></td>
+<td><p>Shared field.</p></td>
+</tr>
+<tr class="row-odd" data-eq="56"><td><p><code class="docutils literal notranslate"><span class="pre">top_p</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code></p></td>
+<td><p>Shared field.</p></td>
+</tr>
+<tr class="row-even" data-eq="57"><td><p><code class="docutils literal notranslate"><span class="pre">top_k</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Limits how many candidate tokens the sampler may pick from. Leave it unset: the main token is then drawn with no top-k cap, and a cap of 30 lets a stream fall silent after its first phrase. The codebook heads always cap at 30, whatever the request asks.</p></td>
+</tr>
+<tr class="row-odd" data-eq="58"><td><p><code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code></p></td>
+<td><p>the remaining context, up to 2048 frames</p></td>
+<td><p>A prompt and its <code class="docutils literal notranslate"><span class="pre">max_new_tokens</span></code> must fit the engine’s context length.</p></td>
+</tr>
+<tr class="row-even" data-eq="59"><td><p><code class="docutils literal notranslate"><span class="pre">references</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Any number of clips within the prompt limit; each item has <code class="docutils literal notranslate"><span class="pre">audio_path</span></code> and <code class="docutils literal notranslate"><span class="pre">text</span></code>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="60"><td><p><code class="docutils literal notranslate"><span class="pre">previous_takes</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Earlier takes for <a class="reference internal" href="#h-editing-as-continuation"><span class="std std-ref">editing as continuation</span></a>.</p></td>
+</tr>
+<tr class="row-even" data-eq="61"><td><p><code class="docutils literal notranslate"><span class="pre">epsilon_cutoff</span></code></p></td>
+<td><p>unset</p></td>
+<td><p>Accepted only with reference sampling on; otherwise a non-zero value is refused. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#defaults-parameters"><span class="std std-ref">Defaults Parameters</span></a>.</p></td>
+</tr>
+<tr class="row-odd" data-eq="62"><td><p><code class="docutils literal notranslate"><span class="pre">seed</span></code></p></td>
+<td><p>not supported</p></td>
+<td><p>The server refuses a request that sets it.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p data-eq="63">Engine-side defaults, such as CUDA graphs, Triton sampling and vocoder placement, are server settings rather than request fields. <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#defaults-parameters"><span class="std std-ref">Defaults Parameters</span></a> lists each one with the flag that changes it.</p>
+<p><span id="h-serving-limits"></span></p>
+<section id="h-known-limitations">
+<h3 data-eq="64">Known limitations</h3>
+<ul class="simple">
+<li><p class="mk mk-chg" data-mk="h-25054"><strong>Attention backend.</strong> Only <code class="docutils literal notranslate"><span class="pre">triton</span></code> (<code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> on Intel CPU); any other <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.attention_backend</span></code> stops startup.</p></li>
+<li><p data-eq="65"><strong>Reference audio length.</strong> Each reference given as audio may be at most 60 seconds long; a longer one fails the request with HTTP 400 before it is encoded. Raise the limit with <code class="docutils literal notranslate"><span class="pre">--preprocessing.factory.max_reference_audio_seconds</span></code> and the preprocessing reserve with it; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#reference-audio-length"><span class="std std-ref">Reference Audio Length</span></a>.</p></li>
+<li><p data-eq="66"><strong>Prompt length.</strong> A prompt may have at most 8192 rows, counting the text tokens and about 21.5 rows per second of reference audio. A longer one fails with HTTP 400. Change the cap with <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.max_prompt_rows</span></code>; see <a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html#prompt-length"><span class="std std-ref">Prompt Length</span></a>.</p></li>
+<li><p data-eq="67"><strong>Validated kernel architectures.</strong> The fastest sampling and decoder kernels run on Hopper (compute capability 9.0) and RTX Blackwell (compute capability 12.0) GPUs. Other GPUs use the standard PyTorch sampler and decoder layers instead, and the startup log says which path is in use. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html#kernel-fallbacks"><span class="std std-ref">Kernel fallbacks</span></a>.</p></li>
+<li><p data-eq="68"><strong>Request <code class="docutils literal notranslate"><span class="pre">seed</span></code>.</strong> Not supported; the server refuses a request that sets it.</p></li>
+<li><p data-eq="69"><strong>Native MLX server.</strong> Reference audio only as base64 WAV, at most 4 references of 30 s together, one request at a time. See <a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>.</p></li>
+</ul>
+</section>
+</section>
+<section id="h-advanced-guides">
+<h2 data-eq="70">Advanced Guides</h2>
+<p><span id="h-deployment"></span>
+<span id="h-deployment-performance"></span>
+<span id="h-tensor-parallelism"></span>
+<span id="h-high-concurrency"></span>
+<span id="h-production-serving"></span>
+<span id="h-non-streaming-requests"></span>
+<span id="h-defaults-parameters"></span>
+<span id="h-apple-silicon-native-mlx"></span>
+<span id="h-optional-native-expert-offload"></span>
+<span id="h-reference-parity-and-performance"></span>
+<span id="h-incremental-streaming-codec"></span>
+<span id="h-reference-audio-length"></span>
+<span id="h-prompt-length"></span></p>
+<ul class="simple">
+<li><p data-eq="71"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/tuning.html"><span class="std std-doc">Tuning</span></a>: vocoder placement, tensor parallelism, high concurrency, non-streaming decode limits, engine defaults, kernel fallbacks, and the incremental streaming codec.</p></li>
+<li><p data-eq="72"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/reference.html"><span class="std std-doc">Reference</span></a>: the reference-length and prompt-length limits in detail, and the int4 weight layout.</p></li>
+<li><p class="mk mk-chg" data-mk="h-28493"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/platforms.html"><span class="std std-doc">Platform deployment</span></a>: Intel CPU, the native Apple Silicon MLX server and expert offload.</p></li>
+<li><p data-eq="73"><a class="reference internal" href="../../../cookbook/fishaudio_drama3/benchmarks.html"><span class="std std-doc">Benchmarks</span></a>: streaming and non-streaming measurements on H200, the FP8 and int4 comparison, tensor-parallel layouts, and native MLX parity.</p></li>
+</ul>
+</section>
+</section></div></div></section></div><script type="application/json" id="partners">[["h-1569", "b-1569"], ["h-5021", "b-5004"], ["h-25054", "b-24932"], ["h-28493", "b-28271"]]</script><script>
+(function () {
+  var left = document.getElementById('left'), right = document.getElementById('right');
+  var partners = {}, byKey = {};
+  try {
+    JSON.parse(document.getElementById('partners').textContent).forEach(function (p) { partners[p[0]] = p[1]; partners[p[1]] = p[0]; });
+  } catch (e) {}
+  document.querySelectorAll('[data-mk]').forEach(function (el) {
+    var key = el.getAttribute('data-mk');
+    byKey[key] = el;
+    if (partners[key]) el.setAttribute('data-partner', partners[key]);
+  });
+  var stops = Array.prototype.slice.call(right.querySelectorAll('[data-mk]')).concat(Array.prototype.slice.call(left.querySelectorAll('.mk-del')));
+  var idx = -1, counter = document.getElementById('counter'), sync = document.getElementById('sync');
+  var reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches, programmatic = 0, lock = false, anchors = [];
+  function quiet(ms) { programmatic += 1; setTimeout(function () { programmatic -= 1; }, ms); }
+  function top(el, pane) { return el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop; }
+  function buildAnchors() {
+    var leftEq = {}, pairs = [];
+    left.querySelectorAll('[data-eq]').forEach(function (el) { leftEq[el.getAttribute('data-eq')] = el; });
+    right.querySelectorAll('[data-eq]').forEach(function (el) { var l = leftEq[el.getAttribute('data-eq')]; if (l) pairs.push([el, l]); });
+    right.querySelectorAll('.mk-chg[data-partner]').forEach(function (el) { var l = byKey[el.getAttribute('data-partner')]; if (l) pairs.push([el, l]); });
+    pairs = pairs.map(function (p) { return { r: top(p[0], right), l: top(p[1], left) }; }).sort(function (a, b) { return a.r - b.r; });
+    anchors = [{ r: 0, l: 0 }];
+    pairs.forEach(function (p) { var last = anchors[anchors.length - 1]; if (p.r > last.r && p.l >= last.l) anchors.push(p); });
+    anchors.push({ r: right.scrollHeight, l: left.scrollHeight });
+  }
+  function mapPos(y, from, to) {
+    for (var i = 1; i < anchors.length; i++) {
+      var a = anchors[i - 1], b = anchors[i];
+      if (y <= b[from]) { var span = b[from] - a[from]; return a[to] + (span > 0 ? (y - a[from]) / span : 0) * (b[to] - a[to]); }
+    }
+    return anchors[anchors.length - 1][to];
+  }
+  function align(src, dst) {
+    var target = mapPos(src.scrollTop, src === right ? 'r' : 'l', src === right ? 'l' : 'r');
+    dst.scrollTop = Math.max(0, Math.min(target, dst.scrollHeight - dst.clientHeight));
+  }
+  function show(el) {
+    document.querySelectorAll('.mk.focus').forEach(function (m) { m.classList.remove('focus'); });
+    el.classList.add('focus');
+    quiet(reduced ? 150 : 900);
+    el.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+    var p = partners[el.getAttribute('data-mk')];
+    if (p && byKey[p]) { byKey[p].classList.add('focus'); byKey[p].scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); }
+    else if (sync.checked) { var src = el.closest('.pane-body') === right ? right : left; setTimeout(function () { align(src, src === right ? left : right); }, reduced ? 160 : 950); }
+  }
+  function go(step) {
+    if (!stops.length) return;
+    idx = (idx + step + stops.length) % stops.length;
+    counter.textContent = (idx + 1) + ' / ' + stops.length;
+    show(stops[idx]);
+  }
+  counter.textContent = '0 / ' + stops.length;
+  document.getElementById('next').addEventListener('click', function () { go(1); });
+  document.getElementById('prev').addEventListener('click', function () { go(-1); });
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.key === 'j') { go(1); e.preventDefault(); }
+    if (e.key === 'k') { go(-1); e.preventDefault(); }
+  });
+  document.querySelectorAll('.mk[data-partner]').forEach(function (el) {
+    el.addEventListener('click', function () { var i = stops.indexOf(el); if (i >= 0) { idx = i; counter.textContent = (i + 1) + ' / ' + stops.length; } show(el); });
+  });
+  function follow(src, dst) {
+    return function () {
+      if (!sync.checked || lock || programmatic) return;
+      lock = true;
+      align(src, dst);
+      requestAnimationFrame(function () { lock = false; });
+    };
+  }
+  left.addEventListener('scroll', follow(left, right));
+  right.addEventListener('scroll', follow(right, left));
+  var pending;
+  function layout() {
+    var panes = document.querySelector('.panes');
+    document.documentElement.style.setProperty('--top', Math.round(panes.getBoundingClientRect().top + window.scrollY) + 'px');
+    buildAnchors();
+  }
+  function schedule() { clearTimeout(pending); pending = setTimeout(layout, 150); }
+  window.addEventListener('resize', schedule);
+  window.addEventListener('load', schedule);
+  layout();
+})();
+</script></body></html>
