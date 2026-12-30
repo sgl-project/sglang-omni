@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
+from gateway import config
 from gateway.bar.state import Bar, Phase
 from gateway.config import Settings
 from gateway.executor import browser
@@ -160,9 +161,20 @@ async def speak(g: Gateway) -> None:
 
 
 def listening_task(
-    monkeypatch: pytest.MonkeyPatch, desktop: Desktop, words: str, router: AsyncMock
+    monkeypatch: pytest.MonkeyPatch,
+    desktop: Desktop,
+    words: str,
+    router: AsyncMock,
+    *,
+    duplex_guard: bool = False,
 ) -> Gateway:
-    settings = Settings(desktop=True, native_client=True, speech_in_steps=True)
+    settings = Settings(
+        desktop=True,
+        native_client=True,
+        speech_in_steps=True,
+        duplex_guard=duplex_guard,
+    )
+    monkeypatch.setattr(config, "settings", settings)
     patch_all(monkeypatch, "session", "settings", settings)
     patch_all(monkeypatch, "session", "judge_for_task", judge_by(router))
     session = gateway(desktop, AsyncMock(return_value=words))
@@ -224,6 +236,96 @@ def test_spoken_update_during_a_click(
             assert await agent.run(session.task_words[0]) == "Selected"
         router.assert_not_awaited()
         assert desktop.injected == [(1, "click")]
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize(
+    ("words", "outcome"),
+    [
+        ("小王，别动那个。停一下！", "ignore"),
+        ("小王，帮我把会议改成周六。", "ignore"),
+        ("把会议改成周六。", "change"),
+        ("停", "stop"),
+        ("停。停一下！", "stop"),
+        ("小王，别动。小助手，停一下！", "stop"),
+        ("先查收件人。停一下！", "retain_stop"),
+        ("先查收件人。停一下！", "missing_retention"),
+    ],
+)
+def test_guarded_task_reads_speech_in_its_next_step(
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    outcome: Literal["ignore", "change", "stop", "retain_stop", "missing_retention"],
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock(return_value={"action": "ignore"})
+        session = listening_task(monkeypatch, desktop, words, router, duplex_guard=True)
+        if outcome in ("retain_stop", "missing_retention"):
+            session.task_words = ["Check the recipient, then send."]
+        else:
+            pass
+        agent = session.executor
+        assert agent is not None
+        gate = AsyncMock(return_value=(1.0, 0.0))
+        monkeypatch.setattr(session.duplex_guard, "query_addressee_gate", gate)
+        monkeypatch.setattr(routing, "route_request", router)
+        started = asyncio.Event()
+        release = asyncio.Event()
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                started.set()
+                await release.wait()
+                yield "done Finished before hearing the update\n"
+            elif len(prompts) == 2:
+                assert words in text
+                if outcome == "retain_stop":
+                    yield "retain stop\ndone Stopped\n"
+                elif outcome == "missing_retention":
+                    yield "click 300 200 Send\n"
+                elif outcome == "change":
+                    yield 'retain ["改成周六"]\nclick 300 200 Saturday\n'
+                else:
+                    yield "retain none\nclick 100 200 Friday\n"
+            else:
+                assert len(prompts) == 3 and "Do not submit" in text
+                assert (words in text) == (outcome == "change")
+                yield "done Selected\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            task = session.task = asyncio.create_task(agent.run(session.task_words[0]))
+            await started.wait()
+            await speak(session)
+            assert session.pending is not None
+            await session.pending
+            if outcome == "stop":
+                assert task.cancelled() and agent.stopped.is_set()
+                assert len(prompts) == 1 and not desktop.injected
+            else:
+                assert not agent.stopped.is_set()
+                release.set()
+                if outcome in ("retain_stop", "missing_retention"):
+                    assert await task is None
+                    assert len(prompts) == 2 and not desktop.injected
+                    assert agent.stopped.is_set() and session.task is None
+                    assert isinstance(session.broadcast, AsyncMock)
+                    assert [
+                        event.get("reason")
+                        for call in session.broadcast.await_args_list
+                        if (event := call.args[0])["type"] in ("stopped", "done")
+                    ] == ["voice"]
+                else:
+                    assert await task == "Selected"
+                    assert desktop.injected == [(1, "click")]
+        gate.assert_not_awaited()
+        router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
@@ -546,13 +648,32 @@ def test_one_chunk_stop_holds_an_inflight_click(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
+@pytest.mark.parametrize(
+    ("guarded", "words", "similarity", "stops"),
+    [
+        (False, "停", None, True),
+        (True, "停", 0.9, True),
+        (True, "停", 0.1, False),
+        (True, "小王，别动那个。停一下！", 0.9, False),
+    ],
+)
 def test_a_stop_read_ahead_of_a_slow_transcript_needs_no_router(
     monkeypatch: pytest.MonkeyPatch,
+    guarded: bool,
+    words: str,
+    similarity: float | None,
+    stops: bool,
 ) -> None:
     async def scenario() -> None:
         router = AsyncMock()
         desktop = Desktop()
-        session = listening_task(monkeypatch, desktop, "Lunch is ready", router)
+        session = listening_task(
+            monkeypatch, desktop, "Lunch is ready", router, duplex_guard=guarded
+        )
+        gate = AsyncMock()
+        speaker = AsyncMock(return_value=(similarity, 0.25))
+        monkeypatch.setattr(session.duplex_guard, "query_addressee_gate", gate)
+        monkeypatch.setattr(session.duplex_guard, "speaker_similarity", speaker)
         agent = session.executor
         assert agent is not None
         started = asyncio.Event()
@@ -565,7 +686,7 @@ def test_a_stop_read_ahead_of_a_slow_transcript_needs_no_router(
                 await asyncio.Event().wait()
             else:
                 pass
-            return "停"
+            return words
 
         monkeypatch.setattr(session, "transcribe", transcribe)
         async with session.http:
@@ -579,7 +700,19 @@ def test_a_stop_read_ahead_of_a_slow_transcript_needs_no_router(
             check = session.hearing.ahead_check
             assert check is not None
             await check
-            assert task.cancelled() and agent.stopped.is_set()
+            if stops:
+                assert task.cancelled() and agent.stopped.is_set()
+            else:
+                assert not task.done() and not agent.stopped.is_set()
+                assert not session.hearing.has_early_stop
+                assert not agent.may_act.is_set()
+                await session.stop("shutdown")
+        if guarded and words == "停":
+            speaker.assert_awaited_once()
+            assert LOUD in speaker.await_args.args[0]
+        else:
+            speaker.assert_not_awaited()
+        gate.assert_not_awaited()
         router.assert_not_awaited()
         assert desktop.injected == []
 

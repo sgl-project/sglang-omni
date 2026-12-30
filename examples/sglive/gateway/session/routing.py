@@ -39,7 +39,7 @@ from gateway.router import (
     route_request,
     shortcut_key,
 )
-from gateway.session.duplex_guard import LEARNED_SENTENCES, GuardMode
+from gateway.session.duplex_guard import LEARNED_SENTENCES, DuplexGuard, GuardMode
 from gateway.session.failures import (
     error_code,
     failure_log_line,
@@ -74,6 +74,7 @@ from gateway.session.phrases import (
     match_dictation_start,
     resume_answer,
     split_last_sentence,
+    stop_needs_context,
 )
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.questions import question_replacement
@@ -157,6 +158,7 @@ class Routing:
     broadcast: EventBroadcaster
     listen_ahead: ListenAhead | None
     first_words: FirstWords
+    duplex_guard: DuplexGuard
     speech: list[bytes]
     pending_audio: bytes
     pending_caption: tuple[asyncio.Task, dict] | None = None
@@ -542,6 +544,14 @@ class Routing:
         separate = vision and VISION_URL != EXECUTOR_URL
 
         async def owned_emit(event: dict) -> None:
+            if event["type"] == "voice_stop":
+                if self.executor is executor and not executor.stopped.is_set():
+                    await self.stop_by_voice()
+                else:
+                    pass
+                return
+            else:
+                pass
             # A reply can end the task, be declined or only say something, without an action.
             if vision and event["type"] in REPLY_EVENTS:
                 await self.model_answered("executor")
@@ -1091,6 +1101,10 @@ class Routing:
             self.first_words.let_go(part)
             raise
 
+    async def stop_by_voice(self, since: float | None = None) -> None:
+        self.mark_speech_consumed("Task stopped (voice).")
+        await self.stop("voice", since)
+
     async def stop_on_words_ahead(
         self, part: Heard, text: str, task: asyncio.Task | None
     ) -> None:
@@ -1098,13 +1112,27 @@ class Routing:
             # Note (Jiaxin Deng): a stop read for a task that had ended paused the next one, 4 times of 4.
             return self.locked_task() is not task and not self.awaits_verdict(part)
 
+        speech = self.first_words.task_speech()
+        guarded = config.settings.duplex_guard and speech is not None
         if not text or is_over():
             return
+        elif guarded:
+            # The step already waits for final words. Do not mark an unverified voice as an early stop.
+            if not is_stop(text) or stop_needs_context(text):
+                return
+            else:
+                cosine, threshold = await self.duplex_guard.speaker_similarity(
+                    part.audio
+                )
+            if cosine is not None and cosine < threshold:
+                return
+            else:
+                pass
         elif is_stop(text):
             self.first_words.hold(part, text)
         else:
             pass
-        if self.first_words.task_speech() is not None:
+        if speech is not None:
             verdict = None
         else:
             verdict = await self.verdict_while_waiting(text)
@@ -1123,9 +1151,14 @@ class Routing:
         while part is self.hearing and self.speech:
             await asyncio.sleep(0.01)
         # Once its own job has begun, that job decides.
-        if part in self.heard:
-            self.mark_speech_consumed("Task stopped (voice).")
-            await self.stop("voice", part.since)
+        if guarded and (
+            self.locked_task() is not task
+            or self.first_words.task_speech() is not speech
+            or self.conversation_generation != part.conversation_generation
+        ):
+            return
+        elif part in self.heard:
+            await self.stop_by_voice(part.since)
         else:
             pass
 
@@ -1334,6 +1367,7 @@ class Routing:
         from_text: bool = False,
         answer_only: bool = False,
     ) -> None:
+        check_stop_in_step = False
         if config.settings.duplex_guard and not from_text:
             pending_confirm = self.pending_confirm
             pending_question = self.pending_question
@@ -1343,15 +1377,36 @@ class Routing:
             question_open = bool(
                 pending_question is not None and not pending_question.done()
             )
-            task_active = self.locked_task() is not None
+            guarded_task = self.locked_task()
+            step_speech = self.first_words.task_speech()
+            generation = self.conversation_generation
             audio_pcm = self.pending_audio or b"".join(self.speech)
-            if task_active or confirm_open or question_open:
-                if not final.is_set():
-                    await final.wait()
-                    if self.pending is not asyncio.current_task():
-                        return
-                    else:
-                        pass
+            if guarded_task is not None or confirm_open or question_open:
+
+                def still_current() -> bool:
+                    return (
+                        self.pending is asyncio.current_task()
+                        and self.is_same_conversation()
+                        and self.conversation_generation == generation
+                        and self.locked_task() is guarded_task
+                        and self.first_words.task_speech() is step_speech
+                        and self.pending_confirm is pending_confirm
+                        and self.pending_question is pending_question
+                        and not (
+                            pending_confirm is not None
+                            and confirm_open
+                            and pending_confirm.done()
+                        )
+                        and not (
+                            pending_question is not None
+                            and question_open
+                            and pending_question.done()
+                        )
+                    )
+
+                await final.wait()
+                if not still_current():
+                    return
                 else:
                     pass
                 mode: GuardMode = (
@@ -1368,49 +1423,33 @@ class Routing:
                     mode=mode,
                     executor_base_url=EXECUTOR_URL,
                     executor_model=EXECUTOR_MODEL,
+                    in_step=step_speech is not None,
                 )
-                confirm_changed = confirm_open and (
-                    pending_confirm is not self.pending_confirm
-                    or pending_confirm.done()
-                )
-                question_changed = question_open and (
-                    pending_question is not self.pending_question
-                    or pending_question.done()
-                )
-                if (
-                    self.pending is not asyncio.current_task()
-                    or confirm_changed
-                    or question_changed
-                ):
+                if not still_current():
                     return
                 elif not decision.allow_interrupt:
-                    if (
-                        self.executor is not None
-                        and not self.composing
-                        and not confirm_open
-                        and not question_open
-                    ):
-                        self.executor.may_act.set()
-                        if self.executor.may_act.speech is not None:
-                            self.executor.may_act.speech.preview = ""
-                            self.executor.may_act.speech.waiting_for_words = False
-                        else:
-                            pass
-                    else:
-                        pass
+                    # Normal release handles any newer speech and the press guard.
                     await self.broadcast(
                         {"type": "ignored", "text": text, "reason": decision.reason}
                     )
                     return
                 else:
-                    pass
+                    check_stop_in_step = (
+                        step_speech is not None
+                        and is_stop(text)
+                        and stop_needs_context(text)
+                    )
             elif (
                 audio_pcm
                 and self.duplex_guard.speaker_session is not None
                 and self.duplex_guard.voiceprint_count < LEARNED_SENTENCES
             ):
                 await self.duplex_guard.enroll_pcm(audio_pcm)
-                if self.pending is not asyncio.current_task():
+                if (
+                    self.pending is not asyncio.current_task()
+                    or not self.is_same_conversation()
+                    or self.conversation_generation != generation
+                ):
                     return
                 else:
                     pass
@@ -1419,7 +1458,7 @@ class Routing:
         else:
             pass
         recovery = self.pending_question if self.resume_question else None
-        stopping = is_stop(text)
+        stopping = is_stop(text) and not check_stop_in_step
         if (
             question_id is not None
             and not from_text
@@ -1516,8 +1555,7 @@ class Routing:
                     if pending.done() or pending is not self.pending_confirm:
                         return
                     elif verdict == "stop":
-                        self.mark_speech_consumed("Task stopped (voice).")
-                        await self.stop("voice", since)
+                        await self.stop_by_voice(since)
                         return
                     elif verdict != "change":
                         await self.broadcast({"type": "ignored", "text": text})
@@ -1605,8 +1643,7 @@ class Routing:
                 if not self.owns_question(question_id, pending):
                     return
                 elif verdict == "stop":
-                    self.mark_speech_consumed("Task stopped (voice).")
-                    await self.stop("voice", since)
+                    await self.stop_by_voice(since)
                     return
                 elif verdict != "change":
                     await self.broadcast({"type": "ignored", "text": text})
@@ -1779,6 +1816,11 @@ class Routing:
                 ):
                     self.pending_audio = b""
                     record_transcript(speech, text)
+                    if check_stop_in_step:
+                        speech.possible_stops.add(text)
+                        speech.revised = True
+                    else:
+                        pass
                 else:
                     pass
                 return

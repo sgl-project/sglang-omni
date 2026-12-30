@@ -398,6 +398,7 @@ class DuplexGuard:
         self.echo_filter = CausalEchoFilter()
         self.speaker_session: onnxruntime.InferenceSession | None = None
         self.speaker_lock = asyncio.Lock()
+        self.conversation_generation = 0
         self.voiceprint_vector: NDArray[np.float32] | None = None
         self.voiceprint_sum: NDArray[np.float32] | None = None
         self.voiceprint_count = 0
@@ -407,7 +408,12 @@ class DuplexGuard:
     def load(self) -> None:
         self.speaker_session = load_speaker_model()
 
-    def reset_voiceprint(self) -> None:
+    def reset_conversation(self) -> None:
+        """Discard speech state and invalidate pending checks while keeping the loaded encoder."""
+        self.conversation_generation += 1
+        self.echo_filter.reset()
+        self.inertia_until = 0.0
+        self.last_decision = None
         self.voiceprint_vector = None
         self.voiceprint_sum = None
         self.voiceprint_count = 0
@@ -430,6 +436,7 @@ class DuplexGuard:
             return False
         else:
             pass
+        generation = self.conversation_generation
         async with self.speaker_lock:
             embeddings, voiced_seconds = await asyncio.to_thread(
                 extract_speaker_embeddings,
@@ -438,7 +445,11 @@ class DuplexGuard:
                 use_edge_windows=False,
             )
         # Note (Zihao Wang): enroll only from utterances of at least 1.0 s so short noises never corrupt the centroid.
-        if not embeddings or voiced_seconds < FULL_DURATION_SECONDS:
+        if (
+            generation != self.conversation_generation
+            or not embeddings
+            or voiced_seconds < FULL_DURATION_SECONDS
+        ):
             return False
         else:
             self.add_voiceprint(embeddings[0])
@@ -458,6 +469,7 @@ class DuplexGuard:
             return None, base_threshold
         else:
             pass
+        generation = self.conversation_generation
         async with self.speaker_lock:
             embeddings, voiced_seconds = await asyncio.to_thread(
                 extract_speaker_embeddings,
@@ -465,7 +477,7 @@ class DuplexGuard:
                 audio_pcm,
                 use_edge_windows=self.use_edge_windows,
             )
-        if not embeddings:
+        if generation != self.conversation_generation or not embeddings:
             return None, base_threshold
         else:
             best_cosine = max(
@@ -531,12 +543,16 @@ class DuplexGuard:
         transcript: str,
         audio_pcm: bytes,
         mode: GuardMode,
+        in_step: bool = False,
         executor_base_url: str | None = None,
         executor_model: str | None = None,
     ) -> GuardDecision:
-        """Run L1 speaker check, then L2 one-token addressee check with L3 inertia."""
+        """Check the speaker and leave task speech to the screen model when it can hear it."""
+        generation = self.conversation_generation
         speaker_cosine, effective_threshold = await self.speaker_similarity(audio_pcm)
-        if speaker_cosine is not None and speaker_cosine < effective_threshold:
+        if generation != self.conversation_generation:
+            return GuardDecision(allow_interrupt=False, reason="conversation_changed")
+        elif speaker_cosine is not None and speaker_cosine < effective_threshold:
             self.inertia_until = time.monotonic() + self.inertia_seconds
             decision = GuardDecision(
                 allow_interrupt=False,
@@ -548,10 +564,10 @@ class DuplexGuard:
         else:
             pass
 
-        if mode == "question":
+        if mode == "question" or (mode == "task" and in_step):
             decision = GuardDecision(
                 allow_interrupt=True,
-                reason="question_user_ok",
+                reason="question_user_ok" if mode == "question" else "step_speech",
                 speaker_cosine=speaker_cosine,
             )
             self.last_decision = decision
@@ -582,6 +598,12 @@ class DuplexGuard:
                 )
             )
         except (httpx.HTTPError, ValueError, KeyError) as exc:
+            if generation != self.conversation_generation:
+                return GuardDecision(
+                    allow_interrupt=False, reason="conversation_changed"
+                )
+            else:
+                pass
             logger.warning(
                 f"DuplexGuard addressee gate failed open ({type(exc).__name__})"
             )
@@ -592,6 +614,8 @@ class DuplexGuard:
             )
             self.last_decision = decision
             return decision
+        if generation != self.conversation_generation:
+            return GuardDecision(allow_interrupt=False, reason="conversation_changed")
         else:
             pass
 

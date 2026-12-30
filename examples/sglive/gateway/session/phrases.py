@@ -168,6 +168,20 @@ def is_stop(text: str) -> bool:
     return bool(MISHEARD_STOP.fullmatch(text)) or any(map(says_stop, sentences))
 
 
+def stop_needs_context(text: str) -> bool:
+    """Check the addressee when only the end of a transcript sounds like a stop."""
+    earlier, last = split_last_sentence(in_simplified(text))
+    if not earlier or re.search(OWN_NAME, last, re.IGNORECASE):
+        return False
+    else:
+        # A repeated emergency stop is still a stop, even with sentence breaks.
+        return not all(
+            says_stop(part.strip())
+            for part in re.split(r"[.!?。！？]+", earlier)
+            if part.strip()
+        )
+
+
 def says_stop(sentence: str) -> bool:
     """Whether a sentence, or every part of it between commas, is a stop: "先停一下，别点了"."""
     sentence = sentence.rstrip(".!?。！？ ")

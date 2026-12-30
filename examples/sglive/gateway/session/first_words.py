@@ -163,7 +163,7 @@ class FirstWords(AsrPartials):
         if gateway.locked_task() is None or not gateway.may_go_on():
             return
         elif config.settings.duplex_guard:
-            # Note (Zihao Wang): defer unverified partials until utterance closure and addressee verification in route_utterance.
+            # Note (Zihao Wang): wait for the final transcript and speaker check before showing words to a step.
             return
         elif is_stop(text):
             self.hold(gateway.hearing, text)

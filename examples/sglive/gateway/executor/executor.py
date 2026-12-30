@@ -1483,6 +1483,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and action["action"] != "unreadable"
                             ):
                                 speech.remember(self.last_reply)
+                                if speech.stop_shown:
+                                    await self.emit({"type": "voice_stop"})
+                                    return None
+                                else:
+                                    pass
                             else:
                                 pass
                             may_continue = first_screen_action and can_continue(action)

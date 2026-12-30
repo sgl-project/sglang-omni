@@ -22,6 +22,12 @@ SELECTION = (
     "Write retain none if there are no new corrections. This keeps earlier corrections in force. "
     "Give one action on the next line."
 )
+STOP_SELECTION = (
+    "The new speech contains a possible stop. Read the whole utterance to decide whom it addresses. "
+    "If the stop is for you or you are unsure, write retain stop on the first line and done Stopped on the next. "
+    "Only if every stop is clearly quoted or addressed to someone else, ignore those utterances. "
+    'Then write retain none or retain ["verbatim quote"] for corrections in OTHER utterances, followed by one action.'
+)
 QUOTE = re.compile(r'["“”‘「」『』]|(?<!\w)’|’(?!\w)')
 
 
@@ -58,11 +64,16 @@ class TaskSpeech:
     waiting_for_words: bool = False
     revised: bool = False
     refused: bool = False
+    possible_stops: set[str] = field(default_factory=set)
     preview: str = ""
     observed: str = ""
     pending: list[str] = field(default_factory=list)
     shown: list[str] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+
+    @property
+    def stop_shown(self) -> bool:
+        return not self.possible_stops.isdisjoint(self.shown)
 
     def needs_update(self, may_continue: bool) -> bool:
         return self.revised or (bool(self.pending) and not may_continue)
@@ -80,8 +91,12 @@ class TaskSpeech:
 
     def observe(self) -> str:
         self.observed = self.preview
+        # The speaker may have named somebody else in the sentence before "Stop!".
         for words in self.pending:
-            self.shown.extend(sentences(words))
+            if words in self.possible_stops:
+                self.shown.append(words)
+            else:
+                self.shown.extend(sentences(words))
         self.pending.clear()
         self.revised = False
         task = ""
@@ -90,7 +105,7 @@ class TaskSpeech:
         else:
             pass
         if self.shown:
-            task += f"\n{SELECTION}"
+            task += f"\n{STOP_SELECTION if self.stop_shown else SELECTION}"
         else:
             pass
         if self.corrections:
@@ -122,12 +137,17 @@ class TaskSpeech:
             pass
         return task
 
+    def clear_shown(self) -> None:
+        # A new stop may have arrived during the reply, even with identical words.
+        self.possible_stops.intersection_update(self.pending)
+        self.shown.clear()
+
     def remember(self, reply: str) -> None:
         # Note (Zihao Wang): a reply can pick the right value and cite the wrong sentence number.
         # Match quotes to whole sentences so a short quote cannot leave out a condition.
         first = ActionText().feed(reply).lstrip().partition("\n")[0].strip()
         if first == "retain none":
-            self.shown.clear()
+            self.clear_shown()
             return
         elif not first.startswith(("retain [", 'retain "')):
             return
@@ -152,5 +172,10 @@ class TaskSpeech:
                 return
             else:
                 selected.update(matches)
-        self.corrections.extend(words for words in self.shown if words in selected)
-        self.shown.clear()
+        if self.stop_shown and (
+            not selected or not self.possible_stops.isdisjoint(selected)
+        ):
+            return
+        else:
+            self.corrections.extend(words for words in self.shown if words in selected)
+            self.clear_shown()

@@ -138,7 +138,7 @@ class Settings(BaseModel):
     )
     duplex_guard: bool = Field(
         default=False,
-        description="gate mid-task, confirmation, and question speech with echo cancellation, short-burst CAM++ speaker checks, and a one-token addressee check",
+        description="check speakers with CAM++ and let --speech-in-steps decide which task speech to keep; confirmations keep a separate check",
         json_schema_extra={"group": "voice"},
     )
     polish_requests: bool = option(

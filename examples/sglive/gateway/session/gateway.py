@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import WebSocket
-from gateway import front_hooks
+from gateway import config, front_hooks
 from gateway.bar.state import BarProcess
 from gateway.browser_sender import BrowserSender
 from gateway.config import settings
@@ -412,8 +412,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             return False
         else:
             pass
-        self.conversation_generation += 1
-        self.clear_waiting()
+        self.advance_conversation()
         self.other_memories[self.conversation] = self.memory
         self.memory = self.other_memories.pop(conversation, None) or self.new_memory()
         self.conversation = conversation
@@ -421,14 +420,22 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             del self.other_memories[next(iter(self.other_memories))]
         return True
 
+    def advance_conversation(self) -> None:
+        self.conversation_generation += 1
+        self.clear_waiting()
+        if config.settings.duplex_guard:
+            self.playback_reference_queue.clear()
+            self.duplex_guard.reset_conversation()
+        else:
+            pass
+
     def clear_waiting(self) -> None:
         self.waiting.clear()
         self.offer = self.speech_offer = None
 
     def forget_conversations(self) -> None:
         self.input_generation += 1
-        self.conversation_generation += 1
-        self.clear_waiting()
+        self.advance_conversation()
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None

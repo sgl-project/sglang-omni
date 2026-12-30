@@ -53,6 +53,7 @@ async def guarded_room(
     gate_scores: dict[tuple[GuardMode, str], float],
     *,
     enable_guard: bool = True,
+    in_steps: bool = True,
 ) -> AsyncIterator[tuple[Gateway, list[tuple[GuardMode, str]]]]:
     """Run a real Gateway session with deterministic speaker embeddings and L2 gate verdicts."""
     for name in ("DESKTOP", "MACOS", "LISTEN_AHEAD", "SPECULATE"):
@@ -61,9 +62,10 @@ async def guarded_room(
         config,
         "settings",
         config.settings.model_copy(
-            update={"speech_in_steps": True, "duplex_guard": enable_guard}
+            update={"speech_in_steps": in_steps, "duplex_guard": enable_guard}
         ),
     )
+    patch_all(monkeypatch, "session", "settings", config.settings)
     monkeypatch.setattr(
         routing, "route_request", AsyncMock(return_value={"action": "look"})
     )
@@ -353,6 +355,7 @@ def test_running_task_blocks_sidetalk_stop_and_passes_genuine_user_stop(
                     ("task", "Stop now!"): 12.0,
                 },
                 enable_guard=True,
+                in_steps=False,
             ) as (gateway, gate_calls),
         ):
             task = await start_running_task(gateway)
@@ -399,6 +402,10 @@ def test_idle_spoken_request_auto_enrolls_voiceprint_only_when_long_enough(
                 enable_guard=True,
             ) as (gateway, _),
         ):
+            # Isolate enrollment from the screen task that would follow an idle request.
+            monkeypatch.setattr(
+                routing, "route_request", AsyncMock(return_value={"action": "ignore"})
+            )
             assert gateway.duplex_guard.voiceprint_count == 0
             await speak_chunks(gateway, [USER_CHUNK] * SHORT_CHUNKS)
             await wait_settled(gateway)
@@ -424,6 +431,7 @@ def test_stale_guard_verdict_is_dropped_after_newer_utterance_supersedes_pending
                 {USER_CHUNK: "Wait a second."},
                 {},
                 enable_guard=True,
+                in_steps=False,
             ) as (gateway, _),
         ):
             await start_running_task(gateway)
@@ -461,3 +469,180 @@ def test_stale_guard_verdict_is_dropped_after_newer_utterance_supersedes_pending
             await gateway.pending
 
     asyncio.run(run())
+
+
+def test_conversation_releases_guard_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A different conversation inherited the previous speaker, echo history and side-talk penalty."""
+
+    async def run() -> None:
+        async with guarded_room(monkeypatch, {}, {}) as (gateway, _):
+            guard = gateway.duplex_guard
+            assert await gateway.open_conversation("first")
+            assert await guard.enroll_pcm(USER_CHUNK * LONG_CHUNKS)
+            decision = await guard.evaluate_utterance(
+                gateway.http,
+                task_context="Send a message",
+                transcript="Go ahead",
+                audio_pcm=BYSTANDER_CHUNK * SHORT_CHUNKS,
+                mode="confirm",
+            )
+            assert not decision.allow_interrupt
+            guard.echo_filter.process_pcm(USER_CHUNK, BYSTANDER_CHUNK)
+            gateway.playback_reference_queue.append(BYSTANDER_CHUNK)
+            assert await gateway.open_conversation("first")
+            assert guard.voiceprint_count == 1
+            assert guard.last_decision is decision
+            assert guard.inertia_until > 0
+            assert guard.echo_filter.microphone_history.size
+
+            assert await gateway.open_conversation("second")
+            assert guard.voiceprint_count == 0
+            assert guard.last_decision is None
+            assert guard.inertia_until == 0
+            assert not guard.echo_filter.microphone_history.size
+            assert not guard.echo_filter.reference_history.size
+            assert not gateway.playback_reference_queue
+            assert await guard.enroll_pcm(BYSTANDER_CHUNK * LONG_CHUNKS)
+            similarity, _ = await guard.speaker_similarity(USER_CHUNK * SHORT_CHUNKS)
+            assert similarity == 0
+            gateway.forget_conversations()
+            similarity, _ = await guard.speaker_similarity(
+                BYSTANDER_CHUNK * LONG_CHUNKS
+            )
+            assert similarity is None
+
+    asyncio.run(run())
+
+
+def test_speaker_work_cannot_follow_a_conversation_switch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queued enrollment and speaker checks cannot update the new speaker or reject the new user's reply."""
+
+    async def run() -> None:
+        async with guarded_room(monkeypatch, {}, {}) as (gateway, calls):
+            guard = gateway.duplex_guard
+            assert await guard.enroll_pcm(USER_CHUNK * LONG_CHUNKS)
+            async with guard.speaker_lock:
+                enrollment = asyncio.create_task(
+                    guard.enroll_pcm(USER_CHUNK * LONG_CHUNKS)
+                )
+                judging = asyncio.create_task(
+                    guard.evaluate_utterance(
+                        gateway.http,
+                        task_context="Send a message",
+                        transcript="Go ahead",
+                        audio_pcm=BYSTANDER_CHUNK * SHORT_CHUNKS,
+                        mode="confirm",
+                    )
+                )
+                await asyncio.sleep(0)
+                assert await gateway.open_conversation("second")
+            assert not await enrollment
+            assert not (await judging).allow_interrupt
+            assert calls == []
+            assert guard.last_decision is None
+            assert guard.voiceprint_count == 0
+            assert guard.inertia_until == 0
+
+    asyncio.run(run())
+
+
+def test_forget_during_confirmation_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A late gate reply cannot approve a confirmation after a memory reset."""
+
+    async def run() -> None:
+        async with (
+            asyncio.timeout(5),
+            guarded_room(monkeypatch, {}, {}) as (gateway, _),
+        ):
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def gate(
+                http_client: object,
+                task_context: str,
+                transcript: str,
+                *,
+                mode: GuardMode,
+                executor_base_url: str | None = None,
+                executor_model: str | None = None,
+            ) -> tuple[float, float]:
+                started.set()
+                await release.wait()
+                return 6.0, 20.0
+
+            guard = gateway.duplex_guard
+            guard.query_addressee_gate = gate
+            judging = asyncio.create_task(
+                guard.evaluate_utterance(
+                    gateway.http,
+                    task_context="Send a message",
+                    transcript="Yes",
+                    audio_pcm=USER_CHUNK * SHORT_CHUNKS,
+                    mode="confirm",
+                )
+            )
+            await started.wait()
+            gateway.forget_conversations()
+            release.set()
+            assert not (await judging).allow_interrupt
+            assert guard.last_decision is None
+
+    asyncio.run(run())
+
+
+def test_step_filters_speaker_then_keeps_only_the_users_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        correction = "改成周六。"
+        aside = "小王，别动那个。停一下！"
+        transcripts = {BYSTANDER_CHUNK: "Stop!", USER_CHUNK: correction}
+        async with (
+            asyncio.timeout(5),
+            guarded_room(monkeypatch, transcripts, {}) as (gateway, gate_calls),
+        ):
+            task = await start_running_task(gateway)
+            permission = gateway.executor.may_act
+            speech = permission.speech
+            await speak_chunks(gateway, [BYSTANDER_CHUNK] * SHORT_CHUNKS)
+            await wait_settled(gateway)
+            assert not task.done() and permission.is_set()
+            assert ignored_reasons(gateway) == ["other_voice"]
+            assert not speech.pending
+
+            await speak_chunks(gateway, [USER_CHUNK] * SHORT_CHUNKS)
+            await wait_settled(gateway)
+            transcripts[USER_CHUNK] = aside
+            await speak_chunks(gateway, [USER_CHUNK] * LONG_CHUNKS)
+            await wait_settled(gateway)
+            assert not task.done() and not gate_calls
+            assert speech.pending == [correction, aside]
+            assert "retain stop" in speech.observe()
+            assert speech.shown == [correction, aside]
+            speech.remember('retain ["改成周六"]\nclick 300 200 Saturday')
+            assert not speech.stop_shown
+            assert speech.corrections == [correction]
+            following = speech.observe()
+            assert correction in following and aside not in following
+
+    asyncio.run(run())
+
+
+def test_step_cannot_dismiss_a_stop_received_during_the_reply() -> None:
+    stop = "先查收件人。停一下！"
+    speech = TaskSpeech(pending=[stop], possible_stops={stop})
+    speech.observe()
+    speech.pending.append(stop)
+    speech.remember("retain none")
+    assert not speech.stop_shown
+    assert "retain stop" in speech.observe()
+    for invalid in (
+        'retain ["停一下"]',
+        'retain ["unknown"]',
+        "retain []",
+        "retain stop",
+    ):
+        speech.remember(invalid + "\nclick 300 200 Send")
+        assert speech.stop_shown and not speech.corrections
