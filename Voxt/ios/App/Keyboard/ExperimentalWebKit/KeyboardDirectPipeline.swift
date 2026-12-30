@@ -367,6 +367,51 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         onNoisyEnvironment = handler
     }
 
+    func availableAudioInputs() -> [AudioInputOption] {
+        capture.availableAudioInputs()
+    }
+
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {
+        capture.setAvailableInputsHandler(handler)
+    }
+
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    ) {
+        let pref = option.map {
+            PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
+        }
+        try? channel?.setPreferredAudioInput(pref)
+        let wasCapturing = capture.isCapturing
+        capture.switchInput(to: option) { [weak self] result in
+            guard let self else {
+                completion(result)
+                return
+            }
+            switch result {
+            case .success(let label):
+                if wasCapturing {
+                    self.streamHighPass.reset()
+                    self.realtimeStreamer?.resetAudioFrontEnd()
+                    self.liveNoiseMonitor.reset()
+                    self.channel?.appendKeyboardDiagnostic(
+                        event: "kb.webkit.input_switched",
+                        detail: "to=\(label ?? "auto") midRecording=true"
+                    )
+                    self.onInputDevice?(label)
+                }
+                completion(.success(label))
+            case .failure(let error):
+                self.channel?.appendKeyboardDiagnostic(
+                    event: "kb.webkit.input_switch_failed",
+                    detail: "err=\(error.localizedDescription)"
+                )
+                completion(.failure(error))
+            }
+        }
+    }
+
     func onKeyboardDismiss() {
         capture.closeAudioContext()
     }
@@ -476,6 +521,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
         }
 
+        capture.preferredInput = channel?.preferredAudioInput()
         streamHighPass.reset()
         liveNoiseMonitor.reset()
         let bat = Self.currentBatterySample()

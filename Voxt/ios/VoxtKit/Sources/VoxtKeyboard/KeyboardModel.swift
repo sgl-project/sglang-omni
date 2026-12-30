@@ -167,6 +167,10 @@ public final class KeyboardModel: ObservableObject {
     }
     /// Active microphone display label while recording (e.g. "AirPods Pro" or "iPhone Microphone").
     @Published public private(set) var activeInputDevice: String?
+    /// Currently available hardware microphone inputs for live switching.
+    @Published public private(set) var availableInputs: [AudioInputOption] = []
+    /// Explicitly chosen microphone port UID, or nil when Automatic.
+    @Published public private(set) var preferredInputID: String?
     /// True only if in-keyboard mic startup takes > 150 ms (cold start / Bluetooth handoff) so
     /// users know not to speak into an unready mic; stays false on warm ~50 ms starts.
     @Published public private(set) var isConnectingMic = false
@@ -337,6 +341,13 @@ public final class KeyboardModel: ObservableObject {
         if recoveryText == nil {
             syncRetryableInKeyboardTake(now: now)
         }
+        inKeyboardBackend?.setAvailableInputsHandler { [weak self] inputs in
+            guard let self else { return }
+            if self.availableInputs != inputs {
+                self.availableInputs = inputs
+            }
+        }
+        syncAudioInputSelection(state: channel?.state())
         inKeyboardBackend?.setAvailabilityChangeHandler { [weak self] in
             guard let self else { return }
             self.follow()
@@ -394,6 +405,7 @@ public final class KeyboardModel: ObservableObject {
             if uiLab != nextLab { uiLab = nextLab }
             updateRealtimeCapability(channel: channel)
         }
+        syncAudioInputSelection(state: channel?.state())
         let now = Date()
         if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
             lastAppearedWriteAt = now
@@ -2011,13 +2023,55 @@ public final class KeyboardModel: ObservableObject {
         return answer.hasSuffix(readBack)
     }
 
+    private func syncAudioInputSelection(state: DictationState?) {
+        let backendInputs = inKeyboardBackend?.availableAudioInputs() ?? []
+        let nextInputs = !backendInputs.isEmpty ? backendInputs : (state?.availableInputs ?? [])
+        if availableInputs != nextInputs {
+            availableInputs = nextInputs
+        }
+        let persisted = channel?.preferredAudioInput()?.uid
+        let nextPref = persisted ?? state?.preferredInputID
+        if preferredInputID != nextPref {
+            preferredInputID = nextPref
+        }
+    }
+
+    /// Selects a microphone input (`nil` = Automatic) across BOTH Route B (in-keyboard WebKit
+    /// make-before-break hot-swap) and Route A (host AVAudioSession hot-swap), preserving
+    /// any active recording and live transcript on both success and failure.
+    public func selectAudioInput(_ option: AudioInputOption?) {
+        let pref = option.map {
+            PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
+        }
+        try? channel?.setPreferredAudioInput(pref)
+        if preferredInputID != option?.id {
+            preferredInputID = option?.id
+        }
+        if usingInKeyboardBackend && stage != nil {
+            inKeyboardBackend?.switchAudioInput(to: option) { [weak self] result in
+                guard let self, self.usingInKeyboardBackend, self.stage != nil else { return }
+                if case .success(let label) = result {
+                    let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let resolved = (trimmed?.isEmpty == false) ? trimmed : nil
+                    if self.activeInputDevice != resolved {
+                        self.activeInputDevice = resolved
+                    }
+                }
+            }
+            return
+        }
+        if let state = channel?.state(), state.isAlive(at: Date()) {
+            _ = send(.selectInput, inputID: option?.id)
+        }
+    }
+
     @discardableResult
-    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil) -> Int? {
+    private func send(_ action: DictationCommand.Action, feature: DictationFeature? = nil, take: UUID? = nil, inputID: String? = nil) -> Int? {
         guard let channel else { return nil }
         let id = max(channel.command()?.id ?? 0, channel.state()?.command ?? 0) + 1
         // The app's heartbeat lasts 10 s: a start it reads later is one this keyboard already dropped.
         let deadline = action == .start ? Date().addingTimeInterval(10) : nil
-        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take, deadline: deadline))) != nil else { return nil }
+        guard (try? channel.send(DictationCommand(id: id, action: action, feature: feature, take: take, deadline: deadline, inputID: inputID))) != nil else { return nil }
         return id
     }
 
@@ -2080,6 +2134,7 @@ public final class KeyboardModel: ObservableObject {
         if uiLab != nextLab { uiLab = nextLab }
         updateRealtimeCapability(channel: channel)
         let state = channel.state()
+        syncAudioInputSelection(state: state)
         let phase = state?.phase
         let phaseChanged = phase != lastPhase
         lastPhase = phase

@@ -677,6 +677,15 @@ public final class AppModel: ObservableObject {
             }
         }
         keyboard.onHistoryChange = session.onHistoryChange
+        session.onPreferredAudioInputChanged = { [weak channel] pref in
+            try? channel?.setPreferredAudioInput(pref)
+        }
+        keyboard.onPreferredAudioInputChanged = session.onPreferredAudioInputChanged
+        if let savedInput = channel?.preferredAudioInput(), let uid = savedInput.uid {
+            Task { [weak recorder] in
+                _ = try? await recorder?.switchInput(to: uid)
+            }
+        }
         session.microphoneBusy = { [weak keyboard] in keyboard?.isUsingMicrophone ?? false }
         keyboard.microphoneBusy = { [weak session] in session?.isUsingMicrophone ?? false }
         codexRotationBridge.bind(model: self, preset: loaded.languageModel.preset)

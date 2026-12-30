@@ -358,6 +358,14 @@ public final class KeyboardRealtimeStreamer: @unchecked Sendable {
         }
     }
 
+    /// Resets live streaming AGC gain and noise-floor state cleanly after a mid-recording
+    /// microphone hot-swap so the newly connected mic recalibrates immediately.
+    public func resetAudioFrontEnd() {
+        lock.withLock {
+            softAGC.reset()
+        }
+    }
+
     public func append(pcm16: Data) {
         guard pcm16.count >= 2 else { return }
         let shouldKick: Bool = lock.withLock {

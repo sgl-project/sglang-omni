@@ -398,6 +398,9 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var lastResumeError: String?
     @Published public private(set) var lastResumeProblem: SessionProblem?
     @Published public private(set) var activeInputDevice: String?
+    @Published public private(set) var availableInputs: [AudioInputOption] = []
+    @Published public private(set) var preferredInputID: String?
+    public var onPreferredAudioInputChanged: ((PreferredAudioInput?) -> Void)?
     private var telemetryStartBatteryPct: Int?
     private var telemetryStartBatteryCharging: Bool = false
     private var telemetryStartResidentMB: Double?
@@ -677,6 +680,68 @@ public final class VoiceSession: ObservableObject {
         env = environment
         self.feature = feature
         self.settings = settings
+        self.availableInputs = environment.recorder.availableAudioInputs
+        self.preferredInputID = environment.recorder.preferredInputUID
+        environment.recorder.setInputRouteChangeHandler { [weak self] deviceName, inputs in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.availableInputs != inputs {
+                    self.availableInputs = inputs
+                }
+                if self.state == .recording || self.state == .starting {
+                    if self.activeInputDevice != deviceName {
+                        self.activeInputDevice = deviceName
+                    }
+                }
+            }
+        }
+    }
+
+    public func refreshAudioInputs() {
+        let inputs = env.recorder.availableAudioInputs
+        if availableInputs != inputs {
+            availableInputs = inputs
+        }
+        let pref = env.recorder.preferredInputUID
+        if preferredInputID != pref {
+            preferredInputID = pref
+        }
+    }
+
+    /// Switches the active microphone input (`nil` = Automatic), including mid-recording,
+    /// without dropping captured audio. Errors leave the active recording uninterrupted.
+    public func selectAudioInput(_ uid: String?) async {
+        let normalized = (uid?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? uid?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        do {
+            let switchedName = try await env.recorder.switchInput(to: normalized)
+            preferredInputID = normalized
+            availableInputs = env.recorder.availableAudioInputs
+            if state == .recording || state == .starting {
+                activeInputDevice = switchedName
+            }
+            let pref: PreferredAudioInput? = normalized.map { targetUID in
+                let matched = availableInputs.first(where: { $0.id == targetUID })
+                return PreferredAudioInput(
+                    uid: targetUID,
+                    name: matched?.name ?? switchedName,
+                    isBuiltIn: matched?.isBuiltIn ?? (targetUID == "__builtin__")
+                )
+            }
+            onPreferredAudioInputChanged?(pref)
+            env.diagnostics.record(.session, "session.input.switched", fields: [
+                "uid": normalized ?? "auto",
+                "name": switchedName ?? "none",
+                "recording": state == .recording ? "true" : "false",
+            ])
+        } catch {
+            env.diagnostics.record(.session, "session.input.switch_failed", fields: [
+                "uid": normalized ?? "auto",
+                "err": error.localizedDescription,
+            ])
+            refreshAudioInputs()
+        }
     }
 
     public var isBusy: Bool { Self.busy(state) }

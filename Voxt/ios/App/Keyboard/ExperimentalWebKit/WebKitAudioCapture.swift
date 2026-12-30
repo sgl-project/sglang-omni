@@ -156,6 +156,11 @@ final class WebKitAudioCapture: NSObject {
     private var onStarted: (@MainActor () -> Void)?
     private var onFailure: (@MainActor (String) -> Void)?
     private var onAudio: (@MainActor (Result<CapturedAudio, Error>) -> Void)?
+    private var onAvailableInputs: (@MainActor ([AudioInputOption]) -> Void)?
+    private var switchCompletion: (@MainActor (Result<String?, Error>) -> Void)?
+    private var routeObserver: NSObjectProtocol?
+    var preferredInput: PreferredAudioInput?
+    var isCapturing: Bool { capturing }
     /// Tiny O(1) RAM staging buffer (<= 32 KB = ~1 s @ 16 kHz PCM16) flushed to `diskSpool`.
     private var stagingBuffer = Data()
     private var totalSpooledBytes = 0
@@ -183,6 +188,80 @@ final class WebKitAudioCapture: NSObject {
         self.onDiagnostic = onDiagnostic
         self.sharedChannel = channel ?? DictationChannel.shared()
         super.init()
+        let session = AVAudioSession.sharedInstance()
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.onAvailableInputs?(self.availableAudioInputs())
+            }
+        }
+    }
+
+    deinit {
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
+    }
+
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {
+        onAvailableInputs = handler
+    }
+
+    func availableAudioInputs() -> [AudioInputOption] {
+        let ports = AVAudioSession.sharedInstance().availableInputs ?? []
+        return ports.map { port in
+            AudioInputOption(
+                id: port.uid,
+                name: port.portName,
+                portType: port.portType.rawValue,
+                isBuiltIn: port.portType == .builtInMic
+            )
+        }
+    }
+
+    private func preferredJSArguments() -> (mode: String, labelLiteral: String) {
+        guard let pref = preferredInput, pref.uid != nil || pref.name != nil else {
+            return ("auto", "\"\"")
+        }
+        let mode = pref.isBuiltIn ? "builtin" : "external"
+        let rawLabel = pref.name ?? ""
+        let escaped: String
+        if let data = try? JSONEncoder().encode(rawLabel), let json = String(data: data, encoding: .utf8) {
+            escaped = json
+        } else {
+            escaped = "\"\""
+        }
+        return (mode, escaped)
+    }
+
+    func switchInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    ) {
+        preferredInput = option.map {
+            PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
+        }
+        guard capturing, pageLoaded, let webView else {
+            completion(.success(option?.name))
+            return
+        }
+        switchCompletion = completion
+        let args = preferredJSArguments()
+        webView.evaluateJavaScript(
+            "if (window.__voxtSwitchInput) { window.__voxtSwitchInput('\(args.mode)', \(args.labelLiteral)); } 0;"
+        ) { [weak self] _, error in
+            if let error {
+                Task { @MainActor [weak self] in
+                    let cb = self?.switchCompletion
+                    self?.switchCompletion = nil
+                    cb?(.failure(error))
+                }
+            }
+        }
     }
 
     /// Pre-warms the hidden `WKWebView` and `AudioContext` after the keyboard is on screen
@@ -317,6 +396,7 @@ final class WebKitAudioCapture: NSObject {
         onStarted = nil
         onFailure = nil
         onAudio = nil
+        switchCompletion = nil
         stagingBuffer.removeAll(keepingCapacity: false)
         totalSpooledBytes = 0
         diskSpool.clear()
@@ -339,6 +419,10 @@ final class WebKitAudioCapture: NSObject {
             webView.navigationDelegate = nil
             webView.uiDelegate = nil
             webView.removeFromSuperview()
+        }
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+            self.routeObserver = nil
         }
         webView = nil
         pageLoaded = false
@@ -386,12 +470,15 @@ final class WebKitAudioCapture: NSObject {
 
     private func triggerJSStart() {
         pendingStart = false
-        let preferBuiltIn = shouldPreferBuiltInMic ? "true" : "false"
+        let prefArgs = preferredJSArguments()
+        let preferBuiltIn = (prefArgs.mode == "builtin" || (prefArgs.mode == "auto" && shouldPreferBuiltInMic)) ? "true" : "false"
         let hasExternal = hasExternalAudioInput ? "true" : "false"
         // Return a primitive (0) rather than the async function's Promise object;
         // WKWebView.evaluateJavaScript throws WKErrorJavaScriptResultTypeIsUnsupported
         // if an expression evaluates to a Promise.
-        webView?.evaluateJavaScript("if (window.__voxtStart) { window.__voxtStart(\(preferBuiltIn), \(hasExternal)); } 0;") { [weak self] _, error in
+        webView?.evaluateJavaScript(
+            "if (window.__voxtStart) { window.__voxtStart(\(preferBuiltIn), \(hasExternal), '\(prefArgs.mode)', \(prefArgs.labelLiteral)); } 0;"
+        ) { [weak self] _, error in
             if let error {
                 Task { @MainActor in
                     self?.failCapture(error.localizedDescription)
@@ -619,6 +706,22 @@ final class WebKitAudioCapture: NSObject {
                 flushStagingBufferAsync()
             }
             onDiagnostic?(stage, detail)
+        case "switched":
+            let micLabel = (dict["micLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trackRate = (dict["trackRate"] as? Int) ?? Int((dict["trackRate"] as? Double) ?? 0)
+            let devs = (dict["devs"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let resolved = micLabel.isEmpty ? nil : micLabel
+            onInputDevice?(resolved)
+            onDiagnostic?("stage", "switched mic=\(resolved ?? "unknown") trackRate=\(trackRate)\(devs.isEmpty ? "" : " devs=\(devs)")")
+            let cb = switchCompletion
+            switchCompletion = nil
+            cb?(.success(resolved))
+        case "switch_error":
+            let reason = (dict["message"] as? String) ?? "Microphone switch failed"
+            onDiagnostic?("stage", "switch_error \(reason)")
+            let cb = switchCompletion
+            switchCompletion = nil
+            cb?(.failure(CaptureError.unavailable(reason)))
         case "error":
             let reason = (dict["message"] as? String) ?? "WebKit capture failed"
             failCapture(reason)
@@ -845,7 +948,25 @@ final class WebKitAudioCapture: NSObject {
         } catch (_) {}
       };
 
-      window.__voxtStart = async function(preferBuiltIn, hasExternalInput) {
+      function pickPreferredMic(inputs, mode, targetLabel) {
+        if (!inputs || !inputs.length) return null;
+        if (mode === 'builtin') {
+          return inputs.find(d => d.deviceId && isBuiltInMicLabel(d.label)) || null;
+        }
+        if (mode === 'external') {
+          const want = String(targetLabel || '').trim().toLowerCase();
+          if (want) {
+            const exact = inputs.find(d => d.deviceId && String(d.label || '').trim().toLowerCase() === want);
+            if (exact) return exact;
+            const partial = inputs.find(d => d.deviceId && String(d.label || '').toLowerCase().includes(want));
+            if (partial) return partial;
+          }
+          return pickExternalMic(inputs);
+        }
+        return null;
+      }
+
+      window.__voxtStart = async function(preferBuiltIn, hasExternalInput, preferredMode, preferredLabel) {
         cleanupStreamOnly();
         totalSamples = 0;
         pendingStream = [];
@@ -856,6 +977,7 @@ final class WebKitAudioCapture: NSObject {
           return;
         }
         try {
+          const mode = preferredMode || 'auto';
           const tCtxStart = performance.now();
           const canReuseCtx = Boolean(ctx && ctx.state === 'running' && !ctxInterrupted);
           let resumePromise = Promise.resolve();
@@ -867,25 +989,28 @@ final class WebKitAudioCapture: NSObject {
           }
           const ctxMs = Math.round(performance.now() - tCtxStart);
 
-          const needsRouteEnumeration = Boolean(preferBuiltIn || hasExternalInput);
+          const needsRouteEnumeration = Boolean(preferBuiltIn || hasExternalInput || mode !== 'auto');
           let preEnumMs = 0;
           let initialAudio = baseAudioConstraints;
-          // Fast path (plain iPhone mic, no A2DP/headset): skip all enumerateDevices() IPC calls.
-          // Headset / A2DP path: preserve exact route-selection logic before opening/attaching audio
-          // so Bluetooth never swaps mid-sentence and A2DP playback never forces SCO.
+          // Fast path (plain iPhone mic, auto mode, no A2DP/headset): skip all enumerateDevices() IPC calls.
           if (needsRouteEnumeration) {
             const tPre = performance.now();
             const preInputs = await listAudioInputs();
             preEnumMs = Math.round(performance.now() - tPre);
+            const explicitTarget = pickPreferredMic(preInputs, mode, preferredLabel);
             const builtInCandidate = preInputs.find(d => d.deviceId && isBuiltInMicLabel(d.label)) || null;
             const preExternal = pickExternalMic(preInputs);
-            initialAudio = preferBuiltIn
-              ? (builtInCandidate
-                  ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: builtInCandidate.deviceId } })
-                  : baseAudioConstraints)
-              : (preExternal
-                  ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: preExternal.deviceId } })
-                  : baseAudioConstraints);
+            if (explicitTarget) {
+              initialAudio = Object.assign({}, baseAudioConstraints, { deviceId: { ideal: explicitTarget.deviceId } });
+            } else {
+              initialAudio = preferBuiltIn
+                ? (builtInCandidate
+                    ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: builtInCandidate.deviceId } })
+                    : baseAudioConstraints)
+                : (preExternal
+                    ? Object.assign({}, baseAudioConstraints, { deviceId: { ideal: preExternal.deviceId } })
+                    : baseAudioConstraints);
+            }
           }
 
           // Keep echoCancellation/noiseSuppression/autoGainControl FALSE in WKWebView:
@@ -957,6 +1082,49 @@ final class WebKitAudioCapture: NSObject {
         } catch (err) {
           cleanup();
           post({ type: 'error', message: (err && err.message) ? err.message : String(err) });
+        }
+      };
+
+      // Make-before-break mid-recording microphone hot-swap: opens the new device BEFORE
+      // stopping the previous stream so recording and WebSocket PCM streaming never break.
+      window.__voxtSwitchInput = async function(mode, targetLabel) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          post({ type: 'switch_error', message: 'getUserMedia unavailable' });
+          return;
+        }
+        try {
+          const inputs = await listAudioInputs();
+          const devs = inputs.map(d => d.label || d.deviceId || '?').slice(0, 6).join(',');
+          const target = pickPreferredMic(inputs, mode || 'auto', targetLabel || '');
+          const audioConstraints = (target && target.deviceId)
+            ? Object.assign({}, baseAudioConstraints, { deviceId: { exact: target.deviceId } })
+            : baseAudioConstraints;
+          const nextStream = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+            video: false
+          });
+          // Swap audio graph atomically while keeping isRecording=true and totalSamples intact.
+          const oldStream = stream;
+          const oldSource = source;
+          const oldProcessor = processor;
+          if (!ctx || ctx.state !== 'running' || ctxInterrupted) {
+            makeFreshAudioContext();
+            if (ctx.state !== 'running') {
+              await ctx.resume().catch(() => {});
+            }
+          }
+          try { if (oldSource) oldSource.disconnect(); } catch (_) {}
+          try { if (oldProcessor) { oldProcessor.onaudioprocess = null; oldProcessor.disconnect(); } } catch (_) {}
+          attachAudioGraph(nextStream);
+          try { if (oldStream) oldStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+          post({
+            type: 'switched',
+            micLabel: activeMicLabel,
+            trackRate: activeTrackRate,
+            devs: devs
+          });
+        } catch (err) {
+          post({ type: 'switch_error', message: (err && err.message) ? err.message : String(err) });
         }
       };
 

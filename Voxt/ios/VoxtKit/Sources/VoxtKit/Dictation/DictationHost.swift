@@ -102,6 +102,9 @@ public final class DictationHost: ObservableObject {
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
         session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
+        session.$activeInputDevice.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
+        session.$availableInputs.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
+        session.$preferredInputID.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
         publish()
     }
 
@@ -389,8 +392,25 @@ public final class DictationHost: ObservableObject {
                 state.message = ""
                 session.repolishLastResult()
             }
+        case .selectInput:
+            let inputID = command.inputID
+            Task { @MainActor [weak self] in
+                await self?.session.selectAudioInput(inputID)
+                self?.audioInputsChanged()
+            }
         }
         publish()
+    }
+
+    private func audioInputsChanged() {
+        state.availableInputs = session.availableInputs
+        state.preferredInputID = session.preferredInputID
+        if state.phase == .recording {
+            state.inputDevice = session.activeInputDevice
+        }
+        if active {
+            publish()
+        }
     }
 
     /// Mirrors the session into the keyboard's state.
@@ -600,6 +620,8 @@ public final class DictationHost: ObservableObject {
 
     private func publish() {
         state.mainAppRecording = explicitMainAppRecording ?? isExternalRecordingActive()
+        state.availableInputs = session.availableInputs
+        state.preferredInputID = session.preferredInputID
         state.compileNeededModel = compileNeededModelProvider()
         state.idleTimeoutMinutes = Int(max(0, idleTimeout.components.seconds) / 60)
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast

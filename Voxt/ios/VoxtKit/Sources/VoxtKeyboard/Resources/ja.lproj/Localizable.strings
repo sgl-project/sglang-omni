@@ -54,3 +54,5 @@
 "Use raw text" = "原文を使用";
 "Listening…" = "聞き取り中…";
 "Listening, polishes when finished" = "聞き取り中、完了後に自動で整形します";
+"Automatic" = "自動";
+"Microphone" = "マイク";

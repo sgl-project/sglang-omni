@@ -100,9 +100,29 @@ public protocol InKeyboardVoiceBackend: AnyObject {
     /// so resuming stays on the fast realtime streaming path instead of re-uploading
     /// multi-megabyte WAV audio.
     func prependPrefixTranscript(_ text: String)
+
+    /// Returns currently available microphone inputs for live route selection.
+    func availableAudioInputs() -> [AudioInputOption]
+
+    /// Observes live route plug/unplug changes and delivers the updated input list.
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?)
+
+    /// Hot-switches microphone input (`nil` = Automatic) without interrupting active capture when possible.
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    )
 }
 
 public extension InKeyboardVoiceBackend {
+    func availableAudioInputs() -> [AudioInputOption] { [] }
+    func setAvailableInputsHandler(_ handler: (@MainActor ([AudioInputOption]) -> Void)?) {}
+    func switchAudioInput(
+        to option: AudioInputOption?,
+        completion: @escaping @MainActor (Result<String?, Error>) -> Void
+    ) {
+        completion(.success(option?.name))
+    }
     func setAvailabilityChangeHandler(_ handler: (@MainActor () -> Void)?) {}
     func prewarmIfNeeded() {}
     func setPartialHandler(_ handler: (@MainActor (String) -> Void)?) {}

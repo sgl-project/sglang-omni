@@ -154,6 +154,9 @@ struct VoiceView: View {
             theme.colors.groupedCanvas.color
                 .ignoresSafeArea()
         )
+        .onAppear {
+            session.refreshAudioInputs()
+        }
         .sheet(item: $sendSheetEntry) { item in
             SendToConnectorSheet(
                 model: model,
@@ -722,28 +725,13 @@ struct VoiceView: View {
                     leading: { VoxtRecordingDot() },
                     trailing: { VoxtElapsedTimer(since: session.startedAt) }
                 )
-                if let rawDevice = session.activeInputDevice {
-                    let label = AudioInputDisplay.shortLabel(for: rawDevice)
-                    if !label.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text(label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(theme.colors.textSecondary.color)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background(
-                            Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.85) : Color.white.opacity(0.85))
-                        )
-                        .overlay(
-                            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                        )
-                        .accessibilityIdentifier("voice.micBadge")
-                    }
+                if session.activeInputDevice != nil || session.availableInputs.count >= 2 {
+                    voiceMicRouteBadge(rawDevice: session.activeInputDevice)
                 }
+            }
+        case .idle:
+            if session.availableInputs.count >= 2 {
+                voiceMicRouteBadge(rawDevice: session.activeInputDevice)
             }
         case .paused:
             VoxtStatusPill(
@@ -784,8 +772,82 @@ struct VoiceView: View {
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
             )
-        case .idle, .starting, .done, .failed:
+        case .starting, .done, .failed:
             EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func voiceMicRouteBadge(rawDevice: String?) -> some View {
+        let selectedOption = session.preferredInputID.flatMap { id in
+            session.availableInputs.first(where: { $0.id == id })
+        }
+        let displaySource = rawDevice ?? selectedOption?.name ?? ""
+        let label: String = {
+            if let rawDevice, !rawDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return AudioInputDisplay.shortLabel(for: rawDevice)
+            }
+            if let selectedOption {
+                return AudioInputDisplay.shortLabel(for: selectedOption.name)
+            }
+            return L("Automatic")
+        }()
+        let symbol = displaySource.isEmpty ? "mic.fill" : AudioInputDisplay.symbolName(for: displaySource)
+        let badgeBody = HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .lineLimit(1)
+            if session.availableInputs.count >= 2 {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.65)
+            }
+        }
+        .foregroundStyle(theme.colors.textSecondary.color)
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .background(
+            Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.85) : Color.white.opacity(0.85))
+        )
+        .overlay(
+            Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+        )
+        .accessibilityIdentifier("voice.micBadge")
+
+        if session.availableInputs.count >= 2 {
+            Menu {
+                Button {
+                    VoxtHaptics.selection()
+                    Task { await session.selectAudioInput(nil) }
+                } label: {
+                    if session.preferredInputID == nil {
+                        Label(L("Automatic"), systemImage: "checkmark")
+                    } else {
+                        Text(L("Automatic"))
+                    }
+                }
+                Divider()
+                ForEach(session.availableInputs) { option in
+                    Button {
+                        VoxtHaptics.selection()
+                        Task { await session.selectAudioInput(option.id) }
+                    } label: {
+                        if session.preferredInputID == option.id {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: "checkmark")
+                        } else {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: AudioInputDisplay.symbolName(for: option.name))
+                        }
+                    }
+                }
+            } label: {
+                badgeBody
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Microphone"))
+        } else if !label.isEmpty {
+            badgeBody
         }
     }
 
@@ -925,6 +987,8 @@ final class VoiceSessionStructureObserver: ObservableObject {
             session.$elapsedRecordedSeconds.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$pausedByInterruption.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$availableInputs.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            session.$preferredInputID.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveTranscript.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveSegments.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             session.$liveNotes.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),

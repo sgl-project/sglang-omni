@@ -165,27 +165,8 @@ public struct KeyboardView: View {
                         .voxtGlassID("kb.top", in: stageNamespace)
                     }
 
-                    if let rawDevice = model.activeInputDevice {
-                        let label = AudioInputDisplay.shortLabel(for: rawDevice)
-                        if !label.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(label)
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .padding(.horizontal, 9)
-                            .frame(height: 28)
-                            .background(
-                                Capsule().fill(theme.isDark ? Color(white: 0.14, opacity: 0.88) : Color.white.opacity(0.88))
-                            )
-                            .overlay(
-                                Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
-                            )
-                            .accessibilityIdentifier("keyboard.micBadge")
-                        }
+                    if model.activeInputDevice != nil || model.availableInputs.count >= 2 {
+                        keyboardMicBadge(rawDevice: model.activeInputDevice, showsBorder: true)
                     }
                 }
             } else {
@@ -951,22 +932,8 @@ public struct KeyboardView: View {
                         .voxtGlassID("kb.cancel", in: stageNamespace)
                     }
                     Spacer(minLength: 0)
-                    if isListening, let rawDevice = model.activeInputDevice {
-                        let label = AudioInputDisplay.shortLabel(for: rawDevice)
-                        if !label.isEmpty {
-                            HStack(spacing: 4) {
-                                Image(systemName: AudioInputDisplay.symbolName(for: rawDevice))
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                Text(label)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(theme.colors.textSecondary.color)
-                            .padding(.horizontal, 9)
-                            .frame(height: 28)
-                            .background(Capsule().fill(theme.isDark ? Color(white: 0.16, opacity: 0.88) : Color.white.opacity(0.88)))
-                            .accessibilityIdentifier("keyboard.micBadge")
-                        }
+                    if isListening, model.activeInputDevice != nil || model.availableInputs.count >= 2 {
+                        keyboardMicBadge(rawDevice: model.activeInputDevice, showsBorder: false)
                     }
                 }
                 .frame(height: 44)
@@ -995,6 +962,14 @@ public struct KeyboardView: View {
                 }
                 .frame(height: 44)
                 .padding(.top, 101)
+            } else if model.availableInputs.count >= 2 {
+                HStack {
+                    Spacer(minLength: 0)
+                    keyboardMicBadge(rawDevice: model.activeInputDevice, showsBorder: false)
+                }
+                .frame(height: 44)
+                .padding(.top, 101) // exact same anchor as Listening (Δx = 0, Δy = 0)
+                .padding(.horizontal, 16)
             }
 
             // Immutable dead-center primary control: ALWAYS 78×78 circle at top=84 (centerY = 123.0 pt).
@@ -1034,6 +1009,82 @@ public struct KeyboardView: View {
         }
         .frame(height: 248, alignment: .top)
         .animation(VoxtMotion.resolved(.spring(response: 0.24, dampingFraction: 0.86), reduceMotion: reduceMotion), value: stageKey)
+    }
+
+    @ViewBuilder
+    private func keyboardMicBadge(rawDevice: String?, showsBorder: Bool) -> some View {
+        let selectedOption = model.preferredInputID.flatMap { id in
+            model.availableInputs.first(where: { $0.id == id })
+        }
+        let displaySource = rawDevice ?? selectedOption?.name ?? ""
+        let label: String = {
+            if let rawDevice, !rawDevice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return AudioInputDisplay.shortLabel(for: rawDevice)
+            }
+            if let selectedOption {
+                return AudioInputDisplay.shortLabel(for: selectedOption.name)
+            }
+            return K("Automatic")
+        }()
+        let symbol = displaySource.isEmpty ? "mic.fill" : AudioInputDisplay.symbolName(for: displaySource)
+        let badgeBody = HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+            if model.availableInputs.count >= 2 {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.65)
+            }
+        }
+        .foregroundStyle(theme.colors.textSecondary.color)
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(
+            Capsule().fill(theme.isDark ? Color(white: showsBorder ? 0.14 : 0.16, opacity: 0.88) : Color.white.opacity(0.88))
+        )
+        .overlay {
+            if showsBorder {
+                Capsule().strokeBorder(theme.colors.divider.color, lineWidth: VoxtBorder.hairline)
+            }
+        }
+        .accessibilityIdentifier("keyboard.micBadge")
+
+        if model.availableInputs.count >= 2 {
+            Menu {
+                Button {
+                    VoxtHaptics.selection()
+                    model.selectAudioInput(nil)
+                } label: {
+                    if model.preferredInputID == nil {
+                        Label(K("Automatic"), systemImage: "checkmark")
+                    } else {
+                        Text(K("Automatic"))
+                    }
+                }
+                Divider()
+                ForEach(model.availableInputs) { option in
+                    Button {
+                        VoxtHaptics.selection()
+                        model.selectAudioInput(option)
+                    } label: {
+                        if model.preferredInputID == option.id {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: "checkmark")
+                        } else {
+                            Label(AudioInputDisplay.shortLabel(for: option.name), systemImage: AudioInputDisplay.symbolName(for: option.name))
+                        }
+                    }
+                }
+            } label: {
+                badgeBody
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(K("Microphone"))
+        } else if !label.isEmpty {
+            badgeBody
+        }
     }
 
     @ViewBuilder
@@ -1792,6 +1843,8 @@ final class KeyboardModelStructureObserver: ObservableObject {
             model.$asrStreamsPartials.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$rawSpeech.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$activeInputDevice.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$availableInputs.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            model.$preferredInputID.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$isConnectingMic.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$availableUpdateBuild.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
             model.$noisyEnvironmentNudge.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),

@@ -30,6 +30,8 @@ public struct DictationCommand: Codable, Equatable, Sendable {
         case useRaw
         /// Re-run LLM cleanup on the raw transcript of the last degraded result.
         case repolish
+        /// Switch the active microphone route (nil inputID means Automatic / system default).
+        case selectInput
     }
 
     /// Increases with every command, so that the app handles each once.
@@ -41,13 +43,16 @@ public struct DictationCommand: Codable, Equatable, Sendable {
     public var take: UUID?
     /// For start: past it the keyboard gave the press up, so the app does not record.
     public var deadline: Date?
+    /// For selectInput: hardware port UID (or nil for Automatic).
+    public var inputID: String?
 
-    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, deadline: Date? = nil) {
+    public init(id: Int, action: Action, feature: DictationFeature? = nil, take: UUID? = nil, deadline: Date? = nil, inputID: String? = nil) {
         self.id = id
         self.action = action
         self.feature = feature
         self.take = take
         self.deadline = deadline
+        self.inputID = inputID
     }
 
     public func expired(at now: Date) -> Bool { deadline.map { $0 <= now } ?? false }
@@ -105,11 +110,16 @@ public struct DictationState: Codable, Equatable, Sendable {
     public var closedByIdleTimeout: Bool
     /// True when the latest done result fell back to raw ASR because LLM polish failed.
     public var polishFailed: Bool
+    /// Currently available hardware microphone inputs reported by the host session.
+    public var availableInputs: [AudioInputOption]
+    /// Explicitly chosen microphone port UID, or nil when Automatic.
+    public var preferredInputID: String?
 
     public init(phase: Phase, feature: DictationFeature = .transcribe, level: Float = 0, result: String = "", resultID: Int = 0,
                 message: String = "", command: Int = 0, aliveUntil: Date = .distantPast, take: UUID? = nil, partial: String? = nil,
                 rawSpeech: String? = nil, inputDevice: String? = nil, mainAppRecording: Bool = false, compileNeededModel: String? = nil,
-                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false, polishFailed: Bool = false) {
+                idleTimeoutMinutes: Int = 5, closedByIdleTimeout: Bool = false, polishFailed: Bool = false,
+                availableInputs: [AudioInputOption] = [], preferredInputID: String? = nil) {
         self.phase = phase
         self.feature = feature
         self.level = level
@@ -127,10 +137,12 @@ public struct DictationState: Codable, Equatable, Sendable {
         self.idleTimeoutMinutes = idleTimeoutMinutes
         self.closedByIdleTimeout = closedByIdleTimeout
         self.polishFailed = polishFailed
+        self.availableInputs = availableInputs
+        self.preferredInputID = preferredInputID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout, polishFailed
+        case phase, feature, level, result, resultID, message, command, aliveUntil, take, partial, rawSpeech, inputDevice, mainAppRecording, compileNeededModel, idleTimeoutMinutes, closedByIdleTimeout, polishFailed, availableInputs, preferredInputID
     }
 
     public init(from decoder: Decoder) throws {
@@ -152,11 +164,42 @@ public struct DictationState: Codable, Equatable, Sendable {
         idleTimeoutMinutes = try c.decodeIfPresent(Int.self, forKey: .idleTimeoutMinutes) ?? 5
         closedByIdleTimeout = try c.decodeIfPresent(Bool.self, forKey: .closedByIdleTimeout) ?? false
         polishFailed = try c.decodeIfPresent(Bool.self, forKey: .polishFailed) ?? false
+        availableInputs = try c.decodeIfPresent([AudioInputOption].self, forKey: .availableInputs) ?? []
+        preferredInputID = try c.decodeIfPresent(String.self, forKey: .preferredInputID)
     }
 
     /// Whether the app is there to answer a command at now.
     public func isAlive(at now: Date) -> Bool {
         phase != .off && aliveUntil > now
+    }
+}
+
+/// A selectable microphone input port shared between Main App (AVAudioSession)
+/// and Keyboard Extension (WebKit / App Group).
+public struct AudioInputOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var portType: String
+    public var isBuiltIn: Bool
+
+    public init(id: String, name: String, portType: String, isBuiltIn: Bool) {
+        self.id = id
+        self.name = name
+        self.portType = portType
+        self.isBuiltIn = isBuiltIn
+    }
+}
+
+/// Persisted user preference for microphone input selection (`nil` file / uid means Automatic).
+public struct PreferredAudioInput: Codable, Equatable, Sendable {
+    public var uid: String?
+    public var name: String?
+    public var isBuiltIn: Bool
+
+    public init(uid: String?, name: String?, isBuiltIn: Bool) {
+        self.uid = uid
+        self.name = name
+        self.isBuiltIn = isBuiltIn
     }
 }
 
@@ -1378,6 +1421,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let languageURL: URL
     private let experimentalMicURL: URL
     private let uiLabURL: URL
+    private let preferredAudioInputURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
     /// Shared SQLite3 WAL diagnostics database used by both Main App and Keyboard Extension.
@@ -1415,6 +1459,7 @@ public final class DictationChannel: @unchecked Sendable {
         languageURL = directory.appendingPathComponent("language.json")
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
         uiLabURL = directory.appendingPathComponent("ui_lab.json")
+        preferredAudioInputURL = directory.appendingPathComponent("preferred_audio_input.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
         diagnosticsDatabaseURL = directory.appendingPathComponent("diagnostics.sqlite")
@@ -1561,6 +1606,22 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads private UI Lab experiment switches, defaulting to `.classic` when unset.
     public func uiLabConfig() -> UILabConfig {
         read(UILabConfig.self, from: uiLabURL) ?? .classic
+    }
+
+    /// Stores the user's explicit preferred microphone input across Main App and Keyboard Extension.
+    /// Passing `nil` clears the override and returns to Automatic routing.
+    public func setPreferredAudioInput(_ pref: PreferredAudioInput?) throws {
+        if let pref {
+            try write(pref, to: preferredAudioInputURL)
+        } else if FileManager.default.fileExists(atPath: preferredAudioInputURL.path) {
+            try FileManager.default.removeItem(at: preferredAudioInputURL)
+        }
+        post(.state)
+    }
+
+    /// Reads the persisted explicit preferred microphone input, or `nil` when Automatic.
+    public func preferredAudioInput() -> PreferredAudioInput? {
+        read(PreferredAudioInput.self, from: preferredAudioInputURL)
     }
 
     /// Stores the non-secret Developer Option config for optional experimental
