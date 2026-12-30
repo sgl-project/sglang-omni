@@ -28,6 +28,7 @@ from sglang_omni.serve.realtime.output import (
     ResponseScreen,
     SpeechStarted,
     SpeechStopped,
+    UnitDecision,
 )
 from sglang_omni.serve.realtime.projection import project_output
 from sglang_omni.serve.realtime.runtime import SessionRuntime
@@ -251,6 +252,10 @@ def test_reply_heard_projects_to_a_response_event():
         "output_index": 0,
         "content_index": 0,
         "text_end": 3,
+    }
+    assert project_output(UnitDecision(0.75)) == {
+        "type": "sglang.unit.decision",
+        "speak_probability": 0.75,
     }
 
 

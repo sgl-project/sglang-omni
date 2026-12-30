@@ -19,6 +19,7 @@ import (
 type permissionsActions interface {
 	askRequired()
 	requestPermission(which string)
+	openVoxtPrivacy(url string)
 	privacyActions
 }
 
@@ -47,7 +48,9 @@ func permissionRows(c *ui.Context, state permissionsViewState, actions permissio
 		})
 		row(c, "perm-access", i18n.T("Accessibility"), i18n.T("To type, read selected text and use single-key shortcuts"), func() {
 			permissionBadge(c, state.Accessibility)
-			permissionOpen(c, "perm-access-open", state.Accessibility, actions)
+			if state.Accessibility.Open && permissionOpenButton(c.Key("perm-access-open")) {
+				actions.openVoxtPrivacy(state.Accessibility.SettingsURL)
+			}
 		})
 	})
 	settingGroup(c, i18n.T("For some features"), func() {
@@ -100,7 +103,11 @@ func permissionBadge(c *ui.Context, permission permissionRowViewState) {
 
 // permissionOpen is the button to a permission's pane in System Settings.
 func permissionOpen(c *ui.Context, key string, permission permissionRowViewState, actions privacyActions) {
-	if permission.Open && ghostIconButton(c.Key(key), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
+	if permission.Open && permissionOpenButton(c.Key(key)) {
 		actions.openPrivacy(c.Services(), permission.SettingsURL)
 	}
+}
+
+func permissionOpenButton(c *ui.Context) bool {
+	return ghostIconButton(c, icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked()
 }

@@ -504,14 +504,14 @@ func TestSGLiveChanges(t *testing.T) {
 // does not leave the old one running.
 func TestSGLiveSteps(t *testing.T) {
 	b := newBarApp(t, "")
-	for i, want := range []string{"25", "50"} {
+	for i, want := range []string{"50", "25"} {
 		b.openSGLive(false)
 		b.phase(sgliveOpen)
 		args := b.gateway.Runs(t)[i].Args
 		if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != want {
 			t.Fatalf("run %d: arguments %q, want %s steps", i, args, want)
 		}
-		if b.setSGLiveSteps(50); b.settings.Get().Features.SGLive.MaxSteps != 50 {
+		if b.setSGLiveSteps(25); b.settings.Get().Features.SGLive.MaxSteps != 25 {
 			t.Fatal("the limit is not saved")
 		}
 		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {

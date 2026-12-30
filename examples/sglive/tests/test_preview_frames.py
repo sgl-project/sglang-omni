@@ -95,6 +95,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             self.page.screenshot.assert_awaited_once()
             self.page.screenshot.reset_mock()
             self.gateway.front = AsyncMock()
+            self.gateway.mic_ms = 100
             with patched(
                 "session", "time", Mock(monotonic=lambda: 100, time=lambda: 0)
             ):
@@ -112,7 +113,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_tab_switch_while_reading_titles_drops_the_old_frame(self) -> None:
         """Two tabs can share a URL while showing different content."""
-        other = AsyncMock(url=self.page.url)
+        self.page.is_closed = Mock(return_value=False)
+        other = AsyncMock(url=self.page.url, is_closed=Mock(return_value=False))
         other.title.return_value = "Draft"
         other.screenshot.return_value = b"draft"
         self.gateway.tabs.pages.append(other)
@@ -135,8 +137,10 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.gateway.clients.add(self.socket)
         self.gateway.without_frames.add(self.socket)
         self.gateway.front = AsyncMock()
+        self.gateway.mic_ms = 100
 
         async def navigate(*, type: str, quality: int, timeout: int) -> bytes:
+            self.gateway.mic_ms += 200
             self.page.url = "https://example.org/inbox"
             self.page.screenshot.side_effect = None
             return b"stale"

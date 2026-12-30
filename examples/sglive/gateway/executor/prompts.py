@@ -48,14 +48,16 @@ type_json JSON_STRING    replaces the focused field with one complete JSON strin
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
-scroll DY            scroll vertically in pixels (positive down, negative up, for example scroll 500)
+scroll DY            scroll at the pointer by DY pixels (positive down, negative up, for example scroll 500)
+scroll X Y DY        scroll a specific area at X Y by DY pixels without clicking first
 annotate KIND TEXT   only when asked to mark visible page text. Use highlight, circle (word), ring (passage) or arrow and copy the exact text. Add a short label after " | ", e.g. annotate arrow HTTP | protocol. Use annotate clear to remove all marks.
 tab N                switch to browser tab N
 key KEY              a key press, for example key ArrowLeft or key Escape; key Alt+ArrowLeft goes back a page, key Alt+ArrowRight forward, key F5 reloads; games such as 2048 are played with the arrow keys, never by clicking tiles
 progress TEXT        a short, important update for the user, not routine clicks; then continue
 question TEXT        ask one short question when a detail or a choice is missing, then stop until the reply; it never replaces the confirmation of a sensitive action
-done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something)
+done ANSWER          the request is finished; ANSWER is what to tell the user (the full text when asked to read something, with each of several items on a new line)
 ignore               the user's words are not a request for the browser
+cannot WHY       every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 A request with no natural end, such as playing a game, is never done: keep acting, {calls} lines a turn."""
     + HOLD_RULE
 )
@@ -74,8 +76,9 @@ scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negativ
 wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
@@ -87,8 +90,9 @@ click #N             click control N of the Controls list
 wait                 the screen is busy (loading, an animation); you look again in a moment
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
-done ANSWER          the request is finished; ANSWER is one short sentence for the user
+done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
 ignore               the user's words are not a request for the computer
+cannot WHY           every method tried still cannot finish the request; WHY is the actual reason, not the word WHY
 You can only click what the Controls list has. You cannot type, press keys, scroll, drag or open applications yet. If the
 request needs that and no click does the same, write done and tell the user what you could not do."""
 # After every other line, like hold: a form in the command list makes Qwen fail ordinary tasks.
@@ -150,7 +154,10 @@ NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     request needs later. Scrolling loses what was on the screen too: when the request compares or searches
+                     many items, write one note above each scroll with the best item so far, even if it is still the same,
+                     and the last item you checked.
+                     Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # On the desktop, with only the line above, the model often left a window and noted nothing.
@@ -175,6 +182,13 @@ MAX_HOLD_MS = 3000
 MAX_MOUSE_HOLD_MS = 10000
 # Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
 # fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+CONTROLS_HELP = """These are on the page now, each with its X Y, kind, name and state. Trust this list over the picture for what is on, chosen or filled in, and copy X Y from it. For a dropdown write select X Y OPTION at once, without a click:
+"""
+# Without this, models answered from the first page of a list, chose without opening the details
+# that named a condition, and left a page of settings without saving it.
+WHOLE_PAGE_RULES = """
+Before you choose something or answer, check each condition of the request against words on the page. What the page does not show yet can change the result, so look there first: the next page of a list, the part out of sight, closed details and sections. Never assume a condition that you did not read; open what can tell it.
+Save, apply or send what you changed before you go to another tab, section or page, or it is lost. A value that depends on one you change must change too."""
 DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
 MOUSE_HOLD_HELP = (
     " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "
@@ -184,6 +198,16 @@ MOUSE_HOLD_HELP = (
     "A modifier click needs no separate hold or key command."
 )
 HOLD_WORDS = r"\bhold(?:ing)?\b|\blong[- ]?press|按住|长按"
+DESKTOP_ANNOTATE_RULE = (
+    " When asked to point out, highlight, circle, annotate, or visually explain something on screen without clicking it, "
+    "annotate the current screenshot directly in one step: do NOT click, scroll, zoom, drag, or press any keys, and never reply in plain prose. "
+    "Write one annotate line per mark (keep marks focused, at most 8 marks) so each appears immediately as you stream it, and always end with done ANSWER "
+    "(overlays are excluded from screenshots, so never re-check or re-annotate because the screenshot looks unchanged). "
+    "Use highlight X1 Y1 X2 Y2, circle X1 Y1 X2 Y2, or arrow X1 Y1 X2 Y2 (or arrow X Y to point at one spot), "
+    'with an optional short label after " | " in the user\'s language, e.g. '
+    "annotate circle 120 260 200 360 | VGA port or annotate arrow 240 820 160 880 | GPU port here. "
+    "Use annotate clear to remove all marks."
+)
 # A whole card-game turn (five cards, a target each, end turn) fits in one reply.
 MAX_LINES = 12
 BATCH_RULE = (
@@ -234,7 +258,8 @@ TOOLS_PROMPT = (
     + "Typing replaces the content of the focused field, so click the field first. Call answer when the request is "
     "finished, with what to tell the user (the full text when asked to read something). A request with no natural end, "
     "such as playing a game, is never finished: keep acting. Call ignore when the user's words are not a request for "
-    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "the browser: a remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason "
+    "only after trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -250,7 +275,8 @@ DESKTOP_PROMPT = (
     + "Typing goes to the focused window. Call answer "
     "when the request is finished, with one short sentence for the user. A request with no natural end, such as playing "
     "a game, is never finished: keep acting. Call ignore when the user's words are not a request for the computer: a "
-    "remark, thanks, agreement such as OK or good, or speech to someone else. "
+    "remark, thanks, agreement such as OK or good, or speech to someone else. Call cannot with a reason only after "
+    "trying and failing, never use answer for that. "
     + COMMUNICATION_RULES
     + " "
     + EFFECT_RULE
@@ -334,6 +360,11 @@ TOOLS = [
         {"content": {"type": "string", "description": "The answer content"}},
     ),
     tool("ignore", "The user's words are not a request for the browser", {}),
+    tool(
+        "cannot",
+        "Every method tried still cannot finish the request; explain why to the user instead of calling answer",
+        {"text": {"type": "string"}},
+    ),
 ]
 if DESKTOP:
     ELEMENT = {
@@ -358,7 +389,8 @@ if DESKTOP:
         *[
             entry
             for entry in TOOLS
-            if entry["function"]["name"] in ("type", "key", "answer", "ignore")
+            if entry["function"]["name"]
+            in ("type", "key", "answer", "ignore", "cannot")
             or (not CLIENT and entry["function"]["name"] == "hold")
         ],
     ]

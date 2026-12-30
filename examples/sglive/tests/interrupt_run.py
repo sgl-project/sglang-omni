@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from gateway.executor.executor import Executor
 from gateway.executor.options import VIEWPORT
 from gateway.executor.tabs import Tabs
@@ -108,6 +109,9 @@ def report(events: list[Event], clock_error_ms: float) -> dict[str, JsonValue]:
         )
 
     result: dict[str, JsonValue] = {
+        "before_first_asr_request": None,
+        "waiting_for_first_asr_return": None,
+        "after_first_asr_return": None,
         "eligible": eligible,
         "checked_at_onset": checked,
         "verdict": None,
@@ -144,24 +148,79 @@ def report(events: list[Event], clock_error_ms: float) -> dict[str, JsonValue]:
         return result
     result["pending"] = counts(origin_ms, decision.ms)
     result["checked_at_decision"] = checked_at(decision.ms)
+    # A partial and a full request can overlap. The first reply need not be to the first request.
+    request = first("asr_request")
+    returned = first("asr_returned")
+    if request and request.ms < decision.ms:
+        result["before_first_asr_request"] = counts(origin_ms, request.ms)
+        if returned and request.ms <= returned.ms <= decision.ms:
+            result["waiting_for_first_asr_return"] = counts(request.ms, returned.ms)
+            result["after_first_asr_return"] = counts(returned.ms, decision.ms)
+        else:
+            pass
+    else:
+        pass
     return result
 
 
 def now_ms() -> float:
-    return time.perf_counter() * 1000
+    return time.monotonic() * 1000
 
 
 class Trial(Gateway):
     """Observe the decision before the gateway cancels the executor and reports the stop."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self, ready: asyncio.Event, *, asr_delay_ms: int = 0, click_delay_ms: int = 0
+    ) -> None:
         super().__init__()
+        self.ready = ready
+        self.asr_delay_ms = asr_delay_ms
+        self.click_delay_ms = click_delay_ms
         self.events: list[Event] = []
         self.observer = self.observe
+        if asr_delay_ms:
+            self.http.event_hooks["response"].append(self.delay_asr)
+        else:
+            pass
+
+    async def delay_asr(self, response: httpx.Response) -> None:
+        if response.is_success and response.request.url.path.endswith(
+            "/audio/transcriptions"
+        ):
+            await response.aread()
+            await asyncio.sleep(self.asr_delay_ms / 1000)
+        else:
+            pass
+
+    async def on_executor_event(self, event: dict[str, JsonValue]) -> None:
+        await super().on_executor_event(event)
+        action = event.get("action")
+        # Wait before the executor's final permission check so a stop can still prevent the click.
+        if (
+            self.click_delay_ms
+            and self.ready.is_set()
+            and event["type"] == "action_started"
+            and isinstance(action, dict)
+            and action["action"] == "click"
+        ):
+            await asyncio.sleep(self.click_delay_ms / 1000)
+        else:
+            pass
 
     def observe(self, event: dict[str, object]) -> None:
         kind = str(event["type"])
-        if kind == "speech_started":
+        if kind == "model_call" and event["kind"] in ("asr", "partial_asr"):
+            sent_ns, ended_ns = event["sent_monotonic_ns"], event["ended_monotonic_ns"]
+            assert isinstance(sent_ns, int) and isinstance(ended_ns, int)
+            # The gateway emits model_call at the end, even if the request was cancelled.
+            detail = str(event["kind"])
+            self.events.append(Event(sent_ns / 1_000_000, "asr_request", detail))
+            self.events.append(
+                Event(ended_ns / 1_000_000, f"asr_{event['outcome']}", detail)
+            )
+            return
+        elif kind == "speech_started":
             active = self.locked_task() is not None and self.task_request == "boxes"
             detail = "active" if active else "idle"
         elif kind in ("action_started", "action"):
@@ -196,7 +255,7 @@ class Trial(Gateway):
         self.events.append(Event(now_ms(), "stop", reason))
         await super().stop(reason, since, typed_stop=typed_stop)
 
-    async def play(self, ready: asyncio.Event, audio: bytes) -> None:
+    async def play(self, audio: bytes) -> None:
         """Keep sending silence before and after the clip so the gateway sees a continuous stream."""
         self.start_text(
             f"Check all {BOXES} boxes from top to bottom.",
@@ -205,7 +264,7 @@ class Trial(Gateway):
         )
         original = self.pending
         assert original is not None
-        while not ready.is_set():
+        while not self.ready.is_set():
             if original.done():
                 return
             else:
@@ -228,9 +287,16 @@ class Trial(Gateway):
         await asyncio.sleep(WATCH_SECONDS)
 
 
-async def measure(page: Page, audio: bytes, after: int) -> dict[str, JsonValue]:
-    ready = asyncio.Event()
+async def measure(
+    page: Page,
+    audio: bytes,
+    after: int,
+    *,
+    asr_delay_ms: int = 0,
+    click_delay_ms: int = 0,
+) -> dict[str, JsonValue]:
     await page.set_content(PAGE)
+    ready = asyncio.Event()
     await page.expose_function("ready", ready.set)
     await page.evaluate("after => window.trigger = after", after)
     # Use the shortest round trip to bound the page clock offset without pausing a live action.
@@ -241,7 +307,8 @@ async def measure(page: Page, audio: bytes, after: int) -> dict[str, JsonValue]:
         after_ms = now_ms()
         samples.append((after_ms - before_ms, (before_ms + after_ms) / 2 - browser_ms))
     round_trip_ms, offset_ms = min(samples)
-    trial = Trial()
+
+    trial = Trial(ready, asr_delay_ms=asr_delay_ms, click_delay_ms=click_delay_ms)
 
     class MeasuredExecutor(Executor):
         async def execute(self, action: dict[str, JsonValue]) -> None:
@@ -256,7 +323,7 @@ async def measure(page: Page, audio: bytes, after: int) -> dict[str, JsonValue]:
         with patch.object(routing, "Executor", MeasuredExecutor):
             try:
                 async with asyncio.timeout(TIMEOUT_SECONDS):
-                    await trial.play(ready, audio)
+                    await trial.play(audio)
             except TimeoutError:
                 trial.events.append(Event(now_ms(), "timeout"))
         observations, checked_at_end = await page.evaluate(
@@ -270,6 +337,8 @@ async def measure(page: Page, audio: bytes, after: int) -> dict[str, JsonValue]:
         )
         return {
             "checked_at_end": checked_at_end,
+            "asr_delay_ms": asr_delay_ms,
+            "click_delay_ms": click_delay_ms,
             **report(trial.events, clock_error_ms),
         }
     finally:
@@ -289,11 +358,27 @@ async def main() -> None:
         choices=range(1, BOXES),
         help="play when this many boxes are checked (default: 4)",
     )
+    parser.add_argument(
+        "--asr-delay-ms",
+        type=int,
+        default=0,
+        help="hold each ASR response for this many milliseconds",
+    )
+    parser.add_argument(
+        "--click-delay-ms",
+        type=int,
+        default=0,
+        help="delay each click after the trigger by this many milliseconds",
+    )
     parser.add_argument("--base-url", default=options.EXECUTOR_URL)
     parser.add_argument("--model", default=options.EXECUTOR_MODEL)
     parser.add_argument("--asr-url", default=options.ASR_URL)
     parser.add_argument("--asr-model", default=options.ASR_MODEL)
     arguments = parser.parse_args()
+    if min(arguments.asr_delay_ms, arguments.click_delay_ms) < 0:
+        parser.error("delays must be nonnegative")
+    else:
+        pass
     with wave.open(str(arguments.clip), "rb") as recording:
         if recording.getparams()[:3] != (1, 2, MIC_RATE) or not recording.getnframes():
             parser.error(f"expected a nonempty {MIC_RATE} Hz mono PCM16 WAV")
@@ -314,7 +399,13 @@ async def main() -> None:
             browser = await playwright.chromium.launch()
             try:
                 page = await browser.new_page(viewport=VIEWPORT, offline=True)
-                result = await measure(page, audio, arguments.after)
+                result = await measure(
+                    page,
+                    audio,
+                    arguments.after,
+                    asr_delay_ms=arguments.asr_delay_ms,
+                    click_delay_ms=arguments.click_delay_ms,
+                )
                 row = {"clip": arguments.clip.name, "after": arguments.after, **result}
                 print(json.dumps(row))
             finally:

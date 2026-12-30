@@ -392,6 +392,13 @@ def explain(
         sgl-omni config explain stages.thinker.factory.max_seq_len \\
             --config omni.yaml --thinker.factory.max_seq_len 8192
     """
+    # note (ArtificialIdoit): Click may consume the first dotted override as the optional path.
+    if path is not None and path.startswith("--"):
+        ctx.args.insert(0, path)
+        path = None
+    else:
+        pass
+
     resolution = resolve_sources(
         model_path=model_path,
         config_file=config,
