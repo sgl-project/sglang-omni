@@ -35,6 +35,7 @@ type sessionOverlayActions interface {
 	stopLLM()
 	followUpAnswer(hold string) bool
 	retryAnswer(language string)
+	retryPolish()
 	answerToTask()
 	insertAnswer()
 	addWordFromCard() // opens Dictionary's Add a word

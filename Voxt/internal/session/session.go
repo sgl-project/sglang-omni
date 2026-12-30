@@ -312,6 +312,13 @@ type Snapshot struct {
 	Recording bool
 }
 
+// CanRetryPolish says whether a delivered Transcribe result can be cleaned up
+// again without recognising or inserting anything.
+func (s Snapshot) CanRetryPolish() bool {
+	return s.Kind == store.KindTranscribe && s.State == Done && strings.TrimSpace(s.Spoken) != "" &&
+		s.Problem != nil && s.Problem.Code == ProblemLLM && s.Problem.Degraded
+}
+
 // CanStop says whether StopLLM can end the answer streaming into the
 // answer card where it is, keeping what the model wrote so far (#3886).
 // Not Transcribe's clean-up: the rest of what was said would be lost
