@@ -11,8 +11,10 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import numpy as np
 import pytest
+from gateway.config import Settings
 from gateway.executor.checks import SpeechCheck
 from gateway.executor.executor import ActionPermission, Executor
+from gateway.executor.task_speech import TaskSpeech
 from gateway.session import first_words, routing, speaker
 from gateway.session.gateway import Gateway
 from gateway.session.speaker import Speakers, load_speaker_model
@@ -128,6 +130,36 @@ def test_only_the_person_who_asked_for_a_task_stops_it(
                 assert not gateway.paused_change
             else:
                 pass
+
+    asyncio.run(run())
+
+
+def test_only_the_task_speaker_can_correct_a_screen_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unverified partial must not change the next click before the speaker check."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=True))
+        other, mine = "把日期改成周六", "把日期改成周日"
+        async with (
+            asyncio.timeout(5),
+            room(monkeypatch, {BYSTANDER: other, USER: mine}) as gateway,
+        ):
+            await run_task(gateway)
+            speech = gateway.executor.may_act.speech = TaskSpeech()
+            for _ in range(LONG_CHUNKS):
+                await gateway.on_mic(BYSTANDER)
+            assert gateway.first_words.job is not None
+            await gateway.first_words.job
+            assert other not in speech.observe()
+            await say(gateway)
+            await settle(gateway)
+            assert ignored_reasons(gateway) == ["other_voice"]
+            assert not speech.pending
+            await say(gateway, *[USER] * SHORT_CHUNKS)
+            await settle(gateway)
+            assert mine in speech.observe()
 
     asyncio.run(run())
 

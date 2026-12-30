@@ -20,7 +20,7 @@ from gateway.session.options import (
     DECISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import OWN_NAME, in_simplified, is_stop
+from gateway.session.phrases import OWN_NAME, in_simplified, is_stop, names_sglive
 from playwright.async_api import Error as PlaywrightError
 
 if TYPE_CHECKING:
@@ -168,7 +168,9 @@ class FirstWords(AsrPartials):
         else:
             pass
 
-    async def hear(self, text: str, is_final: bool) -> None:
+    async def hear(
+        self, text: str, is_final: bool, *, voice_checked: bool = False
+    ) -> None:
         gateway = self.gateway
         if gateway.hearing is None:
             return
@@ -182,8 +184,17 @@ class FirstWords(AsrPartials):
         elif (speech := self.task_speech()) is not None:
             permission = gateway.executor.may_act
             changes = revisions(text)
-            speech.preview = text if self.settled_text or changes else ""
             speech.waiting_for_words = bool(changes) and not self.settled_text
+            permission.be_careful(permission.is_careful)
+            # Note (Zihao Wang): a bystander's partial correction could change a click before the voice check.
+            if (
+                not voice_checked
+                and gateway.speakers.task_voices
+                and not names_sglive(text)
+            ):
+                return
+            else:
+                speech.preview = text if self.settled_text or changes else ""
             if self.settled_text and text.startswith(speech.observed):
                 # Note (Zihao Wang): without punctuation, an old correction grows with every partial.
                 speech.revised |= any(
@@ -198,7 +209,6 @@ class FirstWords(AsrPartials):
                 speech.changed.set()
             else:
                 pass
-            permission.be_careful(permission.is_careful)
         elif self.judging is None or self.judging.done():
             self.judging = asyncio.create_task(self.judge(text))
         else:

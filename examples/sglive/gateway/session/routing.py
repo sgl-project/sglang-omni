@@ -1755,7 +1755,9 @@ class Routing:
                     and self.is_same_conversation()
                 ):
                     # Note (Zihao Wang): the first pause may supply a correction before the next screen request.
-                    await self.first_words.hear(text, is_final=False)
+                    await self.first_words.hear(
+                        text, is_final=False, voice_checked=True
+                    )
                 else:
                     pass
                 await final.wait()
