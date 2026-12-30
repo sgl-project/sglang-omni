@@ -668,6 +668,7 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only">Text Only</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice Cloning</a></li>
@@ -749,6 +750,48 @@ set <code class="docutils literal notranslate"><span class="pre">tts_engine.stre
 arrive while generation is still running. The provided YAML already carries all three.</p>
 <p>Cross-request non-streaming AudioVAE batching is not implemented yet. The only supported non-streaming batch configuration is <code class="docutils literal notranslate"><span class="pre">max_batch_size:</span> <span class="pre">1</span></code> with <code class="docutils literal notranslate"><span class="pre">max_batch_wait_ms:</span> <span class="pre">0</span></code>, as shown in the provided YAML; other values are rejected before the server starts.</p>
 <p><code class="docutils literal notranslate"><span class="pre">stream_slots</span></code> is the maximum number of streaming requests that the AudioVAE decoder can keep active at the same time. Each active stream uses one slot to preserve its decoding progress between audio chunks. If all slots are occupied, additional streams wait until a slot is released. The provided configuration uses <code class="docutils literal notranslate"><span class="pre">stream_slots:</span> <span class="pre">8</span></code> to match its concurrency-8 workload. Increasing it supports more simultaneous streams but uses more GPU memory and fixed-graph work; reducing it lowers those costs but also lowers streaming concurrency. It does not change non-streaming batching.</p>
+</section>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Install the CPU environment from <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Installation — Intel CPU</span></a>, including the <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a> for a manual install, then serve with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>inclusionAI/Ming-omni-tts-16.8B-A3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>Do not pass <code class="docutils literal notranslate"><span class="pre">examples/configs/ming_omni_tts.yaml</span></code> on CPU: it asks for the BF16 AudioVAE and CUDA graphs, and startup refuses it. For voice cloning, add <code class="docutils literal notranslate"><span class="pre">--allowed-local-media-path</span></code> with the directory that holds the reference clips.</p>
+<p>The text-only, <a class="reference internal" href="#voice-cloning"><span class="std std-ref">voice cloning</span></a> and <a class="reference internal" href="#streaming"><span class="std std-ref">streaming</span></a> requests below work unchanged. The backbone and the acoustic tail run eagerly in BF16 on SGLang’s AMX kernels, and the AudioVAE runs in FP32. <code class="docutils literal notranslate"><span class="pre">--tts_engine.factory.dtype</span> <span class="pre">float32</span></code> is refused at startup, because SGLang’s CPU RMSNorm kernel has no FP32 path.</p>
+<p>The server process uses up to 32 OpenMP threads; export <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> to change it. More threads were slower here: 64 threads took about a third longer than 32. The process is bound to <a class="reference internal" href="../other_platforms/installation_cpu.html#numa"><span class="std std-ref">one NUMA node</span></a>. Keep other busy jobs off that node: with most of its CPUs in use by other processes, the 31-character request below took 11 to 13 s instead of about 2 s.</p>
+<p>The KV pool holds <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> × 32,768 tokens, which is 262,144 tokens or 14 GiB by default. Lower <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_running_requests</span></code>, or set <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.kv_cache_bytes</span></code>, to use less. With the default pool, the server process peaked at 54 GiB.</p>
+<p>Measured on one socket of a two-socket Intel Xeon 6980P (AMX BF16) with PyTorch 2.14.0+cpu, SGLang 1.0.0 and checkpoint revision <code class="docutils literal notranslate"><span class="pre">2efcd28d04f83b1bd471af639b4210c9ecf2cd33</span></code>, one request at a time on a host shared with other jobs. Values are medians of three runs, with the range in parentheses:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Audio</p></th>
+<th class="head text-right"><p>Latency</p></th>
+<th class="head text-right"><p>Real-time factor</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>31 characters</p></td>
+<td class="text-right"><p>3.2 s</p></td>
+<td class="text-right"><p>1.96 s (1.86–2.45)</p></td>
+<td class="text-right"><p>0.59 (0.58–0.61)</p></td>
+</tr>
+<tr class="row-odd"><td><p>131 characters</p></td>
+<td class="text-right"><p>9.3 s</p></td>
+<td class="text-right"><p>5.24 s (4.83–5.48)</p></td>
+<td class="text-right"><p>0.55 (0.54–0.56)</p></td>
+</tr>
+<tr class="row-even"><td><p>131 characters, streaming</p></td>
+<td class="text-right"><p>9.6 s</p></td>
+<td class="text-right"><p>5.71 s (5.48–5.80), first audio after 1.43 s</p></td>
+<td class="text-right"><p>0.59 (0.57–0.60)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Eight concurrent short requests finished within 5.0 s and produced 25 s of audio. English and Chinese speech and English voice cloning were checked by transcribing the output with Whisper-large-v3; no listening test or WER benchmark was run on CPU.</p>
 </section>
 <section id="synthesizing-speech">
 <h2>Synthesizing Speech<a class="headerlink" href="#synthesizing-speech" title="Link to this heading">#</a></h2>
@@ -1291,6 +1334,7 @@ checkpoint; the dense 0.5B checkpoint is not supported.</p></li>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#server-configuration">Server Configuration</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#synthesizing-speech">Synthesizing Speech</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#text-only">Text Only</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#voice-cloning">Voice Cloning</a></li>

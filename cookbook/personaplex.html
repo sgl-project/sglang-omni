@@ -931,7 +931,8 @@ The fixed caller-frame budget still determines the number of generated frames.</
 <section id="intel-xpu">
 <h3>Intel XPU<a class="headerlink" href="#intel-xpu" title="Link to this heading">#</a></h3>
 <ul class="simple">
-<li><p>On Intel XPU the backbone’s decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.</p></li>
+<li><p>On Intel XPU the backbone’s decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA. Mimi decode replays the same graph ladder as on CUDA.</p></li>
+<li><p>In a live session on Intel XPU, a unit’s one-position extend replays the backbone’s decode graph, and Mimi encode replays one graph per session. <code class="docutils literal notranslate"><span class="pre">--lm.engine.disable_cuda_graph</span> <span class="pre">true</span></code> runs the backbone and the Depformer eagerly, too slow for the 80 ms frame clock.</p></li>
 </ul>
 </section>
 </section>
