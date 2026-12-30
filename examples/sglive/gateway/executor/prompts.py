@@ -182,6 +182,13 @@ MAX_HOLD_MS = 3000
 MAX_MOUSE_HOLD_MS = 10000
 # Note (Jiaxin Deng): offered only on a page that needs them. In every prompt they made DeepSeek, then on the 0-1000 grid,
 # fail on ordinary pages: four tasks fell from 59/64 to 42/64.
+CONTROLS_HELP = """These are on the page now, each with its X Y, kind, name and state. Trust this list over the picture for what is on, chosen or filled in, and copy X Y from it. For a dropdown write select X Y OPTION at once, without a click:
+"""
+# Without this, models answered from the first page of a list, chose without opening the details
+# that named a condition, and left a page of settings without saving it.
+WHOLE_PAGE_RULES = """
+Before you choose something or answer, check each condition of the request against words on the page. What the page does not show yet can change the result, so look there first: the next page of a list, the part out of sight, closed details and sections. Never assume a condition that you did not read; open what can tell it.
+Save, apply or send what you changed before you go to another tab, section or page, or it is lost. A value that depends on one you change must change too."""
 DRAW_LINE_HELP = "draw X Y WHAT        draws, writes or traces with a pen, only where the page has a drawing area: X Y is the middle of that area, WHAT names the whole picture in a few words without numbers, for example a small tree on the left\n"
 MOUSE_HOLD_HELP = (
     " Where a click is too short, such as a button to hold or a long press, write hold X Y MS NAME, which keeps the mouse "

@@ -472,6 +472,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
+        self.seen_lines = {}
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
@@ -996,6 +997,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
                 page_lines = await self.read_page_lines()
                 change = page_change(self.page_lines, page_lines)
+                self.keep_seen(self.page_lines, page_lines)
                 self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
@@ -1307,6 +1309,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill and step != 0:
                     self.first_prefill.close()
                     self.first_prefill = None
+                self.claimed_list = None
                 prefilled = (
                     await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
@@ -1325,6 +1328,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     )
                 )
+                if prefilled and not (step == 0 and self.screen):
+                    # The page can change while the draft is awaited, and another list would discard it.
+                    self.claimed_list = self.last_list
                 if self.first_prefill and not prefilled:
                     self.first_prefill.close()
                     self.first_prefill = None
