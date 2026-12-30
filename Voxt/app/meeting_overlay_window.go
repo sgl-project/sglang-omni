@@ -42,14 +42,19 @@ type meetingOverlayState struct {
 
 // meetingAfter is the meeting that ended, for the card that says where it went.
 type meetingAfter struct {
-	snap   meeting.Snapshot
-	saved  bool // its summary is written, or none is
-	closed bool
-	seq    int
+	snap  meeting.Snapshot
+	saved bool // its summary is written, or none is
+	// unfinished: its final pass stopped; the card offers to go on.
+	unfinished bool
+	closed     bool
+	seq        int
 }
 
 // meetingContentProtectionHook is set in tests to observe SetContentProtection.
 var meetingContentProtectionHook func(bool)
+
+// meetingIgnoreMouseEvents is set in tests to observe caption click-through.
+var meetingIgnoreMouseEvents = func(w *mygo.Window, ignore bool) { w.SetIgnoreMouseEvents(ignore) }
 
 func (a *app) rebuildMeetingOverlay() {
 	if a.meetOvTranslator == nil || a.meetOvLocale != i18n.Locale() {
@@ -61,7 +66,12 @@ func (a *app) rebuildMeetingOverlay() {
 		snap.State = p // the press shows before the tracks have stopped or started
 	}
 	ended := after.snap.ID != "" && !a.meetingRecords() && snap.State != meeting.StateAsking
+	finishing, percent := false, 0
 	if ended {
+		// The live meeting is the one that ended while its final pass runs.
+		if a.meetSnap.ID == after.snap.ID && a.meetSnap.State == meeting.StateFinishing {
+			finishing, percent = true, int(a.meetSnap.Progress*100)
+		}
 		snap = after.snap
 	}
 	auto, _ := a.automaticMeetingTarget()
@@ -72,7 +82,7 @@ func (a *app) rebuildMeetingOverlay() {
 	a.meetOvView = buildMeetingOverlayViewState(a.meetOvTranslator, snap, meetingCardInput{
 		App: a.callAppName(), Collapsed: a.prefs.Features.Meeting.Collapsed,
 		CaptionsTop: a.prefs.Features.Meeting.CaptionsTop, OnlyTranslation: a.prefs.Features.Meeting.OnlyTranslation, Question: a.meetOvUI.question,
-		After: ended, Saved: after.saved, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
+		After: ended, Saved: after.saved, Finishing: finishing, Percent: percent, Unfinished: after.unfinished, Stopped: a.meetingStopped(), Font: settings.ResolveFont(a.prefs.Appearance.Font), AutoTarget: auto,
 		Size: a.meetingCardSize(area), Scale: a.prefs.Appearance.Scale,
 		ActionError: a.meetAction,
 	})
@@ -201,9 +211,10 @@ func (a *app) meetingOverlayDragged() {
 		return // a resize moves the window itself
 	}
 	area, _ := a.meetingOverlayArea()
-	bounds, moved, dragging := draggedBounds(a.meetOvWin, a.meetOvFrame, a.meetOvDragging, area)
+	wasDragging := a.meetOvDragging
+	bounds, moved, dragging := draggedBounds(a.meetOvWin, a.meetOvFrame, wasDragging, area)
 	a.meetOvDragging = dragging
-	if !moved {
+	if !moved || (!wasDragging && !dragging) {
 		return
 	}
 	a.meetOvFrame = bounds
@@ -274,17 +285,22 @@ func (a *app) captionPointer() {
 	if a.meetOvWin == nil || !a.meetOvView.Visible || a.meetOvView.Shape != meetingShapeStrip {
 		a.meetOvFollows = false
 		if a.meetOvThrough && a.meetOvWin != nil {
-			a.meetOvWin.SetIgnoreMouseEvents(false)
+			meetingIgnoreMouseEvents(a.meetOvWin, false)
 		}
 		a.meetOvThrough = false
 		return
 	}
-	at := mygo.Screen.CursorScreenPoint()
+	at := overlayCursor()
 	x, y := float32(at.X-a.meetOvFrame.X), float32(at.Y-a.meetOvFrame.Y)
 	over, through := captionPointerAt(x, y, a.meetOvModel, ui)
+	if a.meetOvDragging && overlayPointerDown() {
+		// The native drag owns the events until the button is released. Making
+		// the window transparent now would hand them to the window underneath.
+		through = false
+	}
 	if through != a.meetOvThrough {
 		a.meetOvThrough = through
-		a.meetOvWin.SetIgnoreMouseEvents(through)
+		meetingIgnoreMouseEvents(a.meetOvWin, through)
 	}
 	if over != ui.over {
 		ui.over = over

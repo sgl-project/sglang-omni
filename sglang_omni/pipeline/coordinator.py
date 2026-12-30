@@ -7,15 +7,17 @@ import os
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, TypedDict, TypeVar
 
 from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
-from sglang_omni.config.topology import LogicalProcessPlan
+from sglang_omni.config.topology import LogicalProcess, LogicalProcessPlan
 from sglang_omni.pipeline.control_plane import CoordinatorControlPlane
 from sglang_omni.pipeline.replicas import (
     BindingPolicy,
+    FillFirstBindingPolicy,
     ReplicaTopology,
     RoundRobinBindingPolicy,
     assign_replica_bindings,
@@ -115,8 +117,9 @@ def stream_message_payload_bytes(msg: CompleteMessage | StreamMessage) -> int:
 
 @dataclass(kw_only=True)
 class StreamBacklog:
-    """Payload bytes queued for one stream reader that it has not taken yet."""
+    """Unread payload bytes and the terminal stages expected by one stream reader."""
 
+    expected_terminal_stages: set[str]
     undelivered_bytes: int
     # note (Haoling Pu): time of the last read, or when the backlog became non-empty.
     reader_idle_since_s: float
@@ -209,7 +212,17 @@ class Coordinator(SessionGraphRunner):
         self.logical_process_plan = logical_process_plan or LogicalProcessPlan(
             processes=(), stage_to_process={}
         )
-        self.binding_policy = binding_policy or RoundRobinBindingPolicy()
+        # note (XXXXRT666): a Session outlives its requests, so request counts cannot place it.
+        self.session_binding_policy = binding_policy or RoundRobinBindingPolicy()
+        if binding_policy is None and any(
+            process.fill_requests is not None
+            for process in self.logical_process_plan.processes
+        ):
+            self.binding_policy: BindingPolicy = FillFirstBindingPolicy(
+                self.logical_process_plan, self.count_requests_by_replica
+            )
+        else:
+            self.binding_policy = self.session_binding_policy
         if max_in_flight is None:
             self.max_in_flight = None
         else:
@@ -883,7 +896,19 @@ class Coordinator(SessionGraphRunner):
         # request in flight, as SGLang does, even when a stage fails or the call
         # times out. Requests a stage drops end through their own output path.
         mode = str((payload or {}).get("mode") or "abort")
-        in_flight = list(self.requests) if mode == "abort" and stages is None else []
+        # note (shichangs): IDs can be reused while stages reply. Avoid pinning results.
+        if mode == "abort" and stages is None:
+            in_flight = [weakref.ref(request) for request in self.requests.values()]
+        else:
+            in_flight = []
+
+        async def abort_if_current(owner: weakref.ReferenceType[RequestInfo]) -> None:
+            request = owner()
+            if request is not None and self.requests.get(request.request_id) is request:
+                await self.abort(request.request_id)
+            else:
+                pass
+
         try:
             return await self.admin(
                 "pause_generation",
@@ -893,7 +918,7 @@ class Coordinator(SessionGraphRunner):
             )
         finally:
             await asyncio.gather(
-                *(self.abort(request_id) for request_id in in_flight),
+                *(abort_if_current(owner) for owner in in_flight),
                 return_exceptions=True,
             )
 
@@ -1002,7 +1027,6 @@ class Coordinator(SessionGraphRunner):
         self.reject_session_metadata(request)
         try:
             await self.submit_request(request_id, request, stream_queue=queue)
-            expected_terminal_stages = self.expected_terminal_stages(request_id)
 
             completed_stages: set[str] = set()
             while True:
@@ -1022,8 +1046,8 @@ class Coordinator(SessionGraphRunner):
                         self.replica_topology.logical_name(msg.from_stage)
                     )
                     if (
-                        not expected_terminal_stages
-                        or completed_stages >= expected_terminal_stages
+                        not backlog.expected_terminal_stages
+                        or completed_stages >= backlog.expected_terminal_stages
                     ):
                         return
                     else:
@@ -1055,6 +1079,17 @@ class Coordinator(SessionGraphRunner):
                         pass
             else:
                 pass
+
+    def count_requests_by_replica(self, process: LogicalProcess) -> list[int]:
+        """Unfinished requests on each replica of a process."""
+        request_counts = [0] * process.num_replicas
+        for request_info in self.requests.values():
+            replica_index = request_info.replica_bindings.get(process.stage_names[0])
+            if request_info.counts_toward_admission and replica_index is not None:
+                request_counts[replica_index] += 1
+            else:
+                pass
+        return request_counts
 
     async def submit_request(
         self,
@@ -1135,6 +1170,7 @@ class Coordinator(SessionGraphRunner):
                 else terminal_stages
             ),
             counts_toward_admission=not should_bypass_admission,
+            replica_bindings=bindings,
         )
 
         # Create future for completion
@@ -1143,8 +1179,11 @@ class Coordinator(SessionGraphRunner):
         self.completion_futures[request_id] = future
         if stream_queue is not None:
             self.stream_queues[request_id] = stream_queue
+            # note (shichangs): A fast completion can retire the request before the entry send returns.
             self.stream_backlogs[request_id] = StreamBacklog(
-                undelivered_bytes=0, reader_idle_since_s=time.monotonic()
+                expected_terminal_stages=self.expected_terminal_stages(request_id),
+                undelivered_bytes=0,
+                reader_idle_since_s=time.monotonic(),
             )
         else:
             pass
@@ -1198,9 +1237,9 @@ class Coordinator(SessionGraphRunner):
             await self.release_submission(request_id, future)
             raise
 
-        # Update state
+        # note (shichangs): A stage can already have failed while the send was pending and still need an abort retry.
         info = self.requests.get(request_id)
-        if info is not None:
+        if info is not None and info.state == RequestState.PENDING:
             info.state = RequestState.RUNNING
         else:
             pass

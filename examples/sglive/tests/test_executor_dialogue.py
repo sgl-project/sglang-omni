@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from gateway.bar.state import Bar
 from gateway.executor import actions
 from gateway.executor import browser as executor_browser
 from gateway.executor import executor, model
@@ -20,6 +21,7 @@ from gateway.executor import wait as executor_wait
 from gateway.executor.executor import IGNORED, Ask, Executor
 from gateway.executor.screen import ScreenSample, reacted_to_send
 from gateway.executor.tabs import Tabs
+from gateway.session.tts import speech_text_for_event
 from patching import patch_all
 from PIL import Image, ImageDraw, ImageFont
 from playwright.async_api import Error as PlaywrightError
@@ -94,7 +96,7 @@ def line_executor(
     closed = [asyncio.Event() for _ in range(len(replies))]
 
     async def deltas(
-        client: httpx.AsyncClient, image: str, text: str
+        client: httpx.AsyncClient, image: str, text: str, system: str = ""
     ) -> AsyncIterator[str]:
         index = len(prompts)
         prompts.append(text)
@@ -257,6 +259,7 @@ def test_repeating_a_no_action_sent_claim_is_not_accepted(
             monkeypatch,
             [f"done {answer}\n", f"done {answer}\n"],
         )
+        agent.chinese = True
         agent.may_act.set()
         expected = "本次没有执行任何操作。" + answer
         assert await agent.run(task) == answer
@@ -284,6 +287,7 @@ def test_true_status_answers_still_reach_the_user(
     agent, prompts, closed = line_executor(
         monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
     )
+    agent.chinese = not task.isascii()
     agent.may_act.set()
     expected = (
         "本次没有执行任何操作。" + answer
@@ -309,6 +313,66 @@ def test_repeating_a_sent_claim_in_english_uses_an_english_prefix(
     assert asyncio.run(agent.run("Send the report")) == answer
     events = [call.args[0] for call in agent.emit.await_args_list]
     assert events[-1]["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "task",
+    ["Send José the report", "Send the report, I’m running late"],
+)
+def test_an_accent_or_a_curly_apostrophe_keeps_the_english_prefix(
+    monkeypatch: pytest.MonkeyPatch, task: str
+) -> None:
+    """A request with a letter outside ASCII and no Chinese got the Chinese prefix."""
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch, [f"done {answer}\n", f"done {answer}\n"]
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["answer"] == "No action was performed for this request. " + answer
+
+
+@pytest.mark.parametrize(
+    "chinese,task,note,retry_note",
+    [
+        (
+            False,
+            'Session so far:\nUser: "回复这封信，说明天见"\nThe user now says: "Send the report"',
+            "No action was performed for this request. ",
+            "Trying a different approach (1/2)",
+        ),
+        (
+            True,
+            'Session so far:\nUser: "Open the inbox"\nThe user now says: "把报告发出去"',
+            "本次没有执行任何操作。",
+            "换个办法再试（1/2）",
+        ),
+    ],
+)
+def test_notes_are_in_the_language_the_session_gives(
+    monkeypatch: pytest.MonkeyPatch,
+    chinese: bool,
+    task: str,
+    note: str,
+    retry_note: str,
+) -> None:
+    """An earlier request of the session in Chinese made the notes of an English request Chinese."""
+    answer = "Sent the report."
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot There is no Send button.\n", f"done {answer}\n", f"done {answer}\n"],
+    )
+    agent.chinese = chinese
+    agent.may_act.set()
+    assert asyncio.run(agent.run(task)) == answer
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert {
+        "type": "assistant_message",
+        "kind": "progress",
+        "text": retry_note,
+    } in events
+    assert events[-1]["answer"] == note + answer
 
 
 def chat_screen(
@@ -529,7 +593,7 @@ def test_a_draft_typed_in_the_same_reply_is_no_sign_of_a_send(
     assert len(typed) == 3
 
 
-def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
+def test_a_hold_that_begins_at_the_screenshot_before_a_send_drops_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     agent, prompts, closed = line_executor(
@@ -537,15 +601,16 @@ def test_words_that_begin_at_the_screenshot_before_a_send_hold_it(
         ["type See you at ten\nclick 953 944 发送\n", "done 没有发送。\n"],
     )
     monkeypatch.setattr(executor, "DESKTOP", True)
-    pressed = []
+    pressed, held = [], []
 
     async def execute(action: dict) -> dict:
         pressed.append((action["action"], agent.may_act.is_set()))
         return {"execution_method": "pointer"}
 
     async def screenshot() -> bytes:
-        if pressed and agent.may_act.is_careful and agent.may_act.is_set():
-            agent.may_act.user_speaks()
+        if pressed and not held:
+            held.append(True)
+            agent.may_act.clear()
             asyncio.get_running_loop().call_later(0.2, agent.may_act.set)
         else:
             pass
@@ -1029,6 +1094,62 @@ def test_repeated_unopenable_website_does_not_reach_step_cap(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("screen_changes", [False, True])
+def test_progress_between_failed_navigations(
+    monkeypatch: pytest.MonkeyPatch, screen_changes: bool
+) -> None:
+    """A progress update reset the retry count even when the page stayed put."""
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate, "progress The guide has not opened yet.\n"] + [navigate] * 4,
+        )
+        agent.execute = AsyncMock(side_effect=PlaywrightError("net::ERR_ABORTED"))
+        image = io.BytesIO()
+        Image.new("RGB", (16, 10), "white").save(image, "PNG")
+        first = agent.screenshot.return_value
+        agent.screenshot = AsyncMock(
+            side_effect=lambda: (
+                image.getvalue() if screen_changes and len(prompts) >= 2 else first
+            )
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") is None
+        assert agent.execute.await_count == (4 if screen_changes else 3)
+        assert agent.emit.await_args.args[0]["status"] == "stuck"
+
+    asyncio.run(run())
+
+
+def test_looking_again_does_not_repeat_a_navigation_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fresh look after two replies without actions counted the same failure twice."""
+    # Without a note, the last navigation would be held once and not run.
+    patch_all(monkeypatch, "executor", "NOTES", False)
+
+    async def run() -> None:
+        navigate = "goto https://course.test/guide\n"
+        agent, prompts, _ = fake_browser_executor(
+            monkeypatch,
+            [navigate] * 3
+            + ["The guide is loading.", "Still waiting.", navigate, "done Finished\n"],
+        )
+        agent.execute = AsyncMock(
+            side_effect=[PlaywrightError("net::ERR_ABORTED")] * 3 + [None]
+        )
+        agent.read_page_lines = AsyncMock(
+            side_effect=lambda: ["Chapter 1"] if prompts else ["Course catalog"]
+        )
+        agent.may_act.set()
+        assert await agent.run("Open the course guide") == "Finished"
+        assert agent.execute.await_count == 4
+
+    asyncio.run(run())
+
+
 def test_failed_navigation_restarts_count_on_a_changed_screen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1036,7 +1157,8 @@ def test_failed_navigation_restarts_count_on_a_changed_screen(
 
     async def run() -> None:
         agent, prompts, _ = fake_browser_executor(
-            monkeypatch, ["goto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"]
+            monkeypatch,
+            ["note offline\ngoto http://127.0.0.1:1/\n"] * 3 + ["done Finished\n"],
         )
         agent.execute = AsyncMock(
             side_effect=PlaywrightError("net::ERR_CONNECTION_REFUSED")
@@ -1049,6 +1171,7 @@ def test_failed_navigation_restarts_count_on_a_changed_screen(
         )
         agent.may_act.set()
         assert await agent.run("Open the website") == "Finished"
+        assert agent.execute.await_count == 3
 
     asyncio.run(run())
 
@@ -1494,3 +1617,365 @@ def test_a_candidate_screenshot_cannot_stop_the_previous_tasks_loading(
         agent.accept_request.assert_not_awaited()
 
     asyncio.run(run())
+
+
+def test_a_give_up_is_retried_with_a_new_screenshot_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot I cannot finish this task.", "done Finished."],
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "Finished."
+    assert any("previous attempt failed" in prompt for prompt in prompts)
+    assert len(agent.metrics) == 0
+
+
+def test_a_give_up_stops_after_two_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "cannot I cannot finish this task.",
+            "cannot I cannot finish this task.",
+            "cannot I cannot finish this task.",
+        ],
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "I cannot finish this task.",
+        "reason": "cannot",
+    }
+    assert sum("previous attempt failed" in prompt for prompt in prompts) >= 1
+    assert len(agent.metrics) == 0
+
+
+@pytest.mark.parametrize("case", ["stopped", "refused", "irreversible", "step_cap"])
+def test_a_give_up_is_not_retried_when_it_must_not_be(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["ignore"])
+    if case == "stopped":
+        agent.stopped.set()
+    elif case == "refused":
+        agent.has_refused = True
+    elif case == "irreversible":
+        agent.irreversible.append({"action": "click"})
+    elif case == "step_cap":
+        patch_all(monkeypatch, "executor", "MAX_STEPS", 0)
+    agent.may_act.set()
+    asyncio.run(agent.run("Do it"))
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_model_question_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    ask = AsyncMock(return_value="One")
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["question Which one?", "done Finished."], ask
+    )
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "Finished."
+    ask.assert_awaited_once()
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_plain_cannot_answer_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["done 页面写着不能退货"])
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == "页面写着不能退货"
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_a_user_decline_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch, ["click 500 500 Delete", "ignore"]
+    )
+    agent.is_risky = AsyncMock(return_value=True)
+    agent.confirm = AsyncMock(return_value=False)
+    agent.may_act.set()
+    asyncio.run(agent.run("Do it"))
+    assert agent.declined
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+@pytest.mark.parametrize("answer", ["Bob 周五来不了", "小明没有完成作业", "下雪停运"])
+def test_a_normal_answer_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, [f"done {answer}"])
+    agent.may_act.set()
+    assert asyncio.run(agent.run("Do it")) == answer
+    assert len(prompts) == 1
+    assert not any("Retrying" in prompt for prompt in prompts)
+
+
+def test_cannot_is_an_independent_line_and_tool_action() -> None:
+    assert actions.parse_action("cannot 找不到按钮") == {
+        "action": "cannot",
+        "text": "找不到按钮",
+    }
+    assert actions.parse_tool_call(
+        "<function=cannot><parameter=text>找不到按钮</parameter></function>",
+        actions.EXECUTOR_PARAMETERS,
+    ) == {"action": "cannot", "text": "找不到按钮"}
+
+
+def test_cannot_is_retried_twice_and_then_fails_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "找不到按钮",
+        "reason": "cannot",
+    }
+
+
+def test_a_normal_done_does_not_ask_the_model_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["done 已完成"])
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) == "已完成"
+    assert len(prompts) == 1
+
+
+def test_ignore_is_not_retried_and_ends_like_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["ignore"])
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is IGNORED
+    assert len(prompts) == 1
+
+
+def test_cannot_failure_shows_the_model_reason_in_the_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "继续", "route": "look"})
+    view = bar.apply(events[-1])
+    assert "找不到按钮" in view.notice
+    assert "The model stopped without completing the task." not in view.notice
+
+
+def test_cannot_is_in_every_line_format_and_not_copied_from_the_placeholder() -> None:
+    assert "cannot WHY" in executor_prompts.BROWSER_LINES
+    assert "cannot WHY" in executor_prompts.DESKTOP_LINES
+    assert "cannot WHY" in executor_prompts.CLIENT_LINES
+    assert "REASON" not in executor_prompts.BROWSER_LINES
+    assert "REASON" not in executor_prompts.DESKTOP_LINES
+    assert "REASON" not in executor_prompts.CLIENT_LINES
+
+
+def test_cannot_plus_click_does_not_execute_the_click(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        [
+            "cannot 找不到按钮\nclick 500 500 Continue",
+            "cannot 找不到按钮",
+            "cannot 找不到按钮",
+        ],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    agent.execute.assert_not_awaited()
+
+
+def test_cannot_plus_done_does_not_execute_done(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["cannot 找不到按钮\ndone 已完成", "cannot 找不到按钮", "cannot 找不到按钮"],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == 3
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert events[-1]["status"] == "failed"
+    assert events[-1]["answer"] == "找不到按钮"
+
+
+def test_cannot_inside_typed_text_is_not_a_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(
+        monkeypatch,
+        ["type first line\ncannot this is text\ndone Finished", "done Finished"],
+    )
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("Write the document")) == "Finished"
+    agent.execute.assert_awaited_once_with(
+        {"action": "type", "text": "first line\ncannot this is text"}
+    )
+
+
+def test_retry_progress_and_failure_are_visible_and_spoken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.chinese = True
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    progress = [event for event in events if event.get("kind") == "progress"]
+    assert progress
+    assert not any("progress 正在重试" in event["text"] for event in progress)
+    assert any("换个办法" in event["text"] for event in progress)
+    assert speech_text_for_event(events[-1]) == ("done", "找不到按钮")
+
+
+@pytest.mark.parametrize("max_steps,expected_prompts", [(1, 1), (2, 2), (3, 3)])
+def test_no_steps_left_does_not_retry(
+    monkeypatch: pytest.MonkeyPatch, max_steps: int, expected_prompts: int
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", max_steps)
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert len(prompts) == expected_prompts
+    events = [call.args[0] for call in agent.emit.await_args_list]
+    assert [event for event in events if event["type"] == "done"][-1] == {
+        "type": "done",
+        "status": "failed",
+        "answer": "找不到按钮",
+        "reason": "cannot",
+    }
+
+
+def test_retry_prompt_says_to_say_not_found_instead_of_substituting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, ["cannot 找不到按钮"] * 3)
+    agent.chinese = True
+    agent.may_act.set()
+
+    assert asyncio.run(agent.run("继续")) is None
+    assert any("找不到就说找不到" in prompt for prompt in prompts)
+    assert any("不要拿相近的代替" in prompt for prompt in prompts)
+
+
+def test_native_and_xml_cannot_tools_fail_with_the_model_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for native in (True, False):
+        agent, prompts, closed = line_executor(monkeypatch, [])
+        patch_all(monkeypatch, "executor", "STYLE", "tools")
+        agent.may_act.set()
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if native:
+                delta = {
+                    "tool_calls": [
+                        {
+                            "index": 0,
+                            "id": "cannot-id",
+                            "type": "function",
+                            "function": {
+                                "name": "cannot",
+                                "arguments": json.dumps({"text": "找不到按钮"}),
+                            },
+                        }
+                    ]
+                }
+            else:
+                delta = {
+                    "content": "<function=cannot><parameter=text>找不到按钮</parameter></function>"
+                }
+            event = {
+                "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+            }
+            return httpx.Response(
+                200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+            )
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            ) as client:
+                agent.http = client
+                assert await agent.run("继续") is None
+
+        asyncio.run(run())
+        events = [call.args[0] for call in agent.emit.await_args_list]
+        assert [event for event in events if event["type"] == "done"][-1] == {
+            "type": "done",
+            "status": "failed",
+            "answer": "找不到按钮",
+            "reason": "cannot",
+        }
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["tools", "native"])
+def test_a_cannot_retry_result_is_paired_with_the_tool_call(
+    monkeypatch: pytest.MonkeyPatch, native: bool
+) -> None:
+    agent, prompts, closed = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "STYLE", "tools")
+    agent.may_act.set()
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if native:
+            delta = {
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": "cannot-id",
+                        "type": "function",
+                        "function": {
+                            "name": "cannot",
+                            "arguments": json.dumps({"text": "cannot find the button"}),
+                        },
+                    }
+                ]
+            }
+        else:
+            delta = {
+                "content": "<function=cannot><parameter=text>cannot find the button</parameter></function>"
+            }
+        event = {
+            "choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls"}]
+        }
+        return httpx.Response(
+            200, text="data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            agent.http = client
+            assert await agent.run("Do it") is None
+
+    asyncio.run(run())
+    assert len(requests) >= 2
+    assert any(
+        "previous attempt failed" in json.dumps(body, ensure_ascii=False)
+        for body in requests[1:]
+    )

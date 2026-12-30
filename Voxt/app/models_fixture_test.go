@@ -21,7 +21,7 @@ func TestModelsFixtureCoverage(t *testing.T) {
 		for _, model := range scenario.models.Catalog {
 			kinds[string(model.Kind)], runtimes[string(model.Runtime)] = true, true
 		}
-		if strings.HasPrefix(scenario.name, "models-keep-") && scenario.name != "models-keep-unknown" {
+		if strings.HasPrefix(scenario.name, "models-keep-") && !strings.HasPrefix(scenario.name, "models-keep-resident-") && scenario.name != "models-keep-unknown" {
 			keepValues[scenario.models.Settings.Models.KeepLoaded] = true
 		}
 		for _, status := range scenario.models.Status {
