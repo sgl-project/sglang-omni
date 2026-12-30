@@ -13,6 +13,7 @@ import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
 from decimal import Decimal
+from os.path import commonprefix
 from typing import Literal, Protocol
 
 import httpx
@@ -1213,6 +1214,83 @@ class BrowserActions:
             raise PlaywrightError("Action interrupted by user input")
         else:
             pass
+
+    async def type_on_page(
+        self, text: str, target: tuple[int, int]
+    ) -> Literal["failed", "uncertain", "succeeded"]:
+        """Send the full text once when the page itself can take keys without choosing a field."""
+        focused = await self.answered(self.innermost())
+        if focused is None:
+            return "failed"
+        before = await self.answered(
+            focused.evaluate(
+                """e=>{
+                  if(!e.matches('body,html,canvas'))return null;
+                  const body=e.ownerDocument.body;
+                  if(!e.matches('canvas')&&body.querySelector(
+                    'input:not([type=hidden]),textarea,select,[contenteditable]:read-write,[role=textbox],[role=searchbox],iframe,frame'
+                  ))return null;
+                  return [body.innerText, e.matches('canvas')];
+                }"""
+            )
+        )
+        if before is None:
+            return "failed"
+        old, on_canvas = before
+        if on_canvas:
+            canvas = focused
+        else:
+            canvases = await self.answered(focused.query_selector_all("canvas:visible"))
+            self.handles.extend(canvases)
+            canvas = canvases[0] if len(canvases) == 1 else None
+        # Note (XXXXRT666): A space can move the screenshot before the page reports the scroll. Compare the canvas itself.
+        changed = None
+        if canvas is not None:
+            with suppress(PlaywrightError):
+                changed = await self.answered(
+                    canvas.evaluate_handle(
+                        """c=>{
+                          const {width,height}=c, before=c.toDataURL();
+                          return ()=>c.isConnected&&c.width===width&&c.height===height&&c.toDataURL()!==before;
+                        }"""
+                    )
+                )
+                self.handles.append(changed)
+        else:
+            pass
+        if (
+            not await self.answered(
+                focused.evaluate("e=>e.isConnected&&e.getRootNode().activeElement===e")
+            )
+            or self.tabs.typing_target != target
+        ):
+            return "failed"
+        self.check_uninterrupted()
+        await self.enter_text(text)
+        deadline = time.perf_counter() + REACTION_S
+        with suppress(PlaywrightError):
+            while time.perf_counter() < deadline and self.tabs.typing_target == target:
+                new = await self.answered(
+                    focused.evaluate("e=>e.ownerDocument.body.innerText")
+                )
+                start = len(commonprefix((old, new)))
+                end = start + len(new) - len(old)
+                if (
+                    end > start
+                    and new[end:] == old[start:]
+                    and new[start:end].strip() == text.strip()
+                ):
+                    return "succeeded"
+                elif (
+                    changed is not None
+                    and await self.answered(changed.evaluate("read=>read()"))
+                    and self.tabs.typing_target == target
+                ):
+                    return "succeeded"
+                else:
+                    pass
+                await asyncio.sleep(0.05)
+        return "uncertain"
 
     async def type_into_page(self, text: str) -> None:
         """Types where no text field has the focus, as into a game; fails if neither the screen nor the focus changes."""
