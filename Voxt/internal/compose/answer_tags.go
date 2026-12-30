@@ -57,11 +57,7 @@ func requestFromInput(input []string) string {
 	if len(input) == 0 {
 		return ""
 	}
-	request := input[0]
-	if len(input) > 1 && strings.HasSuffix(input[0], input[1]) {
-		request = input[1]
-	}
-	return request
+	return input[0]
 }
 
 func inputTemplateIntent(request, name string) (bool, bool) {
@@ -103,11 +99,8 @@ func inputTemplateIntent(request, name string) (bool, bool) {
 		namesFormat = namesFormat || len(clauseWords) == 1 && requestNamesFormat
 		namesIndefinitePrompt := nameIndex > 0 && (clauseWords[nameIndex-1] == "a" || clauseWords[nameIndex-1] == "an") && hasWord(clauseWords, "prompt", "prompts")
 		nameAt := strings.Index(clause, name)
-		namesTransformedPrompt := nameAt >= 0 && strings.Contains(clause[:nameAt], "改成") && strings.Contains(clause, "提示词")
+		namesTransformedPrompt := strings.Contains(clause[:nameAt], "改成") && strings.Contains(clause, "提示词")
 		if !namesFormat && !namesIndefinitePrompt && !namesTransformedPrompt {
-			continue
-		}
-		if nameAt < 0 {
 			continue
 		}
 		prefix := clause[:nameAt]

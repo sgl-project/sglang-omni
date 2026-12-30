@@ -152,22 +152,6 @@ func TestAnswerIgnoresEarlierTemplateRequest(t *testing.T) {
 	checkAnswerWithRequest(t, out, want, "make it formal", []string{"current source\nmake it formal", "write an instruction template"})
 }
 
-func TestAnswerUsesExplicitRequestLayout(t *testing.T) {
-	checkAnswerWithRequest(t, "OK: <selected_text>The quick brown fox</selected_text>", "OK: The quick brown fox", "\nmake it shorter", []string{"The quick brown fox\n\nmake it shorter"})
-	checkAnswerWithRequest(t, "<instruction>make it shorter</instruction> Done.", "make it shorter Done.", "\nmake it shorter", []string{"The quick brown fox\n\nmake it shorter"})
-}
-
-func TestAnswerKeepsControlMarkupWithCurrentRequest(t *testing.T) {
-	const out = "Use <|im_start|> literally"
-	input := []string{"Explain <|im_start|>\nexplain this marker", "explain this marker"}
-	for _, partial := range []bool{false, true} {
-		if got := CleanRewrite(out, input, partial); got != out {
-			t.Errorf("CleanRewrite(partial %v) = %q, want %q", partial, got, out)
-		}
-	}
-	checkAnswerInputs(t, out, out, input...)
-}
-
 func TestAnswerKeepsRequestedTemplatePrefixes(t *testing.T) {
 	const open = "<instruction>"
 	const template = open + "\n{task}\n"
