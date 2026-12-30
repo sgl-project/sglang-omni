@@ -294,13 +294,17 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         gateway.http = AsyncMock()
         speech = {"type": "response.output_text.delta", "delta": "I will bring it."}
 
-        async def hear(by_sound: str, by_text: str, second: str = "no") -> None:
+        async def hear(
+            by_sound: str, by_text: str, second: str = "no", during: str = "person"
+        ) -> None:
             """The user says something, and the chat server is asked whom it was for."""
 
             def answer(_, json, **options):
                 system, content = json["messages"][0], json["messages"][-1]["content"]
                 said = by_sound if content[0]["type"] == "audio_url" else by_text
-                if system["content"] == minicpm55.IS_FOR_SGLIVE_PROMPT:
+                if system["content"] == minicpm55.IS_FOR_TASK_PROMPT:
+                    said = during
+                elif system["content"] == minicpm55.IS_FOR_SGLIVE_PROMPT:
                     said = second
                 elif system["role"] != "system":
                     said = "the words"
@@ -374,9 +378,15 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
                 await hear("person", "person")
                 await self.say_and_call("f", "stop", spoke=False, words="not now, Ben")
             assert [c for c, _ in self.results()[count:]] == ["f"] and hooks.running()
-            # A short correction can look like words for nobody.
-            await hear("nobody", "nobody")
+            # During a task, only what belongs to it counts, also when it looks like words for nobody.
+            await hear("nobody", "nobody", during="Task")
             assert hooks.talk_for() == minicpm55.SGLIVE
+            await hear("assistant", "assistant", during="nobody")
+            assert hooks.talk_for() == minicpm55.OTHERS
+            gateway.pending_question = "Which one?"
+            await hear("nobody", "nobody", during="nobody")
+            assert hooks.talk_for() == minicpm55.SGLIVE
+            gateway.pending_question = None
             await self.say_and_call("g", "stop", spoke=False, words="Stop.")
             assert not hooks.running()
 

@@ -242,6 +242,27 @@ IS_FOR_SGLIVE_PROMPT = """SGLive is a voice assistant that works on the user's c
 yes: they greet or thank it, or ask about it; or they want something done, found or changed that is on a computer, also when they only state the wish or what is wrong.
 no: they are about things in the room, about people or about the day; they tell a story, teach, sell something or read out numbers; or it is a remark that needs no answer."""
 IS_FOR_SGLIVE = "Are the words in the recording for SGLive? yes or no"
+# The question while a task runs, which knows the task: a remark to somebody else changed it otherwise.
+IS_FOR_TASK_PROMPT = """SGLive is a voice assistant that is doing a task on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a video. Given the task and the new words, whom are the new words for? Answer with one word. task: they correct the task, add something to it or take something away, stop or delay it, ask how it goes, or ask for something else that a computer can do or find, also when they are only a name, a number, a color or a time that fits the task. person: another person in the room, often addressed by name, or asked for something that has nothing to do with the task. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud about something else.
+Examples:
+Order two lamps. | In green, please. -> task
+Order two lamps. | No, three. -> task
+Order two lamps. | Without the bulbs. -> task
+Order two lamps. | Hold on, not yet. -> task
+Order two lamps. | Nora, is the soup ready? -> person
+Order two lamps. | Close the door behind you, please. -> person
+Order two lamps. | Yes, I'm at home. Come by at six. -> phone
+Order two lamps. | Where is my scarf. -> nobody
+Order two lamps. | Welcome back to the show. -> audience
+给诺拉发消息说我晚到。 | 晚到二十分钟。 -> task
+给诺拉发消息说我晚到。 | 不对，发给老张。 -> task
+给诺拉发消息说我晚到。 | 加个笑脸。 -> task
+给诺拉发消息说我晚到。 | 先等等。 -> task
+给诺拉发消息说我晚到。 | 老张，汤好了没有？ -> person
+给诺拉发消息说我晚到。 | 出去把门带上。 -> person
+给诺拉发消息说我晚到。 | 嗯，我在家，六点过来吧。 -> phone
+给诺拉发消息说我晚到。 | 围巾哪儿去了。 -> nobody
+给诺拉发消息说我晚到。 | 欢迎回到节目。 -> audience"""
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
 STOP_OR_CHANGE_PROMPT = """An assistant is carrying out a task on the user's computer when the user says something. Does the task end, or does it go on in a changed way? Answer with one word. stop: the user wants the work to end or to pause, or will do it alone, whatever the reason. change: the user says what the assistant should do differently, or next.
@@ -432,13 +453,19 @@ class MiniCPMFront(SophonFront):
         self.talk, self.whom = [], None
 
     async def whom_for(self, pcm: bytes) -> str:
-        """OTHERS when neither the sound nor its transcript is for SGLive. During a task, words for nobody count as a correction."""
+        """OTHERS when neither the sound nor its transcript is for SGLive; during a task, when the transcript has nothing to do with it."""
         sound = recording(pcm)
         before = NO_REQUEST
         if self.request:
             before = f"The user's last request to SGLive was: {self.request[-300:]}"
         written = asyncio.create_task(self.ask_chat(None, sound, TRANSCRIBE))
+        pending = self.gateway.pending_confirm
+        asked = pending and not pending.done() or self.gateway.pending_question
         try:
+            if self.running() and not asked:
+                question = f"{self.request[-300:]} | {await written}"
+                answer = await self.ask_chat(IS_FOR_TASK_PROMPT, question)
+                return SGLIVE if "task" in answer else OTHERS
             question = f"{before}\n{WHOM.format(' in the recording')}"
             heard = await self.ask_chat(WHOM_PROMPT, sound, question)
             if SGLIVE in heard:
@@ -452,8 +479,8 @@ class MiniCPMFront(SophonFront):
             elif self.running():
                 return SGLIVE
             else:
-                asked = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
-                return SGLIVE if "yes" in asked else OTHERS
+                answer = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
+                return SGLIVE if "yes" in answer else OTHERS
         except (httpx.HTTPError, LookupError, ValueError):
             return SGLIVE
         finally:
