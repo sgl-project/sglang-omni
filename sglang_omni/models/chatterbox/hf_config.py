@@ -8,6 +8,33 @@ from transformers import LlamaConfig
 MODEL_TYPE = "chatterbox_tts"
 ARCHITECTURE = "ChatterboxMultilingualTTS"
 
+# note: the multilingual model ships one voice per code in upstream SUPPORTED_LANGUAGES
+SUPPORTED_LANGUAGES: dict[str, str] = {
+    "ar": "Arabic",
+    "da": "Danish",
+    "de": "German",
+    "el": "Greek",
+    "en": "English",
+    "es": "Spanish",
+    "fi": "Finnish",
+    "fr": "French",
+    "he": "Hebrew",
+    "hi": "Hindi",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "ms": "Malay",
+    "nl": "Dutch",
+    "no": "Norwegian",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "sv": "Swedish",
+    "sw": "Swahili",
+    "tr": "Turkish",
+    "zh": "Chinese",
+}
+
 TEXT_VOCAB_SIZE = 2454
 SPEECH_VOCAB_SIZE = 8194
 TEXT_SOT_TOKEN_ID = 255

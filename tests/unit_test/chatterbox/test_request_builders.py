@@ -5,11 +5,16 @@ from __future__ import annotations
 
 import base64
 import io
+from unittest import mock
 
 import pytest
 import soundfile as sf
 import torch
+from fastapi.testclient import TestClient
 
+from sglang_omni.client.client import Client
+from sglang_omni.client.types import GenerateRequest, SpeechResult
+from sglang_omni.models.chatterbox.config import ChatterboxPipelineConfig
 from sglang_omni.models.chatterbox.payload_types import ChatterboxState
 from sglang_omni.models.chatterbox.request_builders import (
     ChatterboxPreprocessor,
@@ -18,6 +23,8 @@ from sglang_omni.models.chatterbox.request_builders import (
 from sglang_omni.models.chatterbox.stages import drop_invalid_tokens
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.pipeline_state import load_state
+from sglang_omni.serve.openai_api import create_app
+from sglang_omni.utils.imports import import_string
 
 
 def speech_request(**overrides: object) -> OmniRequest:
@@ -95,7 +102,7 @@ def test_unsupported_languages_fail_with_the_whitelist() -> None:
         parse_request(speech_request(tts_params={"language": "aa"}))
 
 
-def test_http_language_display_names_map_to_language_codes() -> None:
+def test_parse_request_maps_language_display_names_to_codes() -> None:
     assert (
         parse_request(speech_request(tts_params={"language": "Spanish"})).language_id
         == "es"
@@ -107,6 +114,50 @@ def test_http_language_display_names_map_to_language_codes() -> None:
     assert (
         parse_request(speech_request(tts_params={"language": "Auto"})).language_id
         is None
+    )
+
+
+def test_the_shared_http_validator_accepts_display_names_and_two_letter_codes(
+    tmp_path,
+) -> None:
+    """Requests must reach the parser through the HTTP boundary, not just parse_request."""
+    pipeline = ChatterboxPipelineConfig(model_path=str(tmp_path))
+    seen_language_ids: list[str | None] = []
+
+    async def record_speech(gen_req: GenerateRequest, **kwargs: object) -> SpeechResult:
+        seen_language_ids.append(
+            (gen_req.metadata or {}).get("tts_params", {}).get("language")
+        )
+        return SpeechResult(
+            audio_bytes=b"RIFF",
+            mime_type="audio/wav",
+            format="wav",
+            sample_rate=24000,
+            finish_reason="stop",
+        )
+
+    backend = mock.create_autospec(Client, instance=True)
+    backend.speech = record_speech
+    client = TestClient(
+        create_app(
+            backend,
+            model_name="tts",
+            max_speech_input_chars=pipeline.max_speech_input_chars,
+            speech_request_validator_cls=import_string(
+                pipeline.speech_request_validator_factory
+            ),
+            additional_speech_languages=pipeline.additional_speech_languages,
+        )
+    )
+    for language in ("Arabic", "ar"):
+        response = client.post(
+            "/v1/audio/speech", json={"input": "hello", "language": language}
+        )
+        assert response.status_code == 200, response.text
+    assert seen_language_ids == ["Arabic", "ar"]
+    assert (
+        parse_request(speech_request(tts_params={"language": "Arabic"})).language_id
+        == "ar"
     )
 
 

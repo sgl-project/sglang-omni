@@ -13,7 +13,7 @@ from sglang_omni.config.schema import (
     PipelineConfig,
     StageConfig,
 )
-from sglang_omni.models.chatterbox.hf_config import ARCHITECTURE
+from sglang_omni.models.chatterbox.hf_config import ARCHITECTURE, SUPPORTED_LANGUAGES
 
 PACKAGE = "sglang_omni.models.chatterbox"
 MAX_REQUEST_CHARACTERS = 4_096
@@ -79,6 +79,12 @@ class ChatterboxPipelineConfig(PipelineConfig):
     speech_request_validator_factory: ClassVar[str | None] = (
         f"{PACKAGE}.request_builders.ChatterboxSpeechRequestValidator"
     )
+    # note: the shared HTTP validator only accepts SUPPORTED_TTS_LANGUAGES; this
+    # override lets the upstream display names and the two-letter codes reach
+    # the request parser, which maps them onto the per-language voice packs.
+    additional_speech_languages: ClassVar[frozenset[str]] = frozenset(
+        SUPPORTED_LANGUAGES
+    ) | frozenset(SUPPORTED_LANGUAGES.values())
     max_speech_input_chars: ClassVar[int] = MAX_REQUEST_CHARACTERS
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "preprocessing": ChatterboxPreprocessingStageConfig,

@@ -10,12 +10,18 @@ from sglang_omni.models.chatterbox.config import (
     ChatterboxEngineFactoryArgs,
     ChatterboxPipelineConfig,
 )
-from sglang_omni.models.chatterbox.hf_config import ARCHITECTURE
+from sglang_omni.models.chatterbox.hf_config import ARCHITECTURE, SUPPORTED_LANGUAGES
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 
 
 def test_the_checkpoint_architecture_selects_the_pipeline() -> None:
     assert PIPELINE_CONFIG_REGISTRY.get_config(ARCHITECTURE) is ChatterboxPipelineConfig
+
+
+def test_additional_speech_languages_wire_the_shared_http_validator() -> None:
+    assert ChatterboxPipelineConfig.additional_speech_languages == (
+        frozenset(SUPPORTED_LANGUAGES) | frozenset(SUPPORTED_LANGUAGES.values())
+    )
 
 
 def test_the_stage_chain_is_preprocessing_engine_vocoder() -> None:

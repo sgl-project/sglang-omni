@@ -12,6 +12,7 @@ import torch
 from sglang_omni.models.chatterbox.hf_config import (
     MAX_NEW_SPEECH_TOKENS,
     S3GEN_SAMPLE_RATE,
+    SUPPORTED_LANGUAGES,
 )
 from sglang_omni.models.chatterbox.payload_types import ChatterboxState
 from sglang_omni.proto.request import OmniRequest, StagePayload
@@ -24,32 +25,6 @@ REQUEST_ERROR_PREFIX = "Chatterbox request:"
 REFERENCE_AUDIO_FIELDS = ("audio_path", "ref_audio", "audio")
 # note: the official SeedTTS benchmark sends max_new_tokens=2048 by default.
 MAX_REQUEST_NEW_TOKENS = 2048
-# note: the multilingual model ships one voice per code in upstream SUPPORTED_LANGUAGES
-SUPPORTED_LANGUAGES: dict[str, str] = {
-    "ar": "Arabic",
-    "da": "Danish",
-    "de": "German",
-    "el": "Greek",
-    "en": "English",
-    "es": "Spanish",
-    "fi": "Finnish",
-    "fr": "French",
-    "he": "Hebrew",
-    "hi": "Hindi",
-    "it": "Italian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "ms": "Malay",
-    "nl": "Dutch",
-    "no": "Norwegian",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "ru": "Russian",
-    "sv": "Swedish",
-    "sw": "Swahili",
-    "tr": "Turkish",
-    "zh": "Chinese",
-}
 DEFAULT_CFG_WEIGHT = 0.5
 DEFAULT_EXAGGERATION = 0.5
 DEFAULT_TEMPERATURE = 0.8
