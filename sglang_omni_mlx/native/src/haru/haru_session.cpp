@@ -244,9 +244,7 @@ Frame DuplexSession::Step(const std::vector<float> &user_frame) {
                    mx::reshape(latent_, {1, 1, config.latent_dim}), user_latent,
                    mx::full(mx::Shape{1, 1}, 1.0f, mx::float32),
                    mx::full(mx::Shape{1, 1}, 1.0f, mx::float32));
-  mx::array hidden = model_.Backbone(embeddings, caches_);
-  mx::eval(hidden);
-  return Emit(hidden);
+  return Emit(model_.Backbone(embeddings, caches_));
 }
 
 mx::array DuplexSession::PreparedLogits(const mx::array &last_hidden) {

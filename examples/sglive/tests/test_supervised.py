@@ -400,7 +400,10 @@ def test_a_public_sglang_server_can_still_turn_thinking_off(
         ("kimi-k3", None),
         ("kimi-k3.1-pro", None),
         ("moonshotai/Kimi-K3", None),
-        ("kimi-k2.6", 0),
+        ("kimi-k2.7-code", None),
+        ("kimi-k2.6", None),
+        ("kimi-k2.5", None),
+        ("kimi-k2", 0),
         ("Qwen/Qwen3.8-27B", 0),
     ],
 )
@@ -437,6 +440,7 @@ def test_a_request_shape_keeps_its_token_field_for_openai_models(
         ("kimi-k3", None, "disabled", "low", None),
         ("moonshotai/Kimi-K3.1-Pro", "high", "disabled", "high", None),
         ("kimi-k3", None, "enabled", None, "enabled"),
+        ("kimi-k2.7-code", None, "disabled", "low", None),
         ("kimi-k2.6", None, "disabled", None, "disabled"),
     ],
 )
@@ -455,7 +459,8 @@ def test_kimi_k3_thinks_at_low_effort_where_voxt_turns_thinking_off(
         body = with_reasoning(line_body(model, "image", "text"), reasoning, LOCAL_URL)
         assert body.get("reasoning_effort") == effort
         assert body.get("thinking") == ({"type": sent} if sent else None)
-        assert body["max_tokens"] == LINE_MAX_TOKENS + bool(effort) * REASONING_TOKENS
+        thinks = model != "kimi-k2.6"
+        assert body["max_tokens"] == LINE_MAX_TOKENS + thinks * REASONING_TOKENS
 
 
 def test_an_effort_set_in_voxt_wins_for_kimi_k3(

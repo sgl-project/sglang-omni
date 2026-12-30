@@ -649,7 +649,8 @@ def merge_cases(
     """Add new cases and new comments; keep every adjudication already made.
 
     A case already in the file keeps its own defects (their kind, rule and
-    lines are the adjudication) and gains only comments it did not have.
+    lines are the adjudication) and gains only comments it did not have; a
+    comment whose label was retired for a replacing label stays out.
     Its materials and revisions are refreshed from the draft. The split and the
     tags are decisions too: a refreshed case keeps them, and a new revision takes
     the split its pull request already has.
@@ -665,7 +666,9 @@ def merge_cases(
             merged.append(draft)
             by_id[draft.sample_id] = draft
         else:
-            known = {defect.defect_id for defect in current.labeled_defects}
+            known = {
+                defect.defect_id for defect in current.labeled_defects
+            } | current.retired_label_ids
             defects = list(current.labeled_defects) + [
                 defect
                 for defect in draft.labeled_defects

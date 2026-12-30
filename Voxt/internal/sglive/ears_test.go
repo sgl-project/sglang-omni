@@ -56,7 +56,7 @@ func TestEars(t *testing.T) {
 		}
 		return string(wav) + " with " + words, nil
 	}
-	ears, err := Listen(recognize, func(_, m string) { logs = append(logs, m) })
+	ears, err := Listen(recognize, nil, func(_, m string) { logs = append(logs, m) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestEarsAreCancelled(t *testing.T) {
 		<-ctx.Done()
 		close(stopped)
 		return "", ctx.Err()
-	}, func(_, m string) { t.Error("logged", m) })
+	}, nil, func(_, m string) { t.Error("logged", m) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,12 +122,47 @@ func TestEarsTimeOutOnce(t *testing.T) {
 	ears, err := Listen(func(ctx context.Context, _ []byte, _ string) (string, error) {
 		<-ctx.Done()
 		return "", errors.New("no answer") // a recognizer need not pass on the cause
-	}, func(_, _ string) {})
+	}, nil, func(_, _ string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(ears.Close)
 	if status, answer := ask(t, speech(t, t.Context(), ears.Address, "long")); status != http.StatusGatewayTimeout {
 		t.Errorf("answered %d %s", status, answer)
+	}
+}
+
+// TestEarsPolish: a request comes back polished, or as it was said, and the log has
+// none of the words.
+func TestEarsPolish(t *testing.T) {
+	var logs []string
+	ears, err := Listen(nil, func(_ context.Context, words string) (string, error) {
+		if words == "um stop" {
+			return "", errors.New("the service refused: um stop")
+		}
+		return strings.TrimPrefix(words, "um "), nil
+	}, func(_, m string) { logs = append(logs, m) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ears.Close()
+	for _, test := range []struct {
+		body, want string
+		status     int
+	}{
+		{`{"text":"um open Notes"}`, `{"text":"open Notes"}`, 200},
+		{`{"text":"um stop"}`, `{"text":"um stop"}`, 200},
+		{`open`, "unreadable", 400},
+	} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ears.Address+"/polish", strings.NewReader(test.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, answer := ask(t, request); status != test.status || answer != test.want {
+			t.Errorf("%s: %d %s", test.body, status, answer)
+		}
+	}
+	if len(logs) != 1 || strings.Contains(logs[0], "stop") {
+		t.Errorf("logs: %q", logs)
 	}
 }

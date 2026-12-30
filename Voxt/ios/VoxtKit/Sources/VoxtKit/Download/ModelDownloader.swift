@@ -192,7 +192,8 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
     /// Where the models take turns in memory the 4B is a trial, so its download is asked for apart.
     /// `root` and `configuration`: tests only; the app's are the defaults of `background`.
     public static func forBuild(catalog: Data?, baseURL: String?, models: URL, root: URL? = nil,
-                                configuration: URLSessionConfiguration? = nil) -> ModelDownloader? {
+                                configuration: URLSessionConfiguration? = nil,
+                                freeBytes: @escaping @Sendable (URL) -> Int64 = { ModelDownloader.volumeFreeBytes($0) }) -> ModelDownloader? {
         let asks = LocalEngines.littleMemory
         guard let base = baseURL.flatMap(URL.init(string:)), base.scheme == "https",
               let catalog = catalog.flatMap({ try? ModelCatalog(data: $0) }) else { return nil }
@@ -201,7 +202,7 @@ public final class ModelDownloader: NSObject, ObservableObject, URLSessionDownlo
             return background(catalog: catalog, baseURL: base, mirrors: mirrors, asksForCleanup: asks, reuseFolders: [models])
         }
         return ModelDownloader(catalog: catalog, baseURL: base, mirrors: mirrors, root: root, configuration: configuration,
-                               asksForCleanup: asks, reuseFolders: [models])
+                               asksForCleanup: asks, reuseFolders: [models], freeBytes: freeBytes)
     }
 
     /// Where Hugging Face cannot be reached, hf-mirror.com serves the same paths; any other host has no mirror.

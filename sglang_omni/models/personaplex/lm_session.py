@@ -7,7 +7,8 @@ A Moshi session never reads the first caller frame and reads frame j at forward 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 
 import torch
 from sentencepiece import SentencePieceProcessor
@@ -15,7 +16,7 @@ from sglang.srt.managers.schedule_batch import Req
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.models.personaplex.architecture import TEXT_MARKER_IDS
-from sglang_omni.models.personaplex.payload_types import PersonaPlexState
+from sglang_omni.models.personaplex.payload_types import UNIT_FORMAT, PersonaPlexState
 from sglang_omni.models.personaplex.request_builders import (
     LMInputs,
     RequestSampling,
@@ -25,10 +26,17 @@ from sglang_omni.models.personaplex.request_builders import (
     request_sampling,
     timeline_from_state,
 )
+from sglang_omni.models.personaplex.session_hooks import (
+    CALLER_FRAMES,
+    is_empty_end_of_input,
+)
 from sglang_omni.models.personaplex.timeline import Timeline, no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
-from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.ar_session import (
+    ARSessionAdapter,
+    ARSessionPreparation,
+)
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 WORD_BOUNDARY = "▁"
@@ -50,6 +58,8 @@ class LMHistory:
 class LMSessionState:
     sampling: RequestSampling
     history: LMHistory | None = None
+    # The unit in progress when the LM is its own Session node.
+    unit_chunk: TimedChunk | None = None
 
 
 class PersonaPlexSessionAdapter(ARSessionAdapter):
@@ -76,6 +86,38 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         # Note (wilsonzheng0327): The bridge registers a session before calling
         # open, so a close can follow an open that raised.
         self.states.pop(session_identity, None)
+
+    def prepare_unit(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> ARSessionPreparation:
+        if chunk.format == UNIT_FORMAT:
+            self.states[session_identity].unit_chunk = chunk
+            payload.data = chunk.payload
+        else:
+            pass
+        return ARSessionPreparation(bypass_generation=is_empty_end_of_input(chunk))
+
+    def complete_without_generation(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> StagePayload:
+        return self.finish_input(session_identity, payload)
+
+    def flush(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> Iterable[TimedChunk]:
+        """The finished unit for code2wav's node; an LM that shares its node returns it as the result."""
+        unit_chunk = self.states[session_identity].unit_chunk
+        if unit_chunk is None:
+            return ()
+        else:
+            state = self.complete_unit(session_identity, request_data)
+            return (replace(unit_chunk, payload=state.to_dict()),)
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
@@ -120,7 +162,9 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> SGLangARRequestData:
         session = self.states[session_identity]
-        state = PersonaPlexState.from_dict(payload.data)
+        state = PersonaPlexState.from_dict(
+            chunk.payload if chunk.format == CALLER_FRAMES else payload.data
+        )
         if session.history is None:
             session.history = self.start_history(session, state)
         else:
@@ -161,12 +205,24 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
             max_new_tokens=max_new_tokens,
             temperature=session.sampling.text_temperature,
         )
+        history.model_inputs["silences_agent"] = state.silences_agent
         data.talker_model_inputs = history.model_inputs
         return data
 
     def result(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
     ) -> StagePayload:
+        payload = request_data.stage_payload
+        if self.states[session_identity].unit_chunk is None:
+            payload.data = self.complete_unit(session_identity, request_data).to_dict()
+        else:
+            payload.data = {}
+        return payload
+
+    def complete_unit(
+        self, session_identity: SessionIdentity, request_data: SGLangARRequestData
+    ) -> PersonaPlexState:
+        """Commit the unit's frames to the session history and return them."""
         history = self.states[session_identity].history
         frames = history.model_inputs["pending_frames"]
         text_ids = [history.next_text_id]
@@ -177,11 +233,9 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         codes = torch.stack(frames).cpu() if frames else no_codes()
         frames.clear()
         history.model_inputs["frames"].clear()
-        payload = request_data.stage_payload
-        payload.data = PersonaPlexState(
+        return PersonaPlexState(
             codes=codes, text_ids=text_ids, text=self.spoken_words(history, text_ids)
-        ).to_dict()
-        return payload
+        )
 
 
 __all__ = ["PersonaPlexSessionAdapter"]

@@ -82,7 +82,9 @@ func TestThinkingDefaultNamed(t *testing.T) {
 			s.General.Language = lang
 			s.Providers.LLM = []settings.Provider{{ID: "deepseek", Generation: settings.Generation{Thinking: llm.ThinkOn}}}
 		})
-		snap(a, session.Snapshot{Kind: store.KindRewrite, State: session.Composing, LLM: session.Model{ID: "deepseek"}, Raw: "make it shorter"})
+		// Translate and Rewrite keep their recording preview; Transcribe still
+		// exercises the working capsule's thinking controls.
+		snap(a, session.Snapshot{Kind: store.KindTranscribe, State: session.Composing, LLM: session.Model{ID: "deepseek"}, Raw: "make it shorter"})
 		on, off := i18n.T("%s (default)", i18n.T("On")), i18n.T("Thinking level: %s (default)", i18n.T("On"))
 		// The capsule names the setting, not an action (#4066).
 		if want := map[string]string{"en": "Thinking level: On (default)", "zh-Hans": "思考强度：已开启（默认）"}[lang]; off != want {
