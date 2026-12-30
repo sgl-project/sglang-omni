@@ -22,22 +22,19 @@ from tests.unit_test.pipeline.helpers import run_scheduler
 
 
 @pytest.mark.parametrize(
-    ("is_cuda", "arguments", "expected_schedule", "expected_window_lengths"),
+    ("arguments", "expected_schedule", "expected_window_lengths"),
     [
-        (True, {}, (20, (24, 32), 45), (20, 44, 52, 65)),
-        (True, {"window_cuda_graphs": False}, (40, (), 45), None),
+        ({}, (20, (24, 32), 45), (20, 44, 52, 65)),
+        ({"window_cuda_graphs": False}, (40, (), 45), None),
         (
-            True,
             {"stream_stride": 10, "stream_followup_stride_ramp": ()},
             (10, (), 45),
             (10, 55, 65),
         ),
-        (False, {}, (40, (), 45), None),
     ],
 )
 def test_only_the_graph_decoder_starts_with_a_short_window(
     monkeypatch: pytest.MonkeyPatch,
-    is_cuda: bool,
     arguments: dict[str, bool | int | tuple[int, ...]],
     expected_schedule: tuple[int, tuple[int, ...], int],
     expected_window_lengths: tuple[int, ...] | None,
@@ -58,10 +55,15 @@ def test_only_the_graph_decoder_starts_with_a_short_window(
         streaming_vocoder, "build_window_graph_decoder", build_window_graph_decoder
     )
     monkeypatch.setattr(
-        stages, "current_platform", SimpleNamespace(is_cuda=lambda: is_cuda)
+        stages, "current_platform", SimpleNamespace(is_cuda=lambda: True)
+    )
+    monkeypatch.setattr(
+        stages,
+        "resolve_concrete_device",
+        lambda device, gpu_id: torch.device("cuda", 0),
     )
 
-    scheduler = stages.create_vocoder_executor("unused", device="cpu", **arguments)
+    scheduler = stages.create_vocoder_executor("unused", **arguments)
 
     assert (
         scheduler.stream_stride,
@@ -71,6 +73,24 @@ def test_only_the_graph_decoder_starts_with_a_short_window(
     assert built_window_lengths == (
         [] if expected_window_lengths is None else [expected_window_lengths]
     )
+
+
+@pytest.mark.parametrize("is_cuda_host", [True, False])
+def test_a_vocoder_on_the_cpu_decodes_without_graphs(
+    monkeypatch: pytest.MonkeyPatch, is_cuda_host: bool
+) -> None:
+    """On a CUDA host the graph decoder was built for the CPU as well, and the vocoder did not start."""
+    codec = FakeFishCodec(frame_length=4)
+    monkeypatch.setattr(stages, "_resolve_checkpoint", lambda model_path: model_path)
+    monkeypatch.setattr(stages, "load_codec", lambda checkpoint, device: codec)
+    monkeypatch.setattr(
+        stages, "current_platform", SimpleNamespace(is_cuda=lambda: is_cuda_host)
+    )
+
+    scheduler = stages.create_vocoder_executor("unused", device="cpu")
+
+    assert scheduler.decode_window is None
+    assert (scheduler.stream_stride, scheduler.stream_followup_stride_ramp) == (40, ())
 
 
 def test_fish_vocoder_batches_and_trims_audio_by_code_length(
@@ -85,7 +105,6 @@ def test_fish_vocoder_batches_and_trims_audio_by_code_length(
         device="cpu",
         max_batch_size=4,
         max_batch_wait_ms=50,
-        window_cuda_graphs=False,
     )
     assert scheduler.stream_stride == 40
     assert scheduler.stream_followup_stride == 45

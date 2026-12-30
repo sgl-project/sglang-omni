@@ -549,7 +549,12 @@ def create_vocoder_executor(
     device = str(resolve_concrete_device(device, gpu_id))
     checkpoint_dir = _resolve_checkpoint(model_path)
     codec = load_codec(checkpoint_dir, device)
-    uses_window_graphs = window_cuda_graphs and current_platform.is_cuda()
+    # note (xinlij): the vocoder can be placed on the CPU of a CUDA host, where neither the graphs nor the float16 decoder run.
+    uses_window_graphs = (
+        window_cuda_graphs
+        and current_platform.is_cuda()
+        and torch.device(device).type == "cuda"
+    )
     if stream_stride is None:
         stream_stride = (
             GRAPH_STREAM_STRIDE if uses_window_graphs else EAGER_STREAM_STRIDE
