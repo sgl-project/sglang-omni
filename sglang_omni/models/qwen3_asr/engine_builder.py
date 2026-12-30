@@ -134,8 +134,19 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             )
         else:
             pass
-        if no_speech_head_path is not None and not enable_pre_lm_encoder:
-            raise ValueError("no_speech_head_path requires enable_pre_lm_encoder=True")
+        if no_speech_head_path is not None:
+            if not no_speech_head_path.strip():
+                raise ValueError(
+                    "no_speech_head_path must be a non-empty file path when set"
+                )
+            else:
+                pass
+            if not enable_pre_lm_encoder:
+                raise ValueError(
+                    "no_speech_head_path requires enable_pre_lm_encoder=True"
+                )
+            else:
+                pass
         else:
             pass
         self.max_running_requests = max_running_requests
@@ -375,6 +386,12 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
             )
         else:
             pass
+        if self.uses_torch_mps() and self.no_speech_head_path is not None:
+            raise ValueError(
+                "no_speech_head_path is unsupported on Torch MPS because the pre-LM encoder service is not built"
+            )
+        else:
+            pass
         super().validate_before_infrastructure(server_args)
         # Replace sglang's per-request decode and speculative mrope positions
         # with text-only equivalents before any forward runs.
@@ -524,12 +541,6 @@ class Qwen3ASREngineBuilder(AsrEngineBuilder[Qwen3ASRRequestData]):
         generation_cuda_graph_enabled: bool,
     ) -> None:
         if self.uses_torch_mps():
-            if self.no_speech_head_path is not None:
-                raise ValueError(
-                    "no_speech_head_path is unsupported on Torch MPS because the pre-LM encoder service is not built"
-                )
-            else:
-                pass
             # Note (yexiaodong): Torch MPS encodes audio inside model prefill,
             # while the pre-LM service owns CUDA-only streams and graphs. The
             # shared multimodal routine still requires its cache singleton.

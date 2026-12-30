@@ -712,8 +712,25 @@ def test_encode_attaches_no_speech_probability_tensor_without_host_sync(
         no_speech_probability_tensor, torch.Tensor
     ), "encoder service must store no_speech_prob_tensor as a tensor"
     assert (
+        no_speech_probability_tensor.device.type == "cpu"
+    ), "no_speech_prob_tensor must be staged on host CPU before future completion"
+    assert (
         0.5 < float(no_speech_probability_tensor.item()) <= 1.0
     ), "positive pooled features with positive weights must yield probability above 0.5"
+
+    cached_item = make_item(9, 3)
+    service.encode_item(cached_item)
+    cached_probability = cached_item.model_specific_data["no_speech_prob_tensor"]
+    assert (
+        isinstance(cached_probability, torch.Tensor)
+        and cached_probability.device.type == "cpu"
+    ), "cache-hit path must also attach a host CPU no_speech_prob_tensor"
+    assert float(cached_probability.item()) == pytest.approx(
+        float(no_speech_probability_tensor.item())
+    ), "cache-hit no_speech_prob must match the fresh encode probability"
+
+    with pytest.raises(ValueError, match="non-empty file path"):
+        make_service(StubModel(), no_speech_head_path="   ")
 
 
 @pytest.mark.parametrize(

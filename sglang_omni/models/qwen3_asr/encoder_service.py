@@ -164,6 +164,7 @@ class Qwen3ASRPreLMEncoderService(
         self.lifecycle_lock = threading.Lock()
         self.closed = False
         self.inflight: dict[str, concurrent.futures.Future[torch.Tensor]] = {}
+        self.inflight_items: dict[str, MultimodalDataItem] = {}
         self.hits = 0
         self.misses = 0
         self.merged = 0
@@ -176,7 +177,16 @@ class Qwen3ASRPreLMEncoderService(
         self.no_speech_head: (
             tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
         ) = None
-        if no_speech_head_path:
+        self.no_speech_head_cpu: (
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
+        ) = None
+        if no_speech_head_path is not None:
+            if not no_speech_head_path.strip():
+                raise ValueError(
+                    "no_speech_head_path must be a non-empty file path when set"
+                )
+            else:
+                pass
             checkpoint = torch.load(
                 no_speech_head_path, map_location=self.device, weights_only=True
             )
@@ -214,6 +224,12 @@ class Qwen3ASRPreLMEncoderService(
                 bias,
                 mean_vector,
                 standard_deviation_vector,
+            )
+            self.no_speech_head_cpu = (
+                weight.cpu(),
+                bias.cpu(),
+                mean_vector.cpu(),
+                standard_deviation_vector.cpu(),
             )
         else:
             pass
@@ -289,6 +305,7 @@ class Qwen3ASRPreLMEncoderService(
             pass
 
         follower_of: concurrent.futures.Future[torch.Tensor] | None = None
+        leader_item: MultimodalDataItem | None = None
         leader = False
         with self.lock:
             future = self.inflight.get(key)
@@ -302,11 +319,13 @@ class Qwen3ASRPreLMEncoderService(
                     cached = None
                     future = concurrent.futures.Future()
                     self.inflight[key] = future
+                    self.inflight_items[key] = item
                     leader = True
                     self.misses += 1
             else:
                 self.merged += 1
                 follower_of = future
+                leader_item = self.inflight_items.get(key)
         if cached is not None:
             self.attach_embedding(item, cached)
             completed: concurrent.futures.Future[torch.Tensor] = (
@@ -348,7 +367,19 @@ class Qwen3ASRPreLMEncoderService(
                     )
                 else:
                     pass
-                self.attach_embedding(item, embedding)
+                leader_prob = (
+                    leader_item.model_specific_data.get("no_speech_prob_tensor")
+                    if leader_item is not None
+                    and leader_item.model_specific_data is not None
+                    else None
+                )
+                self.attach_embedding(
+                    item,
+                    embedding,
+                    precomputed_no_speech_prob=(
+                        leader_prob if isinstance(leader_prob, torch.Tensor) else None
+                    ),
+                )
                 completion.set_result(embedding)
             except Exception as exc:
                 completion.set_exception(exc)
@@ -389,6 +420,7 @@ class Qwen3ASRPreLMEncoderService(
         with self.lock:
             if self.inflight.get(key) is future:
                 del self.inflight[key]
+                self.inflight_items.pop(key, None)
             else:
                 pass
 
@@ -466,9 +498,57 @@ class Qwen3ASRPreLMEncoderService(
             and embedding.dtype == self.dtype
         )
 
+    def compute_no_speech_host_probability(
+        self, embedding: torch.Tensor
+    ) -> torch.Tensor | None:
+        if self.no_speech_head is None or self.no_speech_head_cpu is None:
+            return None
+        elif embedding.dim() != 2 or embedding.shape[0] <= 0:
+            return None
+        else:
+            pass
+        if embedding.device.type == "cpu":
+            weight, bias, mean_vector, standard_deviation_vector = (
+                self.no_speech_head_cpu
+            )
+        else:
+            weight, bias, mean_vector, standard_deviation_vector = self.no_speech_head
+        # note (0xtoward): stage the scalar to host memory without calling item() so the encoder stream finishes the 4-byte DMA inside synchronize_batch() and result_adapter reads CPU memory without syncing async LM decode.
+        with torch.no_grad():
+            hidden_states = embedding.float()
+            pooled_features = torch.cat(
+                [hidden_states.mean(dim=0), hidden_states.max(dim=0).values],
+                dim=-1,
+            )
+            if pooled_features.shape[0] != mean_vector.shape[0]:
+                return None
+            else:
+                pass
+            logit = (
+                torch.matmul(
+                    (pooled_features - mean_vector) / standard_deviation_vector,
+                    weight.t(),
+                ).squeeze()
+                + bias.squeeze()
+            )
+            probability_tensor = torch.sigmoid(logit)
+            if probability_tensor.device.type == "cpu":
+                return probability_tensor
+            elif probability_tensor.is_cuda:
+                host_probability = torch.empty((), dtype=torch.float32, pin_memory=True)
+                host_probability.copy_(probability_tensor, non_blocking=True)
+                return host_probability
+            else:
+                return probability_tensor.to(device="cpu", non_blocking=True)
+
     def attach_embedding(
-        self, item: MultimodalDataItem, embedding: torch.Tensor
+        self,
+        item: MultimodalDataItem,
+        embedding: torch.Tensor,
+        *,
+        precomputed_no_speech_prob: torch.Tensor | None = None,
     ) -> None:
+        source_embedding = embedding
         embedding = embedding.to(self.device, non_blocking=True)
         if self.stream is not None:
             # note (luojiaxuan): the batch path allocates on the private
@@ -482,37 +562,16 @@ class Qwen3ASRPreLMEncoderService(
         item.precomputed_embeddings = embedding
         item.feature = None
         item.format = MultimodalInputFormat.PRECOMPUTED_EMBEDDING
-        if (
-            self.no_speech_head is not None
-            and embedding.dim() == 2
-            and embedding.shape[0] > 0
-        ):
-            weight, bias, mean_vector, standard_deviation_vector = self.no_speech_head
-            # note (0xtoward): keep the scalar probability on device without calling item() so the pre-LM encoder hot path pays zero host synchronization; result_adapter reads it lazily after LM decode.
-            with torch.no_grad():
-                hidden_states = embedding.float()
-                pooled_features = torch.cat(
-                    [hidden_states.mean(dim=0), hidden_states.max(dim=0).values],
-                    dim=-1,
-                )
-                if pooled_features.shape[0] == mean_vector.shape[0]:
-                    logit = (
-                        torch.matmul(
-                            (pooled_features - mean_vector) / standard_deviation_vector,
-                            weight.t(),
-                        ).squeeze()
-                        + bias.squeeze()
-                    )
-                    no_speech_probability_tensor = torch.sigmoid(logit)
-                    if item.model_specific_data is None:
-                        item.model_specific_data = {}
-                    else:
-                        pass
-                    item.model_specific_data["no_speech_prob_tensor"] = (
-                        no_speech_probability_tensor
-                    )
-                else:
-                    pass
+        if precomputed_no_speech_prob is not None:
+            host_probability: torch.Tensor | None = precomputed_no_speech_prob
+        else:
+            host_probability = self.compute_no_speech_host_probability(source_embedding)
+        if host_probability is not None:
+            if item.model_specific_data is None:
+                item.model_specific_data = {}
+            else:
+                pass
+            item.model_specific_data["no_speech_prob_tensor"] = host_probability
         else:
             pass
 

@@ -1611,6 +1611,30 @@ def test_qwen3_asr_engine_builder_rejects_no_speech_head_without_pre_lm_encoder_
 ) -> None:
     head_path = str(tmp_path / "no_speech_head.pt")
 
+    with pytest.raises(ValueError, match="non-empty file path"):
+        qwen3_asr_builder.Qwen3ASREngineBuilder(
+            max_running_requests=4,
+            max_new_tokens=32,
+            enable_async_decode=False,
+            enable_plain_fallback=False,
+            async_decode_min_batch_size=None,
+            mem_fraction_static=None,
+            mm_embedding_cache_size_bytes=0,
+            enable_torch_compile=False,
+            torch_compile_max_bs=1,
+            mm_attention_backend=None,
+            request_build_max_workers=2,
+            request_build_max_pending=4,
+            prefill_coalesce_requests=1,
+            prefill_coalesce_wait_ms=0.0,
+            prefill_coalesce_when_idle=False,
+            prefill_coalesce_requires_pending_builds=False,
+            prefill_coalesce_after_builds_during_decode=None,
+            stream_emit_interval_s=0.05,
+            enable_pre_lm_encoder=True,
+            no_speech_head_path="   ",
+        )
+
     with pytest.raises(ValueError, match="no_speech_head_path"):
         qwen3_asr_builder.Qwen3ASREngineBuilder(
             max_running_requests=4,
@@ -1638,10 +1662,13 @@ def test_qwen3_asr_engine_builder_rejects_no_speech_head_without_pre_lm_encoder_
     mps_builder = make_engine_builder()
     mps_builder.device = "mps"
     mps_builder.no_speech_head_path = head_path
+    mps_server_args = SimpleNamespace(
+        max_running_requests=1,
+        cuda_graph_config=SimpleNamespace(
+            decode=SimpleNamespace(backend=CudaGraphBackend.DISABLED, bs=[]),
+            prefill=SimpleNamespace(backend=CudaGraphBackend.DISABLED),
+        ),
+    )
 
     with pytest.raises(ValueError, match="no_speech_head_path"):
-        mps_builder.setup_model_resources(
-            model=SimpleNamespace(),
-            server_args=SimpleNamespace(),
-            generation_cuda_graph_enabled=False,
-        )
+        mps_builder.validate_before_infrastructure(mps_server_args)
