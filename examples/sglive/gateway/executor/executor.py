@@ -75,7 +75,13 @@ from gateway.executor.options import (
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE, OUT_OF_STEPS
+from gateway.executor.prompts import (
+    CHECK_DONE,
+    NO_LIST_NOTE,
+    NOTE_PLACE,
+    OUT_OF_STEPS,
+    UNSEEN_DONE,
+)
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -1025,6 +1031,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
+                page_lines = await self.read_page_lines()
+                change = page_change(self.page_lines, page_lines)
+                self.keep_seen(self.page_lines, page_lines)
+                self.page_lines = page_lines
                 note = await self.screen_note(
                     sample,
                     previous_shot,
@@ -1037,6 +1047,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
                     ),
+                    has_changed=bool(change)
+                    or (last_context is not None and last_context[0] is not self.page),
                 )
                 # Before the first action, a dialog is from before this request and not about it.
                 asked = "" if DESKTOP else self.tabs.dialog_note()
@@ -1044,10 +1056,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     note = "   ".join(filter(None, (note, asked)))
                 else:
                     pass
-                page_lines = await self.read_page_lines()
-                change = page_change(self.page_lines, page_lines)
-                self.keep_seen(self.page_lines, page_lines)
-                self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
                 # unchanged screen still counts toward a repeated click/wait round.
@@ -1911,12 +1919,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
-                            history.append(
-                                CHECK_DONE
-                                if can_check
-                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
-                                "do it now. If this screenshot shows them all done, write done again"
-                            )
+                            history.append(CHECK_DONE if can_check else UNSEEN_DONE)
                             checked_done = len(history) - 1 if can_check else None
                             noted_rows = []
                             checks += can_check
