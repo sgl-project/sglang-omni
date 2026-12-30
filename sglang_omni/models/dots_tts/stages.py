@@ -501,7 +501,7 @@ def create_sglang_latent_engine_executor(
     )
 
 
-create_sglang_latent_engine_executor.supports_process_scoped_gpu_memory_fraction = True
+# note (0xtoward): dots.tts acoustic-tail startup validates whole-device free memory via mem_get_info, so keep this factory on LOCK_EX.
 
 
 def create_vocoder_executor(

@@ -13,6 +13,7 @@ import pytest
 import torch
 
 import sglang_omni.model_runner.sglang_model_runner as sglang_model_runner
+import sglang_omni.models.dots_tts.stages as dots_tts_stages
 import sglang_omni.models.higgs_tts.stages as higgs_tts_stages
 import sglang_omni.models.qwen3_tts.stages as qwen3_tts_stages
 import sglang_omni.models.voxcpm_common.stages as voxcpm_stages
@@ -602,6 +603,12 @@ def test_real_model_factories_fail_closed_for_mem_fraction_static_only_builders(
         factory_args,
         factory=voxcpm_stages.create_voxcpm_tts_engine_executor,
     )
+    dots_shared = stage_workers.stage_uses_shared_gpu_startup_lock(
+        spec,
+        0,
+        factory_args,
+        factory=dots_tts_stages.create_sglang_latent_engine_executor,
+    )
     qwen3_tts_shared = stage_workers.stage_uses_shared_gpu_startup_lock(
         spec,
         0,
@@ -611,6 +618,9 @@ def test_real_model_factories_fail_closed_for_mem_fraction_static_only_builders(
 
     assert higgs_shared is False, "Higgs TTS builder only sets mem_fraction_static"
     assert voxcpm_shared is False, "VoxCPM builder only sets mem_fraction_static"
+    assert (
+        dots_shared is False
+    ), "dots.tts acoustic tail checks whole-device free memory via mem_get_info"
     assert qwen3_tts_shared is True, "Qwen3-TTS wires OmniKVCacheConfigurator fractions"
 
 
@@ -659,6 +669,85 @@ def test_omni_kv_cache_configurator_uses_stage_fraction_on_ex_delta_fallback(
     assert (
         fallback_kv_bytes == expected_kv_bytes
     ), "EX fallback uses stage fraction against stage load delta without over-allocating"
+
+
+def test_omni_kv_cache_configurator_profile_available_bytes_fails_closed_under_shared_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    total_memory = 100 * 1024**3
+    pre_load_gib = 90.0
+    expected_kv_bytes = 20 * 1024**3
+    configurator = object.__new__(sglang_model_runner.OmniKVCacheConfigurator)
+    configurator.device = "cuda"
+    configurator.gpu_id = 0
+    configurator.kv_cache_bytes = None
+    configurator.total_gpu_memory_fraction = 0.30
+    configurator.process_total_gpu_memory_fraction = 0.40
+    configurator.mambaish_config = None
+    configurator.native_budget_cap_bytes = None
+    configurator.mem_fraction_static_explicit = False
+    monkeypatch.setattr(
+        sglang_model_runner.OmniKVCacheConfigurator,
+        "_dflash_draft_kv_ring_bytes",
+        lambda self: 0,
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_parallel",
+        lambda: SimpleNamespace(
+            world_group=SimpleNamespace(world_size=1, cpu_group=None)
+        ),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_schedule",
+        lambda: SimpleNamespace(mem_fraction_static=0.30),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_available_gpu_memory",
+        lambda *args, **kwargs: 80.0,
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_gpu_device_info",
+        lambda gpu_id: gpu_memory.GpuDeviceInfo(
+            logical_gpu_id=gpu_id,
+            device_id=gpu_id,
+            name="fake",
+            total_memory_bytes=total_memory,
+        ),
+    )
+    monkeypatch.setattr(
+        sglang_model_runner,
+        "get_process_gpu_memory_bytes",
+        lambda gpu_id: None,
+    )
+
+    ex_fallback_bytes = configurator._profile_available_bytes(  # noqa: leading-underscore  # upstream name
+        pre_load_gib
+    )
+    with gpu_memory.require_process_scoped_gpu_memory():
+        with pytest.raises(
+            gpu_memory.ProcessGpuMemoryUnavailableError,
+            match="NVML reported no active GPU memory",
+        ):
+            configurator._profile_available_bytes(  # noqa: leading-underscore  # upstream name
+                pre_load_gib
+            )
+        configurator.total_gpu_memory_fraction = None
+        configurator.process_total_gpu_memory_fraction = None
+        with pytest.raises(
+            gpu_memory.ProcessGpuMemoryUnavailableError,
+            match="Cannot fall back to device-wide free-memory KV profiling",
+        ):
+            configurator._profile_available_bytes(  # noqa: leading-underscore  # upstream name
+                pre_load_gib
+            )
+
+    assert (
+        ex_fallback_bytes == expected_kv_bytes
+    ), "EX fallback uses stage fraction against stage load delta when NVML returns None"
 
 
 def test_construct_scheduler_fails_closed_when_process_memory_accounting_drops(

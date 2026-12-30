@@ -84,6 +84,7 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             effective_total_gpu_memory_fraction=None,
             applied_codec_mem_reserve=0.0,
         )
+        self.stage_profile_total_gpu_memory_fraction: float | None = None
         self.profile_total_gpu_memory_fraction: float | None = None
         self.model: MossTTSLocalSGLangModel | None = None
 
@@ -166,13 +167,16 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
             total_gpu_memory_fraction=self.total_gpu_memory_fraction,
             codec_mem_reserve=self.codec_mem_reserve,
         )
+        self.stage_profile_total_gpu_memory_fraction = (
+            self.memory_budget.effective_total_gpu_memory_fraction
+        )
         self.profile_total_gpu_memory_fraction = self.process_total_gpu_memory_fraction
         if (
             self.profile_total_gpu_memory_fraction is None
-            and self.memory_budget.effective_total_gpu_memory_fraction is not None
+            and self.stage_profile_total_gpu_memory_fraction is not None
         ):
             self.profile_total_gpu_memory_fraction = (
-                self.memory_budget.effective_total_gpu_memory_fraction
+                self.stage_profile_total_gpu_memory_fraction
             )
         else:
             pass
@@ -181,16 +185,29 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         else:
             pass
 
-        from sglang_omni.utils.gpu_memory import get_process_gpu_memory_bytes
+        from sglang_omni.utils.gpu_memory import (
+            get_process_gpu_memory_bytes,
+            is_process_scoped_gpu_memory_required,
+        )
 
         if get_process_gpu_memory_bytes(self.gpu_id) is None:
-            moss_local_stages.logger.warning(
-                f"MOSS-TTS Local colocated process memory accounting is unavailable; "
-                f"falling back to upstream SGLang free-memory profiling. "
-                f"effective_total_gpu_memory_fraction="
-                f"{self.profile_total_gpu_memory_fraction}"
-            )
-            self.profile_total_gpu_memory_fraction = None
+            if not is_process_scoped_gpu_memory_required():
+                moss_local_stages.logger.warning(
+                    f"MOSS-TTS Local colocated process memory accounting is unavailable; "
+                    f"falling back to upstream SGLang free-memory profiling. "
+                    f"effective_total_gpu_memory_fraction="
+                    f"{self.profile_total_gpu_memory_fraction}"
+                )
+                self.stage_profile_total_gpu_memory_fraction = None
+                self.profile_total_gpu_memory_fraction = None
+            else:
+                moss_local_stages.logger.warning(
+                    f"MOSS-TTS Local colocated process memory accounting is unavailable "
+                    f"under a shared GPU startup lock; keeping configured fractions so "
+                    f"KV profiling stays process-scoped or fails closed. "
+                    f"effective_total_gpu_memory_fraction="
+                    f"{self.profile_total_gpu_memory_fraction}"
+                )
         else:
             pass
 
@@ -210,9 +227,16 @@ class MossTtsLocalEngineBuilder(TtsEngineBuilder[MossTTSLocalSGLangRequestData])
         )
 
     def infra_kwargs(self) -> InfrastructureOptions:
-        return {
-            "total_gpu_memory_fraction": self.profile_total_gpu_memory_fraction,
+        kwargs: InfrastructureOptions = {
+            "total_gpu_memory_fraction": self.stage_profile_total_gpu_memory_fraction,
         }
+        if self.profile_total_gpu_memory_fraction is not None:
+            kwargs["process_total_gpu_memory_fraction"] = (
+                self.profile_total_gpu_memory_fraction
+            )
+        else:
+            pass
+        return kwargs
 
     def setup_model(
         self,
