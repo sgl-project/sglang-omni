@@ -38,7 +38,7 @@ curl -fsS http://localhost:8000/v1/audio/speech \
   }' --output speech.wav
 ```
 
-Play `speech.wav` to check the three-second result. To use the [Python client](../basic_usage/tts.md#python), send the same JSON body as above. See [TTS request parameters](../basic_usage/tts.md#request-parameters) for shared fields.
+Play `speech.wav` to check the three-second result. To use the [Python client](../basic_usage/tts.md#python), send the same JSON body as above and save the response to `speech.wav` instead of `output.wav` so the cloning and editing examples below can read it. See [TTS request parameters](../basic_usage/tts.md#request-parameters) for shared fields.
 
 ### Voice cloning
 
@@ -97,7 +97,7 @@ The response contains a base64 WAV in `audio.data`. AuK does not produce token l
 
 ## Apple Silicon
 
-Build the standalone native MLX server from the repository root. Replace the paths below with local copies of `tencent/AuK-Flash` (or `tencent/AuK`) and `Qwen/Qwen2.5-Omni-3B`.
+Build the standalone native MLX server from the repository root. The first build requires `uv`, Xcode, and the Metal compiler; if the Metal toolchain is missing, run `xcodebuild -downloadComponent MetalToolchain`. Replace the paths below with local copies of `tencent/AuK-Flash` (or `tencent/AuK`) and `Qwen/Qwen2.5-Omni-3B`.
 
 ```bash
 sglang_omni_mlx/native/scripts/build_runtime.sh build/auk
