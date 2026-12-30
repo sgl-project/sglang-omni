@@ -19,6 +19,7 @@ from sglang_omni.models.llada3_live.config import (
     UNIT_SAMPLES,
     LLaDA3LivePipelineConfig,
 )
+from sglang_omni.models.llada3_live.duplex_live.duplex_protocol import BOUNDARY_TOKENS
 from sglang_omni.proto.session import OutputChunk, SessionLimits, TimedChunk
 from sglang_omni.proto.streams import (
     CONTROL,
@@ -43,7 +44,12 @@ from sglang_omni.serve.realtime.output import (
 )
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.session_bridge import SessionBridge
-from sglang_omni.serve.realtime.types import Capabilities, Unit
+from sglang_omni.serve.realtime.types import (
+    Capabilities,
+    OutputSink,
+    ProtocolError,
+    Unit,
+)
 
 PORTS = SessionPorts(
     input=(AudioPort(PCM16, INPUT_SAMPLE_RATE_HZ),),
@@ -67,6 +73,19 @@ class LLaDA3LiveRealtimeAdapter(SessionBridge):
         self.projections[(TOOL, TOOL_CALL)] = self.on_tool_call
         self.call_response_id: str | None = None
         self.call_count = 0
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        instructions = config.get("instructions") or ""
+        if any(token in instructions for token in BOUNDARY_TOKENS):
+            raise ProtocolError(
+                "invalid_value",
+                "instructions cannot contain the tokens that frame messages and audio",
+                "session.instructions",
+            )
+        else:
+            await super().open(session_id, config, emit)
 
     async def process(self, unit: Unit) -> int:
         # Note (Junnan Li): The Thinker hears whole 400 ms chunks, so the padding of the last unit goes to it too.
