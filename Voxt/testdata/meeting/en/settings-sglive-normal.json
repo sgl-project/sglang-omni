@@ -9,12 +9,12 @@
       {
         "id": "models",
         "title": "Models",
-        "english": "Speech models AI services download delete install recognition"
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,13 +58,13 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -73,8 +73,8 @@
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting instructions rules test"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
@@ -88,8 +88,8 @@
       },
       {
         "id": "tasks",
-        "title": "Tasks",
-        "english": "Tasks model folder backup capsule agent"
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
       },
       {
         "id": "how-it-works",
@@ -133,6 +133,10 @@
           "label": "OpenAI · gpt-4.1-mini"
         },
         {
+          "code": "openai gpt-4.1-nano",
+          "label": "OpenAI · gpt-4.1-nano"
+        },
+        {
           "code": "openai gpt-4.1",
           "label": "OpenAI · gpt-4.1"
         },
@@ -152,7 +156,7 @@
       "screen": {
         "name": "OpenAI · gpt-4.1",
         "address": "https://api.openai.com/v1",
-        "text": "While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.\nSGLive can click and type in your apps. It asks before it sends, submits, deletes or pays, but it can miss one.",
+        "text": "While SGLive works, it sends this model what you say, pictures of your whole screen, and the names of buttons, windows and apps. Close anything you do not want to share.\nSGLive can click and type in your apps, and sends most messages without asking. It asks before it pays, orders, transfers money or deletes for good, and sometimes when it is not sure, but it can miss one.",
         "allowed": true
       },
       "key": {
@@ -161,6 +165,14 @@
         "text": "⌃⌥S"
       },
       "problems": null,
+      "steps": 50,
+      "keys_do": "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.",
+      "stop_key": {
+        "id": "sglive-stop/0",
+        "label": "Stop SGLive",
+        "text": "Esc"
+      },
+      "stop_keys": "Esc",
       "status": "SGLive is closed.",
       "can_open": true
     }

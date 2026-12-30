@@ -65,6 +65,8 @@ def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     executable = tmp_path / "sglive-native-mic" / "sglive-native-mic"
     executable.parent.mkdir()
     executable.write_bytes(b"unused fake microphone executable")
+    # Only macOS compiles its helper.
+    monkeypatch.setattr(native_client.sys, "platform", "darwin")
     monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
     monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
     return str(executable)
@@ -352,6 +354,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
     async def run() -> None:
         cache_dir = tmp_path / "sglive-native-mic"
         executable = cache_dir / "sglive-native-mic"
+        monkeypatch.setattr(native_client.sys, "platform", "darwin")
         monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", "")
         monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(native_client.shutil, "which", lambda _: "/usr/bin/swiftc")
@@ -447,7 +450,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
 def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     tmp_path: Path,
 ) -> None:
-    """Voice-processed capture must preserve speech without mixing reference audio."""
+    """VPIO must preserve uplink speech and is not requested for virtual inputs."""
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
@@ -480,12 +483,18 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         text=True,
         timeout=10,
     )
-    levels = json.loads(result.stdout)
-    assert all(case["frames"] > 0 for case in levels.values())
-    assert levels["processed_microphone"]["channel_map"] == [0]
-    assert 7_000 < levels["processed_microphone"]["peak"] < 10_000
-    assert levels["reference_channels_only"]["peak"] == 0
-    assert levels["raw_stereo_right"]["peak"] > 1_000
+    conversions, routes = map(json.loads, result.stdout.splitlines())
+    assert all(case["frames"] > 0 for case in conversions.values())
+    assert conversions["processed_microphone"]["channel_map"] == [0]
+    assert 7_000 < conversions["processed_microphone"]["peak"] < 10_000
+    assert conversions["reference_channels_only"]["peak"] == 0
+    assert conversions["raw_stereo_right"]["peak"] > 1_000
+    assert routes == {
+        "physical_input": True,
+        "raw_requested": False,
+        "unknown_input": True,
+        "virtual_input": False,
+    }
 
 
 @pytest.mark.skipif(

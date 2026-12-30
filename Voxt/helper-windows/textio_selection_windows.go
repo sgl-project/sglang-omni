@@ -72,6 +72,13 @@ func (server *helperServer) selection(automation *comObject, params proto.Select
 	if !probe.available {
 		probe = readEditProbe(element)
 	}
+	if !probe.available && err == nil {
+		var wpsNote string
+		probe, wpsNote = readWPSProbe(identity.processID, nativeWindow(element))
+		if wpsNote != "" {
+			result.Steps = append(result.Steps, wpsNote)
+		}
+	}
 	switch {
 	case !probe.available:
 		result.Steps = append(result.Steps, "range=nil")
@@ -143,11 +150,20 @@ func readSelectionProbe(element *comObject) selectionProbe {
 
 // readEditProbe asks a classic Edit control, such as the one of Notepad on Windows 10, which has no TextPattern.
 func readEditProbe(element *comObject) selectionProbe {
-	var window uintptr
-	if result := element.call(elementCurrentNativeWindow, uintptr(unsafe.Pointer(&window))); int32(result) < 0 || window == 0 {
+	window := nativeWindow(element)
+	if window == 0 {
 		return selectionProbe{}
 	}
 	return editProbe(window)
+}
+
+// nativeWindow is the element's own window; 0 for one drawn inside another's.
+func nativeWindow(element *comObject) uintptr {
+	var window uintptr
+	if result := element.call(elementCurrentNativeWindow, uintptr(unsafe.Pointer(&window))); int32(result) < 0 {
+		return 0
+	}
+	return window
 }
 
 func editProbe(window uintptr) selectionProbe {

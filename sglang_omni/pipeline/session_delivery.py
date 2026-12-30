@@ -122,7 +122,7 @@ class DeliveryPacer:
         self, output: OutputChunk, turn: int, presentation_only: bool
     ) -> bool:
         if not presentation_only:
-            return is_interrupted_reply(output, turn)
+            return output.kind == "data" and is_interrupted_reply(output, turn)
         elif output.turn == turn and is_presentation_chunk(output):
             return True
         else:

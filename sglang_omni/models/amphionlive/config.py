@@ -86,6 +86,23 @@ def thinker_server_defaults(
     return defaults
 
 
+class AmphionLiveWindow(BaseModel):
+    """Opt-in token watermarks for the hybrid Thinker."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sliding_window_mode: Literal["off", "basic"] = "off"
+    window_high_tokens: int = Field(default=12288, ge=1)
+    window_low_tokens: int = Field(default=8192, ge=1)
+
+    @model_validator(mode="after")
+    def validate_watermarks(self) -> AmphionLiveWindow:
+        if self.window_low_tokens >= self.window_high_tokens:
+            raise ValueError("window_low_tokens must be less than window_high_tokens")
+        else:
+            return self
+
+
 class AmphionLiveDecodeConfig(BaseModel):
     """Deployment defaults for turn-taking and yield-head decode settings."""
 
@@ -245,6 +262,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
     coalesce_ms: float = Field(default=DEFAULT_COALESCE_MS, ge=0.0, le=80.0)
     enable_cuda_graph: bool = DEFAULT_ENABLE_CUDA_GRAPH
     enable_incremental_audio_vae: bool = True
+    window: AmphionLiveWindow = Field(default_factory=AmphionLiveWindow)
     decode: AmphionLiveDecodeConfig = Field(default_factory=AmphionLiveDecodeConfig)
     entry_stage: str = PERCEPTION_STAGE
     placement: PlacementConfig = Field(
@@ -271,6 +289,7 @@ class AmphionLivePipelineConfig(PipelineConfig):
                 "quantization": self.quantization,
                 "enable_prefill_cuda_graph": self.enable_cuda_graph,
                 "prefill_coalesce_wait_ms": self.coalesce_ms,
+                **self.window.model_dump(),
                 "server_args_overrides": server_args_overrides,
             }
         elif stage_name == FRAME_OUTPUT_STAGE:

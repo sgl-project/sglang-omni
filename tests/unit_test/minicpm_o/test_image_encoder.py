@@ -41,6 +41,10 @@ def test_padding_does_not_change_image_embeddings() -> None:
     encoder.device = torch.device("cpu")
     encoder.dtype = torch.float32
     encoder.vision_batch_size = batch_size
+    # The bare encoder exercises the legacy resampler path, so the hybrid
+    # checkpoint's canvas merger is absent rather than unset.
+    encoder.canvas_block = None
+    encoder.emits_canvas_grid = False
 
     def run_vpm(pixel_values, patch_attn_mask, tgt_sizes, patch_counts_cpu):
         features = pixel_values.mean(dim=1)

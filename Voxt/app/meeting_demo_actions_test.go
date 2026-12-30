@@ -36,6 +36,9 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "delete cancel", fixture: "en/detail-normal", steps: moreSteps("Delete meeting…", "Cancel")},
 		{name: "continue", fixture: "en/detail-interrupted", steps: steps("Continue processing"), want: []string{"continueMeeting detail-1"}},
 		{name: "reprocess", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Reprocess with the speech model", menu: true}}, want: []string{"meetingReprocess detail-1"}},
+		{name: "fill missing speaker labels", fixture: "en/detail-normal", prepare: func(host *meetingDemoHost) {
+			host.current().state.Page.Detail.CanFillSpeakers = true
+		}, steps: moreSteps("Fill missing speaker labels…"), want: []string{"meetingFillSpeakers detail-1"}},
 		{name: "correct", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: "Correct with the language model", menu: true}}, want: []string{"meetingCorrect detail-1"}},
 		{name: "finder", fixture: "en/detail-normal", steps: []meetingDemoStep{{label: "More"}, {label: i18n.Platform("Show in Finder", "Show in File Explorer"), menu: true}}, want: []string{"showMeetingInFinder detail-1"}},
 		{name: "regenerate", fixture: "en/detail-normal", steps: moreSteps("Regenerate summary"), want: []string{"regenerateMeetingSummary detail-1"}},

@@ -73,9 +73,12 @@ func buildTaskPanelViewState(translator *i18n.Translator, in taskPanelInput) tas
 				state.Draft.CanStop = task.Running && task.Tone != toneStop
 			}
 		}
-		if len(in.Tasks) > 1 || in.Current == "" {
+		if len(in.Tasks) > 1 || in.Current == "" || in.Draft.NewDraft {
 			state.Tabs = append(state.Tabs, taskPanelTab{ID: task.ID, Text: noteExcerpt(task.displayTitle()), Tone: task.Tone, Current: task.ID == in.Current})
 		}
+	}
+	if in.Current != "" && in.Draft.NewDraft {
+		state.Tabs = append(state.Tabs, taskPanelTab{Text: translator.T("New task")})
 	}
 	return state
 }

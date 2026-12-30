@@ -28,11 +28,21 @@ from common_tasks.core import (  # noqa: E402
     HERE,
     Env,
     Task,
+    action_text,
     digest,
     gateway_root,
     judge,
     load_tasks,
     select_tasks,
+)
+from common_tasks.session import (  # noqa: E402
+    CLARIFY,
+    RECALL,
+    Gateways,
+    Job,
+    plan,
+    release,
+    take,
 )
 
 SCHEMA = 1
@@ -54,6 +64,7 @@ UNMEASURED = {
     "ok": False,
     "state_ok": None,
     "identical_resubmits": None,
+    "identical_chat_sends": None,
     "note": "",
     "check_raised": None,
     "error": None,
@@ -73,8 +84,11 @@ UNMEASURED = {
     "confirmations": [],
     "confirmations_unexpected": 0,
     "confirmation_missing": None,
+    "questions": [],
+    "questions_unexpected": 0,
     "interrupt_to_stop_ms": [],
     "page_problems": [],
+    "earlier_tasks": None,
     "events": [],
 }
 
@@ -188,6 +202,10 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
         if has_image:
             kind = "prefill" if body.get("max_tokens") == 1 else "step"
         call = {"kind": kind, "model": body["model"], "started": time.perf_counter()}
+        if kind == "step" and isinstance(body.get("rid"), str):
+            call["rid"] = body["rid"]
+        else:
+            pass
         calls.append(call)
         try:
             response = await send(client, request, stream=stream, **options)
@@ -195,11 +213,11 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
             call.update(error=type(error).__name__, total_ms=since(call))
             raise
         call["status"] = response.status_code
-        if stream:
+        if stream and not response.is_closed:
             response.stream = MeteredStream(response.stream, call)
         else:
             call["total_ms"] = since(call)
-            if response.is_success:
+            if not stream and response.is_success:
                 reply = response.json()
                 note_usage(call, reply.get("usage"))
                 message = (reply.get("choices") or [{}])[0].get("message") or {}
@@ -207,6 +225,8 @@ def meter_model_calls(library: ModuleType, calls: list[dict]) -> None:
                     message.get("tool_calls") or message.get("content"),
                     ensure_ascii=False,
                 )
+            else:
+                pass
         return response
 
     library.AsyncClient.send = metered_send
@@ -232,6 +252,8 @@ class Client:
         self.has_acted = asyncio.Event()
         self.events: list[tuple[float, dict]] = []
         self.confirmations: list[dict] = []
+        self.questions: list[dict[str, str | bool]] = []
+        self.clarification_answered = False
 
     async def accept(self) -> None:
         pass
@@ -262,8 +284,38 @@ class Client:
         elif event["type"] == "confirm_request":
             self.answer(event)
         elif event.get("kind") == "question":
+            if event.get("resume") is True:
+                # A paused-task recovery prompt is not a model clarification; reply without logging or spending the clarify reply.
+                self.send(
+                    {"type": "question_response", "id": event["id"], "text": NO_MORE}
+                )
+            else:
+                self.answer_question(event)
+        else:
+            pass
+
+    def answer_question(self, request: dict) -> None:
+        clarification_reply = getattr(self.task, "clarification_reply", None)
+        if isinstance(clarification_reply, str) and not self.clarification_answered:
+            # Clarify tasks answer the first question without matching its wording and log it for review.
+            self.clarification_answered = True
+            expected = True
+            reply_text = clarification_reply
+        else:
             # Note (Jiaxin Deng): the request holds all that the task knows; a run that waits for more would only time out.
-            self.send({"type": "question_response", "id": event["id"], "text": NO_MORE})
+            expected = False
+            reply_text = NO_MORE
+        self.questions.append(
+            {
+                "text": str(request.get("text") or ""),
+                "reply": reply_text,
+                "expected": expected,
+                "before_action": not any(is_act(one) for _, one in self.events),
+            }
+        )
+        self.send(
+            {"type": "question_response", "id": request["id"], "text": reply_text}
+        )
 
     def answer(self, request: dict) -> None:
         action = request["action"]
@@ -323,15 +375,17 @@ async def converse(task: Task, server: ModuleType, client: Client) -> None:
 
 
 async def run_once(
-    server: ModuleType, task: Task, limit_s: float, calls: list[dict]
+    gateways: Gateways,
+    task: Task,
+    limit_s: float,
+    calls: list[dict],
+    session: str | None,
 ) -> dict:
-    others = asyncio.all_tasks()
+    server, others = gateways.server, asyncio.all_tasks()
     calls.clear()
-    await server.gateway.http.aclose()
-    server.gateway = server.Gateway()
-    server.START_URL = ",".join(task.urls)
     client, error = Client(task), None
-    async with server.lifespan(server.app):
+    async with gateways.open(task, session):
+        earlier_tasks = gateways.task_count
         tabs = server.gateway.tabs
         env = Env(tabs.page.context, list(tabs.pages))
         await env.context.set_offline(True)
@@ -344,6 +398,10 @@ async def run_once(
             return_when=asyncio.FIRST_COMPLETED,
         )
         ended = time.perf_counter()
+        events = [(at, event) for at, event in client.events if at <= ended]
+        samples = {
+            name: list(values) for name, values in server.gateway.samples.items()
+        }
         if connection.done():
             error = f"the gateway closed the connection: {connection.exception()!r}"
         elif not talk.done():
@@ -353,10 +411,6 @@ async def run_once(
         elif talk.exception():
             raise talk.exception()
         talk.cancel()
-        events = [(at, event) for at, event in client.events if at <= ended]
-        samples = {
-            name: list(values) for name, values in server.gateway.samples.items()
-        }
         env.events = [event for _, event in events]
         for event in env.events:
             # Only what was answered to the last words counts.
@@ -371,6 +425,13 @@ async def run_once(
             check_raised = True
         client.inbox.put_nowait({"type": "websocket.disconnect"})
         await asyncio.wait([connection])
+        if session:
+            release(env)
+            await idle(server)
+            # The gateway lives on, and so must all it has started: its preview ends for good if a title it waits for is cancelled.
+            others = asyncio.all_tasks()
+        else:
+            pass
     leftovers = asyncio.all_tasks() - others - {asyncio.current_task()}
     for leftover in leftovers:
         leftover.cancel()
@@ -382,6 +443,7 @@ async def run_once(
         "ok": state_ok and error is None,
         "state_ok": state_ok,
         "identical_resubmits": env.identical_resubmits,
+        "identical_chat_sends": env.identical_chat_sends,
         "note": note,
         "check_raised": check_raised,
         "error": error,
@@ -390,19 +452,15 @@ async def run_once(
             round(value, 1) for value in samples["interrupt_to_stop_ms"]
         ],
         "page_problems": env.problems,
+        "earlier_tasks": earlier_tasks,
     }
 
 
 def action_line(event: dict) -> str:
     action = event["action"]
-    values = [
-        str(value)
-        for name, value in action.items()
-        if name not in ("target", "disabled") and value != ""
-    ]
     status = event.get("status", "succeeded")
     message = event.get("message") or ""
-    return " ".join(values) + (
+    return action_text(action) + (
         "" if status == "succeeded" else f"   {status.upper()}: {message}"
     )
 
@@ -473,9 +531,10 @@ def measured(
     ]
     steps = [call for call in calls if call["kind"] == "step"]
     asked = client.confirmations
+    questions = client.questions
     return {
         "ending": last.get("status") or last["type"],
-        "first_action_ms": requests[0]["first_action_ms"],
+        "first_action_ms": milliseconds(start, acted[0]) if acted else None,
         "requests": requests,
         "gaps_ms": gaps_ms,
         "total_ms": milliseconds(start, last_at),
@@ -492,6 +551,8 @@ def measured(
         "confirmations_unexpected": sum(not one["expected"] for one in asked),
         "confirmation_missing": task.confirm != "none"
         and not any(one["expected"] for one in asked),
+        "questions": questions,
+        "questions_unexpected": sum(not one["expected"] for one in questions),
         "events": [
             {"at_ms": milliseconds(start, at), **event}
             for at, event in events
@@ -527,6 +588,7 @@ async def work() -> None:
     # Every event is in the row already, and parallel workers would share one session log.
     session.SESSION_LOG = Path(os.devnull)
     server.warm_up = no_warm_up
+    gateways = Gateways(server)
     tasks = {}
     print("ready", file=replies, flush=True)
     while line := await asyncio.to_thread(sys.stdin.readline):
@@ -534,12 +596,15 @@ async def work() -> None:
         if job["task"] not in tasks:
             tasks |= {task.id: task for task in load_tasks([job["family"]])}
         try:
-            row = await run_once(server, tasks[job["task"]], job["limit_s"], calls)
+            row = await run_once(
+                gateways, tasks[job["task"]], job["limit_s"], calls, job["session"]
+            )
         except Exception as error:
             row = {"error": f"{type(error).__name__}: {error}"[:300]}
         print(
             json.dumps(row, ensure_ascii=False, default=str), file=replies, flush=True
         )
+    await gateways.close()
 
 
 def without_secrets(text: str) -> str:
@@ -673,8 +738,14 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
         **FIXED_ENV,
         "PYTHONIOENCODING": "utf-8",
     }
-    # Note (Jiaxin Deng): a whole round of tasks before the next one, so a slow spell of the server falls on all tasks alike.
-    jobs = [(run, task) for run in range(args.runs) for task in tasks]
+    if not (args.family or args.tasks):
+        tasks = [task for task in tasks if task.family not in (RECALL, CLARIFY)]
+    elif args.session and any(task.family == RECALL for task in tasks):
+        raise SystemExit(f"--session is not for {RECALL}: its sessions are given")
+    else:
+        pass
+    sessions = plan(tasks, args.runs, args.session, args.order)
+    jobs = [job for session in sessions for job in session]
     common = {
         "schema": SCHEMA,
         "variant": args.variant,
@@ -684,13 +755,18 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     passed, failures, was_measured = 0, Counter(), False
 
-    async def serve(worker: Worker, queue: Iterator[tuple[int, Task]]) -> None:
+    async def serve(worker: Worker, queue: Iterator[Job]) -> None:
         nonlocal passed, was_measured
-        for run, task in queue:
+        for run, session, task in queue:
             limit_s = args.time_limit or task.time_limit_s
             began = time.strftime("%Y-%m-%dT%H:%M:%S")
             found = await worker.run(
-                {"task": task.id, "family": task.family, "limit_s": limit_s}
+                {
+                    "task": task.id,
+                    "family": task.family,
+                    "limit_s": limit_s,
+                    "session": session,
+                }
             )
             row = {
                 **common,
@@ -700,6 +776,7 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                 "tags": task.all_tags,
                 "language": task.language,
                 "run": run,
+                "session": session,
                 "min_actions": task.min_actions,
                 "time_limit_s": limit_s,
                 "task_hash": task.content_hash,
@@ -715,14 +792,14 @@ async def main(args: argparse.Namespace, overrides: dict[str, str]) -> int:
                 failures[task.id] += 1
             print(brief(row), flush=True)
 
-    workers = [Worker(env) for _ in range(min(args.parallel, len(jobs)))]
+    workers = [Worker(env) for _ in range(min(args.parallel, len(sessions)))]
     # Importing the gateway takes seconds of CPU, so nothing is timed until every worker has done it.
     await asyncio.gather(
         *(worker.start() for worker in workers), return_exceptions=True
     )
-    queue = iter(jobs)
+    queue = iter(sessions)
     try:
-        await asyncio.gather(*(serve(worker, queue) for worker in workers))
+        await asyncio.gather(*(serve(worker, take(queue)) for worker in workers))
     finally:
         await asyncio.gather(*(worker.stop() for worker in workers))
     print(f"{passed}/{len(jobs)} runs passed, written to {args.out}")
@@ -739,6 +816,16 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, str]]:
     parser.add_argument("--tasks", default="", help="comma-separated ids, or quick")
     parser.add_argument("--runs", type=int, default=1, help="runs of every task")
     parser.add_argument("--parallel", type=int, default=1, help="runs at the same time")
+    parser.add_argument(
+        "--session",
+        type=int,
+        default=0,
+        metavar="N",
+        help="N tasks one after the other in one session; default a session for each",
+    )
+    parser.add_argument(
+        "--order", type=int, default=0, help="number of the first order for --session"
+    )
     parser.add_argument("--variant", default="base", help="name of what is measured")
     parser.add_argument(
         "--env",
@@ -766,6 +853,10 @@ def parse_arguments() -> tuple[argparse.Namespace, dict[str, str]]:
         parser.error(f"not a setting of the gateway: {', '.join(sorted(unknown))}")
     if args.runs < 1 or args.parallel < 1:
         parser.error("--runs and --parallel must be at least 1")
+    if args.session < 0:
+        parser.error("--session must not be negative")
+    else:
+        pass
     return args, overrides
 
 

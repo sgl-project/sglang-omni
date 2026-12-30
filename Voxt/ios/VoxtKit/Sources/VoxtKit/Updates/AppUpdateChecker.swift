@@ -1,0 +1,342 @@
+import Foundation
+
+/// Identifies whether the installed app came from TestFlight (or local dev) vs App Store.
+public enum AppDistributionChannel: String, Codable, Equatable, Sendable {
+    case testFlight = "testflight"
+    case appStore = "appstore"
+
+    /// Detects the active distribution channel from the App Store receipt path.
+    /// TestFlight and local Xcode builds either have a `sandboxReceipt` or no receipt.
+    public static func detect(receiptURL: URL? = Bundle.main.appStoreReceiptURL) -> AppDistributionChannel {
+        guard let receiptURL else { return .testFlight }
+        if receiptURL.lastPathComponent == "sandboxReceipt" {
+            return .testFlight
+        }
+        return .appStore
+    }
+}
+
+/// Release metadata for one channel inside the remote JSON update feed.
+public struct AppUpdateChannelRelease: Codable, Equatable, Sendable {
+    public let latestVersion: String
+    public let latestBuild: Int
+    public let minSupportedBuild: Int
+    public let publishedAt: String?
+    public let updateURL: String
+    public let fallbackURL: String?
+    public let summary: [String: String]
+    public let notes: [String: [String]]
+
+    public init(
+        latestVersion: String,
+        latestBuild: Int,
+        minSupportedBuild: Int = 0,
+        publishedAt: String? = nil,
+        updateURL: String,
+        fallbackURL: String? = nil,
+        summary: [String: String] = [:],
+        notes: [String: [String]] = [:]
+    ) {
+        self.latestVersion = latestVersion
+        self.latestBuild = latestBuild
+        self.minSupportedBuild = minSupportedBuild
+        self.publishedAt = publishedAt
+        self.updateURL = updateURL
+        self.fallbackURL = fallbackURL
+        self.summary = summary
+        self.notes = notes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case latestVersion
+        case latestBuild
+        case minSupportedBuild
+        case publishedAt
+        case updateURL
+        case fallbackURL
+        case summary
+        case notes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        latestVersion = try c.decode(String.self, forKey: .latestVersion)
+        latestBuild = try c.decode(Int.self, forKey: .latestBuild)
+        minSupportedBuild = (try? c.decodeIfPresent(Int.self, forKey: .minSupportedBuild)) ?? 0
+        publishedAt = try c.decodeIfPresent(String.self, forKey: .publishedAt)
+        updateURL = try c.decode(String.self, forKey: .updateURL)
+        fallbackURL = try c.decodeIfPresent(String.self, forKey: .fallbackURL)
+        summary = (try? c.decodeIfPresent([String: String].self, forKey: .summary)) ?? [:]
+        notes = (try? c.decodeIfPresent([String: [String]].self, forKey: .notes)) ?? [:]
+    }
+
+    /// Formatted `"1.0.0 (90)"` display string.
+    public var versionDisplay: String {
+        "\(latestVersion) (\(latestBuild))"
+    }
+
+    /// Picks the best localized one-line summary for the user's locale identifier.
+    public func localizedSummary(for localeIdentifier: String) -> String {
+        if let match = Self.resolve(in: summary, for: localeIdentifier), !match.isEmpty {
+            return match
+        }
+        return localizedNotes(for: localeIdentifier).first ?? ""
+    }
+
+    /// Picks the best localized bullet list of changes for the user's locale identifier.
+    public func localizedNotes(for localeIdentifier: String) -> [String] {
+        Self.resolve(in: notes, for: localeIdentifier) ?? []
+    }
+
+    private static func resolve<T>(in map: [String: T], for localeIdentifier: String) -> T? {
+        guard !map.isEmpty else { return nil }
+        let normalized = localeIdentifier.replacingOccurrences(of: "_", with: "-").lowercased()
+        let lowerMap = Dictionary(uniqueKeysWithValues: map.map { ($0.key.lowercased(), $0.value) })
+
+        if let exact = lowerMap[normalized] {
+            return exact
+        }
+        if normalized.hasPrefix("zh") {
+            if normalized.contains("hant") || normalized.contains("-tw") || normalized.contains("-hk") || normalized.contains("-mo") {
+                if let hant = lowerMap["zh-hant"] { return hant }
+            }
+            if let hans = lowerMap["zh-hans"] { return hans }
+            if let zh = lowerMap["zh"] { return zh }
+        }
+        if let base = normalized.split(separator: "-").first.map(String.init),
+           let baseMatch = lowerMap[base] {
+            return baseMatch
+        }
+        return lowerMap["en"] ?? lowerMap["en-us"] ?? map.values.first
+    }
+}
+
+/// Top-level JSON document served at `https://voxt-mobile.jingtao.io/updates/ios.json`.
+public struct AppUpdateFeed: Codable, Equatable, Sendable {
+    public let schema: Int
+    public let testflight: AppUpdateChannelRelease?
+    public let appstore: AppUpdateChannelRelease?
+
+    public init(
+        schema: Int = 1,
+        testflight: AppUpdateChannelRelease?,
+        appstore: AppUpdateChannelRelease?
+    ) {
+        self.schema = schema
+        self.testflight = testflight
+        self.appstore = appstore
+    }
+
+    public func release(for channel: AppDistributionChannel) -> AppUpdateChannelRelease? {
+        switch channel {
+        case .testFlight:
+            return testflight
+        case .appStore:
+            return appstore
+        }
+    }
+}
+
+/// Result of comparing the current app binary against a decoded update feed.
+public enum AppUpdateAvailability: Equatable, Sendable {
+    case upToDate(currentVersion: String, currentBuild: Int)
+    case updateAvailable(
+        release: AppUpdateChannelRelease,
+        channel: AppDistributionChannel,
+        isMandatory: Bool,
+        isBannerDismissed: Bool
+    )
+
+    public var availableRelease: AppUpdateChannelRelease? {
+        switch self {
+        case .upToDate:
+            return nil
+        case .updateAvailable(let release, _, _, _):
+            return release
+        }
+    }
+
+    public var channel: AppDistributionChannel? {
+        switch self {
+        case .upToDate:
+            return nil
+        case .updateAvailable(_, let channel, _, _):
+            return channel
+        }
+    }
+
+    /// True when the non-intrusive Home card should be shown (always true for mandatory updates).
+    public var shouldShowBanner: Bool {
+        switch self {
+        case .upToDate:
+            return false
+        case .updateAvailable(_, _, let isMandatory, let isBannerDismissed):
+            return isMandatory || !isBannerDismissed
+        }
+    }
+}
+
+/// Pure, deterministic evaluator comparing installed build/version with the remote feed.
+public enum AppUpdateEvaluator {
+    public static func evaluate(
+        feed: AppUpdateFeed,
+        channel: AppDistributionChannel,
+        currentVersion: String,
+        currentBuild: Int,
+        dismissedBuild: Int?
+    ) -> AppUpdateAvailability {
+        guard feed.schema == 1,
+              let release = feed.release(for: channel),
+              release.latestBuild > 0 else {
+            return .upToDate(currentVersion: currentVersion, currentBuild: currentBuild)
+        }
+
+        let isNewerBuild = release.latestBuild > currentBuild
+        let isNewerSameBuildVersion = release.latestBuild == currentBuild
+            && compareSemanticVersions(release.latestVersion, currentVersion) == .orderedDescending
+
+        guard isNewerBuild || isNewerSameBuildVersion else {
+            return .upToDate(currentVersion: currentVersion, currentBuild: currentBuild)
+        }
+
+        let isMandatory = release.minSupportedBuild > 0 && currentBuild < release.minSupportedBuild
+        let isBannerDismissed = !isMandatory && dismissedBuild == release.latestBuild
+        return .updateAvailable(
+            release: release,
+            channel: channel,
+            isMandatory: isMandatory,
+            isBannerDismissed: isBannerDismissed
+        )
+    }
+
+    public static func compareSemanticVersions(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let a = lhs.split(separator: ".").map { Int($0) ?? 0 }
+        let b = rhs.split(separator: ".").map { Int($0) ?? 0 }
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv {
+                return av < bv ? .orderedAscending : .orderedDescending
+            }
+        }
+        return .orderedSame
+    }
+}
+
+/// UI-facing fetch lifecycle for the in-app update checker.
+public enum AppUpdateFetchState: Equatable, Sendable {
+    case idle
+    case checking
+    case checked(AppUpdateAvailability, checkedAt: Date)
+    case failed(String)
+
+    public var availability: AppUpdateAvailability? {
+        if case .checked(let availability, _) = self {
+            return availability
+        }
+        return nil
+    }
+}
+
+/// Lightweight, throttled JSON update checker for TestFlight & App Store builds.
+public actor AppUpdateChecker {
+    public static let defaultFeedURL = URL(string: "https://voxt-mobile.jingtao.io/updates/ios.json")!
+    public static let dismissedBuildDefaultsKey = "voxt.updates.dismissedBuild"
+    public static let lastCheckedDefaultsKey = "voxt.updates.lastCheckedAt"
+
+    public typealias FetchHandler = @Sendable (URL) async throws -> (Data, HTTPURLResponse)
+
+    private let feedURL: URL
+    private let channel: AppDistributionChannel
+    private let currentVersion: String
+    private let currentBuild: Int
+    private let minimumAutoInterval: TimeInterval
+    private let fetch: FetchHandler
+
+    private var lastCheckedAt: Date?
+    private var lastFeed: AppUpdateFeed?
+
+    public init(
+        feedURL: URL = AppUpdateChecker.defaultFeedURL,
+        channel: AppDistributionChannel = AppDistributionChannel.detect(),
+        currentVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0.0",
+        currentBuild: Int = Int((Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "0") ?? 0,
+        minimumAutoInterval: TimeInterval = 4 * 3600,
+        lastCheckedAt: Date? = nil,
+        fetch: FetchHandler? = nil
+    ) {
+        self.feedURL = feedURL
+        self.channel = channel
+        self.currentVersion = currentVersion
+        self.currentBuild = currentBuild
+        self.minimumAutoInterval = minimumAutoInterval
+        self.lastCheckedAt = lastCheckedAt
+        self.fetch = fetch ?? Self.defaultFetch
+    }
+
+    /// Runs a throttled automatic check or an immediate manual check against the update feed.
+    public func check(
+        manual: Bool,
+        now: Date = Date(),
+        dismissedBuild: Int?
+    ) async -> AppUpdateFetchState {
+        if !manual, let lastCheckedAt, now.timeIntervalSince(lastCheckedAt) < minimumAutoInterval {
+            if let lastFeed {
+                let eval = AppUpdateEvaluator.evaluate(
+                    feed: lastFeed,
+                    channel: channel,
+                    currentVersion: currentVersion,
+                    currentBuild: currentBuild,
+                    dismissedBuild: dismissedBuild
+                )
+                return .checked(eval, checkedAt: lastCheckedAt)
+            }
+            return .idle
+        }
+
+        do {
+            let (data, response) = try await fetch(feedURL)
+            guard (200...299).contains(response.statusCode) else {
+                return .failed("HTTP \(response.statusCode)")
+            }
+            let feed = try JSONDecoder().decode(AppUpdateFeed.self, from: data)
+            self.lastFeed = feed
+            self.lastCheckedAt = now
+            let availability = AppUpdateEvaluator.evaluate(
+                feed: feed,
+                channel: channel,
+                currentVersion: currentVersion,
+                currentBuild: currentBuild,
+                dismissedBuild: dismissedBuild
+            )
+            return .checked(availability, checkedAt: now)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Re-evaluates the last fetched feed locally (for example after dismissing a build) without hitting the network.
+    public func reevaluate(dismissedBuild: Int?) -> AppUpdateFetchState? {
+        guard let lastFeed, let lastCheckedAt else { return nil }
+        let availability = AppUpdateEvaluator.evaluate(
+            feed: lastFeed,
+            channel: channel,
+            currentVersion: currentVersion,
+            currentBuild: currentBuild,
+            dismissedBuild: dismissedBuild
+        )
+        return .checked(availability, checkedAt: lastCheckedAt)
+    }
+
+    private static func defaultFetch(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 8
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, http)
+    }
+}
