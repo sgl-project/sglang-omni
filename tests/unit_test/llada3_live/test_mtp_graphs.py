@@ -67,7 +67,7 @@ class TalkerGraphs(unittest.TestCase):
 
     def test_compact_batched_kv(self):
         from sglang_omni.models.llada3_live.talker.infer_reindex import (
-            _compact_kv,
+            compact_kv,
             rotate_delta,
         )
 
@@ -80,7 +80,7 @@ class TalkerGraphs(unittest.TestCase):
         indices = torch.tensor([0, 1, 2, 9, 10, 11, 12])
         for layout, skip in (("half", 1), ("interleaved", 0)):
             delta = (torch.arange(len(indices)) - indices)[skip:]
-            result = _compact_kv(cache, indices, delta, layout, skip)
+            result = compact_kv(cache, indices, delta, layout, skip)
             expected = row.index_select(3, indices)
             for key in expected[::2]:
                 view = key[:, :, skip:]

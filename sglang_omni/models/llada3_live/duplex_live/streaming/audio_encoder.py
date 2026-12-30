@@ -300,7 +300,7 @@ class LLaDA3LiveAudioEncoder(PreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
-    def init_weights(self, module):
+    def _init_weights(self, module):  # noqa: leading-underscore, transformers hook
         std = (
             self.config.initializer_range
             if hasattr(self.config, "initializer_range")
