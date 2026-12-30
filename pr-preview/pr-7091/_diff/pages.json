@@ -1,18 +1,6 @@
 {
   "changed": [
     {
-      "page": "cookbook/nemotron_voicechat.html",
-      "title": "NemotronLabs VoiceChat",
-      "added": 30,
-      "removed": 8
-    },
-    {
-      "page": "cookbook/personaplex.html",
-      "title": "PersonaPlex",
-      "added": 20,
-      "removed": 10
-    },
-    {
       "page": "cookbook/qwen3_asr.html",
       "title": "Qwen3-ASR",
       "added": 2,
