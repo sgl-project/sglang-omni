@@ -323,6 +323,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
     acted_at_s: float = 0.0
+    # How many waits in this request ended without anything having happened.
+    quiet_waits: int = 0
+    # The screen of the newest step.
+    seen: ScreenSample | None = field(default=None, init=False)
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -543,7 +547,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         failures_since_change = 0
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
-        idle_waits = 0
+        idle_waits = self.quiet_waits = 0
         give_up_retries = 0
         idle_scrolls_since: float | None = None
         communication_history_count = 0
@@ -1249,7 +1253,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 last_context = context
-                previous_shot = sample
+                previous_shot = self.seen = sample
                 repeated_failure = (
                     failures_since_change >= 3
                     and len(recent_screen_actions) == 3
@@ -2765,6 +2769,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.used_draft,
                         )
                         self.metrics.append(metric)
+                        if action["action"] != "wait":
+                            self.quiet_waits = 0
+                        else:
+                            pass
                         await self.emit(
                             {
                                 "type": "action",

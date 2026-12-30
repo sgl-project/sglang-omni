@@ -73,7 +73,7 @@ type_json JSON_STRING    types one complete decoded JSON string at the cursor, p
 enter
 key KEY              a key or a combination, for example {shortcuts}, ArrowLeft
 scroll X Y DY        scrolls what is at X Y by DY pixels (positive down, negative up, for example scroll 640 400 500); no click is needed first
-wait                 the screen is busy (the opponent's turn, an animation); you look again in a moment
+wait                 the screen is busy (the opponent's turn, an animation), or something you need has not happened yet (a reply, a result); you look again when the screen changes, or after a while
 progress TEXT        give the user an important update, then continue
 question TEXT        ask for missing information, then wait for the reply
 done ANSWER          the request is finished; ANSWER is one short sentence for the user, or a list with each item on a new line
@@ -82,7 +82,8 @@ cannot WHY           every method tried still cannot finish the request; WHY is 
 Prefer keyboard shortcuts to clicking menus.
 Asked to play, you play: opening the game is not the end. Playing has no natural end, so it is never done: every turn
 write {calls} key lines chosen from the board in the screenshot, until the user says otherwise. Asked to play
-until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait."""
+until something ends (a fight, a level), write done only once the screenshot shows it over; on the opponent's turn, wait.
+Asked to do something once something else happens, or if an answer or a result that is still to come says so, keep writing wait until it has come: that it has not come yet is no reason for done. Asked whether something is so now, or to act if it already is, go by the screen now."""
 # What DESKTOP_LINES says instead when a request is one conversation that keeps its earlier screenshots.
 KEPT_SCREENS_LINES = {
     "Each turn you get the request, your previous actions and a screenshot.": (
