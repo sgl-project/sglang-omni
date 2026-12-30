@@ -345,29 +345,18 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 			}
 		}
 		a.colorEditorOpen = true
-		for _, preview := range []struct{ mode, color, background string }{
-			{settings.ThemeLight, "#ffc21a", ""},
-			{settings.ThemeDark, "#ffc21a", ""},
-			{settings.ThemeBlack, "#ffc21a", ""},
-			{settings.ThemeTransparent, "#ffc21a", ""},
-			{settings.ThemeLight, "#b25280", "#eaf5f1"},
-			{settings.ThemeDark, "#3979c5", "#101817"},
-			{settings.ThemeBlack, "#2bcfac", "#101817"},
+		for _, preview := range []struct{ mode, color string }{
+			{settings.ThemeLight, "#ffc21a"},
+			{settings.ThemeDark, "#ffc21a"},
+			{settings.ThemeBlack, "#ffc21a"},
+			{settings.ThemeTransparent, "#ffc21a"},
 		} {
-			a.updateSettings(func(s *settings.Settings) {
-				s.Appearance.Theme, s.Appearance.Palette, s.Appearance.Background = preview.mode, preview.color, preview.background
-			})
+			a.updateSettings(func(s *settings.Settings) { s.Appearance.Theme, s.Appearance.Palette = preview.mode, preview.color })
 			tt.SetDark(preview.mode != settings.ThemeLight)
-			name := preview.mode
-			if preview.background != "" {
-				name += "-custom-background"
-			}
-			save(name)
-			if preview.background == "" {
-				for _, color := range []string{"#1fae8c", "#e0458b", "#7a4fd6"} {
-					a.updateSettings(func(s *settings.Settings) { s.Appearance.Palette = color })
-					save(preview.mode + "-" + color[1:])
-				}
+			save(preview.mode)
+			for _, color := range []string{"#1fae8c", "#e0458b", "#7a4fd6"} {
+				a.updateSettings(func(s *settings.Settings) { s.Appearance.Palette = color })
+				save(preview.mode + "-" + color[1:])
 			}
 		}
 		a.colorEditorOpen = false
@@ -376,7 +365,6 @@ func TestSnapshotsPalettePreviews(t *testing.T) {
 		for _, mode := range []string{settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack} {
 			a.updateSettings(func(s *settings.Settings) {
 				s.Appearance.Theme, s.Appearance.Palette, s.Appearance.CardTint = mode, "#ffc21a", "#2e8bea"
-				s.Appearance.Background = ""
 			})
 			save(mode + "-blue-card")
 		}

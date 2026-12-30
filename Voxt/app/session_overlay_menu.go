@@ -80,7 +80,7 @@ func (a *app) syncLangMenu() {
 		return
 	}
 	if menu.win == nil {
-		content := sessionLanguageMenuContentWithBackground(
+		content := sessionLanguageMenuContent(
 			func() sessionMenuViewState {
 				a.refreshSessionOverlay(time.Now())
 				if a.ov.projection.view.Menu == nil {

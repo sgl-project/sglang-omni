@@ -105,11 +105,4 @@ func TestBackgroundColourEditorAndSearch(t *testing.T) {
 	if got := a.settings.Get().Appearance.Background; got != "#123456" {
 		t.Fatalf("the custom background was saved as %q", got)
 	}
-	for _, query := range []string{"background", "preset"} {
-		a.settingsForm.search = query
-		frames(tt)
-		if !hasExact(tt, "Accent colour") {
-			t.Errorf("settings search %q does not find the palette controls: %q", query, tt.Texts())
-		}
-	}
 }

@@ -60,9 +60,8 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 			}
 		})
 		alpha := layout.FaceAlpha(opacity)
-		appearancePaletteSettings(c, state, local, actions, alpha, &local.colorEditorOpen, &local.cardEditorOpen, i18n.T("Accent colour"),
-			i18n.T("Buttons, switches and links"), state.Palette, state.DefaultPalette, actions.setPaletteColor)
-		appearancePaletteSettings(c, state, local, actions, alpha, &local.cardEditorOpen, &local.colorEditorOpen, i18n.T("Card tint"),
+		paletteAccentSettings(c, state, local, actions, &local.colorEditorOpen, &local.cardEditorOpen, i18n.T("Accent colour"), i18n.T("Buttons, switches and links"))
+		paletteSettings(c, state, alpha, &local.cardEditorOpen, &local.colorEditorOpen, i18n.T("Card tint"),
 			i18n.T("Tints floating cards only"), state.CardTint, "", actions.setCardTint)
 		settingRow(c, "motion", i18n.T("Reduce motion"), i18n.T("Also follows the system setting"), func() {
 			if toggle(c.Key("motion-switch"), &local.reduceMotion).Label(i18n.T("Reduce motion")).Changed() {
@@ -171,16 +170,6 @@ func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsA
 	})
 }
 
-// appearancePaletteSettings keeps the card-tint picker small and gives the
-// accent picker its presets, background editor and system colour panel.
-func appearancePaletteSettings(c *ui.Context, state settingsAppearanceViewState, local *settingsAppearanceLocalUI, actions settingsAppearanceActions, alpha float32, open, other *bool, title, hint, current, original string, choose func(string)) {
-	if original != "" {
-		paletteAccentSettings(c, state, local, actions, alpha, open, other, title, hint, current, original)
-		return
-	}
-	paletteSettings(c, state, alpha, open, other, title, hint, current, original, choose)
-}
-
 // The two pickers share the same preview and open one at a time.
 func paletteSettings(c *ui.Context, state settingsAppearanceViewState, alpha float32, open, other *bool, title, hint, current, original string, choose func(string)) {
 	if !settingsSearchShowsWith([]string{hint}, title) {
@@ -246,7 +235,7 @@ func paletteSettings(c *ui.Context, state settingsAppearanceViewState, alpha flo
 	})
 }
 
-func paletteAccentSettings(c *ui.Context, state settingsAppearanceViewState, local *settingsAppearanceLocalUI, actions settingsAppearanceActions, alpha float32, open, other *bool, title, hint, current, original string) {
+func paletteAccentSettings(c *ui.Context, state settingsAppearanceViewState, local *settingsAppearanceLocalUI, actions settingsAppearanceActions, open, other *bool, title, hint string) {
 	if !settingsSearchShows(title, hint, "Color palette", "Background colour", "Palette presets") {
 		return
 	}
@@ -366,22 +355,15 @@ func paletteAccentSettings(c *ui.Context, state settingsAppearanceViewState, loc
 							}
 						}
 					})
-					resetColors := func() {
-						if local.colorTarget == paletteTargetBackground {
-							actions.setPaletteColors(state.Palette, "")
-							return
-						}
-						actions.setPaletteColors(state.DefaultPalette, state.Background)
-					}
 					reset := func() {
 						if local.colorTarget == paletteTargetBackground {
 							if quietButton(c.Key("palette-reset-background"), icons.Refresh, i18n.T("Reset background")).Disabled(state.Background == "").Clicked() {
-								resetColors()
+								actions.setPaletteColors(state.Palette, "")
 							}
 							return
 						}
 						if quietButton(c.Key("palette-reset"), icons.Refresh, i18n.T("Reset color")).Disabled(state.Palette == state.DefaultPalette).Clicked() {
-							resetColors()
+							actions.setPaletteColors(state.DefaultPalette, state.Background)
 						}
 					}
 					reset()
