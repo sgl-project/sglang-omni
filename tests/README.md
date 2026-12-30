@@ -17,6 +17,7 @@ tests/
 │   ├── test_asr_ci_realtime.py
 │   ├── test_fun_asr_realtime.py
 │   ├── test_haru_realtime.py
+│   ├── test_llada3_live_router.py
 │   └── test_amphionlive_realtime.py
 └── unit_test/
     ├── benchmarks/
@@ -173,6 +174,20 @@ tests/
     │   └── test_vocoder_streaming.py
     ├── llada2_uni/
     │   └── test_request_builders.py
+    ├── llada3_live/
+    │   ├── test_bundled_router.py
+    │   ├── test_config.py
+    │   ├── test_duplex_protocol.py
+    │   ├── test_frontend.py
+    │   ├── test_mtp_batch.py
+    │   ├── test_mtp_graphs.py
+    │   ├── test_mtp_input.py
+    │   ├── test_qwen_token_stream.py
+    │   ├── test_realtime.py
+    │   ├── test_speech_cleanup.py
+    │   ├── test_speech_decode.py
+    │   ├── test_speech_session.py
+    │   └── test_talker_instruct.py
     ├── miburi/
     │   ├── test_gesture_stage.py
     │   ├── test_miburi_config.py
@@ -404,6 +419,7 @@ Relevant model CI ownership:
   before the 400 ms unit completes, the tail pads to one unit, and the second
   session replays the first byte for byte. Marked `accelerator`; skipped
   without the checkpoint or `haru-speech`.
+- `test_llada3_live_router.py`: replays the recorded Thinker-to-Talker token routing cases in `tests/data/llada3_live/router_cases.json` against the routing tables of a LLaDA3.0-Live release at `LLADA3_LIVE_MODEL_PATH`. Runs on CPU; skipped without the checkpoint.
 - `utils.py`: shared fixture/helpers for talker/TTS WER CI —
   stops the upstream model server, runs `delete_gpu_process.sh --kill-orphans`, then launches
   a Qwen3-ASR router. It also owns the WER ASR concurrency constant
@@ -1035,6 +1051,8 @@ that happened to contain an older version of the test.
 
 - `unit_test/llada2_uni/`: LLaDA2-Uni request lowering to the upstream
   diffusion-language-model token-array contract.
+
+- `unit_test/llada3_live/`: LLaDA3.0-Live duplex framing and delegation parsing, the Thinker's context budget and release-directory recognition, the Talker's token routing, text input, batching and stream cleanup, the speech rules of a call over a stand-in Talker service, and the realtime adapter over a fake session client. Tests run on CPU without model weights and require SGLang, but do not start an engine.
 
 - `unit_test/minimax_music3/`: MiniMax Music 3 request validation, placement,
   acoustic configuration, hidden-frame buffering, deterministic sampling,
