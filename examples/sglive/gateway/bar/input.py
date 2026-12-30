@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import sys
 from collections.abc import Callable
 
@@ -42,7 +41,7 @@ class TextInput:
         self,
         font: AppKit.NSFont,
         color: AppKit.NSColor,
-        delegate: AppKit.NSObject,
+        delegate: AppKit.NSObject | None,
         changed: Callable[[], None],
     ) -> None:
         paragraph = AppKit.NSMutableParagraphStyle.alloc().init()
@@ -125,13 +124,6 @@ class TextInput:
             manager.removeAllActions()
         else:
             pass
-
-    def wanted_width(self) -> float:
-        """The width that shows every line of the text without breaking it."""
-        text = AppKit.NSString.stringWithString_(self.text())
-        return math.ceil(text.sizeWithAttributes_(self.attributes).width) + (
-            2 * SIDE_POINTS + 1
-        )
 
     def count_lines(self) -> int:
         manager, container = self.view.layoutManager(), self.view.textContainer()

@@ -31,7 +31,6 @@ from gateway.bar.state import (
     BOX_WIDTH,
     GLASS_OPACITY,
     INPUT_LINES,
-    INPUT_WIDTH,
     MAX_TEXT_CHARACTERS,
     READY,
     TEXT_SIZE,
@@ -58,17 +57,11 @@ OVERLAY_WINDOW_NAME = "SGLive Agent Pointer"
 CAPSULE_INK = "#112941"
 CAPSULE_TINT = "#cbe3fa"
 LARGE_BAR = BAR_SCALE > 1
-COMPACT_WIDTH_POINTS = 152 if LARGE_BAR else 96
-SPEECH_WIDTH_POINTS = bar_points(244)
-COMPACT_HEIGHT_POINTS = bar_points(32)
-SPEECH_HEIGHT_POINTS = bar_points(40)
-RESIZE_SECONDS = 0.24
 CARD_HEIGHT = 54
 GAP = 8
-WIDTH = bar_points(340)
-MAX_COMMAND_WIDTH_POINTS = 956
-COMMAND_FONT_POINTS = 17 if LARGE_BAR else 12
-BAR_HEIGHT = 64 if LARGE_BAR else 44
+# Match the default multiline transcription overlay in Voxt.
+WIDTH = bar_points(508)
+BAR_HEIGHT = 64 if LARGE_BAR else 48
 ACTION_SIZE = bar_points(28)
 STATUS_INSET_POINTS = ACTION_SIZE + bar_points(34)
 INPUT_INSET_POINTS = ACTION_SIZE + 38
@@ -686,19 +679,10 @@ def main() -> None:
         control_class=StatusButton,
     )
     status_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    command_button = button(
-        ((12, 5), (width - STATUS_INSET_POINTS, 20)),
-        controls,
-        "beginEditing:",
-        "",
-        None,
-        control_class=StatusButton,
-    )
-    command_button.setAlignment_(AppKit.NSTextAlignmentLeft)
-    # Rounding the corners of a button this low cuts into its first letter.
-    for line_button in (status_button, command_button):
-        line_button.layer().setCornerRadius_(0)
-    command_button.setHidden_(True)
+    status_button.layer().setCornerRadius_(0)
+    preview = TextInput(bar_font(14, True), text_color(CAPSULE_INK), None, lambda: None)
+    preview.view.setEditable_(False)
+    preview.view.setSelectable_(False)
     text_input = TextInput(
         AppKit.NSFont.systemFontOfSize_(bar_points(TEXT_SIZE)),
         text_color(CAPSULE_INK),
@@ -748,11 +732,11 @@ def main() -> None:
     end_button.setHidden_(True)
     for part in (
         status,
-        status_button,
-        command_button,
         # Under the text, so that a click reaches that.
         text_input.placeholder,
         text_input.scroll_view,
+        preview.scroll_view,
+        status_button,
         action_button,
     ):
         bar.addSubview_(part)
@@ -770,15 +754,9 @@ def main() -> None:
     refresh_material()
     panel.drag_start = None
     dock: float | None = None
-    resize_timer: AppKit.NSTimer | None = None
-    destination = width
     dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
-    command_text = ""
-    bar_offset_points = command_offset = 0.0
-    # What the typed text adds to the height of the capsule.
-    growth_points = 0.0
-    command_font = bar_font(COMMAND_FONT_POINTS / BAR_SCALE, True)
+    bar_offset_points = growth_points = 0.0
     editing_question_id: int | None = None
 
     def remember_position() -> None:
@@ -786,13 +764,13 @@ def main() -> None:
         screen = panel.screen() or AppKit.NSScreen.mainScreen()
         frame = panel.frame()
         placed = frame.origin.x, frame.origin.y
-        # Dragging the confirmation also moves the command that will replace it.
+        # Anchor the capsule independently of the confirmation card.
         anchor = panel_anchor(
-            (placed[0], placed[1] + bar_offset_points - command_offset),
+            (placed[0], placed[1] + bar_offset_points),
             (
                 (
                     width + CLOSE_OVERHANG,
-                    command_offset + BAR_HEIGHT + CLOSE_OVERHANG,
+                    BAR_HEIGHT + CLOSE_OVERHANG,
                 )
                 if has_controls
                 else (frame.size.width, frame.size.height)
@@ -800,159 +778,60 @@ def main() -> None:
             visible_frame(screen),
         )
 
-    def place_status() -> None:
-        """The state moves up while there is a command to show under it."""
-        if destination != WIDTH:
-            inset = 8 if width < SPEECH_WIDTH_POINTS else 14
-            room = max(
-                0,
-                width
-                - inset
-                - bar_points(68 if destination == SPEECH_WIDTH_POINTS else 35),
-            )
-        else:
-            inset, room = (16 if LARGE_BAR else 12), width - STATUS_INSET_POINTS
-        height = bar.frame().size.height
-        line_height = 28 if LARGE_BAR else 26
-        status_button.setFrame_(
-            ((inset, 31 if LARGE_BAR else 24), (room, 28 if LARGE_BAR else 15))
-            if command_text
-            else ((inset, (height - line_height) / 2), (room, line_height))
-        )
-        command_button.setFrame_(((inset, 5), (room, 25 if LARGE_BAR else 20)))
-        command_button.setHidden_(panel.editing or not command_text)
-
     def dismiss_box() -> None:
         nonlocal dismissed_revision
         dismissed_revision = current_view.assistant_revision
 
     def resize_capsule(
         target_screen: AppKit.NSScreen | None = None,
-        animated_width: float | None = None,
     ) -> None:
-        nonlocal resize_timer, destination
-        nonlocal placed, last_layout, width, bar_offset_points, command_offset
-        nonlocal growth_points
+        nonlocal placed, last_layout, width, bar_offset_points, growth_points
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
         screen = target_screen or panel.screen() or AppKit.NSScreen.mainScreen()
         screen_frame = visible_frame(screen)
-        command = "" if panel.editing else current_view.command
-        text = AppKit.NSString.stringWithString_(command)
-        size_points = text.sizeWithAttributes_(
-            {AppKit.NSFontAttributeName: command_font}
+        width = min(WIDTH, screen_frame[2] - CLOSE_OVERHANG)
+        half_screen = max(1, int(screen_frame[3] / 2 / LINE_POINTS))
+        words = (
+            current_view.preview
+            if not (panel.editing or current_view.confirming or limit_notice_until)
+            else ""
         )
-        desired_width = (
-            min(bar_points(INPUT_WIDTH), text_input.wanted_width()) + INPUT_INSET_POINTS
-            if panel.editing
-            else math.ceil(size_points.width) + STATUS_INSET_POINTS
+        preview.scroll_view.setHidden_(not words)
+        if words != preview.text():
+            preview.view.setString_(words)
+            preview.view.setAccessibilityLabel_(words)
+            preview.view.setSelectedRange_((preview.view.textStorage().length(), 0))
+        voice_button.setHidden_(
+            panel.editing or current_view.phase is not Phase.HEARING
         )
-        # Preserve a deliberately offscreen position through ordinary status updates.
-        simple = (
-            screen_frame[0] - 1 <= placed[0]
-            and placed[0] + width <= screen_frame[0] + screen_frame[2]
-            and not (
-                panel.editing
-                or command
-                or current_view.confirming
-                or current_view.notice
-                or current_view.question_id is not None
-                or limit_notice_until
-                or current_view.mic_message
-                or current_view.assistant_text
-            )
-        )
-        target = WIDTH
-        if (
-            simple
-            and current_view.phase is Phase.HEARING
-            and current_view.brief in ("正在听", "Listening to you")
-        ):
-            target = SPEECH_WIDTH_POINTS
-        elif (
-            simple
-            and current_view.mic_active
-            and current_view.brief in ("正在监听", "Listening", "已停止", "Stopped")
-        ):
-            target = COMPACT_WIDTH_POINTS
-        else:
-            pass
-        if animated_width is None:
-            if resize_timer is not None and target != destination:
-                resize_timer.invalidate()
-                resize_timer = None
-            else:
-                pass
-            destination = target
-            if (
-                width <= SPEECH_WIDTH_POINTS
-                and target <= SPEECH_WIDTH_POINTS
-                and width != target
-                and panel.isVisible()
-                and target_screen is None
-                and panel.drag_start is None
-                and not workspace.accessibilityDisplayShouldReduceMotion()
-            ):
-                if resize_timer is not None:
-                    return
-                refresh_status()
-                start_width = width
-                started = time.monotonic()
-
-                def step(timer: AppKit.NSTimer) -> None:
-                    nonlocal resize_timer
-                    fraction = min(1.0, (time.monotonic() - started) / RESIZE_SECONDS)
-                    if (
-                        fraction >= 1
-                        or not panel.isVisible()
-                        or panel.drag_start is not None
-                    ):
-                        timer.invalidate()
-                        resize_timer = None
-                        fraction = 1
-                    else:
-                        pass
-                    resize_capsule(
-                        animated_width=round(
-                            target + (start_width - target) * (1 - fraction) ** 3
-                        )
-                    )
-
-                resize_timer = (
-                    AppKit.NSTimer.scheduledTimerWithTimeInterval_repeats_block_(
-                        1 / 60, True, step
-                    )
-                )
-                return
-            elif resize_timer is not None:
-                resize_timer.invalidate()
-                resize_timer = None
-            else:
-                pass
-        else:
-            pass
-        width = min(
-            max(
-                animated_width if animated_width is not None else target, desired_width
-            ),
-            MAX_COMMAND_WIDTH_POINTS,
-            screen_frame[2] - CLOSE_OVERHANG,
+        inset = 16 if LARGE_BAR else 12
+        room = max(
+            1,
+            width
+            - STATUS_INSET_POINTS
+            - (bar_points(31) if words or not voice_button.isHidden() else 0),
         )
         if panel.editing:
-            half_screen = max(1, int(screen_frame[3] / 2 / LINE_POINTS))
             input_height = text_input.fit(
                 max(1, width - INPUT_INSET_POINTS), min(INPUT_LINES, half_screen)
             )
             # On the line of a usual capsule, also when the outer frame stays as it is.
             text_input.move(16, (BAR_HEIGHT - LINE_POINTS) / 2)
             growth_points = input_height - LINE_POINTS
+        elif words:
+            height = preview.fit(room, half_screen)
+            preview.move(inset, (BAR_HEIGHT - LINE_POINTS) / 2)
+            growth_points = height - LINE_POINTS
+            # Keep the scrollbar reachable through the transparent click-to-type button.
+            room = preview.scroll_view.contentSize().width
         else:
             growth_points = 0.0
-        # A confirmation replaces the command card. Keep the stop button where it was.
+        status_button.setFrame_(((inset, 0), (room, BAR_HEIGHT + growth_points)))
         pin = (
             current_view.confirming
-            and bool(command)
+            and bool(current_view.command)
             and last_layout is not None
             and width == last_layout[0]
             and screen_key(screen) == last_layout[-1]
@@ -981,26 +860,6 @@ def main() -> None:
                 bar_offset_points = card_height + GAP
             else:
                 pass
-        elif (
-            confirmation is not None
-            and command
-            and (desired_width > width or len(command.splitlines()) > 1)
-        ):
-            card_height = confirmation.layout(
-                command,
-                width,
-                min(
-                    BOX_HEIGHT,
-                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) // 2),
-                ),
-                "",
-                first_character=len(command) - 1,
-            )
-            bar_offset_points = card_height + GAP
-        else:
-            pass
-        if not current_view.confirming:
-            command_offset = bar_offset_points
         else:
             pass
         card.setHidden_(not card_height)
@@ -1011,10 +870,7 @@ def main() -> None:
             card_outline.setFrameSize_((width, card_height))
         else:
             pass
-        if animated_width is None:
-            refresh_status()
-        else:
-            pass
+        refresh_status()
         layout = (
             width,
             card_height,
@@ -1035,12 +891,6 @@ def main() -> None:
                 + (CLOSE_OVERHANG if bar_offset_points else 0),
             )
             placed = actual_origin.x, bar_bottom - bar_offset_points
-        elif bar_offset_points:
-            size = (
-                width + CLOSE_OVERHANG,
-                bar_offset_points + BAR_HEIGHT + CLOSE_OVERHANG,
-            )
-            placed = panel_origin(anchor, size, screen_frame)
         else:
             placed, size = confirmation_panel_frame(
                 anchor, width, card_height, screen_frame, growth_points
@@ -1060,38 +910,22 @@ def main() -> None:
         # AppKit may align fractional coordinates to whole points; this is not a drag.
         actual_origin = panel.frame().origin
         placed = actual_origin.x, actual_origin.y
-        blend = min(
-            1,
-            max(
-                0,
-                (width - COMPACT_WIDTH_POINTS)
-                / (SPEECH_WIDTH_POINTS - COMPACT_WIDTH_POINTS),
-            ),
-        )
-        height = (
-            COMPACT_HEIGHT_POINTS
-            + (SPEECH_HEIGHT_POINTS - COMPACT_HEIGHT_POINTS) * blend
-            if destination != WIDTH
-            else BAR_HEIGHT
-        )
-        side = bar_points(22) + 2 * blend if destination != WIDTH else ACTION_SIZE
+        height, side = BAR_HEIGHT, ACTION_SIZE
         bar.setFrame_(
             (
-                (0, bar_offset_points + (BAR_HEIGHT - height) / 2),
+                (0, bar_offset_points),
                 (width, height + growth_points),
             )
         )
         bar_outline.setFrameSize_((width, height + growth_points))
         for part in (bar, bar_outline, tint):
             part.layer().setCornerRadius_(height / 2)
-        place_status()
         right = width - side - ACTION_RIGHT_INSET
         action_button.setFrame_(((right, (height - side) / 2), (side, side)))
         action_button.layer().setCornerRadius_(side / 2)
         voice_button.setFrameOrigin_(
             (right - bar_points(31), (height - bar_points(26)) / 2)
         )
-        voice_button.setHidden_(destination != SPEECH_WIDTH_POINTS or blend < 0.9)
         end_button.setFrameOrigin_(
             (
                 width - CLOSE_SIZE + CLOSE_OVERHANG,
@@ -1163,8 +997,8 @@ def main() -> None:
                 "mic.slash", mic_label
             )
         )
-        if destination != WIDTH or BAR_SCALE > 1:
-            symbol_size = 13 if destination == WIDTH else 9 if active else 10.5
+        if LARGE_BAR:
+            symbol_size = 13
             config = (
                 AppKit.NSImageSymbolConfiguration.configurationWithPointSize_weight_(
                     symbol_size * BAR_SCALE, AppKit.NSFontWeightMedium
@@ -1181,7 +1015,7 @@ def main() -> None:
     limit_notice_until = 0.0
 
     def refresh_status(now: float | None = None) -> None:
-        nonlocal limit_notice_until, command_text
+        nonlocal limit_notice_until
         if now is None:
             now = time.monotonic()
         else:
@@ -1195,20 +1029,7 @@ def main() -> None:
             limit_notice_until = 0.0
         else:
             pass
-        # A long command has the card under the capsule, unless a confirmation is there.
-        is_in_card = bool(bar_offset_points) and not current_view.confirming
-        command_text = "" if is_in_card else current_view.command
-        style_button(
-            command_button, command_text, None, COMMAND_FONT_POINTS, CAPSULE_INK
-        )
-        if LARGE_BAR:
-            brief_font, brief_color = 20, CAPSULE_INK
-        elif command_text:
-            brief_font, brief_color = 11, "#304d69"
-        else:
-            brief_font = 11 if destination == COMPACT_WIDTH_POINTS else 12
-            brief_color = CAPSULE_INK
-        place_status()
+        brief_font, brief_color = (20 if LARGE_BAR else 12), CAPSULE_INK
         if limit_notice_until:
             limit_notice = (
                 f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
@@ -1221,12 +1042,15 @@ def main() -> None:
             return
         else:
             pass
-        brief, command = current_view.brief, current_view.command
-        if destination == SPEECH_WIDTH_POINTS:
-            brief = "说话或输入" if chinese else "Speak or type"
-        else:
-            pass
-        style_button(status_button, brief, None, brief_font, brief_color)
+        brief = current_view.brief
+        showing_preview = not preview.scroll_view.isHidden()
+        style_button(
+            status_button,
+            "" if showing_preview else brief,
+            None,
+            brief_font,
+            brief_color,
+        )
         usage = (
             "点击输入指令，拖动背景移动"
             if chinese
@@ -1236,7 +1060,7 @@ def main() -> None:
             f"{current_view.confirmation_action or current_view.notice or current_view.assistant_text or brief} · {usage}"
         )
         status_button.setAccessibilityLabel_(
-            (f"{command} · {brief}" if command else brief)
+            (current_view.preview if showing_preview else brief)
             + ("，点击输入指令" if chinese else ", click to type a command")
         )
 

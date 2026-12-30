@@ -98,6 +98,7 @@ class BarView:
     phase: Phase
     # The state in a few fixed words, for the capsule.
     brief: str = ""
+    preview: str = ""
     confirming: bool = False
     confirmation_action: str = ""
     assistant_text: str = ""
@@ -1355,6 +1356,7 @@ class Bar:
             status=status,
             phase=phase,
             brief=self.brief(interruption),
+            preview=self.pending_command,
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
             assistant_text="\n\n".join(
