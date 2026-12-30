@@ -739,6 +739,7 @@ class SharedCacheMTPEngine:
             self_q_rope_pos=torch.arange(s_len, dtype=torch.int32, device=self.device),
             self_pad_slot=torch.arange(s_len, dtype=torch.long, device=self.device),
             gdn_requests=((0, s_len, (), write_to),),
+            npu_prefill_self_ranges=((0, s_len, 0, len(write_to.slots), len(write_to.slots) - s_len),),
         )
         ids_dev = ids.to(self.device)
         pos_dev = torch.zeros_like(ids_dev)
@@ -779,6 +780,7 @@ class SharedCacheMTPEngine:
                 self_q_causal_len=torch.arange(1, d_len + 1, dtype=torch.int32, device=self.device),
                 self_q_rope_pos=torch.arange(d_len, dtype=torch.int32, device=self.device),
                 self_pad_slot=torch.arange(d_len, dtype=torch.long, device=self.device),
+                npu_prefill_self_ranges=((0, d_len, 0, d_len, 0),),
             )
             d_pos = torch.zeros_like(d_ids)
             d_fb = scheduler._make_forward_batch(d_ids, d_pos, d_plan.out_cache_loc, d_len)

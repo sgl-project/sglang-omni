@@ -421,6 +421,10 @@ class _SharedCacheStepPlan:
     static_gdn_conv_states: Optional[Dict[int, torch.Tensor]] = None
     static_gdn_conv_ch_last: bool = False
 
+    # Optional eager NPU FlashAttention causal self-prefill ranges:
+    # tuple of (q_start, q_end, slot_start, slot_end, prefix_len)
+    npu_prefill_self_ranges: Optional[Tuple[Tuple[int, int, int, int, int], ...]] = None
+
 
 @dataclass
 class _PrefillGraphBucket:
@@ -603,6 +607,17 @@ class SharedCacheScheduler:
         self._auto_max_workers: int = 8
         self._auto_max_segments: int = 4
         self._auto_slot_buckets: Tuple[int, ...] = (256, 1024, 4096)
+        self._npu_causal_mask_2048: Optional[torch.Tensor] = None
+        self._npu_fia_fn: Any = None
+        if self.device.type == "npu":
+            try:
+                import torch_npu as _torch_npu
+
+                self._npu_fia_fn = getattr(
+                    _torch_npu, "npu_fused_infer_attention_score", None
+                )
+            except Exception:
+                self._npu_fia_fn = None
         self._install_npu_gemma_rmsnorm_fastpath(self.model)
 
     def _install_npu_gemma_rmsnorm_fastpath(self, module: Any) -> int:
@@ -1000,16 +1015,70 @@ class SharedCacheScheduler:
                 is_neox_style=self.is_neox_style,
                 rotary_dim=self.rotary_dim,
             )
-            self_out, self_lse = causal_prefill_self_lse(
-                q_self_rot,
-                k_buf,
-                v_buf,
-                plan.self_req_slots,
-                plan.self_req_slot_offsets,
-                plan.self_q_req_id,
-                plan.self_q_causal_len,
-                sm_scale=scaling,
+            n_kv_heads = int(k_buf.shape[1])
+            use_npu_fia = (
+                self._npu_fia_fn is not None
+                and plan.npu_prefill_self_ranges is not None
+                and not plan.uniform_causal_merge
+                and q_self_rot.is_npu
+                and q_self_rot.dtype in (torch.bfloat16, torch.float16)
+                and k_buf.dtype == q_self_rot.dtype
+                and head_dim in (64, 128, 256)
+                and num_heads % n_kv_heads == 0
             )
+            if use_npu_fia:
+                if (
+                    self._npu_causal_mask_2048 is None
+                    or self._npu_causal_mask_2048.device != q_self_rot.device
+                ):
+                    self._npu_causal_mask_2048 = torch.triu(
+                        torch.ones(
+                            (2048, 2048), dtype=torch.bool, device=q_self_rot.device
+                        ),
+                        diagonal=1,
+                    )
+                fia = self._npu_fia_fn
+                mask = self._npu_causal_mask_2048
+                outs: List[torch.Tensor] = []
+                lses: List[torch.Tensor] = []
+                for q_s, q_e, sl_s, sl_e, prefix_len in plan.npu_prefill_self_ranges:
+                    q_req = q_self_rot[q_s:q_e].contiguous().unsqueeze(0)
+                    if prefix_len == 0:
+                        k_req = k_rot[q_s:q_e].to(k_buf.dtype).contiguous().unsqueeze(0)
+                        v_req = v[q_s:q_e].to(v_buf.dtype).contiguous().unsqueeze(0)
+                        sparse_mode = 2
+                    else:
+                        req_sl = plan.self_req_slots[sl_s:sl_e]
+                        k_req = k_buf[req_sl].contiguous().unsqueeze(0)
+                        v_req = v_buf[req_sl].contiguous().unsqueeze(0)
+                        sparse_mode = 3
+                    out_r, lse_r = fia(
+                        q_req,
+                        k_req,
+                        v_req,
+                        num_heads=num_heads,
+                        num_key_value_heads=n_kv_heads,
+                        input_layout="BSND",
+                        scale=scaling,
+                        sparse_mode=sparse_mode,
+                        atten_mask=mask,
+                        softmax_lse_flag=True,
+                    )
+                    outs.append(out_r.squeeze(0))
+                    lses.append(lse_r[0, :, :, 0].transpose(0, 1).contiguous())
+                self_out = outs[0] if len(outs) == 1 else torch.cat(outs, dim=0)
+                self_lse = lses[0] if len(lses) == 1 else torch.cat(lses, dim=0)
+            else:
+                self_out, self_lse = causal_prefill_self_lse(
+                    q_self_rot,
+                    k_buf,
+                    v_buf,
+                    plan.self_req_slots,
+                    plan.self_req_slot_offsets,
+                    plan.self_q_req_id,
+                    plan.self_q_causal_len,
+                    sm_scale=scaling,
+                )
             if plan.sub_q_row.numel() == 0:
                 return self_out
             q_ctx = q[plan.sub_q_row]
@@ -1820,6 +1889,7 @@ class SharedCacheScheduler:
             self_q_causal_len: List[int] = []
             self_q_rope_pos: List[int] = []
             self_pad_slot: List[int] = []
+            npu_prefill_self_ranges: List[Tuple[int, int, int, int, int]] = []
 
             last_indices: List[int] = []
             gdn_requests: List[
@@ -1845,8 +1915,12 @@ class SharedCacheScheduler:
                 key_rope_pos.extend(range(old_tokens, old_tokens + s_len))
 
                 # Self causal segment metadata: stored ONCE per request (O(S))
-                self_req_slot_offsets.append(len(self_req_slots))
+                sl_start = len(self_req_slots)
+                self_req_slot_offsets.append(sl_start)
                 self_req_slots.extend(req.write_to.slots)
+                npu_prefill_self_ranges.append(
+                    (row_offset, row_offset + s_len, sl_start, len(self_req_slots), old_tokens)
+                )
 
                 ctx_blocks = req.context.non_empty_blocks()
                 ctx_total = sum(b.num_tokens for b in ctx_blocks)
@@ -1903,6 +1977,7 @@ class SharedCacheScheduler:
                 ),
                 self_pad_slot=torch.tensor(self_pad_slot, dtype=torch.long, device=self.device),
                 gdn_requests=tuple(gdn_requests),
+                npu_prefill_self_ranges=tuple(npu_prefill_self_ranges),
             )
             flat_ids = torch.cat(all_input_ids, dim=0)
             flat_embeds = torch.cat(all_embeds, dim=0) if has_embeds else None
