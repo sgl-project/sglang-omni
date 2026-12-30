@@ -356,7 +356,7 @@ func TestHistoryEmpty(t *testing.T) {
 		t.Fatalf("no empty state: %q", firstTexts(tt))
 	}
 	click(t, tt, "Set up Transcribe")
-	if a.shownPath() != "/settings/transcribe" {
+	if a.shownPath() != "/transcribe" {
 		t.Errorf("page = %s", a.shownPath())
 	}
 }

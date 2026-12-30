@@ -286,15 +286,14 @@ func TestTaskResumeRechecksBrowser(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		words              string
-		enabled, extension bool
-		hint               string
+		words   string
+		enabled bool
+		hint    string
 	}{
-		{"Check Gmail in Safari", false, false, "Turn on"},
-		{"用我的 Chrome 看看订单", true, false, "Isolated Chrome"},
-		{"Read my Chrome tabs", true, true, "bridge unavailable"},
+		{"Check Gmail in Safari", false, "Turn on"},
+		{"用我的 Chrome 看看订单", true, "not connected to your Chrome"},
 	} {
-		a.prefs.Features.TaskComputer, a.prefs.Features.TaskExtension = tc.enabled, tc.extension
+		a.prefs.Features.TaskComputer = tc.enabled
 		s := savedTask{ID: "task", Session: "s1", Dir: a.tasksDir(), Words: []string{tc.words}, State: harness.Working}
 		a.tasks.items = []*taskItem{s.item()}
 		a.continueTask(s.ID)

@@ -26,7 +26,7 @@ from gateway.session.gateway import Gateway
 from patching import patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
+from playwright.async_api import Page, async_playwright
 
 PAGE = """<body style="margin:0"><canvas id=c width=1280 height=700 style="display:block;touch-action:none"></canvas>
 <button id=send style="position:absolute;left:0;top:720px;width:200px;height:60px">Send</button><script>
@@ -74,6 +74,35 @@ def script(monkeypatch: pytest.MonkeyPatch, *replies: str) -> list[tuple[str, st
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     return requests
+
+
+def test_drag_along_canvas_edge_leaves_a_continuous_line() -> None:
+    """A horizontal drag used to leave the canvas and skip most of the bottom row."""
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        executor = gateway.executor
+        await executor.execute(executor.read_action("drag 250 874 750 874 Pencil"))
+        assert await page.evaluate(
+            "pen.getImageData(320, 699, 640, 1).data.every((value, i) => i % 4 !== 3 || value > 0)"
+        )
+
+    on_page(check)
+
+
+def test_short_drag_from_a_narrow_handle_starts_native_drop() -> None:
+    """Moving straight to a nearby drop target can miss the browser's drag threshold."""
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        await page.set_content(
+            """<div id="handle" draggable="true" style="position:absolute;left:638px;top:380px;width:4px;height:40px"></div>
+            <div id="target" style="position:absolute;left:642px;top:380px;width:80px;height:40px"
+                 ondragover="event.preventDefault()" ondrop="this.append(handle)"></div>"""
+        )
+        executor = gateway.executor
+        await executor.execute(executor.read_action("drag 500 500 502 500 Handle"))
+        assert await page.locator("#target > #handle").count() == 1
+
+    on_page(check)
 
 
 def test_a_drawing_is_asked_for_on_its_own_and_drawn_round(
@@ -762,6 +791,27 @@ def test_the_rest_is_not_drawn_on_a_page_that_moved(
         await run
         assert await page.evaluate("strokes.length") == 1
         assert "the page moved, so the rest is missing" in prompts[-1]
+
+    on_page(check)
+
+
+def test_scrolling_between_strokes_in_one_reply_stops_the_pen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second line used to land on the wrong part of the canvas and count as a success."""
+    requests = script(
+        monkeypatch, "draw 500 450 lines", "M100 100H300 M100 200H300", "done"
+    )
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        gateway.executor.reasoning = "low"
+        await page.evaluate(
+            """document.body.style.height = '1400px';
+            addEventListener('pointerup', () => scrollBy(0, 60), {once: true})"""
+        )
+        await gateway.executor.run("Draw two lines")
+        assert await page.evaluate("[strokes.length, presses.length]") == [1, 1]
+        assert "the page moved, so the rest is missing" in requests[-1][1]
 
     on_page(check)
 

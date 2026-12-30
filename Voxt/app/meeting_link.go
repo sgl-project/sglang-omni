@@ -63,19 +63,19 @@ func (a *app) openMeetings() {
 		modelHold = h
 	}
 	a.meetMgr = meeting.NewManager(meeting.Config{
-		Mic:      a.mic(),
+		Mic:      &meetingAudio{Audio: a.mic(), began: func() { a.post(func() { a.setSGLiveMic(false) }) }}, // sglive_run_gateway.go
 		System:   a.mic().SystemTrack(session.HelperAudio{H: a.host.sup, Method: proto.MethodCaptureSystem}),
 		Store:    a.lib.store.Meetings(),
 		Dir:      dir,
-		Settings: func() settings.Meeting { return a.prefs.Features.Meeting },
-		Others:   func() []string { return session.TranslateOthers(a.prefs) },
-		LiveOnly: func() bool { return a.prefs.Features.Meeting.PowerSavingLiveOnly && a.meetingANE() != nil },
-		Tuning:   func() settings.MeetingTuning { return a.prefs.Tuning.Meeting },
-		Clean:    func() settings.CleanTuning { return a.prefs.Tuning.Clean },
+		Settings: func() settings.Meeting { return a.lib.settings.Get().Features.Meeting },
+		Others:   func() []string { return session.TranslateOthers(a.lib.settings.Get()) },
+		LiveOnly: func() bool { return a.lib.settings.Get().Features.Meeting.PowerSavingLiveOnly && a.meetingANE() != nil },
+		Tuning:   func() settings.MeetingTuning { return a.lib.settings.Get().Tuning.Meeting },
+		Clean:    func() settings.CleanTuning { return a.lib.settings.Get().Tuning.Clean },
 		Log: func(msg string) {
 			a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: msg})
 		},
-		Privacy:   func() settings.Privacy { return a.prefs.Privacy },
+		Privacy:   func() settings.Privacy { return a.lib.settings.Get().Privacy },
 		Now:       time.Now,
 		FreeSpace: func(path string) (int64, error) { return diskFree(path), nil },
 		ModelHold: modelHold,
@@ -96,7 +96,7 @@ func (a *app) openMeetings() {
 		},
 		LLMIsLocal: a.languageModelIsLocal,
 		MainLanguage: func() string {
-			return uitext.LangLabel(a.prefs.General.MainLanguage)
+			return uitext.LangLabel(a.lib.settings.Get().General.MainLanguage)
 		},
 		Context:         a.meetingTranscriptContext,
 		SpeechSettings:  func() (settings.Settings, string) { return a.lib.settings.Get(), i18n.Locale() },
@@ -159,7 +159,7 @@ func (a *app) languageModelIsLocal(id string) bool {
 // does: the helper records one capture.start at a time.
 func (a *app) mic() *session.MicTee {
 	if a.micTee == nil {
-		a.micTee = &session.MicTee{Audio: heldAudio{session.HelperAudio{H: a.host.sup}, &a.sgliveHolds}} // sglive_run_gateway.go
+		a.micTee = &session.MicTee{Audio: session.HelperAudio{H: a.host.sup}}
 	}
 	return a.micTee
 }
@@ -193,6 +193,8 @@ func (a *app) meetingChanged(s meeting.Snapshot) {
 	a.followMeeting(s, prev)
 	if prev.State == meeting.StateFinishing && prev.ID != "" && (s.State == meeting.StateDone || s.State == meeting.StateIdle) {
 		a.followAfterMeeting(prev.ID) // filed: the card says where it went, once its summary is written
+	} else if prev.State == meeting.StateFinishing && s.State == meeting.StateInterrupted && s.ID == a.meetOvAfter.snap.ID {
+		a.meetingCardUnfinished() // the pass stopped: the card says so instead of going
 	} else if prev.State == meeting.StateFinishing && s.State != meeting.StateFinishing {
 		a.closeMeetingCard()
 	}

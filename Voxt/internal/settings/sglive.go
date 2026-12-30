@@ -3,10 +3,10 @@ package settings
 import "cmp"
 
 // SGLiveSteps are the limits offered for the steps of one task; the gateway takes 1 to 100.
-var SGLiveSteps = []int{10, DefaultSGLiveSteps, 50, 100}
+var SGLiveSteps = []int{10, 25, DefaultSGLiveSteps, 100}
 
 // DefaultSGLiveSteps is the limit until the user chooses one.
-const DefaultSGLiveSteps = 25
+const DefaultSGLiveSteps = 50
 
 // SGLive is the SGLive that this Voxt contains: its own bar and microphone,
 // which work the Mac by voice. Tasks have nothing to do with it.
@@ -31,7 +31,7 @@ type SGLive struct {
 	MaxSteps int `json:"maxSteps,omitempty"`
 	// ApproveAll: it asks only before what costs money or cannot be undone.
 	ApproveAll bool `json:"approveAll,omitempty"`
-	// Polish: a spoken request goes through the text clean-up before it is planned.
+	// Polish: what the user says goes through Transcribe's text clean-up, and SGLive uses the result.
 	Polish bool `json:"polish,omitempty"`
 }
 

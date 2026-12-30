@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+import weakref
 from functools import lru_cache
 from pathlib import Path
 
@@ -70,6 +71,29 @@ def test_pre_lm_encode_matches_separate_mels() -> None:
     torch.testing.assert_close(short_result, expected_short, rtol=1e-5, atol=1e-5)
     with pytest.raises(RuntimeError, match="closed"):
         service.encode([short_mel])
+
+
+def test_idle_encoder_releases_completed_request() -> None:
+    """The idle encoder kept the last mel and embedding alive until another request arrived."""
+    encoder = tiny_encoder()
+    service = Ming3ASRPreLMEncoderService(
+        encoder,
+        max_batch_size=1,
+        max_batch_wait_ms=0,
+    )
+    try:
+        mel = torch.randn(9, encoder.config.n_mels)
+        embedding = service.encode([mel])
+        mel_released = threading.Event()
+        embedding_released = threading.Event()
+        weakref.finalize(mel, mel_released.set)
+        weakref.finalize(embedding, embedding_released.set)
+        del mel, embedding
+
+        assert mel_released.wait(timeout=5)
+        assert embedding_released.wait(timeout=5)
+    finally:
+        service.close()
 
 
 def boundary_mels(

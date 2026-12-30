@@ -84,7 +84,7 @@ def batch_accessibility_reads(monkeypatch: pytest.MonkeyPatch) -> None:
         pass
 
 
-@dataclass
+@dataclass(eq=False)
 class Desktop:
     window: int = 1
     editable: int = 2
@@ -132,6 +132,9 @@ class Desktop:
 
     def is_text_field(self, element: object) -> bool:
         return self.editable_focus
+
+    def is_bar_field(self, element: object) -> bool:
+        return False
 
     def is_rebuilt_focus(self, before: int, now: int) -> bool:
         return False
@@ -5429,6 +5432,7 @@ class LargeDisplay:
     size: tuple[int, int] = (2560, 1440)
     image_size: tuple[int, int] = (1280, 720)
     display_id: int = 1
+    window: int = 1
 
     def point(self, x: int, y: int) -> tuple[float, float]:
         return x / 1000 * self.size[0], y / 1000 * self.size[1]
@@ -5687,6 +5691,7 @@ def test_a_listed_control_is_asked_where_it_is(
 ) -> None:
     monkeypatch.setattr(ax, "label", lambda element: name)
     monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    monkeypatch.setattr(ax, "attribute", lambda element, key: None)
     assert ax.in_place({"name": "Archive", "element": "row"}, 150, 215) == expected
 
 
@@ -6253,7 +6258,7 @@ def test_text_is_pasted_after_a_click_in_an_app_that_hides_its_focus(
             control = {"role": "field"} if change == "listed control" else None
             page.press_listed = AsyncMock(return_value=False)
             page.typing_target = None
-            if change == "Chromium":
+            if change in ("Chromium", "Electron"):
                 # The click itself would ask the page for an answer.
                 page.typing_target = target
             else:
@@ -7007,17 +7012,56 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
     async def run() -> None:
         runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
         runner.may_act.set()
-        runner.may_act.user_speaks()
+        heard = asyncio.Event()
+        runner.hear_out = lambda sensitive: heard.wait()
         action = {"action": "click", "x": 5, "y": 5}
         allowed = asyncio.create_task(runner.allowed(action, target, None))
         await asyncio.wait([allowed], timeout=0.2)
         assert allowed.done() is not waits
         confirm.assert_not_awaited()
-        runner.may_act.set()
+        heard.set()
         assert await allowed
         assert confirm.await_count == (point == "Pay")
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_close_button_of_a_window_waits_for_the_words_but_does_not_ask(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The red button has no title. The name SGLive gives it asked for confirmation on every click."""
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "close": {
+            "AXRole": "AXButton",
+            "AXSubrole": "AXCloseButton",
+            "AXParent": "window",
+        },
+        "window": {"AXRole": "AXWindow", "AXSubrole": "AXStandardWindow"},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda element, name: tree[element].get(name))
+    monkeypatch.setattr(
+        ax, "attributes", lambda element, names: [tree[element].get(n) for n in names]
+    )
+    monkeypatch.setattr(ax, "hit", lambda x, y: "close")
+    monkeypatch.setattr(page, "foreground", lambda: target)
+    confirm = AsyncMock(return_value=False)
+    hear_out = AsyncMock(return_value=False)
+
+    async def run() -> None:
+        runner = Executor("", "", Tabs([page]), AsyncMock(), confirm)
+        runner.may_act.set()
+        runner.hear_out = hear_out
+        action = {"action": "click", "x": 5, "y": 5}
+        assert await runner.allowed(action, target, None)
+
+    asyncio.run(run())
+    hear_out.assert_awaited_once()
+    confirm.assert_not_awaited()
 
 
 # Role, name, parent, and the text beside it that names it.
@@ -9809,6 +9853,142 @@ def test_window_focus_does_not_traverse_chrome_children_in_telling_things(
     asyncio.run(run())
 
 
+@DARWIN_ONLY
+@pytest.mark.parametrize(
+    "kind,action,error_match,focused_element",
+    [
+        (
+            "click",
+            {"action": "click", "x": 550, "y": 550},
+            "nothing was pressed",
+            "next",
+        ),
+        ("enter", {"action": "enter"}, "nothing was pressed", "next"),
+        ("key", {"action": "key", "key": "Space"}, "nothing was pressed", "next"),
+        ("type", {"action": "type", "text": "hello"}, "nothing was typed", "field"),
+        (
+            "drag",
+            {"action": "drag", "x": 250, "y": 300, "to_x": 750, "to_y": 700},
+            "nothing was pressed",
+            "next",
+        ),
+    ],
+)
+def test_electron_hung_page_blocks_click_keyboard_and_drag(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    kind: str,
+    action: dict[str, object],
+    error_match: str,
+    focused_element: str,
+) -> None:
+    """Electron apps embed Chromium and must also wait for a hanging page to answer."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {"field": ("AXTextField", (10, 45, 90, 55), "page")}
+    (tmp_path / "Contents/Frameworks/Electron Framework.framework").mkdir(parents=True)
+    electron_app = Mock(**{"bundleURL.return_value.path.return_value": str(tmp_path)})
+    running = Mock(
+        runningApplicationWithProcessIdentifier_=lambda pid: (
+            electron_app if pid == target.pid else None
+        )
+    )
+    monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+    pasted_texts: list[str] = []
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [])
+    monkeypatch.setattr(ax, "focus", lambda pid: focused_element)
+    install_chromium_paste_stub(monkeypatch, shown, pasted_texts)
+
+    async def dispatch() -> None:
+        if kind == "type":
+            await page.act(target, dict(action), expected_text_focus=focused_element)
+        else:
+            await page.act(target, dict(action))
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        pasted_texts.clear()
+        shown.hangs = True
+        with pytest.raises(PlaywrightError, match=error_match):
+            await dispatch()
+        assert (log == ["move"]) if kind in ("click", "drag") else (not log)
+        assert not pasted_texts
+        log.clear()
+        await page.elements(target)
+        with pytest.raises(PlaywrightError, match=error_match):
+            await dispatch()
+        assert (log == ["move"]) if kind in ("click", "drag") else (not log)
+        assert not pasted_texts
+        log.clear()
+        shown.hangs = False
+        await dispatch()
+
+    asyncio.run(run())
+    if kind == "type":
+        assert pasted_texts == ["hello"]
+        assert "key" in log
+    elif kind == "drag":
+        assert "down" in log and "drag" in log and "up" in log
+    elif kind == "click":
+        assert "down" in log and "up" in log
+    else:
+        assert "key" in log
+
+
+@DARWIN_ONLY
+def test_electron_drag_detects_changed_button_after_recovery(
+    chromium_page,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When a hanging Electron page swaps the button under a drag start, cancel before pressing."""
+    page, target, log, shown = chromium_page
+    (tmp_path / "Contents/Frameworks/Electron Framework.framework").mkdir(parents=True)
+    electron_app = Mock(**{"bundleURL.return_value.path.return_value": str(tmp_path)})
+    running = Mock(
+        runningApplicationWithProcessIdentifier_=lambda pid: (
+            electron_app if pid == target.pid else None
+        )
+    )
+    monkeypatch.setattr(macos.AppKit, "NSRunningApplication", running)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
+
+    def read(element: str, name: str) -> str | list[str] | None:
+        if name == "AXTitle":
+            return {"next": "Next", "fresh": "Delete"}.get(element)
+        return shown.attribute(element, name)
+
+    monkeypatch.setattr(ax, "attribute", read)
+
+    async def run() -> None:
+        await page.act(target, {"action": "click", "x": 250, "y": 300})
+        log.clear()
+        shown.hangs = True
+
+        def recover() -> None:
+            if (
+                shown.hangs
+                and "move" in log
+                and any(point != (25, 30) for point in shown.asked)
+            ):
+                shown.tree = dict(TWO_BUTTONS)
+                shown.tree["fresh"] = shown.tree.pop("next")
+                shown.hangs = False
+                shown.last = None
+
+        shown.on_sleep = recover
+        with pytest.raises(PlaywrightError, match="Drag target changed"):
+            await page.act(
+                target,
+                {"action": "drag", "x": 250, "y": 300, "to_x": 380, "to_y": 340},
+            )
+        assert log == ["move"]
+
+    asyncio.run(run())
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 def test_speech_during_hover_prevents_click(
     quartz_page, monkeypatch: pytest.MonkeyPatch
@@ -10207,8 +10387,7 @@ def test_a_scroll_line_says_where(
     where = {"x": point[0], "y": point[1]} if isinstance(point, tuple) else {}
     for desktop in (True, False):
         patch_all(monkeypatch, "executor", "DESKTOP", desktop)
-        # The browser prompt has only the form without a place.
-        if point == "unreadable" or (where and not desktop):
+        if point == "unreadable":
             with pytest.raises(ValueError):
                 executor_actions.parse_action(line)
         else:
@@ -10397,6 +10576,86 @@ def test_a_moved_control_is_read_again_once(
         with pytest.raises(ax.ControlMoved):
             asyncio.run(run)
         assert pressed == []
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    "changes,accepted",
+    [
+        ({"AXPlaceholderValue": "new hint"}, True),
+        ({"AXTitle": "Password"}, False),
+        ({"AXPlaceholderValue": "new hint", "AXEnabled": False}, False),
+        ({"AXRole": "AXButton", "AXPlaceholderValue": "new hint"}, False),
+    ],
+)
+@pytest.mark.parametrize("chromium", [True, False])
+def test_a_search_box_that_changes_its_hint_is_still_the_same(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    changes: dict,
+    accepted: bool,
+    chromium: bool,
+) -> None:
+    page, target, _ = quartz_page
+    field = {"AXRole": "AXTextField", "AXPlaceholderValue": "old hint"}
+    field["AXEnabled"] = True
+    monkeypatch.setattr(ax, "hit", lambda x, y: "field")
+    monkeypatch.setattr(
+        ax,
+        "attribute",
+        lambda element, key: field.get(key) if element == "field" else None,
+    )
+    monkeypatch.setattr(ax, "attributes", lambda element, keys: map(field.get, keys))
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, [])
+    )
+    monkeypatch.setattr(macos, "has_chromium_pages", lambda pid: chromium)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "test")
+    rect = (10, 10, 20, 20)
+    control = ax.Control(
+        element="field", role="field", name="old hint", rect=rect, state=""
+    )
+    action = {"action": "click", "x": 150, "y": 150}
+    before = (page.hit(target, action),)
+    field.update(changes)
+    if field["AXEnabled"]:
+        after = (page.hit(target, action),)
+        assert page.same_hits(target, before, after) is accepted
+    monkeypatch.setattr(ax, "bounds", lambda element: rect)
+    if field["AXEnabled"]:
+        assert ax.in_place(control, 15, 15) is accepted
+    if accepted:
+        assert ax.press_control(control, 15, 15, False) is False
+    else:
+        with pytest.raises(ax.ControlMoved):
+            ax.press_control(control, 15, 15, False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_search_box_that_moved_and_changed_its_hint_is_found_again(
+    quartz_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page, target, _ = quartz_page
+
+    def control(name: str, at: int) -> ax.Control:
+        rect = (at, at, at + 10, at + 10)
+        return ax.Control(element=10, role="field", name=name, rect=rect, state="")
+
+    pressed = []
+
+    def press(control, x, y, double, held, *, chromium) -> bool:
+        if control["rect"][0] == 10:
+            raise ax.ControlMoved("Control is covered")
+        pressed.append((x, y))
+        return True
+
+    monkeypatch.setattr(ax, "press_control", press)
+    monkeypatch.setattr(ax, "controls", lambda pid, display: [control("new hint", 40)])
+    monkeypatch.setattr(ax, "is_named_by_placeholder", lambda element: element == 10)
+    action = {"action": "click", "x": 150, "y": 150}
+    asyncio.run(page.act(target, action, control("old hint", 10)))
+    assert pressed == [(45, 45)]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

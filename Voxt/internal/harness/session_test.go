@@ -81,7 +81,7 @@ func TestWordsStartATurn(t *testing.T) {
 	if len(now.Result) > 2400 {
 		t.Errorf("unexpected prompt overhead: %d bytes", len(now.Result))
 	}
-	for _, guidance := range []string{"Never send mail on a draft request", "Never request, enter or repeat a password", "If something is declined, stop", "Report only what you verified", "Unless the user named exactly what to delete, ask first"} {
+	for _, guidance := range []string{"Never send mail on a draft request", "Never request, enter or repeat a password", "If something is declined, never try it another way", "Report only what you verified", "Unless the user named exactly what to delete, ask first"} {
 		if strings.Count(now.Result, guidance) != 1 {
 			t.Errorf("expected one copy of %q in the turn instructions", guidance)
 		}

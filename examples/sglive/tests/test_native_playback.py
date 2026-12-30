@@ -177,11 +177,14 @@ def test_speech_of_the_user_ends_the_reply_but_not_the_front(room: Room) -> None
     assert room.speakers[0].letters() == "ffffff" and not room.playback.waiting
 
 
+@pytest.mark.parametrize(
+    "reason", ["speech_started", "superseded", "other conversation"]
+)
 @pytest.mark.parametrize("order", ["ttabc", "abctt"])
-def test_barge_in_keeps_only_the_front_across_a_source_change(
-    room: Room, order: str
+def test_tts_stop_keeps_only_the_front_across_a_source_change(
+    room: Room, order: str, reason: str
 ) -> None:
-    """The last block used to decide whether both voices were silenced or both kept playing."""
+    """Replacing a spoken reply could also silence the front, whichever voice played first."""
     for letter in order:
         room.playback.handle(
             tts(1, sound("t")) if letter == "t" else front(sound(letter))
@@ -189,12 +192,27 @@ def test_barge_in_keeps_only_the_front_across_a_source_change(
     wait_until(lambda: bool(room.speakers))
     speaker = room.speakers[0]
     assert speaker.blocked.wait(5)
-    room.playback.handle(
-        {"type": "tts_stop", "speech_id": 1, "reason": "speech_started"}
-    )
+    room.playback.handle({"type": "tts_stop", "speech_id": 1, "reason": reason})
     room.playback.handle(tts(2, sound("n", BUFFER_COUNT)))
     speaker.hear(4)
     assert speaker.letters() == "abcn"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"type": "tts_stop", "speech_id": 1, "reason": "button"},
+        {"type": "stopped", "reason": "superseded"},
+    ],
+)
+def test_explicit_or_global_stop_silences_both_voices(
+    room: Room, event: dict[str, str | int | bool | None]
+) -> None:
+    room.playback.handle(front(sound("f", BUFFER_COUNT)))
+    wait_until(room.is_full)
+    room.playback.handle(tts(1, sound("t")))
+    room.playback.handle(event)
+    assert not room.speakers[0].held and not room.playback.waiting
 
 
 def test_small_pieces_fill_a_block(room: Room) -> None:
