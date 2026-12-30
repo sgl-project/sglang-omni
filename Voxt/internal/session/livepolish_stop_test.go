@@ -52,11 +52,14 @@ func TestLivePolishRedoesWhatWasSaidBefore(t *testing.T) {
 }
 
 // TestLivePolishRedoKeepsTheSpace: the cleaned sentence goes back to the
-// model with a space after it, whatever it ends with, but not in Chinese.
+// model with a space after it, whatever it ends with, if one was there: not in
+// Chinese, and not between Thai sentences said without one.
 func TestLivePolishRedoKeepsTheSpace(t *testing.T) {
 	for _, c := range []struct{ said, cleaned, rest string }{
 		{`She said "go."`, "She said “go.”", " Then we left."},
 		{"我们周二见。", "我们周二见。", "然后回家。"},
+		{"เราพบกัน…", "เราพบกัน…", " แล้วกลับบ้าน"},
+		{"เราพบกัน…", "เราพบกัน…", "แล้วกลับบ้าน"},
 	} {
 		model := &fakeLLM{text: c.cleaned}
 		r := newEarlyUnitRun(t, model, nil)

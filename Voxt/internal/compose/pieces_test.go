@@ -204,6 +204,17 @@ func TestJoinParts(t *testing.T) {
 	}
 }
 
+// TestJoinPartsWhiteSpace: any white space between two parts of the input is
+// a space between their answers.
+func TestJoinPartsWhiteSpace(t *testing.T) {
+	for _, after := range []string{" ", "\t", "\u00a0", "\u2009"} {
+		parts := []Part{{Piece: Piece{After: after}}, {}}
+		if got, want := JoinParts(parts, []string{"हम घर गए।", "फिर मिले।"}), "हम घर गए। फिर मिले।"; got != want {
+			t.Errorf("after %q: %q, want %q", after, got, want)
+		}
+	}
+}
+
 // TestLongSpeechKeepsItsSpaces: a long text cleaned in parts has the space
 // between two parts that the input has there, in every script that writes one.
 func TestLongSpeechKeepsItsSpaces(t *testing.T) {

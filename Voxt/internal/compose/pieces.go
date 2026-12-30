@@ -136,7 +136,7 @@ func JoinParts(parts []Part, answers []string) string {
 			case strings.Contains(after, "\n") || strings.Contains(prev, "\n") || strings.Contains(a, "\n"):
 				b.WriteString("\n")
 			default:
-				b.WriteString(Space(prev, a, strings.Contains(after, " ")))
+				b.WriteString(Space(prev, a, strings.ContainsFunc(after, unicode.IsSpace)))
 			}
 		}
 		b.WriteString(a)
