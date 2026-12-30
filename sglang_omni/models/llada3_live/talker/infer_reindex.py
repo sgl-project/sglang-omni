@@ -847,8 +847,6 @@ class LLaDA3LiveTalker:
 
         rt = self.rt
         m = rt.manifest
-        rt.carry_trailing_space = cfg.carry_trailing_space
-        rt.pad_after = cfg.pad_after
 
         prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
@@ -1159,8 +1157,6 @@ class LLaDA3LiveTalker:
         max_frames = cfg.max_frames_override or lang.max_frames
         rt = self.rt
         m = rt.manifest
-        rt.carry_trailing_space = cfg.carry_trailing_space
-        rt.pad_after = cfg.pad_after
 
         prefix, prefix_hit = rt._prefix(speaker, lang.runtime_lang_arg, instruct, True)
         plen = prefix["prefix_len"]
