@@ -1,6 +1,7 @@
 """What the prompt says in words about the page beside its screenshot, in a real page with scripted replies."""
 
 import pytest
+from gateway.executor.model import open_block
 from test_executor_lines import run_script
 
 PAGE = """<!doctype html><body style="margin:0">
@@ -142,3 +143,39 @@ def test_nested_and_replaced_private_text_stays_out(
         assert 'item "Card (filled)"' in texts[0]
 
     run_script(monkeypatch, ["click 15 515 Next\n", "done"], check, content)
+
+
+@pytest.mark.parametrize(
+    "reply, text",
+    [
+        ("type Dev\n\n```plain\nclick 9 9 Next\n", "Dev"),
+        ('type Dev\n\n```\n[{"action": "type"}]', "Dev"),
+        (
+            'type Dev\n\n```\n[{"tool":"use","args":{"text":"Dev"}},\n{"tool":"use"}]\n```',
+            "Dev",
+        ),
+        (
+            'type Run\n```json\n{"name": "app"}\n```',
+            'Run\n```json\n{"name": "app"}\n```',
+        ),
+        ("type Run\n```sh\nls\n```\nthen stop", "Run\n```sh\nls\n```\nthen stop"),
+        ("type ```sh\nls\n```", "```sh\nls\n```"),
+        ("type Run\n```sh\nls\npwd", "Run\n```sh\nls\npwd"),
+    ],
+)
+def test_only_a_code_block_of_the_text_is_typed(
+    monkeypatch: pytest.MonkeyPatch, reply: str, text: str
+) -> None:
+    content = """<!doctype html><body style="margin:0"><textarea id=box style="width:640px;height:400px"></textarea>"""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert (await page.evaluate("box.value")).rstrip("`\n") == text.rstrip("`\n")
+
+    run_script(monkeypatch, [f"click 100 100 box\n{reply}", "done"], check, content)
+
+
+def test_a_code_block_waits_until_it_is_clear_what_it_holds() -> None:
+    written = ["type Dev", "", "```", '[{"to']
+    assert open_block(written) == 2
+    assert open_block(["type Run", "```sh", "ls", "```", "then"]) is None
+    assert open_block(["type ```sh", "ls"]) is None

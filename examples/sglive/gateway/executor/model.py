@@ -100,6 +100,8 @@ TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
 BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
+# Qwen3.8-27B sometimes goes on with a call as JSON in a code block.
+CALL_IN_BLOCK = re.compile(r"[ \t]*```\w*\s*\[?\s*\{\s*\"(?:tool|action)\"\s*:")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -160,6 +162,15 @@ def before_tool_call(reply: str, writing: bool) -> str:
                 return prefix
             return ""
     return reply
+
+
+def open_block(lines: list[str]) -> int | None:
+    """The line of a typed text, after its first, that opens a code block which is not closed yet."""
+    fences = [n for n in range(1, len(lines)) if lines[n].lstrip().startswith("```")]
+    if (len(fences) + ("```" in lines[0])) % 2 and fences:
+        return fences[-1]
+    else:
+        return None
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -1505,11 +1516,24 @@ class ModelCalls:
                 lines = list(held)
             else:
                 lines = [*held, pending]
+            # What a code block holds shows only later whether it is a part of the text.
+            lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        # A code block with a call, or an opening line with nothing after it, is the model's next block and not a part of the text.
+        opened = open_block(lines)
+        calls = [
+            n for n in range(1, len(lines)) if CALL_IN_BLOCK.match("\n".join(lines[n:]))
+        ]
+        if calls:
+            lines = lines[: calls[0]]
+        elif opened and not "".join(lines[opened + 1 :]).strip():
+            lines = lines[:opened]
+        else:
+            pass
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])
