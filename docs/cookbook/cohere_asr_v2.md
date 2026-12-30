@@ -140,6 +140,25 @@ The response is `Unsupported language: 'xx'. Use one of ar, de, el, en, es, fr, 
 
 `prompt` is accepted and has no effect. `verbose_json` adds the duration and one segment per transcribed chunk, and `language` when the request set one.
 
+### Full-size Cohere Transcribe 2
+
+The same pipeline also serves the full-size 2B checkpoint. Its configuration supplies the larger encoder and decoder dimensions, so no architecture-specific launch flags are needed.
+
+```bash
+MODEL_REVISION=faabecdb2427a8a7d2ea1715927cb8cf8caf4f25
+MODEL_PATH="$(
+  hf download CohereLabs/cohere-transcribe-2.0-vllm \
+    --revision "${MODEL_REVISION}" \
+    --quiet
+)"
+sgl-omni serve \
+  --model-path "${MODEL_PATH}" \
+  --model-name CohereLabs/cohere-transcribe-2.0 \
+  --host 0.0.0.0 --port 8000
+```
+
+Use the same `/v1/audio/transcriptions` requests and language codes as the Nano checkpoint. The word timestamp and boundary heads are loaded for alignment evaluation; the HTTP transcription endpoint does not yet return word timestamps.
+
 ## Stream Transcription
 
 Set `stream=true` to receive incremental transcript text as server-sent events. Use `curl -N` so curl does not buffer the response:

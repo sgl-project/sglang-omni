@@ -20,6 +20,7 @@ from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
 from sglang_omni.model_runner.decode_attention_metadata import DecodeAttentionMetadata
+from sglang_omni.models.cohere_asr_v2.alignment import CohereAsrV2AlignmentHead
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2Config,
     CohereAsrV2DecoderConfig,
@@ -44,8 +45,8 @@ CHECKPOINT_PREFIX_RENAMES = (
     ("transf_decoder._decoder.encoder_bridge.", "encoder_bridge."),
     ("transf_decoder._decoder.", "decoder."),
 )
-# Word timestamp heads are not served; mel features come from the feature extractor.
-CHECKPOINT_SKIPPED_PREFIXES = ("aux_ctc.", "preprocessor.")
+# The preprocessor is constructed by the runtime rather than loaded from the checkpoint.
+CHECKPOINT_SKIPPED_PREFIXES = ("preprocessor.",)
 
 
 def expand_key_value_heads(
@@ -234,6 +235,9 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             bias=False,
         )
         self.decoder = CohereAsrV2Decoder(config.decoder_config)
+        self.alignment_head = (
+            CohereAsrV2AlignmentHead(config) if config.alignment_head_config else None
+        )
         self.lm_head = self.decoder.embed_tokens
         self.logits_processor = LogitsProcessor(config)
         self.start_layer = 0
@@ -348,8 +352,9 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         """
         return self.decoder
 
-    def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
-        """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
+    def prepare_audio_batch(
+        self, mel_features: list[torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         reference = self.encoder_bridge.weight
         lengths = [features.shape[0] for features in mel_features]
         host_mel_lengths = torch.tensor(lengths)
@@ -368,6 +373,11 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             ],
             batch_first=True,
         )
+        return padded, mel_lengths
+
+    def encode_audio(self, mel_features: list[torch.Tensor]) -> list[torch.Tensor]:
+        """Encode [mel_frames, mel_bins] clips into one [frames, decoder_hidden] tensor each."""
+        padded, mel_lengths = self.prepare_audio_batch(mel_features)
         encoder_states = (
             None
             if self.encoder_graph_runner is None
@@ -377,13 +387,26 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
         else:
             pass
-        frame_counts = encoder_output_lengths(
-            self.config.encoder_config, host_mel_lengths
-        )
+        frame_counts = encoder_output_lengths(self.config.encoder_config, mel_lengths)
         return [
             encoder_states[row, :frame_count]
             for row, frame_count in enumerate(frame_counts.tolist())
         ]
+
+    def encode_alignment(
+        self, mel_features: list[torch.Tensor]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute word timestamp and boundary logits from the same encoder pass."""
+        if self.alignment_head is None:
+            raise ValueError("This checkpoint has no alignment head")
+        else:
+            pass
+        padded, mel_lengths = self.prepare_audio_batch(mel_features)
+        _, hidden_states = self.encoder(padded, mel_lengths, return_hidden_states=True)
+        attention_mask = (
+            torch.arange(padded.shape[1], device=padded.device) < mel_lengths[:, None]
+        )
+        return self.alignment_head(hidden_states, padded, attention_mask)
 
     def pending_encoder_states(
         self, forward_batch: ForwardBatch
@@ -477,11 +500,49 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
         self.encoder.fold_feed_forward_residual_scales(False)
         loaded: set[str] = set()
         for checkpoint_name, weight in weights:
-            if checkpoint_name.startswith(CHECKPOINT_SKIPPED_PREFIXES):
+            if checkpoint_name.startswith(CHECKPOINT_SKIPPED_PREFIXES) or (
+                checkpoint_name.startswith("aux_ctc.") and self.alignment_head is None
+            ):
                 continue
             else:
                 pass
             name = checkpoint_name
+            if name.startswith("aux_ctc.heads."):
+                name = "alignment_head.word_timestamp_head." + name.removeprefix(
+                    "aux_ctc.heads."
+                ).replace(".net.1.", ".")
+            elif name.startswith("aux_ctc.boundary_head.enc_proj."):
+                name = (
+                    "alignment_head.projector.encoder_projection."
+                    + name.removeprefix("aux_ctc.boundary_head.enc_proj.")
+                )
+            elif name.startswith("aux_ctc.boundary_head.mel_proj."):
+                name = "alignment_head.projector.mel_projection." + name.removeprefix(
+                    "aux_ctc.boundary_head.mel_proj."
+                )
+            elif name == "aux_ctc.boundary_head.sub":
+                name = "alignment_head.projector.subframe_embeddings"
+            elif name.startswith("aux_ctc.boundary_head."):
+                boundary_name = name.removeprefix("aux_ctc.boundary_head.")
+                if boundary_name.startswith("out."):
+                    boundary_name = "classifier." + boundary_name.removeprefix("out.")
+                else:
+                    pass
+                boundary_name = boundary_name.replace("pw.", "pointwise_conv.")
+                name = "alignment_head.word_boundary_head." + boundary_name
+            elif name.startswith("aux_ctc.enc_proj."):
+                name = (
+                    "alignment_head.projector.encoder_projection."
+                    + name.removeprefix("aux_ctc.enc_proj.")
+                )
+            elif name.startswith("aux_ctc.mel_proj."):
+                name = "alignment_head.projector.mel_projection." + name.removeprefix(
+                    "aux_ctc.mel_proj."
+                )
+            elif name == "aux_ctc.sub":
+                name = "alignment_head.projector.subframe_embeddings"
+            else:
+                pass
             for checkpoint_prefix, module_prefix in CHECKPOINT_PREFIX_RENAMES:
                 if name.startswith(checkpoint_prefix):
                     name = module_prefix + name.removeprefix(checkpoint_prefix)
