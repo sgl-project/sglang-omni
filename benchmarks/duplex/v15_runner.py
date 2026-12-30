@@ -31,6 +31,7 @@ from benchmarks.duplex.client import (
     SAMPLE_RATE,
     TRANSPORT,
     TURN_BASED_TRANSPORT,
+    Camera,
     TurnDetection,
     profile_protocol,
     run_session,
@@ -259,13 +260,15 @@ async def run_samples(
     turn_detection: TurnDetection | None = None,
     legacy_tail_s: float = LEGACY_TAIL_S,
     postprocess: Executor | None = None,
+    camera: Camera | None = None,
 ) -> dict[str, JsonValue]:
     """Run selected sample variants, retaining failures in the selected denominator.
 
     turn_detection configures legacy-protocol and turn-based sessions and
     legacy_tail_s legacy-protocol ones; see benchmarks.duplex.client.run_session.
     postprocess runs replay and reconstruction; by default a pool of lower-priority
-    processes, owned and shut down by this call.
+    processes, owned and shut down by this call. camera adds camera frames to every
+    session.
     """
     if not dataset_revision:
         raise ValueError("dataset_revision must be nonempty")
@@ -298,6 +301,16 @@ async def run_samples(
             **TURN_BASED_TRANSPORT,
         }
         if protocol == "turn_based"
+        else None
+    )
+    camera_config = (
+        {
+            "frames_per_second": camera.frames_per_second,
+            "frames_sha256": hashlib.sha256(
+                "".join(camera.base64_frames).encode()
+            ).hexdigest(),
+        }
+        if camera is not None
         else None
     )
     variants = VARIANTS if variants is None else variants
@@ -372,6 +385,7 @@ async def run_samples(
                 "protocol": PROFILES[profile].protocol,
                 "legacy": legacy_config,
                 "turn_based": turn_based_config,
+                "camera": camera_config,
             },
             "samples": [
                 {
@@ -472,6 +486,7 @@ async def run_samples(
                             "protocol": PROFILES[profile].protocol,
                             "legacy": legacy_config,
                             "turn_based": turn_based_config,
+                            "camera": camera_config,
                         },
                         "input": {
                             "file": "input.pcm",
@@ -569,6 +584,7 @@ async def run_samples(
                         profile=profile,
                         turn_detection=turn_detection,
                         tail_s=legacy_tail_s,
+                        camera=camera,
                     )
                     report = await loop.run_in_executor(
                         postprocess, postprocess_variant, variant_dir, profile

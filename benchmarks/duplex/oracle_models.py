@@ -38,6 +38,7 @@ class Metadata(BaseModel):
     model_config = ConfigDict(strict=True, extra="allow")
     seq: Annotated[int, Field(ge=0)] | None = None
     t_start_ms: Nonnegative | None = None
+    t_ms: Nonnegative | None = None
     media_time: MediaTime | None = None
     fatal: bool | None = None
 

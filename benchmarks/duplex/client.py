@@ -8,6 +8,7 @@ import base64
 import contextlib
 import io
 import json
+import math
 import queue
 import threading
 import time
@@ -91,9 +92,21 @@ def profile_protocol(
         return protocol
 
 
+@dataclass(frozen=True, kw_only=True)
+class Camera:
+    """JPEG or PNG frames that every session of a run sends in a loop."""
+
+    frames_per_second: int
+    base64_frames: tuple[str, ...]
+
+
 class InputAudioMetadata(TypedDict):
     seq: int
     t_start_ms: float
+
+
+class InputImageMetadata(TypedDict):
+    t_ms: float
 
 
 class SendReceipt(TypedDict):
@@ -277,11 +290,13 @@ async def run_session(
     profile: ProfileName = DEFAULT_PROFILE,
     turn_detection: TurnDetection | None = None,
     tail_s: float = LEGACY_TAIL_S,
+    camera: Camera | None = None,
 ) -> None:
     """Save observations and failures; classification belongs to offline replay.
 
     turn_detection configures a legacy-protocol or turn-based session; tail_s is the
     delay after the input end before a legacy-protocol session's liveness probe.
+    camera adds its frames to the audio; None sends audio alone.
     """
     if not pcm or len(pcm) % 2:
         raise ValueError("Input must be nonempty PCM16")
@@ -289,6 +304,10 @@ async def run_session(
         pass
     protocol = profile_protocol(profile, turn_detection)
     legacy = protocol == "legacy"
+    if legacy and camera is not None:
+        raise ValueError("the legacy protocol takes no camera frames")
+    else:
+        pass
     requested_type = turn_detection.type if turn_detection is not None else None
     configure: dict[str, JsonValue]
     if turn_detection is None:
@@ -305,6 +324,14 @@ async def run_session(
                 "input": {"turn_detection": turn_detection.model_dump(mode="json")}
             },
         }
+    if camera is not None:
+        configure["sglang"] = {
+            "stack_frames": math.ceil(
+                camera.frames_per_second * PROFILES[profile].native_unit_ms / 1000
+            )
+        }
+    else:
+        pass
     input_s = len(pcm) / (2 * SAMPLE_RATE)
 
     receipts: list[SendReceipt] = []
@@ -400,13 +427,15 @@ async def run_session(
                     event_type: Literal[
                         "session.update",
                         "input_audio_buffer.append",
+                        "sglang.input_image.append",
                         "sglang.input_audio.end",
                         "session.close",
                     ],
                     *,
                     session: dict[str, JsonValue] | None = None,
                     audio: str | None = None,
-                    sglang: InputAudioMetadata | None = None,
+                    image: str | None = None,
+                    sglang: InputAudioMetadata | InputImageMetadata | None = None,
                 ) -> None:
                     event_id = uuid.uuid4().hex
                     event: dict[str, JsonValue] = {
@@ -421,13 +450,21 @@ async def run_session(
                         event["audio"] = audio
                     else:
                         pass
+                    if image is not None:
+                        event["image"] = image
+                    else:
+                        pass
                     if sglang is not None:
                         event["sglang"] = sglang
                     else:
                         pass
                     send_started_s = time.perf_counter()
                     frame = json.dumps(event, allow_nan=False)
-                    record_frame("send", frame, event, send_started_s)
+                    if image is None:
+                        record_frame("send", frame, event, send_started_s)
+                    else:
+                        # note (TirthBorasaniya): The manifest pins the frames, and they would make up most of the trace.
+                        record("send", {**event, "image": f"<{len(image)} characters>"})
                     await websocket.send(frame)
                     if event_type == "input_audio_buffer.append":
                         assert sglang is not None
@@ -536,6 +573,7 @@ async def run_session(
                         else:
                             pass
                         streamed = True
+                        camera_frame_index = 0
                         for sequence, byte_offset in enumerate(
                             range(0, len(pcm), PACKET_BYTES)
                         ):
@@ -557,6 +595,27 @@ async def run_session(
                                 break
                             else:
                                 pass
+                            # note (TirthBorasaniya): A frame goes ahead of the packet that spans its time, because that packet can complete the frame's unit.
+                            packet_end_ms = min(
+                                (sequence + 1) * PACKET_MS, input_s * 1000
+                            )
+                            while (
+                                camera is not None
+                                and (
+                                    frame_time_ms := camera_frame_index
+                                    * 1000
+                                    / camera.frames_per_second
+                                )
+                                < packet_end_ms
+                            ):
+                                await send(
+                                    "sglang.input_image.append",
+                                    image=camera.base64_frames[
+                                        camera_frame_index % len(camera.base64_frames)
+                                    ],
+                                    sglang={"t_ms": frame_time_ms},
+                                )
+                                camera_frame_index += 1
                             await send(
                                 "input_audio_buffer.append",
                                 audio=base64.b64encode(

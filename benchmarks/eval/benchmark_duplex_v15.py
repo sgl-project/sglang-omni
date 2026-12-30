@@ -14,6 +14,7 @@ from benchmarks.duplex.artifacts import (
     add_server_identity_args,
     server_identity,
 )
+from benchmarks.duplex.camera import synthetic_camera
 from benchmarks.duplex.run_artifacts import TIMELINES, accounting, load_run
 from benchmarks.duplex.v15_runner import run_samples
 from benchmarks.duplex.v15_transcribe import add_transcribe_arguments
@@ -40,6 +41,11 @@ def record(args: argparse.Namespace) -> int:
             concurrency=args.concurrency,
             turn_detection=args.turn_detection,
             legacy_tail_s=args.legacy_tail,
+            camera=(
+                synthetic_camera(args.camera_fps)
+                if args.camera_fps is not None
+                else None
+            ),
         )
     )
     manifest, _, _ = load_run(args.output)
@@ -75,6 +81,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Maximum concurrent variants; excess sessions may be denied with "
         "HTTP 503 or rejected at session.update, and fail if admission retries "
         "are exhausted",
+    )
+    record_parser.add_argument(
+        "--camera-fps",
+        type=int,
+        help="Also send this many synthetic camera frames per second. "
+        "Default: audio only",
     )
     selection = record_parser.add_mutually_exclusive_group()
     selection.add_argument(

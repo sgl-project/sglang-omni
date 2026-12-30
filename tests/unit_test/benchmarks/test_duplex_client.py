@@ -20,16 +20,19 @@ from typing import Literal
 
 import pytest
 import websockets
+from PIL import Image
 from pydantic import JsonValue
 from websockets.asyncio.server import ServerConnection
 from websockets.http11 import Request, Response
 
 import benchmarks.duplex.client as client
+from benchmarks.duplex.camera import FRAME_SIZE, synthetic_camera
 from benchmarks.duplex.client import (
     ADMISSION_RETRIES,
     PACKET_MS,
     POST_CLOSE_SECONDS,
     SEND_RECEIPTS_FILE,
+    Camera,
     run_session,
 )
 from benchmarks.duplex.oracle import evaluate_trace
@@ -45,7 +48,10 @@ from tests.unit_test.fixtures.duplex_fakes import (
 
 
 async def capture_session(
-    peer: DuplexPeer, trace_path: Path, timeout_s: float = 2.0
+    peer: DuplexPeer,
+    trace_path: Path,
+    timeout_s: float = 2.0,
+    camera: Camera | None = None,
 ) -> list[dict[str, JsonValue]]:
     existing_tasks = asyncio.all_tasks()
     async with websockets.serve(peer.handler, "127.0.0.1", 0) as server:
@@ -55,6 +61,7 @@ async def capture_session(
             FIXTURE_PCM,
             trace_path=trace_path,
             timeout_s=timeout_s,
+            camera=camera,
         )
         peer.release.set()
     assert asyncio.all_tasks() <= existing_tasks
@@ -93,7 +100,7 @@ def test_client_records_complete_native_session(tmp_path: Path) -> None:
     assert [r["time_s"] for r in records] == sorted(r["time_s"] for r in records)
     event_ids = [event["event_id"] for event in peer.received]
     assert len(set(event_ids)) == len(event_ids)
-    assert peer.received[0]["session"]["output_modalities"] == ["audio"]
+    assert peer.received[0]["session"] == {"output_modalities": ["audio"]}
     appends = input_append_records(records)
     assert [r["event"]["sglang"]["seq"] for r in appends] == list(
         range(FIXTURE_PACKETS)
@@ -112,6 +119,38 @@ def test_client_records_complete_native_session(tmp_path: Path) -> None:
     )
 
     assert "response.cancel" not in [event["type"] for event in peer.received]
+
+
+@pytest.mark.parametrize(
+    ("frames_per_second", "frame_count", "stack_frames"), [(5, 4, 1), (25, 16, 2)]
+)
+def test_camera_frames_reach_their_unit_before_its_audio_ends(
+    tmp_path: Path, frames_per_second: int, frame_count: int, stack_frames: int
+) -> None:
+    """The server refuses a frame whose unit it has cut, and a unit is cut as soon as its audio is in."""
+    camera = synthetic_camera(frames_per_second)
+    peer = DuplexPeer()
+    records = asyncio.run(
+        capture_session(peer, tmp_path / "trace.jsonl", camera=camera)
+    )
+
+    result = evaluate_trace(records)
+    assert result["status"] == "pass", result
+    assert bytes(peer.pcm) == FIXTURE_PCM
+    assert peer.received[0]["session"]["sglang"] == {"stack_frames": stack_frames}
+    frames = [
+        event for event in peer.received if event["type"] == "sglang.input_image.append"
+    ]
+    assert [frame["sglang"]["t_ms"] for frame in frames] == [
+        index * 1000 / frames_per_second for index in range(frame_count)
+    ]
+    assert [frame["image"] for frame in frames] == list(
+        camera.base64_frames[:frame_count]
+    )
+    assert len(set(camera.base64_frames)) == len(camera.base64_frames)
+    with Image.open(io.BytesIO(base64.b64decode(frames[-1]["image"]))) as picture:
+        assert (picture.format, picture.size) == ("JPEG", FRAME_SIZE)
+    assert frames[0]["image"] not in (tmp_path / "trace.jsonl").read_text()
 
 
 NON_ASCII_TRANSCRIPT = "fixturé 你好"

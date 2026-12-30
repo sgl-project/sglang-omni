@@ -530,6 +530,17 @@ class DuplexPeer:
                             unit,
                         )
                         await self.emit_unit_done(websocket, unit, PACKET_MS)
+            elif kind == "sglang.input_image.append":
+                unit = int(event["sglang"]["t_ms"] // PACKET_MS)
+                assert unit >= self.frames, "camera frame for a unit already cut"
+                await self.send(
+                    websocket,
+                    {
+                        "type": "sglang.input_image.accepted",
+                        "unit_id": f"unit_{unit}",
+                        "client_event_id": event["event_id"],
+                    },
+                )
             elif kind == "sglang.input_audio.end":
                 accepted_ms = len(self.pcm) / 32
                 units = -(-len(self.pcm) // UNIT_BYTES)

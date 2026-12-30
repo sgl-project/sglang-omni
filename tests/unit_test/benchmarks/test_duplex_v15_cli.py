@@ -113,6 +113,32 @@ def test_record_reports_declared_available_selected_and_failures(
     }
 
 
+def test_record_sends_camera_frames_only_when_asked(
+    recorded: dict, tmp_path: Path
+) -> None:
+    dataset, run = recorded["root"] / "data", tmp_path / "camera"
+    with peer_server() as url:
+        code, _ = run_cli(
+            ["record", "--dataset-root", str(dataset), "--url", url]
+            + ["--output", str(run), "--server-revision", SERVER_REVISION]
+            + ["--model", "nvidia/NVIDIA-NemotronLabs-VoiceChat-11B"]
+            + ["--dataset-revision", "fixture", "--timeout", "5"]
+            + ["--sample-id", "user_interruption/1", "--camera-fps", "5"]
+        )
+    assert code == 0
+    for run_dir, frames_per_second, frame_count in (
+        (recorded["run"], None, 0),
+        (run, 5, 4),
+    ):
+        variant_dir = run_dir / "samples" / "user_interruption" / "1" / "overlap"
+        for directory in (run_dir, variant_dir):
+            manifest = json.loads((directory / "manifest.json").read_text())
+            camera = manifest["config"]["camera"]
+            assert (camera and camera["frames_per_second"]) == frames_per_second
+        trace = (variant_dir / "continuous.jsonl").read_text()
+        assert trace.count('"sglang.input_image.append"') == frame_count
+
+
 class FakeWhisper:
     def __init__(self) -> None:
         self.calls: list[tuple[int, dict]] = []
