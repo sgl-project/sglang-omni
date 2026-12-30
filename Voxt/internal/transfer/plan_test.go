@@ -343,8 +343,12 @@ func TestExportRuleAddressWithoutQuery(t *testing.T) {
 	d := mustRead(t, sampleDB(t))
 	g := appctx.NewGroup("id1", "Video")
 	g.URLs = pasted
-	// The members are in the order the import writes them, so an import that changes nothing leaves the text as it is.
-	d.Docs[appctx.Key] = string(marshal(as[any](marshal(appctx.Rules{Version: appctx.Version, Groups: []appctx.Group{g}}))))
+	// The rules are as the app saves them (ruleBook.save).
+	saved, err := appctx.Rules{Groups: []appctx.Group{g}}.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Docs[appctx.Key] = string(saved)
 	doc, err := Export(d, Source{Sections: Defaults})
 	if err != nil {
 		t.Fatalf("export: %v", err)

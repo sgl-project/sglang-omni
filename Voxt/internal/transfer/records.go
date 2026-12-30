@@ -1,7 +1,6 @@
 package transfer
 
 import (
-	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -248,7 +247,8 @@ func (b *builder) group(i, prev Item, c *Change) string {
 	if (len(s.URLs) > 0 || len(row["urls"]) > 0) && !slices.Equal(fileAddresses(as[[]string](row["urls"])), s.URLs) {
 		setMember(row, "urls", s.URLs)
 	}
-	if bytes.Equal(before, marshal(row)) {
+	// The same rule with its members in another order is not a change (the app saves features in its own order).
+	if equalValue(before, marshal(row)) {
 		if c.Reason == "" {
 			c.Action = ""
 		} else {

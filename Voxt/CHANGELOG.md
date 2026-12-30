@@ -145,6 +145,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 - **An addition while a task writes a text no longer hides the text**: the card could end with “It is done” instead of the finished text.
 - **Settings export with a pasted website address**: a website rule in App enhancement that held a query or a fragment, such as a YouTube watch address, made every settings export, import and sync fail with “invalid rule record”. The file now takes the address without them, which is how the rule is matched.
+- **Import of your own settings file**: an import of a file from the same computer listed each App enhancement rule as an update with the same text on both sides. An import now lists a rule only when the rule changes.
 ### 中文
 
 #### 新增
@@ -278,6 +279,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 - **写文字时中途补充要求，不会再丢掉写好的文字**：卡片上以前可能只剩一句“已经写好了”。
 - **粘贴的网址不再让设置导出失败**：应用增强里的网站规则如果带有查询参数或片段（例如 YouTube 的观看地址），之前会让设置的导出、导入和同步全部失败，并提示“invalid rule record”。现在写入文件的地址不带这两部分，规则本来也是这样匹配的。
+- **导入本机的设置文件不再误报更新**：导入本机导出的文件时，每条应用增强规则都被列为更新，而两边的内容相同。现在只有规则确实变化时才列出。
 ## [2.2.0] - 2026-12-09
 
 ### Added
