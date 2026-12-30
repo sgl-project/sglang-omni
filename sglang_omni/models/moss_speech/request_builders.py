@@ -112,6 +112,8 @@ class MossSpeechSGLangRequestData(SGLangARRequestData):
     params: MossSamplingParams = field(default_factory=MossSamplingParams)
     effective_seed: int = 0
     rng_generator: torch.Generator | None = None
+    seen_token_masks: tuple[torch.Tensor, torch.Tensor] | None = None
+    seen_output_row_count: int = 0
 
 
 def preprocess_request(

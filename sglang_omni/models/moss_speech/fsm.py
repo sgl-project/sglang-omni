@@ -70,6 +70,13 @@ def repetition_penalty_scores(
         return scores
 
 
+def seen_token_penalty_scores(
+    scores: torch.Tensor, seen_token_mask: torch.Tensor, penalty: float
+) -> torch.Tensor:
+    penalized_scores = torch.where(scores < 0, scores * penalty, scores / penalty)
+    return torch.where(seen_token_mask, penalized_scores, scores)
+
+
 def apply_warpers(logits: torch.Tensor, params: MossSamplingParams) -> torch.Tensor:
     """Apply temperature, top-k, then the ascending nucleus cutoff."""
     scores = logits / params.temperature
@@ -93,11 +100,13 @@ def apply_warpers(logits: torch.Tensor, params: MossSamplingParams) -> torch.Ten
 
 def sample_channel(
     scores: torch.Tensor, do_sample: bool, generator: torch.Generator | None = None
-) -> int:
+) -> torch.Tensor:
     if do_sample:
-        return int(torch.multinomial(scores.softmax(dim=-1), 1, generator=generator))
+        return torch.multinomial(
+            scores.softmax(dim=-1), 1, generator=generator
+        ).squeeze(-1)
     else:
-        return int(scores.argmax())
+        return scores.argmax(dim=-1)
 
 
 def sample_row(
@@ -109,25 +118,56 @@ def sample_row(
     config: MossSpeechConfig,
     generator: torch.Generator | None = None,
 ) -> tuple[int, int]:
+    pair = sample_token_pairs(
+        text_logits,
+        audio_logits,
+        params,
+        config,
+        generator,
+        histories=(text_history, audio_history),
+    )
+    text_token, audio_token = pair.tolist()
+    return text_token, audio_token
+
+
+def sample_token_pairs(
+    text_logits: torch.Tensor,
+    audio_logits: torch.Tensor,
+    params: MossSamplingParams,
+    config: MossSpeechConfig,
+    generator: torch.Generator | None = None,
+    *,
+    histories: tuple[torch.Tensor, torch.Tensor] | None = None,
+    seen_token_masks: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> torch.Tensor:
     """Keep float upcasting, audio constraints, penalties, and RNG draw order."""
-    text_scores = text_logits.detach().float().clone()
-    audio_scores = audio_logits.detach().float().clone()
-    audio_scores[config.eosp_token_id + 1 :] = float("-inf")
-    text_scores = repetition_penalty_scores(
-        text_scores, text_history, params.repetition_penalty
-    )
-    audio_scores = repetition_penalty_scores(
-        audio_scores, audio_history, params.repetition_penalty
-    )
+    text_scores = text_logits.detach().float()
+    audio_scores = audio_logits.detach().to(torch.float32, copy=True)
+    audio_scores[..., config.eosp_token_id + 1 :] = float("-inf")
+    if seen_token_masks is not None:
+        text_scores = seen_token_penalty_scores(
+            text_scores, seen_token_masks[0], params.repetition_penalty
+        )
+        audio_scores = seen_token_penalty_scores(
+            audio_scores, seen_token_masks[1], params.repetition_penalty
+        )
+    elif histories is not None:
+        text_scores = repetition_penalty_scores(
+            text_scores, histories[0], params.repetition_penalty
+        )
+        audio_scores = repetition_penalty_scores(
+            audio_scores, histories[1], params.repetition_penalty
+        )
+    else:
+        pass
     if params.do_sample:
         text_scores = apply_warpers(text_scores, params)
         audio_scores = apply_warpers(audio_scores, params)
     else:
         pass
-    return (
-        sample_channel(text_scores, params.do_sample, generator),
-        sample_channel(audio_scores, params.do_sample, generator),
-    )
+    text_tokens = sample_channel(text_scores, params.do_sample, generator)
+    audio_tokens = sample_channel(audio_scores, params.do_sample, generator)
+    return torch.stack((text_tokens, audio_tokens), dim=-1)
 
 
 def finalize_row(

@@ -226,6 +226,123 @@ def test_sample_row_uses_text_then_audio_rng_draw_order() -> None:
     assert torch.equal(generator.get_state(), expected_generator.get_state())
 
 
+@pytest.mark.parametrize(
+    "do_sample,penalty,mixed",
+    [
+        (False, 1.0, False),
+        (False, 1.1, False),
+        (True, 1.0, False),
+        (True, 1.1, False),
+        (True, 1.1, True),
+        (False, 1.1, True),
+    ],
+)
+def test_device_history_matches_rebuilt_history(
+    do_sample: bool, penalty: float, mixed: bool
+) -> None:
+    config = MossSpeechConfig(
+        vocab_size=12,
+        audio_vocab_size=8,
+        modality_pad_token_id=11,
+        audio_pad_token_id=7,
+        sosp_token_id=10,
+        eosp_token_id=6,
+    )
+    parameters = MossSamplingParams(
+        do_sample=do_sample, repetition_penalty=penalty, top_p=0.95, top_k=5
+    )
+    requests = [
+        SchedulerRequest(
+            request_id=str(index),
+            data=MossSpeechSGLangRequestData(
+                prompt_rows=torch.tensor([[index + 1, 7], [10 if index else 2, 7]]),
+                effective_seed=index + 19,
+                params=MossSamplingParams() if mixed and index else parameters,
+            ),
+        )
+        for index in range(2)
+    ]
+    reference_generators = {
+        request.request_id: torch.Generator().manual_seed(request.data.effective_seed)
+        for request in requests
+    }
+    runner = object.__new__(MossSpeechModelRunner)
+    runner.model = SimpleNamespace(config=config)
+    logits_generator = torch.Generator().manual_seed(7)
+    captured_batch_size = len(requests) + 1
+    for step in range(8):
+        requests.reverse()
+        if step == 4:
+            requests[0].data.output_rows.pop()
+        elif step == 6:
+            cancelled = requests.pop()
+            requests.append(
+                SchedulerRequest(
+                    request_id=cancelled.request_id,
+                    data=MossSpeechSGLangRequestData(
+                        prompt_rows=cancelled.data.prompt_rows,
+                        effective_seed=cancelled.data.effective_seed,
+                        params=cancelled.data.params,
+                    ),
+                )
+            )
+            reference_generators[cancelled.request_id].manual_seed(
+                cancelled.data.effective_seed
+            )
+        text_logits = torch.randn(
+            (captured_batch_size, config.vocab_size), generator=logits_generator
+        )
+        audio_logits = torch.randn(
+            (captured_batch_size, config.audio_vocab_size), generator=logits_generator
+        )
+        expected_rows = []
+        for index, request in enumerate(requests):
+            request_data = request.data
+            last_row = (
+                request_data.output_rows[-1]
+                if request_data.output_rows
+                else request_data.prompt_rows[-1]
+            )
+            mode = next_mode(last_row, request_data.mode, config)
+            token_ids = sample_row(
+                text_logits[index],
+                audio_logits[index],
+                request_data.params,
+                *channel_histories(request_data.prompt_rows, request_data.output_rows),
+                config,
+                reference_generators[request.request_id],
+            )
+            expected_rows.append(finalize_row(*token_ids, mode, config))
+        output = MossSpeechModelOutput(
+            next_token_logits=text_logits,
+            text_logits=text_logits,
+            audio_logits=audio_logits,
+        )
+        selected = runner.sample_next_token_ids(output, None, None, requests)
+        assert selected.tolist() == [
+            row_selected_token(row, config) for row in expected_rows
+        ]
+        for request, row in zip(requests, expected_rows, strict=True):
+            request_data = request.data
+            assert request_data.output_rows[-1] == row
+            if request_data.params.do_sample:
+                assert torch.equal(
+                    request_data.rng_generator.get_state(),
+                    reference_generators[request.request_id].get_state(),
+                )
+            if request_data.params.repetition_penalty == 1.0:
+                assert request_data.seen_token_masks is None
+            else:
+                for mask, history in zip(
+                    request_data.seen_token_masks,
+                    channel_histories(
+                        request_data.prompt_rows, request_data.output_rows
+                    ),
+                    strict=True,
+                ):
+                    assert torch.equal(mask.nonzero().flatten(), history.unique())
+
+
 def test_request_rng_history_and_retry_are_independent_of_other_requests() -> None:
     prompt = torch.tensor([[1, AUDIO_PAD], [SOSP, AUDIO_PAD]])
     first = MossSpeechSGLangRequestData(prompt_rows=prompt, effective_seed=123)
