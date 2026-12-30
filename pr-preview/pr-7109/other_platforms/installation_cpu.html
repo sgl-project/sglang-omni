@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #7109 at commit 7bba1f86a2a2. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #7109 at commit 742ca86b4913. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -680,6 +680,7 @@
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
 </ul>
 </li>
@@ -830,6 +831,16 @@ of them. Pin an older major if needed. Docker users get a supported major from
 </pre></div>
 </div>
 <p>The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the <a class="reference internal" href="../cookbook/qwen3_tts.html"><span class="std std-doc">Qwen3-TTS cookbook</span></a> for request examples and other checkpoints.</p>
+</section>
+<section id="ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">
+<h3>Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)<a class="headerlink" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu" title="Link to this heading">#</a></h3>
+<p>Ming-Omni-TTS-16.8B-A3B has been validated on an AMX-capable Intel Xeon CPU. The server needs about 54 GiB of memory.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>inclusionAI/Ming-omni-tts-16.8B-A3B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>See <a class="reference internal" href="../cookbook/ming_tts.html#intel-cpu"><span class="std std-ref">Intel CPU in the Ming-Omni-TTS cookbook</span></a> for request examples, tuning and measurements.</p>
 </section>
 <section id="audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">
 <h3>Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)<a class="headerlink" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu" title="Link to this heading">#</a></h3>
@@ -1011,6 +1022,7 @@ Tensor-parallel ranks still use the smallest result.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-model">Serve a model</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#whisper-asr-speech-to-text-intel-xeon-cpu">Whisper ASR (speech-to-text, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#qwen3-tts-text-to-speech-intel-xeon-cpu">Qwen3-TTS (text-to-speech, Intel Xeon CPU)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#ming-omni-tts-text-to-speech-and-voice-cloning-intel-xeon-cpu">Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#audar-tts-v1-turbo-arabic-and-english-tts-with-voice-cloning-intel-xeon-cpu">Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)</a></li>
 </ul>
 </li>
