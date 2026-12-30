@@ -1202,7 +1202,7 @@ class SessionRuntime:
         await asyncio.shield(self.close_task)
 
     def note_unit_answered(self) -> None:
-        if self.lateness is None:
+        if self.lateness is None or self.close_task is not None:
             return
         else:
             self.lateness.unit_answered(

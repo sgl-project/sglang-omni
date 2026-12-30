@@ -739,6 +739,12 @@ async def test_an_adapter_with_several_units_reports_its_own_answers(
     class TwoUnitAdapter(GatedAdapter):
         max_unanswered_units = 2
 
+        async def close(self) -> None:
+            await asyncio.sleep(0)
+            assert self.unit_answered is not None
+            self.unit_answered()
+            await super().close()
+
     adapter = TwoUnitAdapter([])
     adapter.release.set()
     reported = asyncio.Event()
@@ -754,7 +760,7 @@ async def test_an_adapter_with_several_units_reports_its_own_answers(
     ) as runtime:
         assert runtime.lateness is not None
         assert runtime.lateness.max_unanswered_units == 2
-        await runtime.append(b"\1" * UNIT_BYTES * 2, 0, None, "client_append_0")
+        await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
         await receive_until(runtime, UnitCompleted)
         assert runtime.lateness.ages_ms == []
         assert adapter.unit_answered is not None
@@ -768,6 +774,7 @@ async def test_an_adapter_with_several_units_reports_its_own_answers(
         await asyncio.wait_for(reported.wait(), TEST_WAIT_TIMEOUT_SECONDS)
 
     assert host_load_task is not None and host_load_task.cancelled()
+    assert runtime.host_load_task is host_load_task
 
 
 def ready_observation(
