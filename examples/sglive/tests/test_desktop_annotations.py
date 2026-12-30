@@ -230,6 +230,24 @@ def test_executor_streams_desktop_annotations_and_finishes_in_one_step(
     assert ann_events[1]["append"] is True
 
 
+@pytest.mark.parametrize(
+    "size, scale, bounds, center",
+    [
+        ((1920, 1080), 1.25, [376, 251, 383, 262], (728, 277)),
+        ((1366, 768), 1.5, [292, 111, 303, 129], (406, 92)),
+    ],
+    ids=["ID", "AI"],
+)
+def test_highlight_short_desktop_word(
+    size: tuple[int, int], scale: float, bounds: list[int], center: tuple[int, int]
+) -> None:
+    """Highlighting a short word with nearly square bounds raised instead of drawing it."""
+    image = draw_annotations(
+        [{"kind": "highlight", "bbox": bounds}], size, scale, ImageFont.load_default(14)
+    )
+    assert image.getpixel(center)[3] > 0
+
+
 def test_draw_annotations_renders_shapes_without_platform_imports() -> None:
     font = ImageFont.load_default(14)
     items = [

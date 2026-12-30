@@ -36,7 +36,7 @@ type settingsForm struct {
 	searchFocus     bool
 	catalogSelected string // the Settings directory's keyboard selection
 	find            finder // Return steps through the matches (find_marks.go)
-	findN           int    // the matches in the names the section showed last
+	findN           int    // the matches the section and its global results showed last
 }
 
 // settingsSectionIcon is a settings section's icon.
@@ -212,22 +212,22 @@ func settingsScroll(c *ui.Context, state settingsDialogViewState, actions settin
 				column := ui.Column(c).Gap(px(t, groupGap))
 				column.Children(body)
 				settingsSearchQuery, settingsFind.query = "", ""
-				if settingsFind.n != f.findN {
-					f.findN = settingsFind.n
-					c.AnimationFrame() // the count over the section shows it
-				}
 				if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
 					column.Invisible().Height(0)
 					caption(c, i18n.T("Nothing in this section matches your search."))
 				}
 				settingsGlobalSearchResults(c, state, actions, local)
+				if settingsFind.n != f.findN {
+					f.findN = settingsFind.n
+					c.AnimationFrame() // the count over the section shows it
+				}
 			})
 		})
 	})
 }
 
 // settingsCatalogPage is Settings (⌘,): a grouped directory in the content
-// area. Feature pages are deliberately not repeated in this directory.
+// area. Other feature pages are deliberately not repeated in this directory.
 func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
 	topBar(c, i18n.T("Settings"), "", nil)
 	t := c.Theme()
@@ -262,8 +262,8 @@ func settingsCatalogPage(c *ui.Context, state settingsDialogViewState, actions s
 	})
 }
 
-// settingsGroups are the groups in the Settings directory. Feature pages
-// have their own top-level destinations, so they are not repeated here.
+// settingsGroups are the groups in the Settings directory. SGLive and Vocode
+// stay here while off; the other feature pages have top-level destinations.
 func settingsGroups() []struct {
 	title string
 	ids   []string
@@ -273,6 +273,7 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
+		{i18n.T("Features"), []string{labTasks, "sglive"}},
 		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
@@ -377,12 +378,11 @@ func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewSt
 		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
 	case labTasks:
 		settingGroup(c, "", func() {
-			if len(state.Tasks.Models) > 0 {
-				taskModelRow(c, state.Tasks, actions)
-			}
 			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
 		})
-		labHear(c, state.Lab, actions, local.Lab, nil)
+		if state.Tasks.On {
+			labHear(c, state.Lab, actions, local.Lab, nil)
+		}
 	case "how-it-works":
 		labOverview(c, state.Lab, actions, local.Lab)
 	case "app-enhancement":

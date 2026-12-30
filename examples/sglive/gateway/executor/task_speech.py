@@ -22,11 +22,12 @@ SELECTION = (
     "Write retain none if there are no new corrections. This keeps earlier corrections in force. "
     "Give one action on the next line."
 )
+QUOTE = re.compile(r'["“”‘「」『』]|(?<!\w)’|’(?!\w)')
 
 
 def sentences(words: str) -> list[str]:
     # Note (Zihao Wang): keep a quote together with the words that say who said it.
-    if re.search(r'["“”‘’「」『』]', words):
+    if QUOTE.search(words):
         return [words]
     else:
         return re.split(r"(?<=[。！？])(?=\w)|(?<=[。！？.!?])\s+(?=\w)", words)

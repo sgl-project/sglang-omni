@@ -27,6 +27,7 @@ from gateway.executor.tabs import Tabs
 from gateway.executor.task_speech import TaskSpeech
 from gateway.session.first_words import record_transcript
 from patching import patch_all
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
 
@@ -656,6 +657,69 @@ def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> No
     assert press is not None and not press.is_set()
     permission.set()
     assert permission.is_set() and not press.is_set()
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "drag", "x": 500, "y": 500, "to_x": 600, "to_y": 600},
+        {"action": "long_press", "x": 500, "y": 500, "ms": 30},
+        {"action": "select", "x": 500, "y": 500, "option": "Second"},
+        {"action": "key", "key": "Escape"},
+        {"action": "key", "key": "Control+f"},
+    ],
+)
+def test_speech_during_dispatch_cancels_the_old_action(
+    monkeypatch: pytest.MonkeyPatch, action: dict[str, int | str]
+) -> None:
+    async def check(page: Page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        runner.dispatch_permission = runner.may_act.press_guard()
+
+        def speak() -> None:
+            runner.may_act.user_speaks()
+            runner.may_act.set()
+
+        if action["action"] == "select":
+            innermost = runner.innermost
+
+            async def find_select(x: int, y: int) -> ElementHandle | None:
+                speak()
+                return await innermost(x, y)
+
+            monkeypatch.setattr(runner, "innermost", find_select)
+        elif action.get("key") == "Control+f":
+            watch = page.main_frame.evaluate_handle
+
+            async def watch_keys(script: str) -> JSHandle:
+                speak()
+                return await watch(script)
+
+            monkeypatch.setattr(page.main_frame, "evaluate_handle", watch_keys)
+        elif action["action"] == "key":
+            monkeypatch.setattr(
+                executor_browser,
+                "find_open_select",
+                AsyncMock(side_effect=lambda page: speak()),
+            )
+        else:
+            monkeypatch.setattr(
+                page.mouse,
+                "move",
+                AsyncMock(side_effect=lambda *args, **kwargs: speak()),
+            )
+        with pytest.raises(PlaywrightError, match="interrupted"):
+            await runner.execute(action)
+        assert await page.title() == "Draft"
+        assert await page.locator("select").input_value() == "First"
+
+    run_on_page(
+        '<title>Draft</title><select style="position:fixed;inset:0"><option>First</option><option>Second</option></select>'
+        "<script>onmousedown=onkeydown=()=>document.title='Dispatched'</script>",
+        check,
+    )
 
 
 @pytest.mark.parametrize(

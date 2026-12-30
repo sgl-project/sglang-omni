@@ -155,11 +155,7 @@ def test_stop_is_offered_only_while_a_task_runs() -> None:
         ("other: this is not a change", "other"),
         ('{"tool": "ignore"}', "ignore"),
         ("<think>a change?</think>progress", "progress"),
-        ("", "ignore"),
-        ("I cannot tell.", "ignore"),
-        ("It is not a change, so ignore.", "ignore"),
         ("The words are a change.", "change"),
-        ("resume", "ignore"),
     ],
 )
 def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -> None:
@@ -200,6 +196,59 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
 
 
 @pytest.mark.parametrize(
+    ("replies", "verdict"),
+    [
+        ([("stop", "length"), ("stop", "stop")], "stop"),
+        ([("", "stop"), ("ignore", "stop")], "ignore"),
+        ([("It is not a change, so ignore.", "stop"), ("change", "stop")], "change"),
+        ([("stop", "length"), ("stop", "length")], None),
+        ([("I cannot tell.", "stop"), ("resume", "stop")], None),
+        # A verdict named while reasoning is no answer, with either pair of tags, closed or not.
+        ([("<think>Talk, so ignore.</think>", "stop")] * 2, None),
+        (
+            [("<|open|>think<|sep|>Talk, so ignore.<|close|>think<|sep|>", "stop")] * 2,
+            None,
+        ),
+        ([("Talk, so ignore.<|close|>think<|sep|>", "stop")] * 2, None),
+        ([("<think>Talk, so ignore.", "stop")] * 2, None),
+        ([("<|open|>think<|sep|>Talk, so ignore.", "stop")] * 2, None),
+        (
+            [
+                (
+                    "<|open|>think<|sep|>Not talk, not ignore.<|close|>think<|sep|>stop",
+                    "stop",
+                )
+            ],
+            "stop",
+        ),
+        ([("Not talk, not ignore.</think>stop", "stop")], "stop"),
+    ],
+)
+def test_a_reply_without_a_verdict_is_asked_for_again_and_is_no_ignore(
+    replies: list[tuple[str, str]], verdict: str | None
+) -> None:
+    """A reply that was cut off counted as ignore, and a send went on although the words were a stop."""
+    left = list(replies)
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        content, finish_reason = left.pop(0)
+        choice = {"finish_reason": finish_reason, "message": {"content": content}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", "Stop.", ["Send it"], [], "", ""
+            if verdict is None:
+                with pytest.raises(ValueError, match="no verdict"):
+                    await router.judge_for_task(*request)
+            else:
+                assert await router.judge_for_task(*request) == verdict
+
+    asyncio.run(run())
+    assert not left
+
+
+@pytest.mark.parametrize(
     ("words", "last", "whole", "alone", "verdict"),
     [
         (
@@ -211,7 +260,7 @@ def test_words_during_a_task_are_judged_against_it(content: str, verdict: str) -
         ),
         ("他说：“下周吧。先停一下。”", "先停一下。”", "ignore", "stop", "stop"),
         ("Dinner is ready. Only the first five", "Only", "change", "stop", "change"),
-        ("Dinner is ready. Come here.", "Come here.", "ignore", "change", "ignore"),
+        ("Dinner is ready. Come here.", "Come here.", "ignore", "change", "unsure"),
         ("Dinner is ready. How far?", "How far?", "progress", "ignore", "progress"),
         ("等一下，先停。", None, "ignore", "stop", "ignore"),
         ("Pick version 3.5 please", None, "ignore", "stop", "ignore"),
@@ -241,7 +290,9 @@ def test_a_stop_after_side_talk_is_also_judged_by_itself(
     if last is None:
         assert not second and len(asked) == 1
     else:
-        assert len(asked) == 2 and f'Heard now: "{last}' in second[0]
+        # All of it, its last sentence after the rest, and its last sentence by itself.
+        assert len(asked) == 3 and len(second) == 1
+        assert f'Heard now: "{last}' in second[0]
 
 
 @pytest.mark.parametrize(
@@ -609,3 +660,133 @@ def test_the_router_tells_whether_the_words_need_earlier_requests(
             )
 
     assert asyncio.run(run()) == expected
+
+
+def test_a_last_sentence_that_acts_only_by_itself_makes_the_words_unsure() -> None:
+    """ "Wait, that's wrong." after a sentence of side talk was an ignore, with it and after it, and the form went out."""
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        heard = json.loads(request.content)["messages"][1]["content"]
+        is_alone = (
+            'Heard now: "Wait, that\'s wrong."' in heard
+            and "Said just before" not in heard
+        )
+        content = "change" if is_alone else "ignore"
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            words = "It came out fifteen percent faster. Wait, that's wrong."
+            request = http, "http://model/v1", "model", words, ["Send it"], [], "", ""
+            assert await router.judge_for_task(*request) == "unsure"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("after_talk", "alone", "verdict"),
+    [
+        ("ignore", "change", "unsure"),
+        ("ignore", "stop", "unsure"),
+        ("ignore", "ignore", "ignore"),
+        ("change", "ignore", "change"),
+        ("stop", None, "stop"),
+        ("ignore", None, None),
+        (None, "change", None),
+    ],
+)
+def test_one_sentence_after_talk_is_also_read_without_the_talk(
+    after_talk: str | None, alone: str | None, verdict: str | None
+) -> None:
+    """ "等等，不对。" was read once, with the talk before it, as an ignore, and the form went out. A reading that
+    fails is no ignore.
+    """
+    talk, words = "我们一直在讨论它的调度和吞吐。", "等等，不对。"
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        heard = json.loads(request.content)["messages"][1]["content"]
+        assert f'Heard now: "{words}"' in heard
+        content = after_talk if talk in heard else alone
+        if content is None:
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={})
+        else:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": content}}]}
+            )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", words, ["Send it"], [], "", ""
+            if verdict is None:
+                with pytest.raises(httpx.HTTPStatusError):
+                    await router.judge_for_task(*request, talk_before=talk)
+            else:
+                heard = await router.judge_for_task(*request, talk_before=talk)
+                assert heard == verdict
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("whole", "last", "alone", "verdict", "requests"),
+    [
+        # "下班再聊吧。不用继续查了。": two readings say stop and the third request fails.
+        ("stop", "stop", 503, "stop", 3),
+        ("ignore", "stop", "never", "stop", 3),
+        ("never", "stop", 503, None, 3),
+        (503, "stop", "never", "stop", 3),
+        ("ignore", "change", "never", "unsure", 3),
+        # A reading that failed may have been the one that acts, so there is no ignore yet.
+        ("ignore", "ignore", 503, None, 6),
+        ("ignore", 503, "ignore", None, 6),
+    ],
+)
+def test_readings_that_decide_do_not_wait_for_one_that_fails_or_hangs(
+    whole: str | int,
+    last: str | int,
+    alone: str | int,
+    verdict: str | None,
+    requests: int,
+) -> None:
+    """The three readings were awaited together: one 503 or one slow request lost a stop that two had found."""
+    asked, left = [], []
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        heard = json.loads(request.content)["messages"][1]["content"]
+        if "Said just before" in heard:
+            content = last
+        elif 'Heard now: "不用继续查了。"' in heard:
+            content = alone
+        else:
+            content = whole
+        asked.append(content)
+        if content == "never":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                left.append(content)
+        elif isinstance(content, int):
+            return httpx.Response(content)
+        else:
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": content}}]}
+            )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            words = "下班再聊吧。不用继续查了。"
+            request = http, "http://model/v1", "model", words, ["Check all"], [], "", ""
+            if verdict is None:
+                with pytest.raises((httpx.HTTPError, ValueError, TimeoutError)):
+                    async with asyncio.timeout(1):
+                        await router.judge_for_task(*request)
+            else:
+                async with asyncio.timeout(1):
+                    assert await router.judge_for_task(*request) == verdict
+            assert len(asked) == requests
+            # No request is left running after the verdict.
+            assert len(left) == asked.count("never")
+
+    asyncio.run(run())

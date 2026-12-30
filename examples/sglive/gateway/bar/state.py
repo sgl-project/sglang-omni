@@ -1095,8 +1095,11 @@ class Bar:
             self.phase = Phase.WORKING if self.is_looking else Phase.FAILED
             label = feedback_label(str(event.get("status")), chinese)
             self.tell_asked(label + ("：" if chinese else ": "))
+            # Note (Jiaxin Deng): the gateway writes these reasons in English only, most of them for the model.
             self.status = (
-                f"{label} · {event['message']}" if event.get("message") else label
+                f"{label} · {event['message']}"
+                if event.get("message") and not chinese
+                else label
             )
             if self.is_looking:
                 self.tell_step(self.finished_steps, self.status)
@@ -1285,7 +1288,10 @@ class Bar:
             return "等待回复" if chinese else "Waiting for your reply"
         elif interruption:
             return interruption
-        elif self.is_hearing:
+        elif self.is_hearing and not (
+            self.phase is Phase.WORKING and self.is_running()
+        ):
+            # Note (Jiaxin Deng): sound no longer holds a task, so its bar goes on saying what the task does.
             return "正在听" if chinese else "Listening to you"
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'

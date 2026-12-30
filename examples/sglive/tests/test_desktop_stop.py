@@ -460,7 +460,16 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
         ("小王，晚饭吃什么？不要提交。", True, False),
         ("小助手，先別付款", True, False),
         ("Please don't pay yet.", True, False),
+        ("Use the second draft instead, do not send.", True, False),
+        ("改成第二份，先别发。", True, False),
+        ("Lunch is ready. Don’t pay.", True, False),
+        ("Don't submit the form.", True, False),
+        ("Do not pay now, please.", True, False),
+        ("不要提交订单。", True, True),
         ("小王，不要提交。", False, False),
+        ("Sam, don't submit the form.", False, False),
+        ("Don't formatters need a test?", False, False),
+        ('She said "Use the second draft instead, do not send".', False, False),
         ('She said "do not pay".', False, False),
         ("不要提交", True, True),
     ],
@@ -533,6 +542,46 @@ def test_one_chunk_stop_holds_an_inflight_click(
             assert task.cancelled() and agent.stopped.is_set()
         assert desktop.injected == []
         router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_a_stop_read_ahead_of_a_slow_transcript_needs_no_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        desktop = Desktop()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready", router)
+        agent = session.executor
+        assert agent is not None
+        started = asyncio.Event()
+
+        async def transcribe(audio: bytes, sample: str = "asr_ms") -> str:
+            if sample == "partial_asr_ms":
+                return "Lunch is ready"
+            elif not started.is_set():
+                started.set()
+                await asyncio.Event().wait()
+            else:
+                pass
+            return "停"
+
+        monkeypatch.setattr(session, "transcribe", transcribe)
+        async with session.http:
+            task = session.task = asyncio.create_task(asyncio.Event().wait())
+            await session.on_mic(LOUD)
+            await session.first_words.hear_now(LOUD)
+            await end_speech(session)
+            await started.wait()
+            await speak(session)
+            assert session.hearing is not None
+            check = session.hearing.ahead_check
+            assert check is not None
+            await check
+            assert task.cancelled() and agent.stopped.is_set()
+        router.assert_not_awaited()
+        assert desktop.injected == []
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
@@ -888,7 +937,7 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 monkeypatch.setattr(routing, "TYPED_STOP_WAIT_SECONDS", 0)
             else:
                 pass
-            # Typing holds the task. A sound does not, until its words are understood.
+            # Typing holds the task. A sound does not: only a verdict on its words can.
             assert session.executor.may_act.is_set() is (source != "text")
             if finish_during_input:
                 gate.set()
@@ -927,10 +976,8 @@ def test_native_progress_preserves_the_task_and_respects_stop(
                 if call.args[0].get("requested")
             ]
             view = panel.view()
-            if stopping:
-                route.assert_awaited_once()
-            else:
-                assert route.await_count == 2
+            # A spoken stop phrase is judged as well, and once more when it was read ahead of its turn.
+            assert route.await_count in (2, 3)
             if source == "command":
                 assert session.task_text == transcript and not replies
             elif finish_during_input:
@@ -983,11 +1030,10 @@ def test_a_window_switch_while_confirming_cancels_the_click(
 
 
 @pytest.mark.parametrize(
-    "source, is_sound, goes_on",
-    [("speech", True, True), (None, True, False), ("text", False, False)],
+    "source, goes_on", [("speech", True), (None, False), ("text", False)]
 )
 def test_the_screen_is_captured_as_long_as_the_task_goes_on(
-    monkeypatch: pytest.MonkeyPatch, source: str | None, is_sound: bool, goes_on: bool
+    monkeypatch: pytest.MonkeyPatch, source: str | None, goes_on: bool
 ) -> None:
     patch_all(monkeypatch, "session", "DESKTOP", True)
     patch_all(monkeypatch, "session", "MACOS", True)
@@ -999,7 +1045,10 @@ def test_the_screen_is_captured_as_long_as_the_task_goes_on(
         g.executor = Executor("", "fake", g.tabs, AsyncMock(), AsyncMock())
         g.executor.may_act.set()
         monkeypatch.setattr(g, "locked_task", lambda: "a running task")
-        g.hold(source=source, is_sound=is_sound)
+        if source == "speech":
+            await g.on_mic(LOUD)
+        else:
+            g.hold(source=source)
         await asyncio.sleep(0)
         assert g.executor.may_act.is_set() is goes_on
         assert desktop.stop_capture.await_count == (not goes_on)

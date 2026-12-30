@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from typing import Awaitable, Sequence
 
@@ -38,6 +39,7 @@ from gateway.executor.page_scripts import (
     BUTTONS,
     CONTROL_JS,
     DESCRIBE_JS,
+    ENTER_SEARCHES_JS,
     FRAME_POINT_JS,
     IN_PLACE_JS,
     INNERMOST_JS,
@@ -117,8 +119,43 @@ if(e.shadowRoot){for(const c of e.shadowRoot.children)if(!c.matches('style,scrip
 read(document);if(texts.join('').trim())texts.push(document.title);return texts.join('\\n')}"""
 
 
+# How far up from a field its toolbar is looked for, and how much of its window is searched for a page.
+BAR_DEPTH = 40
+BAR_VISITS = 400
 # A submit verb alone warrants a check on a second press. The first press may only open a form.
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
+
+
+def is_bar_field(field: object | None, read: Callable[[object, str], object]) -> bool:
+    """Whether a macOS text field is a search field, or the address bar of a browser: in a toolbar, outside the page,
+    in a window that shows a page. read(element, name) reads an attribute, None when it cannot.
+    """
+    if field is None or read(field, "AXRole") != "AXTextField":
+        return False
+    elif read(field, "AXSubrole") == "AXSearchField":
+        return True
+    in_toolbar, element = False, field
+    for _ in range(BAR_DEPTH):
+        element = read(element, "AXParent")
+        role = read(element, "AXRole") if element is not None else None
+        if element is None or role == "AXWebArea":
+            break
+        else:
+            in_toolbar = in_toolbar or role == "AXToolbar"
+    # Note (Jiaxin Deng): a chat app can show its messages as a page above a native field, where Enter sends. Only
+    # a browser keeps the field in its toolbar.
+    if element is not None or not in_toolbar:
+        return False
+    queue = [read(field, "AXWindow")]
+    for _ in range(BAR_VISITS):
+        if not queue or queue[0] is None:
+            return False
+        element = queue.pop(0)
+        if read(element, "AXRole") == "AXWebArea":
+            return True
+        else:
+            queue.extend(read(element, "AXChildren") or [])
+    return False
 
 
 class PageChecks:
@@ -254,8 +291,8 @@ class PageChecks:
             return
         if centre:
             action.update(
-                x=round(centre[0] / self.image_size[0] * 1000),
-                y=round(centre[1] / self.image_size[1] * 1000),
+                x=round(centre[0] * self.browser_zoom / self.image_size[0] * 1000),
+                y=round(centre[1] * self.browser_zoom / self.image_size[1] * 1000),
             )
         else:
             pass
@@ -509,6 +546,21 @@ class PageChecks:
             found = await element.evaluate(script) if element else ["", False, False]
         return found
 
+    async def enter_searches(self, action: dict, focus: object | None) -> bool:
+        """Whether Enter goes to a field that is known to search or to open an address, so that it sends nothing.
+
+        Only what the page or the system says of the field counts, and False when that cannot be read: a chat box, a
+        text area, a form that is sent with POST and a field of no known kind keep Enter a step that may send.
+        """
+        if action["action"] != "enter":
+            return False
+        elif DESKTOP:
+            return MACOS and self.page.is_bar_field(focus)
+        try:
+            return await self.read_pressed(ENTER_SEARCHES_JS) is True
+        except PlaywrightError:
+            return False
+
     async def read_target(
         self, action: dict, activates: bool
     ) -> tuple[str, bool, bool] | tuple[str, bool, bool, bool, list[str]]:
@@ -711,6 +763,8 @@ class PageChecks:
             return "X Y"
         else:
             _, x, y = position
+            x *= self.browser_zoom
+            y *= self.browser_zoom
             if self.pixel_coordinates:
                 return f"{round(x)} {round(y)}"
             else:
@@ -751,8 +805,12 @@ class PageChecks:
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
+        self.heard_out_at = None
         may_act = self.may_act
-        may_act.be_careful(False)
+        if may_act.speech is not None:
+            may_act.be_careful(False)
+        else:
+            pass
         await may_act.wait()
         if self.stopped.is_set():
             return False
@@ -833,36 +891,45 @@ class PageChecks:
         else:
             again = any(same_target(done, action) for done in self.irreversible)
         sensitive = risky or checkout
-        # Note (Jiaxin Deng): also while nobody speaks, as the user can begin after this check and before the press.
-        speech = may_act.speech
-        protected = sensitive or (
-            speech is not None
-            and (
-                track_send
-                or presses_enter(action)
-                or any(RISKY.search(one_word(str(name))) for name in names if name)
-            )
+        # Note (Jiaxin Deng): a send that the user asked for needs no question, and a stop said right before it was
+        # still in the air when the 1.5 s for other steps were over. Enter in a field sends as well.
+        # Note (Jiaxin Deng): not in a search field or an address bar. A video beside a task that only browsed made
+        # every Enter of it a question.
+        final = (
+            sensitive
+            or any(RISKY.search(one_word(str(n))) for n in names if n)
+            or presses_enter(action)
+            and not (not track_send and await self.enter_searches(action, focus))
         )
-        if protected and speech is not None and speech.refused:
-            await self.decline(action)
-            return False
-        elif (
-            protected
-            or (
-                speech is not None
-                and (
-                    not can_continue(action)
-                    or (
-                        action["action"] == "type"
-                        and not await self.in_text_field(empty_draft=True)
-                    )
+        # Note (Jiaxin Deng): taken before the wait. "停" began while a Send waited for the verdict on talk, was in
+        # no list of that wait, and the press went out 0.33 s after its first sound.
+        heard_from = time.monotonic()
+        careful = final or await self.may_lose(action, pressed)
+        speech = may_act.speech
+        if speech is not None:
+            if speech.refused and (final or track_send):
+                await self.decline(action)
+                return False
+            elif (
+                careful
+                or track_send
+                or not can_continue(action)
+                or (
+                    action["action"] == "type"
+                    and not await self.in_text_field(empty_draft=True)
                 )
-            )
-            or await self.may_lose(action, pressed)
-        ):
-            may_act.be_careful()
+            ):
+                may_act.be_careful()
+            else:
+                pass
         else:
             pass
+        if careful and self.hear_out:
+            is_answered = await self.hear_out(final)
+        else:
+            is_answered = False
+        # After the user's answer the step is not heard out a second time.
+        self.heard_out_at = heard_from if final and not is_answered else None
         # A deletion meant for a text must not reach a file or a message, so the field is checked again right before the press.
         deletes_text = (
             MACOS
@@ -983,7 +1050,9 @@ class PageChecks:
                 self.confirmed = True
         else:
             pass
-        await may_act.wait()
+        # Note (Jiaxin Deng): the reads and the question above take time, and the target is compared again below.
+        await self.hear_late_words()
+        await self.may_act.wait()
         if self.stopped.is_set():
             return False
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
@@ -1097,6 +1166,20 @@ class PageChecks:
         ):
             self.irreversible.append(action)
         return True
+
+    async def hear_late_words(self) -> bool:
+        """Waits for the verdict on words that began after the check of a step that sends, deletes or pays.
+
+        True when it waited, as the page may have changed meanwhile. It waits once for a step: as in that check,
+        words that begin during the wait do not hold the step, or talk without a pause would never let it send.
+        """
+        if not self.words_wait():
+            return False
+        else:
+            self.heard_out_at = None
+            await self.hear_out(True)
+            await self.may_act.wait()
+            return True
 
     async def answered(self, reading: Awaitable):
         """A read of the page, given up after a second: a page that is opening a site that does not answer never returns."""
@@ -1265,6 +1348,7 @@ class PageChecks:
         check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
         """
+        zoom = self.browser_zoom
         points = [self.pixel(action)] if "x" in action else []
         if action["action"] == "drag":
             points.append(self.pixel({"x": action["to_x"], "y": action["to_y"]}))
@@ -1283,7 +1367,10 @@ class PageChecks:
                 fresh = await (
                     self.page.screenshot(target=target) if MACOS else self.screenshot()
                 )
-                changed = any(changed_under(shot, fresh, p, box_px) for p in points)
+                changed = any(
+                    changed_under(shot, fresh, (x * zoom, y * zoom), box_px)
+                    for x, y in points
+                )
                 strong = spatial = context_changed = False
                 if check_context:
                     before, after = ScreenSample(shot), ScreenSample(fresh)
@@ -1307,7 +1394,12 @@ class PageChecks:
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
                 target_moved = place is False or (changed and not (again and place))
-                moved = target_moved or spatial or context_changed
+                moved = (
+                    self.browser_zoom != zoom
+                    or target_moved
+                    or spatial
+                    or context_changed
+                )
             if self.may_act.is_set():
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
@@ -1318,6 +1410,10 @@ class PageChecks:
             await self.may_act.wait()
 
     def pixel(self, action: dict) -> tuple[float, float]:
+        x, y = self.image_pixel(action)
+        return x / self.browser_zoom, y / self.browser_zoom
+
+    def image_pixel(self, action: dict) -> tuple[float, float]:
         width, height = self.image_size
         x, y = action["x"], action["y"]
         # The grid includes its bottom-right corner. DOM coordinates stop before width and height.
