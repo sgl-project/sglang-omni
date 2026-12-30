@@ -21,6 +21,8 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 import torch
 import torch.nn.functional as F
 
+from sglang_omni.kernels.shared_cache_triton import fused_gdn_decode_recurrence
+
 
 class GDNStateCache:
     """Invalidation token shared by a block's affine & conv state dicts."""
@@ -270,19 +272,13 @@ def run_gdn_decode_step_static(
         q = q.repeat_interleave(rep, dim=1)
         k = k.repeat_interleave(rep, dim=1)
 
-    # 3. Gates & in-place rank-1 delta-rule recurrence
-    beta = torch.sigmoid(b.to(torch.float32)).unsqueeze(-1)  # [W, H_v, 1]
+    # 3. Gates & fused in-place Triton rank-1 delta-rule recurrence
+    beta = torch.sigmoid(b.to(torch.float32))  # [W, H_v]
     g = -torch.exp(a_log.to(torch.float32)).unsqueeze(0) * F.softplus(
         a.to(torch.float32) + dt_bias.to(torch.float32).unsqueeze(0)
     )
-    decay = torch.exp(g).unsqueeze(-1).unsqueeze(-1)  # [W, H_v, 1, 1]
-
-    gdn_state.mul_(decay)
-    # Match S_next = decay * S @ (I - beta * k k^T) + beta * v k^T
-    v_hat = torch.matmul(gdn_state, k.unsqueeze(-1)).squeeze(-1)  # [W, H_v, d_v]
-    delta = beta * (v - v_hat)
-    gdn_state.add_(delta.unsqueeze(-1) * k.unsqueeze(-2))
-    out = torch.matmul(gdn_state, q.unsqueeze(-1)).squeeze(-1)  # [W, H_v, d_v]
+    decay = torch.exp(g)  # [W, H_v]
+    out = fused_gdn_decode_recurrence(q, k, v, beta, decay, gdn_state)
     return out.to(orig_dtype)
 
 

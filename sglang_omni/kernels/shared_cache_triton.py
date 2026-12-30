@@ -1221,3 +1221,159 @@ def fused_multi_seg_decode(
     return out
 
 
+# ---------------------------------------------------------------------------
+# 6. Fused Gated DeltaNet (GDN) single-step decode recurrence
+# ---------------------------------------------------------------------------
+
+
+@triton.jit
+def _fused_gdn_decode_recurrence_kernel(
+    q_ptr,
+    k_ptr,
+    v_ptr,
+    beta_ptr,
+    decay_ptr,
+    state_ptr,
+    out_ptr,
+    stride_qw,
+    stride_qh,
+    stride_qk,
+    stride_kw,
+    stride_kh,
+    stride_kk,
+    stride_vw,
+    stride_vh,
+    stride_vv,
+    stride_bw,
+    stride_bh,
+    stride_dw,
+    stride_dh,
+    stride_sw,
+    stride_sh,
+    stride_sv,
+    stride_sk,
+    stride_ow,
+    stride_oh,
+    stride_ov,
+    d_v: tl.constexpr,
+    d_k: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+    BLOCK_V: tl.constexpr,
+):
+    """Single-pass in-place rank-1 GDN decode recurrence.
+
+    Computes for each ``(w, h)``:
+      ``S *= decay``
+      ``v_hat = S @ k``
+      ``S += beta * (v - v_hat) k^T``
+      ``out = S @ q``
+    with a single HBM read + write of ``S`` (replacing 5 separate kernel launches).
+    """
+    w = tl.program_id(0)
+    h = tl.program_id(1)
+
+    k_offs = tl.arange(0, BLOCK_K)
+    k_mask = k_offs < d_k
+
+    k_vec = tl.load(k_ptr + w * stride_kw + h * stride_kh + k_offs * stride_kk, mask=k_mask, other=0.0).to(tl.float32)
+    q_vec = tl.load(q_ptr + w * stride_qw + h * stride_qh + k_offs * stride_qk, mask=k_mask, other=0.0).to(tl.float32)
+    b_val = tl.load(beta_ptr + w * stride_bw + h * stride_bh).to(tl.float32)
+    d_val = tl.load(decay_ptr + w * stride_dw + h * stride_dh).to(tl.float32)
+
+    s_base = state_ptr + w * stride_sw + h * stride_sh
+    v_base = v_ptr + w * stride_vw + h * stride_vh
+    o_base = out_ptr + w * stride_ow + h * stride_oh
+
+    for v_start in range(0, d_v, BLOCK_V):
+        v_offs = v_start + tl.arange(0, BLOCK_V)
+        v_mask = v_offs < d_v
+        mask_2d = v_mask[:, None] & k_mask[None, :]
+
+        s_ptrs = s_base + v_offs[:, None] * stride_sv + k_offs[None, :] * stride_sk
+        s_tile = tl.load(s_ptrs, mask=mask_2d, other=0.0).to(tl.float32)
+        v_tile = tl.load(v_base + v_offs * stride_vv, mask=v_mask, other=0.0).to(tl.float32)
+
+        s_tile = s_tile * d_val
+        v_hat = tl.sum(s_tile * k_vec[None, :], axis=1)
+        delta = b_val * (v_tile - v_hat)
+        s_tile = s_tile + delta[:, None] * k_vec[None, :]
+        out_tile = tl.sum(s_tile * q_vec[None, :], axis=1)
+
+        tl.store(s_ptrs, s_tile, mask=mask_2d)
+        tl.store(o_base + v_offs * stride_ov, out_tile, mask=v_mask)
+
+
+def fused_gdn_decode_recurrence(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    beta: torch.Tensor,
+    decay: torch.Tensor,
+    gdn_state: torch.Tensor,
+    block_v: int = 16,
+) -> torch.Tensor:
+    """Fused in-place GDN single-step decode recurrence.
+
+    Args:
+        q, k: ``[W, H_v, d_k]`` float32
+        v: ``[W, H_v, d_v]`` float32
+        beta, decay: ``[W, H_v]`` float32
+        gdn_state: ``[W, H_v, d_v, d_k]`` float32 (mutated in place)
+
+    Returns:
+        ``out`` of shape ``[W, H_v, d_v]`` float32.
+    """
+    if _DISABLE_TRITON or q.device.type == "cpu":
+        gdn_state.mul_(decay.to(torch.float32).unsqueeze(-1).unsqueeze(-1))
+        kf = k.to(torch.float32)
+        vf = v.to(torch.float32)
+        v_hat = torch.matmul(gdn_state, kf.unsqueeze(-1)).squeeze(-1)
+        delta = beta.to(torch.float32).unsqueeze(-1) * (vf - v_hat)
+        gdn_state.add_(delta.unsqueeze(-1) * kf.unsqueeze(-2))
+        return torch.matmul(gdn_state, q.to(torch.float32).unsqueeze(-1)).squeeze(-1)
+
+    w_dim, n_h, d_k = q.shape
+    d_v = v.shape[-1]
+    q_c = q.to(torch.float32).contiguous()
+    k_c = k.to(torch.float32).contiguous()
+    v_c = v.to(torch.float32).contiguous()
+    b_c = beta.to(torch.float32).contiguous()
+    d_c = decay.to(torch.float32).contiguous()
+    out = torch.empty((w_dim, n_h, d_v), dtype=torch.float32, device=q.device)
+
+    _fused_gdn_decode_recurrence_kernel[(w_dim, n_h)](
+        q_c,
+        k_c,
+        v_c,
+        b_c,
+        d_c,
+        gdn_state,
+        out,
+        q_c.stride(0),
+        q_c.stride(1),
+        q_c.stride(2),
+        k_c.stride(0),
+        k_c.stride(1),
+        k_c.stride(2),
+        v_c.stride(0),
+        v_c.stride(1),
+        v_c.stride(2),
+        b_c.stride(0),
+        b_c.stride(1),
+        d_c.stride(0),
+        d_c.stride(1),
+        gdn_state.stride(0),
+        gdn_state.stride(1),
+        gdn_state.stride(2),
+        gdn_state.stride(3),
+        out.stride(0),
+        out.stride(1),
+        out.stride(2),
+        d_v=d_v,
+        d_k=d_k,
+        BLOCK_K=triton.next_power_of_2(d_k),
+        BLOCK_V=block_v,
+    )
+    return out
+
+

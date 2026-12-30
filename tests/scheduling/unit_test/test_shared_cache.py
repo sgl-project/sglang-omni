@@ -1176,3 +1176,29 @@ def test_gdn_rank1_and_static_decode_equivalence():
     for w_i in range(2):
         assert torch.allclose(conv_state[w_i], blks[w_i].linear_conv_state[0], atol=1e-5, rtol=1e-5)
         assert torch.allclose(gdn_state[w_i], blks[w_i].linear_affine[0][1].squeeze(0), atol=1e-5, rtol=1e-5)
+
+
+def test_triton_fused_gdn_decode_recurrence():
+    from sglang_omni.kernels.shared_cache_triton import fused_gdn_decode_recurrence
+
+    dev = _get_test_device()
+    torch.manual_seed(123)
+    w, h, dk, dv = 4, 16, 128, 128
+    q = torch.nn.functional.normalize(torch.randn(w, h, dk, device=dev), p=2, dim=-1) * (dk ** -0.5)
+    k = torch.nn.functional.normalize(torch.randn(w, h, dk, device=dev), p=2, dim=-1)
+    v = torch.randn(w, h, dv, device=dev)
+    beta = torch.sigmoid(torch.randn(w, h, device=dev))
+    decay = torch.exp(-torch.rand(w, h, device=dev) * 0.5)
+
+    s_tri = torch.randn(w, h, dv, dk, device=dev, dtype=torch.float32)
+    s_ref = s_tri.clone()
+
+    out_tri = fused_gdn_decode_recurrence(q, k, v, beta, decay, s_tri)
+
+    s_ref.mul_(decay.unsqueeze(-1).unsqueeze(-1))
+    v_hat = torch.matmul(s_ref, k.unsqueeze(-1)).squeeze(-1)
+    s_ref.add_((beta.unsqueeze(-1) * (v - v_hat)).unsqueeze(-1) * k.unsqueeze(-2))
+    out_ref = torch.matmul(s_ref, q.unsqueeze(-1)).squeeze(-1)
+
+    assert torch.allclose(out_tri, out_ref, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(s_tri, s_ref, atol=1e-4, rtol=1e-4)
