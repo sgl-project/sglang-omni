@@ -451,6 +451,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 return None
             async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
                 if look is None:
+                    if not DESKTOP:
+                        self.tabs.follow()
+                    else:
+                        pass
                     # Note (Jiaxin Deng): the last click may still be opening its page, which must not be stopped.
                     async with asyncio.timeout(PARTIAL_RESULT_SHOT_TIMEOUT_S):
                         shot = await self.screenshot(may_stop_loading=False)
