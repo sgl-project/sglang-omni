@@ -239,21 +239,24 @@ def test_someone_else_cannot_confirm(
     asyncio.run(run())
 
 
-def test_a_short_noisy_reply_is_given_more_leeway_than_a_request() -> None:
-    """A weak match on a short reply should not shut the user out, even with a learned voice."""
+@pytest.mark.parametrize("similarity, rejected", [(0.18, True), (0.19, False)])
+def test_short_replies_use_the_same_threshold_with_or_without_quiet_audio(
+    similarity: float, rejected: bool
+) -> None:
+    """Even a learned voice uses 0.19 for short replies, including when the mic sends zeros."""
 
     async def run() -> None:
         speakers = Speakers()
         speakers.model = Mock()
         for _ in range(3):
             speakers.begin_task([np.array([1.0, 0.0])], is_change=False)
-        speakers.embed = Mock(return_value=np.array([0.15, np.sqrt(1 - 0.15**2)]))
-        frame = USER[:640]
-        quiet = array("h", [100] * 320).tobytes()
-        short = await speakers.voice_in(frame * 5 + QUIET * LONG_CHUNKS)
-        assert short and not speakers.is_someone_else(short)
-        assert speakers.is_someone_else(await speakers.voice_in(quiet * 10 + frame * 5))
-        assert speakers.is_someone_else(await speakers.voice_in(frame * 50))
+        speakers.embed = Mock(
+            return_value=np.array([similarity, np.sqrt(1 - similarity**2)])
+        )
+        for quiet in (b"", QUIET * 2, array("h", [100] * 4096).tobytes()):
+            reply = await speakers.voice_in(quiet + USER * SHORT_CHUNKS + quiet)
+            assert reply and speakers.is_someone_else(reply) is rejected
+        assert speakers.is_someone_else(await speakers.voice_in(USER * LONG_CHUNKS))
 
     asyncio.run(run())
 

@@ -32,9 +32,8 @@ EDGE_SPEECH_S = 2.0
 # Measured on AliMeeting with one microphone on the table: each loses about 1% of the user's own sentences.
 FIRST_SENTENCES_SIMILARITY = 0.19
 SIMILARITY = 0.30
-# Note (Zihao Wang): On Speech Commands, keeping 200 ms on each side saved quiet syllables. Without that much quiet audio in total, noisy replies needed a lower threshold.
+# Note (Zihao Wang): On Speech Commands, keeping 200 ms on each side saved quiet syllables.
 REPLY_CONTEXT_FRAMES = 10
-LOW_CONTEXT_SIMILARITY = 0.06
 LEARNED_SENTENCES = 3
 # In the job of an utterance, the voice that says it, see Speakers.voice_in.
 VOICE: ContextVar[list[np.ndarray]] = ContextVar("VOICE")
@@ -64,14 +63,6 @@ def load_speaker_model() -> onnxruntime.InferenceSession | None:
 class ShortReply(list[np.ndarray]):
     """A voice for comparison only, even if the reply changes the task."""
 
-    def __init__(self, parts: list[np.ndarray], *, quiet_frames: int) -> None:
-        super().__init__(parts)
-        self.threshold = (
-            FIRST_SENTENCES_SIMILARITY
-            if quiet_frames >= REPLY_CONTEXT_FRAMES
-            else LOW_CONTEXT_SIMILARITY
-        )
-
 
 @dataclass(kw_only=True)
 class KnownVoice:
@@ -86,12 +77,12 @@ class KnownVoice:
         )
 
     def is_in(self, voice: list[np.ndarray]) -> bool:
-        if isinstance(voice, ShortReply):
-            threshold = voice.threshold
-        elif self.sentence_count >= LEARNED_SENTENCES:
-            threshold = SIMILARITY
-        else:
-            threshold = FIRST_SENTENCES_SIMILARITY
+        threshold = (
+            SIMILARITY
+            if self.sentence_count >= LEARNED_SENTENCES
+            and not isinstance(voice, ShortReply)
+            else FIRST_SENTENCES_SIMILARITY
+        )
         return any(self.similarity(embedding) >= threshold for embedding in voice)
 
 
@@ -182,26 +173,20 @@ class Speakers:
         frames = samples[
             : len(samples) // LOUDNESS_FRAME_SAMPLES * LOUDNESS_FRAME_SAMPLES
         ].reshape(-1, LOUDNESS_FRAME_SAMPLES)
-        loudness = np.sqrt((frames**2).mean(axis=1))
-        loud_frames = np.flatnonzero(loudness >= settings.vad_rms)
+        loud_frames = np.flatnonzero(
+            np.sqrt((frames**2).mean(axis=1)) >= settings.vad_rms
+        )
         loud_seconds = len(loud_frames) * LOUDNESS_FRAME_SAMPLES / SAMPLE_RATE_HZ
         is_short = loud_seconds < SHORTEST_REQUEST_SECONDS
         if loud_seconds < SHORTEST_REPLY_SECONDS or (is_short and not self.task_voices):
             return []
-        elif is_short:
-            start = max(0, loud_frames[0] - REPLY_CONTEXT_FRAMES)
-            end = loud_frames[-1] + 1 + REPLY_CONTEXT_FRAMES
-            levels = loudness[start:end]
-            quiet_frames = int(
-                np.count_nonzero((levels > 0) & (levels < settings.vad_rms))
-            )
-            parts = await asyncio.to_thread(
-                self.embed_parts, frames[start:end].reshape(-1)
-            )
-            return ShortReply(parts, quiet_frames=quiet_frames)
         else:
-            speech = frames[loud_frames[0] : loud_frames[-1] + 1].reshape(-1)
-            return await asyncio.to_thread(self.embed_parts, speech)
+            context = REPLY_CONTEXT_FRAMES if is_short else 0
+            start = max(0, loud_frames[0] - context)
+            end = loud_frames[-1] + 1 + context
+            speech = frames[start:end].reshape(-1)
+            parts = await asyncio.to_thread(self.embed_parts, speech)
+            return ShortReply(parts) if is_short else parts
 
     def embed_parts(self, speech: np.ndarray) -> list[np.ndarray]:
         edge_samples = int(EDGE_SPEECH_S * SAMPLE_RATE_HZ)
