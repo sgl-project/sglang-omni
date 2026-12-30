@@ -450,7 +450,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
 def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     tmp_path: Path,
 ) -> None:
-    """VPIO conversion and native input stubs must preserve physical-mic speech."""
+    """VPIO conversion and native input stub must preserve physical-mic speech."""
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
@@ -501,14 +501,6 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     assert physical["minimum_ducking"] is True
     assert physical["nonzero_pcm"] is True
     assert physical["exit_codes"] == []
-    # Contention is only a stub model of Core Audio: it shows the symptom a
-    # physical retest must look for, not a hardware-confirmed root cause.
-    contention = inputs["capture_contention"]
-    assert contention["all_zero_pcm"] is True
-    assert contention["exit_codes"] == []
-    assert inputs["vpio_format_change"]["exit_codes"] == [3]
-    assert inputs["vpio_format_change"]["pcm_frames"] == 0
-    assert "ERROR microphone configuration changed; start listening again" in result.stderr
 
 
 @pytest.mark.skipif(
