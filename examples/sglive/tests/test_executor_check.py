@@ -3,6 +3,7 @@
 import pytest
 from gateway.executor import executor, model
 from gateway.executor.prompts import NO_ACTION_NOTE
+from playwright.async_api import Page
 from test_executor_lines import run_script
 
 BUTTON = """<button style="position:absolute;left:0;top:0;width:640px;height:400px"
@@ -20,6 +21,8 @@ ASKED = "WHAT THE SCREENSHOT SHOWS NOW"
 MISSING = "- send it | Send | no\n" + MARKED_SEND
 UNFOUND = "- find it | not here | no\nwait 100\n"
 UNSAVED = "- save it | Save | no\n" + SAVE
+NO_COPY = "- save a copy | no copy | no\nnote Sent 1\n"
+SENT = "- send it | Sent 1 | yes\n"
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +145,7 @@ def test_what_was_not_sent_yet_is_sent_once_the_user_confirms(
             "Missing: send it.",
         ),
         ([*CONFIRMED_SEND, "done", UNFOUND, CLICK], "Missing: find it."),
+        ([*CONFIRMED_SEND, "done", NO_COPY, SENT + CLICK], "Missing: save a copy."),
         (["done", MISSING, MARKED_SEND, CLICK], "Missing: send it."),
         (["done", MISSING, MARKED_SEND, "done", MISSING], "Missing: send it."),
     ],
@@ -248,6 +252,46 @@ def test_a_negative_check_does_not_confirm_the_guess(
     run_script(
         monkeypatch,
         ["done Sent.", *parts[:-1], parts[-1] + last],
+        check,
+        PAGE,
+        events=events,
+    )
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_wait_keeps_a_missing_part_reported_with_a_note(
+    monkeypatch: pytest.MonkeyPatch, saved: bool
+) -> None:
+    """After a wait the executor claimed a copy was saved when only the send was checked."""
+    events = []
+    claim = "Sent and saved a copy."
+
+    async def check(
+        page: Page, runner: executor.Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        assert await page.evaluate("window.presses") == 1
+        assert runner.confirm.await_count == 1
+        assert "still missing: save a copy | no copy | no" in texts[-1]
+        if saved:
+            assert answer == claim
+        else:
+            assert answer is None
+            assert events[-1]["status"] == "stuck"
+            assert (
+                events[-1]["answer"]
+                == "Not finished. Done: send it. Missing: save a copy."
+            )
+
+    run_script(
+        monkeypatch,
+        [
+            *CONFIRMED_SEND,
+            f"done {claim}",
+            NO_COPY,
+            SENT + "wait 100",
+            f"done {claim}",
+            SENT + ("- save a copy | saved | yes\n" if saved else "") + "done",
+        ],
         check,
         PAGE,
         events=events,
@@ -458,19 +502,22 @@ def test_a_bare_done_without_a_list_cannot_confirm_a_guess(
     )
 
 
-def test_without_the_list_nothing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("notes", [[], [NO_COPY]])
+def test_without_the_list_nothing_runs(
+    monkeypatch: pytest.MonkeyPatch, notes: list[str]
+) -> None:
     events: list[dict] = []
 
     async def check(page, runner, answer, texts) -> None:
         assert await page.evaluate("window.presses") == 1
-        assert [ASKED in text for text in texts] == [False, True, True]
-        assert "had no such lines" in texts[2]
+        assert [ASKED in text for text in texts] == [False] + [True] * (2 + len(notes))
+        assert "had no such lines" in texts[-1]
         assert events[-1]["status"] == "stuck"
         assert events[-1]["answer"] == "Not confirmed: It is saved."
 
     run_script(
         monkeypatch,
-        [SAVE + "done It is saved.", SAVE, SAVE],
+        [SAVE + "done It is saved.", *notes, SAVE, SAVE],
         check,
         PLAIN,
         events=events,

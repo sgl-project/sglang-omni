@@ -1582,7 +1582,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pass
                         if checked_done is not None and action["action"] != "note":
                             listed = list_rows(self.last_reply)
-                            if action["action"] == "done":
+                            # note (shichangs): A missing part can block completion, but cannot authorize an action without a fresh list.
+                            if action["action"] == "done" or listed:
                                 listed = newest_rows(noted_rows, listed)
                             else:
                                 pass
@@ -1863,7 +1864,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "do it now. If this screenshot shows them all done, write done again"
                             )
                             checked_done = len(history) - 1 if can_check else None
-                            noted_rows = []
+                            noted_rows = missing_rows(rows) if noted_rows else []
                             checks += can_check
                             list_asked_again = False
                             unconfirmed_done = True
