@@ -12,12 +12,12 @@ import (
 func TestLanguageMismatchSharedWords(t *testing.T) {
 	for code, sentences := range map[string][]string{
 		"en": {"Come here."},
-		"fr": {"J'en veux deux.", "Me voilà.", "Que faire ?", "Mes amis arrivent."},
-		"es": {"Me voy a casa.", "No me gusta.", "He hablado con Ana.", "¿Has visto a mi hermano?", "Lo siento mucho.", "Está lloviendo.", "Dame tu número.", "No."},
+		"fr": {"J'en veux deux.", "Me voilà.", "Que faire ?", "Mes amis arrivent.", "Quel but !", "Quel livre ?", "Très grande.", "Vol annulé.", "Fin mai."},
+		"es": {"Me voy a casa.", "No me gusta.", "He hablado con Ana.", "¿Has visto a mi hermano?", "Lo siento mucho.", "Está lloviendo.", "Dame tu número.", "Muy diferente.", "No."},
 		"de": {"Was gibt es Neues?", "Am Freitag liefern wir aus.", "Er will nach Hause.", "Wir treffen uns um drei.", "Vielen Dank!", "Los geht's!", "Hi zusammen!", "Was?"},
-		"it": {"Me ne vado.", "Mi piace.", "Ti chiamo tra un'ora.", "Va bene.", "Mai visto!", "I bambini dormono.", "No.", "Con me.", "Che ne dici?"},
+		"it": {"Me ne vado.", "Mi piace.", "Ti chiamo tra un'ora.", "Va bene.", "Mai visto!", "I bambini dormono.", "No.", "Con me.", "Che ne dici?", "Certo."},
 		"pt": {"A reunião começou.", "O que você acha?", "Me liga depois.", "A gente se fala por lá.", "Fica na esquina.", "Vou à praia.", "No carro."},
-		"nl": {"Ik was ziek.", "Ik ben moe.", "Ja of nee?", "We eten om zes uur.", "Let op!", "Ik heb late dienst.", "In 't weekend.", "Later."},
+		"nl": {"Ik was ziek.", "Ik ben moe.", "Ja of nee?", "We eten om zes uur.", "Let op!", "Ik heb late dienst.", "In 't weekend.", "Ben zo terug.", "Gebroken been.", "Later."},
 		"tr": {"O geldi.", "Şu an toplantıdayım.", "On dakika sonra.", "Ankara'da kar yağıyor.", "Ahmet'i gördüm.", "Ali ve Can geldi."},
 		"pl": {"Kasia i Tomek już idą.", "On wyjechał.", "O której?", "Ja też.", "Dobrze by było."},
 		"vi": {"Em đang ở nhà.", "Con đi học chưa?", "Đừng lo.", "Nói to lên.", "Em à?"},
@@ -86,6 +86,38 @@ func TestTranslateIntoShortEnglish(t *testing.T) {
 	}
 }
 
+// TestTranslateIntoWordsOfOne: a word that two languages have can be far more
+// common in one of them, and then counts for that one only. "Per", "come" and
+// "super" are English words too, but "Per favore." is Italian. "Second" is a
+// French word too, but "Second floor." is English.
+func TestTranslateIntoWordsOfOne(t *testing.T) {
+	for _, tc := range []struct{ target, main, text, want string }{
+		{"it", "en", "Per favore.", "en"},
+		{"it", "en", "Come ti chiami?", "en"},
+		{"de", "en", "Super Idee!", "en"},
+		{"it", "en", "Miles per hour.", "it"},
+		{"en", "fr", "Second floor.", "fr"},
+		{"pt", "it", "Certo, perfetto.", "pt"},
+		{"pt", "es", "Muy diferente.", "pt"},
+	} {
+		if got := TranslateInto(tc.target, tc.main, tc.text); got != tc.want {
+			t.Errorf("main %s: %q goes into %s, want %s", tc.main, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestLanguageMismatchAllEnglish: a short sentence of English words alone is
+// not taken for its own translation, though none of them is a common word.
+func TestLanguageMismatchAllEnglish(t *testing.T) {
+	for code := range commonLatinWords {
+		for _, text := range []string{"Not now.", "Can't sleep.", "Everything's ready.", "Leave me alone.", "Never again!"} {
+			if got := LanguageMismatch(text, code); got != (code != "en") {
+				t.Errorf("LanguageMismatch(%q, %s) = %v", text, code, got)
+			}
+		}
+	}
+}
+
 // TestTranslateIntoLoanwords: English words that another language borrows, and
 // an English title, do not make a sentence English.
 func TestTranslateIntoLoanwords(t *testing.T) {
@@ -113,7 +145,7 @@ func TestTranslateIntoLoanwords(t *testing.T) {
 // a translation do not read as English text left untranslated.
 func TestLanguageMismatchNames(t *testing.T) {
 	for code := range commonLatinWords {
-		for _, text := range []string{"500 m", "2 t", "T-shirt", "3:30 p.m.", "Ctrl+M", "Re: Voxt", "Google Now", "Here Maps", "Teams Call", "Office for Mac", "Don't Starve", "Today"} {
+		for _, text := range []string{"500 m", "2 t", "T-shirt", "3:30 p.m.", "Ctrl+M", "Re: Voxt", "Google Now", "Here Maps", "Teams Call", "Office for Mac", "Don't Starve", "Today", "Black Friday", "Take Two", "Don't Look Up", "Don’t Look Up", "Follow-up"} {
 			if LanguageMismatch(text, code) {
 				t.Errorf("%q does not read as %s", text, code)
 			}

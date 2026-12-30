@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -152,8 +153,9 @@ func ScriptMismatch(text, target string) bool {
 // LanguageMismatch reports positive evidence that text is not in target.
 // Script mismatches count. For Latin text, common vocabulary can establish
 // another language: it has more common words in text than target has words
-// there, and a larger share of text. Unknown words and language-neutral names
-// are not evidence.
+// there, and a larger share of text. So can all the words together, when not
+// half of them are target's: "Not now." is English. Unknown words and
+// language-neutral names are not evidence.
 func LanguageMismatch(text, target string) bool {
 	if neutralName(text) {
 		return false
@@ -167,12 +169,17 @@ func LanguageMismatch(text, target string) bool {
 	fits := latinFits(text)
 	fit := fits[lang.Canonical(target)]
 	for _, another := range fits {
-		if another.common > fit.words && another.share > fit.share {
+		if another.common > fit.words && another.share > fit.share ||
+			another.share == 1 && fit.share < 0.5 && laterWord.MatchString(text) {
 			return true
 		}
 	}
 	return false
 }
+
+// laterWord matches a word in lower case that is not the first one. A name or a
+// title such as Black Friday has none.
+var laterWord = regexp.MustCompile(`\p{L}[^\p{L}'’]+\p{Ll}`)
 
 // ratherIn says whether text is in language code and not in other. No third
 // language may have a larger share of text. Then code has either more common
@@ -243,17 +250,19 @@ var commonLatinWords = map[string][]string{
 // englishWords, that it has too: without Spanish "me", "Me voy a casa." reads
 // as English. Dutch, Turkish, Polish and Vietnamese have a few more of their
 // own.
-// Words far more common in English are left out: Dutch "of", Italian "do",
-// Polish "a", "my", "no" and "on", Turkish "a", "an", "at", "in" and "on",
-// Vietnamese "an", "in" and "to".
+// Words far more common in English are left out: Dutch "of", French "second",
+// Italian "do", Polish "a", "my", "no" and "on", Portuguese "time", Turkish "a",
+// "an", "at", "in" and "on", Vietnamese "an", "in" and "to". English lacks "die",
+// "tag" and those of borrowedWords that are common elsewhere: with "per",
+// "Per favore." would no longer read as Italian.
 var moreLatinWords = map[string][]string{
 	"en": {"son", "comment", "con"},
-	"fr": {"en", "y", "me", "es", "mes", "que", "sera", "là", "week"},
-	"es": {"me", "he", "has", "mi", "tu", "su", "lo", "le", "les", "está", "va", "ve", "da", "come", "super"},
+	"fr": {"en", "y", "me", "es", "mes", "que", "sera", "là", "week", "but", "grande", "livre", "vol", "mai"},
+	"es": {"me", "he", "has", "mi", "tu", "su", "lo", "le", "les", "está", "va", "ve", "da", "come", "diferente", "super"},
 	"de": {"in", "an", "am", "es", "um", "da", "des", "na", "nie", "man", "will", "sei", "los", "hi", "per", "person", "mai", "dank", "problem"},
-	"it": {"i", "o", "me", "un", "una", "del", "mi", "tu", "ce", "va", "mai", "super"},
+	"it": {"i", "o", "me", "un", "una", "del", "mi", "tu", "ce", "va", "mai", "certo", "super"},
 	"pt": {"a", "o", "no", "na", "me", "à", "ou", "que", "por", "das", "la", "lo", "las", "los", "tu", "sei", "sono", "come", "gente", "super"},
-	"nl": {"in", "we", "me", "was", "had", "die", "dan", "dat", "wat", "na", "man", "ja", "geen", "maar", "ook", "nog", "naar", "ik", "hij", "heb", "per", "pas", "best", "hard", "later", "hi", "super"},
+	"nl": {"in", "we", "me", "was", "had", "die", "dan", "dat", "wat", "na", "man", "ja", "geen", "maar", "ook", "nog", "naar", "ik", "hij", "heb", "per", "pas", "ben", "been", "best", "hard", "later", "hi", "super"},
 	"tr": {"i", "o", "da", "dan", "den", "et", "su", "alt", "can", "ne", "bana", "saat", "sonra", "çok", "evet", "tamam", "problem"},
 	"pl": {"i", "o", "we", "ja", "je", "ich", "mi", "tu", "co", "ty", "kto", "czy", "jestem", "super", "problem"},
 	"vi": {"em", "do", "lo", "may", "lên", "quá"},
@@ -273,10 +282,10 @@ var englishWords = []string{
 	"enough", "ever", "every", "everybody", "everyone", "everything", "exactly", "except", "expect", "explain", "eyes", "fact", "family", "father", "fault", "feel", "feeling", "felt", "fight", "finally", "find", "finish", "finished", "fire", "five",
 	"fix", "follow", "food", "forever", "forget", "forgive", "forgot", "found", "friday", "friend", "fun", "funny", "gave", "get", "getting", "girl", "give", "given", "going", "gone", "got", "guess", "gun", "guy", "guys", "hair", "hands", "happen",
 	"happened", "happens", "hate", "having", "hear", "heard", "heart", "help", "here", "him", "himself", "his", "hit", "holiday", "honey", "hope", "hospital", "hours", "house", "hundred", "hungry", "hurry", "hurt", "husband", "imagine", "inside",
-	"instead", "interesting", "into", "join", "joke", "just", "keep", "kidding", "kids", "kill", "knew", "knows", "later", "laugh", "learn", "leave", "leaving", "less", "let", "lie", "listen", "look", "looking", "lose", "lost", "love", "lovely", "luck",
-	"lucky", "lunch", "made", "make", "making", "many", "married", "matter", "maybe", "mean", "meet", "met", "mind", "mine", "miss", "missed", "mistake", "mom", "monday", "money", "months", "more", "mother", "moved", "movie", "moving", "much", "myself",
+	"instead", "interesting", "into", "join", "joke", "just", "keep", "kidding", "kids", "kill", "kilometers", "knew", "knows", "later", "laugh", "learn", "leave", "leaving", "less", "let", "lie", "listen", "look", "looking", "lose", "lost", "love", "lovely", "luck",
+	"lucky", "lunch", "made", "make", "making", "many", "married", "matter", "maybe", "mean", "meet", "met", "mile", "miles", "mind", "mine", "miss", "missed", "mistake", "mom", "monday", "money", "months", "more", "mother", "moved", "movie", "moving", "much", "myself",
 	"near", "need", "needs", "neither", "never", "nine", "nobody", "not", "nothing", "now", "often", "ones", "only", "opened", "ordered", "other", "others", "outside", "paid", "phone", "pick", "picture", "piece", "play", "playing", "pretty", "probably",
-	"problem", "promise", "proud", "put", "quick", "quiet", "quit", "quite", "rain", "read", "ready", "really", "relax", "remember", "remind", "room", "run", "running", "safe", "said", "save", "saw", "say", "saying", "says", "scared", "school", "seems",
+	"problem", "promise", "proud", "put", "quick", "quiet", "quit", "quite", "rain", "read", "ready", "really", "relax", "remember", "remind", "room", "run", "running", "safe", "said", "save", "saw", "say", "saying", "says", "scared", "school", "seconds", "seems",
 	"send", "sense", "sent", "serious", "seriously", "seven", "shoes", "show", "shut", "sick", "since", "sing", "sister", "sit", "sleep", "slow", "someone", "something", "sometimes", "soon", "speak", "speaking", "spend", "started", "stay", "stopped",
 	"strange", "street", "strong", "stuck", "stuff", "stupid", "such", "sunday", "supposed", "swear", "sweet", "take", "taken", "talk", "talking", "teacher", "tell", "there", "thing", "things", "think", "thinking", "though", "thought", "thousand",
 	"three", "through", "throw", "tired", "together", "told", "tomorrow", "tonight", "too", "took", "totally", "traffic", "tried", "trouble", "trust", "truth", "try", "trying", "turn", "twenty", "twice", "two", "understand", "understood", "until",
