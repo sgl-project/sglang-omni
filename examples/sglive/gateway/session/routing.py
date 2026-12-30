@@ -674,6 +674,7 @@ class Routing:
         else:
             pass
         self.executor.click_count = click_count
+        self.executor.chinese = self.speaks_chinese()
         if self.composing:
             self.executor.may_act.clear()
         else:
@@ -1729,6 +1730,7 @@ class Routing:
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
+                executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
@@ -2112,7 +2114,9 @@ class Routing:
                             pass
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "from_text": from_text}
+                    )
                     if (
                         is_offered
                         and self.offer is None
@@ -2269,6 +2273,7 @@ class Routing:
                             pass
 
                     executor = self.make_executor(True, emit_candidate)
+                    executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
@@ -2353,7 +2358,13 @@ class Routing:
                                 self.doubt(part)
                             else:
                                 pass
-                            await self.broadcast({"type": "ignored", "text": text})
+                            await self.broadcast(
+                                {
+                                    "type": "ignored",
+                                    "text": text,
+                                    "from_text": from_text,
+                                }
+                            )
                         else:
                             raise ValueError(failure or "The change was not confirmed")
                         return
@@ -2895,7 +2906,7 @@ class Routing:
                             result = {"status": "failed", "message": answer}
                         else:
                             try:
-                                await executor.check_text_length(
+                                number = await executor.check_text_length(
                                     action["text"], mode="dictate", limits=limits
                                 )
                             except TextTooLong:
@@ -2906,7 +2917,7 @@ class Routing:
                                 else:
                                     pass
                             else:
-                                await executor.enter_text(action["text"])
+                                await executor.enter_text(action["text"], number=number)
                     else:
                         await executor.enter_text(action["text"])
                 finally:

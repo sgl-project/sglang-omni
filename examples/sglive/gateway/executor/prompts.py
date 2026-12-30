@@ -153,7 +153,10 @@ NOTE_LINES = f"""
 note TEXT            keeps TEXT and shows it to you at every later step, under Notes. You only ever see the current
                      screenshot: once you leave a {NOTE_PLACE}, what it said is gone. So before {NOTE_LEAVING}
                      that leaves a {NOTE_PLACE}, in the same reply, note the exact facts on it (names, numbers, rules) that the
-                     request needs later. Do not note what is already under Notes. A note is one line: put all its facts
+                     request needs later. Scrolling loses what was on the screen too: when the request compares or searches
+                     many items, write one note above each scroll with the best item so far, even if it is still the same,
+                     and the last item you checked.
+                     Do not note what is already under Notes. A note is one line: put all its facts
                      on that line, or write several note lines. Write notes above any type or append
                      line: right after one, a note line is part of its text."""
 # On the desktop, with only the line above, the model often left a window and noted nothing.

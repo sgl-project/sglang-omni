@@ -320,6 +320,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
@@ -867,6 +875,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (

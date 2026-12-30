@@ -736,7 +736,7 @@ def test_a_late_route_cannot_share_progress_with_the_next_client(
                 )
                 assert not other.of("assistant_message")
                 assert other.of("ignored") == [
-                    {"type": "ignored", "text": "Any progress?"}
+                    {"type": "ignored", "text": "Any progress?", "from_text": True}
                 ]
             finally:
                 drained.set()
@@ -2393,7 +2393,9 @@ def test_mute_cancels_the_draft_release_before_cleanup(
             monkeypatch.setattr(
                 Executor, "focused_field_limits", AsyncMock(return_value=[True])
             )
-            monkeypatch.setattr(Executor, "check_text_length", AsyncMock())
+            monkeypatch.setattr(
+                Executor, "check_text_length", AsyncMock(return_value=None)
+            )
             for level in [4000] * 3 + [0] * 5:
                 await gateway.on_mic(chunk(level))
             await asyncio.wait_for(writing.wait(), timeout=2)
