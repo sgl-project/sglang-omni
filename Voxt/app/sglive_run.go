@@ -5,9 +5,7 @@ package main
 // microphone hears in sglive_run_speech.go, and the check in sglive_run_check.go.
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	"github.com/hehehai/actnowkit/sounds"
@@ -47,8 +45,7 @@ type sgliveBar struct {
 		gone        chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
-		runErr      error // the cause of a restartable failure, for a change of language
-		startNotice int   // the starting notice's sequence; 0: none
+		startNotice int // the starting notice's sequence; 0: none
 	}
 	sgliveEdits  []func(*settings.SGLive)
 	sgliveSave   <-chan struct{} // closed when the last edit has been written
@@ -69,12 +66,21 @@ type sgliveSetup struct {
 // sgliveTrouble is why the bar is not there.
 type sgliveTrouble struct {
 	text, action string // for the user, and the notice's button
-	short        string // for the notice, which has one line; "": text
+	reason       sgliveRunReason
 	missing      string // the permission
 	failed       bool   // it was starting or open, and can simply start again
 }
 
-func (a *app) sgliveNow() sgliveView { return a.bar.view }
+func (a *app) sgliveNow() sgliveView {
+	view := a.bar.view
+	switch {
+	case view.Missing != "":
+		view.Problem = sglivePermissionProblem(i18n.CurrentTranslator(), view)
+	case view.reason != 0:
+		view.Problem = view.reason.text(i18n.CurrentTranslator())
+	}
+	return view
+}
 
 // sgliveSetupNow is what a bar would run with now, or what is missing for it.
 func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
@@ -108,7 +114,7 @@ func (a *app) openSGLive(mic bool) {
 	case sgliveStarting:
 		b.wantMic = b.wantMic || mic
 		if b.view.Missing != "" {
-			a.showSGLiveStartNotice(sgliveWaits(b.view.Missing).notice()) // it waits for the user
+			a.showSGLiveStartNotice(sglivePermissionNotice(b.view.Missing)) // it waits for the user
 		}
 		return
 	case sgliveOpen:
@@ -140,7 +146,6 @@ func (a *app) openSGLive(mic bool) {
 				if start == b.start {
 					stop()
 					b.process = nil
-					b.runErr = err
 					a.sgliveStopped(sgliveTroubleOf(err))
 				}
 			})
@@ -328,7 +333,7 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 		a.showSGLive(sgliveView{})
 		return
 	}
-	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing}
+	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing, reason: trouble.reason}
 	if trouble.failed {
 		view.Phase = sgliveFailed
 	}
@@ -336,12 +341,8 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 	a.showNotice(trouble.notice())
 }
 
-func (t *sgliveTrouble) notice() sessionNotice {
-	return sessionNotice{text: cmp.Or(t.short, t.text), action: t.action, hold: 2 * noticeTime}
-}
-
 func (a *app) showSGLiveStarting() {
-	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
+	a.showSGLiveStartNotice(sessionNotice{localize: sgliveStartingUp.text, info: true, hold: sgliveStartNoticeHold})
 }
 
 // showSGLiveStartNotice shows progress on the overlay and remembers it, so a
@@ -361,33 +362,7 @@ func (a *app) clearSGLiveStartNotice() {
 	a.bar.startNotice = 0
 }
 
-// refreshSGLiveText updates the existing notice without restarting its timer.
-// The page keeps the problem after the notice disappears.
-func (a *app) refreshSGLiveText() {
-	b, n := &a.bar, a.notice
-	if trouble := sgliveTroubleOf(b.runErr); trouble != nil {
-		b.view.Problem = trouble.text
-	}
-	if n == nil {
-		return
-	}
-	text := n.text
-	switch {
-	case n.seq == b.startNotice && n.info:
-		text = i18n.T("SGLive is starting…")
-	case n.action == actionSGLiveAgain && b.view.Action == actionSGLiveAgain:
-		text = b.view.Problem
-	}
-	if n.text != text {
-		n.text = text
-		a.overlayRestyle()
-	}
-}
-
 func (a *app) showSGLive(view sgliveView) {
-	if view.Action != actionSGLiveAgain {
-		a.bar.runErr = nil
-	}
 	if was := a.bar.view; was != view {
 		a.bar.view = view
 		a.buildTrayMenu()
@@ -413,26 +388,4 @@ func (a *app) sgliveMicSound(on bool) {
 
 func (a *app) logSGLive(level, message string) {
 	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: "sglive", Message: message})
-}
-
-// sgliveTroubleOf is what the user reads about the end of a run. The log has the rest.
-func sgliveTroubleOf(err error) *sgliveTrouble {
-	var missing sgliveMissing
-	switch {
-	case err == nil, errors.Is(err, sglive.ErrClosed):
-		return nil
-	case errors.As(err, &missing):
-		return missing.trouble()
-	case errors.Is(err, errSGLiveUpdated):
-		return &sgliveTrouble{text: i18n.T("Voxt was updated. Quit and reopen Voxt, then open SGLive.")}
-	case errors.Is(err, errSGLiveUnread):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read which permissions it has. Try again.")}
-	case errors.Is(err, errSGLiveKey):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read the model's key from the Keychain.")}
-	case errors.Is(err, sglive.ErrNotReady):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive took too long to start. Try again.")}
-	case errors.Is(err, errSGLiveWasOpen):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive ended unexpectedly. What it was doing may be half done.")}
-	}
-	return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive could not start. The Logs page has the details.")}
 }

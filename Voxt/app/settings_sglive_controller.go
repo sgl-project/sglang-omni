@@ -116,9 +116,6 @@ func (a *app) sgliveSettingsChanged(old, new settings.Settings) {
 	for _, edit := range a.sgliveEdits {
 		edit(&a.prefs.Features.SGLive)
 	}
-	if old.General.Language != new.General.Language {
-		a.refreshSGLiveText()
-	}
 	if old.Features.SGLive.On != a.prefs.Features.SGLive.On {
 		a.buildMenu() // its page is in Go
 		a.leaveHiddenPage()
