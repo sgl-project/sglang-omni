@@ -77,10 +77,12 @@ var newBoxNativeWindow = func(options mygo.WindowOptions) boxDropWindow { return
 func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions rewriteBoxActions, options mygo.WindowOptions) boxWindow {
 	options.Content = hudContent(func(context *ui.Context) {
 		state, local := view()
-		rewriteBoxView(context, state, actions, local)
-		if actions.drawn != nil {
-			actions.drawn()
-		}
+		scaledCardView(state.scale, func(context *ui.Context) {
+			rewriteBoxView(context, state, actions, local)
+			if actions.drawn != nil {
+				actions.drawn()
+			}
+		})(context)
 	})
 	options.Vibrancy = mygo.VibrancyHUD
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front
@@ -93,7 +95,7 @@ func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions
 
 // rewriteBoxView draws the input box from its state, actions and local text.
 func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
-	context.SetTheme(sessionCardTheme(state.Palette, state.DarkFace, state.BlackFace, true))
+	context.SetTheme(sessionCardTheme(state.Palette, state.CardTint, state.DarkFace, state.BlackFace, true))
 	defer context.Root().Background(ui.Transparent)
 	hadPaste := local.paste != nil
 	applyBoxPaste(local, state)

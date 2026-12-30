@@ -16,6 +16,7 @@ from gateway.session import routing
 from gateway.session.failures import ENDINGS
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from test_executor_dialogue import line_executor
 from test_lost_reply import reply, run_task, sse
 
@@ -151,6 +152,20 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     bar.apply({"type": "task", "text": task, "route": "look"})
     view = bar.apply({"type": "done", "status": "stuck", "answer": answer})
     assert view.notice.endswith(advice_chinese if chinese else advice)
+
+
+def test_a_step_that_is_refused_three_times_ends_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The user read that the screen did not change, although the click had never been made."""
+    agent, prompts, _ = line_executor(monkeypatch, ["click 5 5 Save"] * 5)
+    agent.may_act.set()
+    agent.execute.side_effect = PlaywrightError("Control is covered by a menu")
+    assert asyncio.run(agent.run("Save this file")) is None
+    done = agent.emit.await_args.args[0]
+    assert (done["status"], done["reason"]) == ("stuck", "step_failed")
+    assert done["answer"].endswith("failed three times: Control is covered by a menu")
+    assert len(prompts) == 3 and "Control is covered by a menu" in prompts[-1]
 
 
 def test_a_no_effect_feedback_before_the_end_is_ignored() -> None:

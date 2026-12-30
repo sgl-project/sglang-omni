@@ -27,10 +27,19 @@ from gateway.executor.actions import (
     parse_tool_call,
 )
 from gateway.executor.click_review import ClickReview
-from gateway.executor.options import CHECKS, CLIENT, DESKTOP, NOTES, STYLE, dump
+from gateway.executor.options import (
+    ANNOTATE,
+    CHECKS,
+    CLIENT,
+    DESKTOP,
+    NOTES,
+    STYLE,
+    dump,
+)
 from gateway.executor.page_scripts import OFFERS_JS
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
+    DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
     GRID_COORDS,
@@ -391,6 +400,10 @@ class ModelCalls:
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
         prompt += self.hold_help
+        if ANNOTATE:
+            prompt += DESKTOP_ANNOTATE_RULE
+        else:
+            pass
         if not self.pixel_coordinates:
             return prompt
         elif model_profile(self.model).anthropic_api:
@@ -799,6 +812,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (

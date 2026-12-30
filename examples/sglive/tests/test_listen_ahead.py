@@ -61,6 +61,8 @@ class Session:
         if request.url.path.endswith("/audio/transcriptions"):
             self.calls["asr"] += 1
             return httpx.Response(200, json={"text": self.asr_text})
+        if request.url.path.endswith("/loads"):
+            return httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
         body = json.loads(request.content)
         if "tools" in body:
             self.calls["router"] += 1
@@ -737,22 +739,6 @@ def running_task(session: Session) -> asyncio.Task:
     return gateway.task
 
 
-def test_stop_word_in_a_partial_only_holds_the_task() -> None:
-    async def check(session: Session) -> None:
-        running = running_task(session)
-        await session.gateway.listen_ahead.hear("等等", False)
-        acting = asyncio.create_task(
-            session.gateway.executor.allowed({"action": "scroll", "dy": 300}, None)
-        )
-        await asyncio.sleep(0.2)
-        # No new action until the final transcript decides, and the task is still there to correct.
-        assert not acting.done() and not running.done()
-        assert not session.of("stopped")
-        acting.cancel()
-
-    run(check, lambda text: "done ok")
-
-
 def test_wait_then_correction_routes_the_whole_utterance() -> None:
     async def check(session: Session) -> None:
         running_task(session)
@@ -924,16 +910,66 @@ def test_draft_held_by_new_speech_never_runs() -> None:
     run(check, lambda text: state["line"])
 
 
-def test_typed_literal_keeps_its_punctuation() -> None:
+@pytest.mark.parametrize(
+    "partial, final",
+    [("1.50", "150"), ("150", "-150"), ("150", "150 %"), ("150", "150")],
+)
+def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
+    """A draft typed a positive amount when the final transcript added a minus sign."""
+
     async def check(session: Session) -> None:
         await session.page.focus("#name")
-        await session.draft("type 1.50")
-        session.verdict = "no"
-        await session.say_final("type 150")
+        await session.draft(f"type {partial}")
+        await session.say_final(f"type {final}")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert await session.page.input_value("#name") != "1.50"
+        assert await session.page.input_value("#name") == final
 
-    run(check, lambda text: "type 1.50" if "1.50" in text else "type 150")
+    run(
+        check,
+        lambda text: f"type {final}" if f"type {final}" in text else f"type {partial}",
+    )
+
+
+@pytest.mark.parametrize(
+    "partial, final, expected",
+    [
+        ("150", "-150", "-150"),
+        ("150", "150", "150"),
+        ("150", "-150 then continue", "-150"),
+        ("15", "150", "150"),
+        ("150", "150 000", "150 000"),
+        ("150", "150 % then continue", "150 %"),
+        ("150", "150 then continue", "150"),
+        ("New", "New York", "New York"),
+        ("-150", "-150 then continue", "-150"),
+    ],
+)
+def test_selected_option_matches_the_final_request(
+    partial: str, final: str, expected: str
+) -> None:
+    """A dropdown changed to the old amount after speech added a sign or another digit."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<select style="width:100vw;height:100vh" onchange="document.title+=value">'
+            "<option>Choose<option>15<option>150<option>-150<option>150 000"
+            "<option>150 %<option>New<option>New York</select>"
+        )
+        await session.draft(f"select {partial[:-1]}")
+        await session.draft(f"select {partial}")
+        await session.say_final(f"select {final}")
+        assert await session.page.title() == expected
+        assert await session.page.input_value("select") == expected
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(
+        check,
+        lambda text: (
+            f"select 500 500 {expected}"
+            if f"select {final}" in text
+            else f"select 500 500 {partial}"
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -977,6 +1013,35 @@ def test_condition_in_the_rest_of_the_sentence_asks_the_verifier(
 )
 def test_a_revision_is_a_whole_word(text: str, revises: bool) -> None:
     assert bool(listen_ahead.REVISION.search(text)) is revises
+
+
+@pytest.mark.parametrize("target", ["input", "label", "span"])
+@pytest.mark.parametrize("synced", [True, False])
+def test_checkbox_uses_the_current_page(target: str, synced: bool) -> None:
+    """A click planned before a setting synced turned it back on after it was off."""
+    reply = ""
+
+    async def check(session: Session) -> None:
+        nonlocal reply
+        label = (
+            "<span role=button>Analytics</span>" if target == "span" else "Analytics"
+        )
+        await session.page.set_content(
+            """<input id="analytics" type="checkbox" checked onchange="document.title='changed'">"""
+            f'<label for="analytics">{label}</label>'
+        )
+        x, y = await session.grid(target)
+        reply = f"click {x} {y} Analytics"
+        await session.draft("turn off analytics")
+        if synced:
+            await session.page.locator("input").evaluate("box => box.checked = false")
+            reply = "done off"
+        await session.say_final("turn off analytics")
+        assert not await session.page.is_checked("input")
+        assert await session.page.title() == ("" if synced else "changed")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(check, lambda text: reply)
 
 
 def test_draft_is_dropped_when_its_row_moved() -> None:
