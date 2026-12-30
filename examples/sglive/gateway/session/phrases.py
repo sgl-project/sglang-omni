@@ -34,12 +34,16 @@ STOP_WORDS = re.compile(
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
+# "你可以停" needs a final 了 or 啦, because a partial transcript of "你可以停在这里吗" passes through it. "给我停" is left out for
+# the same reason: "给我停车场的地址".
 STOP_SENTENCE = re.compile(
-    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
+    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|好[了的]?|不?对|不是|行了|可以了|够了|嗯|呃|啊|哎|喂|诶|那|你)\W*)*"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|it(?: now)?|now|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
-    r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下)[吧啊呀]?"
+    r"|(?:你们|大家|两个人?|俩人?)*(?:全部?|都|快|紧?急|赶紧|赶快|马上|立刻|立即|先)*(?:停|停下来?|停住|停止|停手|停一下|停一停|停停)[吧啊呀]?"
+    r"|(?:你们)?(?:都|快)?给我(?:停下来?|停住|停一下)"
+    r"|你们?可以(?:停|停下来?|停止)[了啦]"
     r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )

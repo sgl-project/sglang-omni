@@ -1575,6 +1575,21 @@ def test_stop_phrases_stop_the_agent() -> None:
         "请停",
         "请先停一下",
         "请住手",
+        "呃，停一下",
+        "呃，快停下",
+        "嗯，呃，停一下。",
+        "呃，小助手，停一下",
+        "你可以停了",
+        "你可以停下啦",
+        "好了，你可以停下了。",
+        "你们可以停下来了",
+        "停一停",
+        "停一停吧。",
+        "先停停",
+        "呃，先停停",
+        "给我停下",
+        "你给我停下来！",
+        "你们都给我停下",
     ):
         assert phrases.is_stop(text), text
     for text in (
@@ -1660,6 +1675,30 @@ def test_stop_phrases_stop_the_agent() -> None:
         "不要紧急停止",
         "请别停下来",
         "请不要停",
+        "呃",
+        "呃，别停",
+        "呃，继续",
+        # A partial transcript of "你可以停在这里吗" passes through "你可以停".
+        "你可以停",
+        "你可以停在这里吗",
+        "你可以停了吗",
+        "你不可以停了",
+        "音乐可以停了",
+        "这里可以停车了",
+        # These sound like an answer to "停了吗", so they are left to the model.
+        "停了",
+        "停下啦",
+        "别停一停",
+        "让音乐停一停",
+        "停一停音乐",
+        "要不要停一停",
+        "先停停再说",
+        "走走停停",
+        "别给我停下",
+        "给我停下音乐",
+        # Partial transcripts of "给我停车场的地址" pass through "给我停".
+        "给我停",
+        "给我停车场的地址",
     ):
         assert not phrases.is_stop(text), text
 
