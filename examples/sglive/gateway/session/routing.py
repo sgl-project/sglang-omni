@@ -159,7 +159,6 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
-    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -676,6 +675,7 @@ class Routing:
         else:
             pass
         self.executor.click_count = click_count
+        self.executor.chinese = self.speaks_chinese()
         if self.composing:
             self.executor.may_act.clear()
         else:
@@ -905,9 +905,7 @@ class Routing:
                     self.doubt(heard)
                 else:
                     pass
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "not_heard"}
-                )
+                await self.broadcast(self.ignored_speech("not_heard"))
                 return
             elif self.pending is asyncio.current_task():
                 self.cancel_held_change()
@@ -978,7 +976,6 @@ class Routing:
                 voice.cancel()
             else:
                 pass
-            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -1340,14 +1337,15 @@ class Routing:
             event["caption_id"] = self.routed.caption
         return event
 
-    def clear_pending_caption(self) -> None:
-        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
-            self.pending_caption = None
-
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            self.clear_pending_caption()
-            await self.broadcast(self.transcript(text, False))
+            event = self.transcript(text, False)
+            if self.routed is None or self.routed.transcript != event:
+                await self.broadcast(event)
+            else:
+                pass
+        else:
+            pass
 
     async def route_utterance(
         self,
@@ -1384,8 +1382,16 @@ class Routing:
         )
         transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
-            if partial and not DESKTOP and self.pending is asyncio.current_task():
-                self.pending_caption = self.pending, self.transcript(text, False)
+            if (
+                not DESKTOP
+                and not from_text
+                and not stopping
+                and self.routed
+                and self.routed.job is asyncio.current_task()
+            ):
+                self.routed.transcript = transcript
+            else:
+                pass
             await self.broadcast(transcript)
         else:
             pass
@@ -1744,6 +1750,7 @@ class Routing:
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
+                executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
@@ -2127,7 +2134,9 @@ class Routing:
                             pass
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "from_text": from_text}
+                    )
                     if (
                         is_offered
                         and self.offer is None
@@ -2286,6 +2295,7 @@ class Routing:
                             pass
 
                     executor = self.make_executor(True, emit_candidate)
+                    executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
@@ -2372,7 +2382,13 @@ class Routing:
                                 self.doubt(part)
                             else:
                                 pass
-                            await self.broadcast({"type": "ignored", "text": text})
+                            await self.broadcast(
+                                {
+                                    "type": "ignored",
+                                    "text": text,
+                                    "from_text": from_text,
+                                }
+                            )
                         else:
                             raise ValueError(failure or "The change was not confirmed")
                         return
@@ -2922,7 +2938,7 @@ class Routing:
                             result = {"status": "failed", "message": answer}
                         else:
                             try:
-                                await executor.check_text_length(
+                                number = await executor.check_text_length(
                                     action["text"], mode="dictate", limits=limits
                                 )
                             except TextTooLong:
@@ -2933,7 +2949,7 @@ class Routing:
                                 else:
                                     pass
                             else:
-                                await executor.enter_text(action["text"])
+                                await executor.enter_text(action["text"], number=number)
                     else:
                         await executor.enter_text(action["text"])
                 finally:

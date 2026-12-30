@@ -2284,20 +2284,86 @@ def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
     asyncio.run(run())
 
 
-def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
-    """Dictating 12,50 into a number field entered 1250 without reporting a failure."""
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("12。", "12"),
+        ("$12", "12"),
+        ("50%", "50"),
+        ("12 元", "12"),
+        ("￥−．５元", "-.5"),
+        ("-$12", "-12"),
+        ("1.2e−3 kg", "1.2e-3"),
+    ],
+)
+def test_dictation_keeps_the_number_in_a_number_field(text: str, value: str) -> None:
+    """A unit or final punctuation from the transcript kept the number out of the field."""
+
+    async def run() -> None:
+        async with session("<input type=number step=any>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Start dictation. {text}")
+            assert await page.input_value("input") == value
+            assert client.of("action")[-1]["status"] == "succeeded"
+
+    asyncio.run(run())
+
+
+def test_dictation_does_not_join_a_decorated_number_to_other_digits() -> None:
+    """Dropping the final punctuation before an existing 50 changed the amount to 1250."""
+
+    async def run() -> None:
+        async with session("<input type=number value=50>") as (gateway, client, page):
+            await page.focus("input")
+            await page.keyboard.press("Home")
+            await ask(gateway, "Start dictation. 12。")
+            assert await page.input_value("input") == "50"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "$12")
+            assert await page.input_value("input") == "12"
+            await ask(gateway, "。50")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "12½")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["12,50", "12，50", "12。50", "12٫50"])
+def test_dictation_rejects_a_separator_only_in_a_number_field(text: str) -> None:
+    """A dictated separator disappeared in a number field and joined the digits."""
 
     async def run() -> None:
         content = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
         async with session(content) as (gateway, client, page):
             amount = page.frame_locator("iframe").locator("input")
             await amount.focus()
-            await ask(gateway, "Start dictation. 12,50")
+            await ask(gateway, f"Start dictation. {text}")
             assert await amount.input_value() == ""
             assert client.of("action")[-1]["status"] == "failed"
             await page.focus("#note")
-            await ask(gateway, "12,50")
-            assert await page.input_value("#note") == "12,50"
+            await ask(gateway, text)
+            assert await page.input_value("#note") == text
+
+    asyncio.run(run())
+
+
+def test_dictation_checks_the_number_after_a_page_changes_it() -> None:
+    """A page rewrote the dictated amount, but dictation reported success."""
+
+    async def run() -> None:
+        content = (
+            """<input type=number oninput="if(this.value==='12')this.value='99'">"""
+        )
+        async with session(content) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation. 12")
+            assert await page.input_value("input") == "99"
+            assert client.of("action")[-1]["status"] == "failed"
 
     asyncio.run(run())
 

@@ -2076,6 +2076,10 @@ def test_words_for_sglive_itself_are_answered_once_when_idle(
                 assert answer in gateway.memory.lines()[-1]
             else:
                 assert not any(spoken) and len(ignored) == 1
+                if action == "ignore":
+                    assert ignored[0]["from_text"] is (source == "text")
+                else:
+                    pass
                 assert gateway.memory.lines() == history
 
     asyncio.run(run())

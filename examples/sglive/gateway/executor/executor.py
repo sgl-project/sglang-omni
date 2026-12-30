@@ -56,6 +56,7 @@ from gateway.executor.model import (
     RejectedLine,
     list_rows,
     missing_rows,
+    newest_rows,
     progress_report,
     wait_after,
 )
@@ -291,6 +292,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     hear_out: HearOut | None = field(default=None, init=False)
     # A send, deletion, payment or POST can still be stopped during the final page read.
     hears_words: HearsWords | None = field(default=None, init=False)
+    # Whether the request is in Chinese. The task also holds the session so far, so the session says it.
+    chinese: bool = field(default=False, init=False)
     heard_out_at: SpeechCheck | None = field(default=None, init=False)
     untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
         default=None, init=False
@@ -487,6 +490,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         checks = 0
         # The history line of the done that this step compares with the screen.
         checked_done: int | None = None
+        # note (Yanchuan Tang): what a check found missing in replies that only wrote notes, or the next done would pass without it.
+        noted_rows: list[str] = []
         # The lines of the last check that went on with actions; empty while no done was rejected.
         rows: list[str] = []
         list_asked_again = False
@@ -541,6 +546,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.used_draft = False
                     pending_frame = None
                     review = None
+                elif self.noted and not action_id:
+                    # note (Yanchuan Tang): so far only notes or a held switch, and a run started ahead of the router may still be dropped.
+                    await self.may_act.wait()
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        pass
+                else:
+                    pass
                 terminal_eligible = False
                 terminal_result_count: int | None = None
                 if step and self.may_act.is_set():
@@ -1239,8 +1253,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
                 if NOTES:
                     left_page, left_label = noted_page, label
-                    title = look.title if CLIENT else await self.page.title()
-                    title = title or self.page.url
+                    if CLIENT:
+                        title = look.title or self.page.url
+                    elif DESKTOP:
+                        title = await self.page.title() or self.page.url
+                    else:
+                        # note (Yanchuan Tang): page.title() never returns on a page that hangs, and a URL can hold private data.
+                        title = await self.tabs.title(self.page, for_router=True)
                     # Two pages or windows often share a title, so it only labels the note.
                     if DESKTOP:
                         window = fence.window if MACOS else fence
@@ -1261,7 +1280,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     else:
                         # A link to a section only changes the fragment.
                         noted_page = (self.page, self.page.url.partition("#")[0])
-                        label = f"tab {self.tabs.index + 1}: {title}"
+                        label = f"tab {self.tabs.index + 1}: {title}".removesuffix(": ")
                     self.remind_before_leaving = held_for_note == noted_page
                     held_for_note = None
                     if (
@@ -1382,7 +1401,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         action_origin = (
                             sample if len(results) == communication_results else None
                         )
-                        if terminal_only:
+                        if terminal_only and action["action"] != "note":
                             if self.stopped.is_set():
                                 return None
                             self.tabs.follow()
@@ -1569,8 +1588,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             wait_pace.action_attempted()
                         else:
                             pass
-                        if checked_done is not None:
+                        if checked_done is not None and action["action"] != "note":
                             listed = list_rows(self.last_reply)
+                            if action["action"] == "done":
+                                listed = newest_rows(noted_rows, listed)
+                            else:
+                                pass
                             if action["action"] == "done" and (
                                 action.get("answer") or listed
                             ):
@@ -1647,14 +1670,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             DESKTOP
                             and not (MACOS or CLIENT)
                             and action["action"] == "click"
-                            and (label := action.get("element", "")).startswith(
+                            and (taskbar_name := action.get("element", "")).startswith(
                                 "Taskbar: "
                             )
                         ):
                             matches = [
                                 control
                                 for control in self.table
-                                if control["name"] == label
+                                if control["name"] == taskbar_name
                             ]
                             if len(matches) == 1 and "taskbar_runtime_id" in matches[0]:
                                 (entry,) = matches
@@ -1714,6 +1737,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 # Without this line the next prompt could be the same, and so could the reply.
                                 history.append("note   already under Notes")
                                 communication_history_count += 1
+                            if terminal_result_count == len(results):
+                                # A note after the last action does not take away the final look.
+                                terminal_result_count += 1
+                            else:
+                                pass
                             results.append("note   saved under Notes")
                             communication_results += 1
                             continue
@@ -1774,15 +1802,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             pending_frame = None
                             last_note = ""
                             last_screen_result = ""
-                            chinese = any("\u4e00" <= char <= "\u9fff" for char in task)
                             retry_note = (
                                 f"换个办法再试（{give_up_retries}/2）"
-                                if chinese
+                                if self.chinese
                                 else f"Trying a different approach ({give_up_retries}/2)"
                             )
                             history_note = (
                                 f"progress 上一次失败：{failure_note}。请换办法重试（{give_up_retries}/2）。找不到就说找不到，不要拿相近的代替。"
-                                if chinese
+                                if self.chinese
                                 else f"progress The previous attempt failed: {failure_note}. Try a different approach ({give_up_retries}/2). If the target is not found, say so instead of substituting a similar target."
                             )
                             history.append(history_note)
@@ -1844,6 +1871,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "do it now. If this screenshot shows them all done, write done again"
                             )
                             checked_done = len(history) - 1 if can_check else None
+                            noted_rows = []
                             checks += can_check
                             list_asked_again = False
                             unconfirmed_done = True
@@ -1906,9 +1934,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if questioned_sent:
                                 answer = action.get("answer") or guessed
                                 prefix = (
-                                    "No action was performed for this request. "
-                                    if task.isascii()
-                                    else "本次没有执行任何操作。"
+                                    "本次没有执行任何操作。"
+                                    if self.chinese
+                                    else "No action was performed for this request. "
                                 )
                                 await self.emit(
                                     {
@@ -2786,10 +2814,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and not (DESKTOP and action["action"] == "annotate")
                             )
                             or typed_in_rebuilt_field
-                            or any(
-                                history_parts(history[-1])[1].startswith(word)
-                                for word in ("FAILED:", "UNSURE:")
-                            )
+                            or status == "failed"
+                            or (status == "uncertain" and client_outcome != "unchanged")
                         ):
                             break
                 if self.bad_replies and not self.stopped.is_set():
@@ -2827,6 +2853,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if self.lost_reply is not None:
                         raise self.lost_reply
                     break
+                # The done that asked for the check may follow lines from before its own actions.
+                if checked_done is not None and not (
+                    calls and action["action"] == "done"
+                ):
+                    noted_rows = missing_rows(
+                        newest_rows(noted_rows, list_rows(self.last_reply))
+                    )
+                else:
+                    pass
                 if self.lost_reply is None:
                     lost_replies = 0
                 else:
@@ -3036,6 +3071,7 @@ async def main() -> None:
         tabs.watch(page.context)
         runner = Executor(args.base_url, args.model, tabs, emit, confirm, ask=ask)
         runner.may_act.set()
+        runner.chinese = any("\u4e00" <= char <= "\u9fff" for char in args.task)
         await runner.run(args.task)
         print(
             "FORM STATE:",

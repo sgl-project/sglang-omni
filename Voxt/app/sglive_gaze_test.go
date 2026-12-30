@@ -17,7 +17,7 @@ func TestExperimentalGazeSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/experiments")
 	frames(tt)
-	const title = "Gaze hints for SGLive"
+	const title = "SG Live gaze assistance"
 	if !has(tt, title) || a.settings.Get().Features.SGLive.Gaze {
 		t.Fatalf("initial state: %q", firstTexts(tt))
 	}

@@ -413,12 +413,16 @@ def test_terminal_verification_at_the_action_limit(
             "reload": HeldReply("done stale\n"),
             "stopped": HeldReply("done stale\n"),
             "unconfirmed": "done\n",
-            "plain": "done finished\n",
+            "plain": "note 42\ndone finished\n",
             "failed": "done unexpected\n",
             "uncertain": "done unexpected\n",
         }[case]
         second = "click 20 20 next\n"
         draft_text = second
+        if case == "plain":
+            second += "note 41\n"
+        else:
+            pass
         if case == "wait":
             draft_text = "wait\n"
         elif case == "unconfirmed":

@@ -339,7 +339,7 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 // top-level feature pages. The section models are the same in both places.
 func (a *app) settingsDialogLocal() settingsDialogLocalUI {
 	local := settingsDialogLocalUI{
-		Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
+		Router: a.setRouter, Form: &a.settingsForm,
 		HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
 		Updates: &a.updUI, Models: &a.modelsLocalUI,
 		Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
@@ -356,11 +356,6 @@ func (a *app) settingsDialogLocal() settingsDialogLocalUI {
 // existing Settings section content.
 func (a *app) showFeaturePage(c *uiContext) {
 	featureSettingsPage(c, a.settingsDialogModel(a.now()), a, a.settingsDialogLocal())
-}
-
-// showSettingsCatalog draws Settings' grouped directory in the content area.
-func (a *app) showSettingsCatalog(c *uiContext) {
-	settingsCatalogPage(c, a.settingsDialogModel(a.now()), a, a.settingsDialogLocal())
 }
 
 // settingsDialogSectionModel builds one section's state. Global search calls it
