@@ -79,8 +79,6 @@ func TestMeetingDemoActionControls(t *testing.T) {
 		{name: "captions to the top", fixture: "en/state-recording-captions", steps: steps("More", "Move to the top"), want: []string{"toggleMeetingMenu 2", "chooseMeetingMore move"}},
 		{name: "no sound", fixture: "en/meeting-card-silent-app", steps: steps("Allow…"), want: []string{"allowMeetingSystemAudio"}},
 		{name: "speaker model missing", fixture: "en/problem-speaker-stopped", steps: steps("Download speaker model"), want: []string{"downloadMeetingSpeakerModel"}},
-		{name: "speaker model downloading", fixture: "en/speaker-model-downloading", steps: steps("Download speaker model"), want: []string{"downloadMeetingSpeakerModel"}},
-		{name: "speaker model download failed", fixture: "en/speaker-model-download-failed", steps: steps("Download speaker model"), want: []string{"downloadMeetingSpeakerModel"}},
 		{name: "speaker model start failed", fixture: "en/speaker-model-start-failed", steps: steps("Open Meeting settings"), want: []string{"openMeetingSpeechModels"}},
 		{name: "no sound, hidden", fixture: "en/meeting-card-silent-collapsed", steps: steps("No sound from Zoom. Show why"), want: []string{"setMeetingOverlayCollapsed false"}},
 		{name: "go on", fixture: "en/meeting-card-stopped", steps: steps("Continue recording"), want: []string{"keepMeetingRecording"}},

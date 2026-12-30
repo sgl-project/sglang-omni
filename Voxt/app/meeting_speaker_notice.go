@@ -8,16 +8,13 @@ import (
 
 // The card's existing high-severity notice chooses one of these actions.
 const (
-	meetingProblemActionSystemAudio = "system_audio"
-	meetingProblemActionDownload    = "download"
-	meetingProblemActionSettings    = "settings"
+	meetingProblemActionDownload = "download"
+	meetingProblemActionSettings = "settings"
 )
 
 func meetingSpeakerModelName() string {
-	if model, ok := models.Lookup(models.SpeakerDiarization); ok {
-		return model.Name
-	}
-	return "Speaker model"
+	model, _ := models.Lookup(models.SpeakerDiarization)
+	return model.Name
 }
 
 func meetingSpeakerServiceProblemText(translator *i18n.Translator) string {

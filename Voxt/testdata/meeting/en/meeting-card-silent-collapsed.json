@@ -184,8 +184,7 @@
       "key": "meeting.system.silent",
       "text": "No sound from Zoom for 30 seconds. If others are talking, Voxt needs permission to hear them",
       "short": "No sound from Zoom",
-      "action": "Allow…",
-      "action_kind": "system_audio"
+      "action": "Allow…"
     },
     "rows": null
   }

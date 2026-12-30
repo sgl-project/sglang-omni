@@ -367,7 +367,6 @@ func meetingCardProblem(translator *i18n.Translator, snapshot meeting.Snapshot, 
 	}
 	problem := &meetingProblemViewState{Key: key, Text: meetingOverlayStateProblemText(translator, key), Short: translator.T("Recording problem")}
 	if key == meeting.ProblemKeySystemSilent {
-		problem.ActionKind = meetingProblemActionSystemAudio
 		problem.Action = translator.T("Allow…")
 		if app == "" {
 			problem.Text = translator.T("No sound from the other apps for 30 seconds. If others are talking, Voxt needs permission to hear them")

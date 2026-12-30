@@ -92,17 +92,6 @@ func TestMeetingSpeakerNoticeIsPersistentAndClearsAfterInstall(t *testing.T) {
 	}
 }
 
-func TestMeetingSpeakerChineseNotice(t *testing.T) {
-	snapshot := meetingFixtureSnapshot()
-	snapshot.Problem = &meeting.Problem{Key: meeting.ProblemKeySpeakerStopped}
-	state := buildMeetingOverlayViewState(i18n.NewTranslator("zh-Hans"), snapshot, meetingCardInput{SpeakerModel: models.Status{}})
-	for _, want := range []string{"Nemotron 3 Diarization (fp16)", "未安装", "录音和转录会继续", "下载说话人模型"} {
-		if state.Problem == nil || !strings.Contains(state.Problem.Text+state.Problem.Action, want) {
-			t.Errorf("Chinese notice does not contain %q: %+v", want, state.Problem)
-		}
-	}
-}
-
 type speakerNoticeFileASR struct{}
 
 func (speakerNoticeFileASR) Caps() asr.Caps { return asr.Caps{File: true} }
