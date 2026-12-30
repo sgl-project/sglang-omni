@@ -734,8 +734,6 @@ class DesktopPage:
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
     typing_deadline: float = 0
-    # Whether the cursor was seen to move after the last paste; None if it was not watched.
-    typing_seen: bool | None = None
     # Whether each look also reads the page, for a model whose profile lists the controls.
     reads_page: bool = False
     # From the last look for a model that gets a list of the page: the text of the page, and
@@ -1127,12 +1125,16 @@ class DesktopPage:
             element = await current()
             if element is None:
                 return False
+            await still_ours()
             if in_menu:
                 if not menu_is_open(target.pid):
                     AX.AXUIElementPerformAction(element, "AXPress")
                 if not await settled(lambda: menu_is_open(target.pid)):
                     return False
                 await type_characters(text, still_ours)
+                await still_ours()
+                if not menu_is_open(target.pid):
+                    return False
                 keypress("return")
                 await settled(lambda: not menu_is_open(target.pid))
             else:
@@ -1473,7 +1475,6 @@ class DesktopPage:
         check_input: CheckInput,
     ) -> bool:
         """Whether the text went into a field that the page rebuilt after the approval."""
-        self.typing_seen = None
         element = ax.focus(target.pid)
         ax.check_input(element, for_typing=True)
         if expected_text_focus is None:
@@ -1620,7 +1621,7 @@ class DesktopPage:
                 # or could not be backed up. Unicode key events avoid both a
                 # false permission failure and an empty clipboard after paste.
                 await type_characters(text, check_typing)
-                self.typing_seen = await ax.wait_for_paste(element, before)
+                await ax.wait_for_paste(element, before)
             elif not paste.owns_clipboard():
                 raise PlaywrightError(
                     f"Clipboard changed before paste. {ax.PASTE_PERMISSION_GUIDANCE}"
@@ -1628,7 +1629,7 @@ class DesktopPage:
             else:
                 keypress("Command+v")
                 try:
-                    self.typing_seen = await ax.wait_for_paste(element, before)
+                    await ax.wait_for_paste(element, before)
                 except asyncio.CancelledError:
                     # Note (Jiaxin Deng): the posted Command+V can still be queued in a busy app; restoring the clipboard at
                     # once would have it paste the user's own clipboard into the page.
@@ -2197,10 +2198,7 @@ class DesktopPage:
                     accept_rebuilt_field,
                     check_input=check_input,
                 )
-                observation = {"typed_in_rebuilt_field": was_rebuilt}
-                if self.typing_seen is False:
-                    observation["typing_seen"] = False
-                return observation
+                return {"typed_in_rebuilt_field": was_rebuilt}
             elif kind in ("key", "press_key", "enter"):
                 safari_answers_keyboard("pressed")
                 pressed_page = (

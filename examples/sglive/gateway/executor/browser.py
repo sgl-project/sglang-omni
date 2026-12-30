@@ -28,7 +28,6 @@ from gateway.executor.page_scripts import (
     ON_AREA_JS,
     OWN_NAMES_JS,
     PAGE_LINES_JS,
-    PAST_MIDDLE_JS,
     SAME_ICON_JS,
     STROKES_JS,
 )
@@ -1407,17 +1406,6 @@ class BrowserActions:
             if DESKTOP:
                 await self.page.mouse.drag(start_x, start_y, end_x, end_y)
             else:
-                # A page can answer anything: without two numbers, the drop stays where it was asked for.
-                with suppress(
-                    PlaywrightError, asyncio.TimeoutError, TypeError, ValueError
-                ):
-                    drop = await asyncio.wait_for(
-                        self.page.evaluate(
-                            PAST_MIDDLE_JS, [start_x, start_y, end_x, end_y]
-                        ),
-                        timeout=0.5,
-                    )
-                    end_x, end_y = map(float, drop)
                 # A short native drag must still cross the browser's drag threshold.
                 delta_x, delta_y = end_x - start_x, end_y - start_y
                 distance = max(abs(delta_x), abs(delta_y))

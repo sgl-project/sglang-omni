@@ -7877,6 +7877,62 @@ def test_a_select_takes_an_option_without_its_menu(
     assert (tree["day"]["AXValue"], done) == (shown, typed)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_a_select_posts_nothing_once_its_menu_or_app_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.desktop import macos
+
+    is_open, keys, posted = [True], [], []
+
+    async def type_characters(text: str, check) -> None:
+        # The menu closes while the text goes in.
+        is_open.clear()
+
+    tree = {
+        "day": {
+            "AXRole": "AXPopUpButton",
+            "AXValue": "Monday",
+            "AXChildren": ["chosen"],
+        },
+        "chosen": {"AXRole": "AXMenuItem"},
+    }
+    show_tree(monkeypatch, tree)
+    monkeypatch.setattr(ax, "focus", lambda pid: "day")
+    monkeypatch.setattr(macos, "type_characters", type_characters)
+    monkeypatch.setattr(macos, "menu_is_open", lambda pid: bool(is_open))
+    monkeypatch.setattr(macos, "keypress", keys.append)
+    monkeypatch.setattr(
+        macos.AX, "AXUIElementPerformAction", lambda *press: posted.append(press)
+    )
+    monkeypatch.setattr(macos, "SETTLE_S", 0.01)
+    control = {"element": "day", "role": "dropdown", "name": "Day", "in_page": True}
+    page = object.__new__(macos.DesktopPage)
+    target = types.SimpleNamespace(pid=1, display=None)
+    with pytest.raises(PlaywrightError, match="no option starts"):
+        asyncio.run(page.choose(target, control, "Friday", AsyncMock()))
+    assert not keys
+
+    lost = AsyncMock(side_effect=PlaywrightError("another app is in front"))
+    with pytest.raises(PlaywrightError, match="another app"):
+        asyncio.run(page.choose(target, control, "Friday", lost))
+    assert not keys and not posted
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_page_is_found_past_an_element_that_could_not_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        ax.AX, "AXUIElementCopyAttributeValue", lambda *_: (ax.AX.kAXErrorFailure, None)
+    )
+    token = ax.LOOK_VALUES.set({"gone": None, "page": {"AXRole": "AXWebArea"}})
+    try:
+        assert ax.page_around([]) == "page"
+    finally:
+        ax.LOOK_VALUES.reset(token)
+
+
 def settings_tree(
     content: str = "AXGroup", switch: dict[str, str] | None = None
 ) -> dict[str, dict]:

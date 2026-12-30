@@ -107,6 +107,55 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert call == "c" and ("名字已经填好了" in output) is done
             assert len(self.results()) == 5
 
+    async def test_a_yes_before_a_question_does_not_answer_it(self) -> None:
+        hooks, gateway = self.gateway.hooks, self.gateway
+
+        async def asked_meanwhile() -> str:
+            gateway.pending_confirm = asyncio.get_running_loop().create_future()
+            hooks.asked_at = time.perf_counter()
+            await self.ask_aloud()
+            hooks.voice_log.append((time.perf_counter(), "Shall I submit it?"))
+            hooks.last_speech_end = time.perf_counter()
+            return minicpm55.SGLIVE
+
+        with patch.object(hooks, "words_for", asked_meanwhile):
+            await self.say_and_call("a", "computer", request="yes")
+        assert self.results() == [("a", minicpm55.ASKED_LATER)]
+        assert not gateway.pending_confirm.done()
+
+    async def test_a_lost_call_gets_no_late_answer_and_its_task_stays_held(
+        self,
+    ) -> None:
+        hooks, gateway = self.gateway.hooks, self.gateway
+        FakeExecutor.block = True
+        await self.say_and_call("a", "computer", request="sort the list")
+        front, may_act = gateway.front, gateway.executor.may_act
+        count = len(self.results())
+
+        async def lose_front(*_) -> bool:
+            gateway.front = AsyncMock()
+            may_act.clear()
+            return True
+
+        with patch.object(hooks, "is_change", lose_front):
+            await self.say_and_call("b", "stop", words="Stop, make it two")
+        assert not may_act.is_set()
+
+        gateway.front, hooks.last_words = front, b"\0" * 2560
+        with (
+            patch.object(hooks, "ask_chat", AsyncMock(return_value="Stop.")),
+            patch.object(gateway, "stop", AsyncMock(side_effect=lose_front)) as stop,
+        ):
+            await hooks.stop_or_remind("reminder")
+        stop.assert_awaited_once()
+        assert len(self.results()) == count
+
+    async def test_a_very_short_sound_does_not_stand_for_the_words_before(self) -> None:
+        hooks = self.gateway.hooks
+        hooks.last_words = b"stop"
+        hooks.on_speech_start()
+        assert not hooks.last_words
+
     async def test_a_slow_confirmed_step_is_reported_when_it_ends(self) -> None:
         FakeExecutor.after_confirm = asyncio.Event()
         with patch("gateway.sophon.CONFIRM_WAIT_S", 0.01):

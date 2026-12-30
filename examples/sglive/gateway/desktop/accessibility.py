@@ -760,8 +760,8 @@ def page_around(controls: list[Control]) -> AXUIElementRef | None:
     page = next((c["element"] for c in controls if c.get("in_page")), None)
     if page is None:
         # Nothing to press in it, as far as Chrome tells.
-        read = (LOOK_VALUES.get() or {}).items()
-        page = next((e for e, v in read if v.get("AXRole") == "AXWebArea"), None)
+        read = list(LOOK_VALUES.get() or ())
+        page = next((e for e in read if attribute(e, "AXRole") == "AXWebArea"), None)
     while page is not None and attribute(page, "AXRole") != "AXWebArea":
         page = attribute(page, "AXParent")
     return page
@@ -1454,10 +1454,8 @@ class Paste:
 
 async def wait_for_paste(
     element: AXUIElementRef, before: tuple[int, int] | None
-) -> bool:
-    """Whether the cursor moved, as it does when text arrives."""
+) -> None:
     for _ in range(20):
         await asyncio.sleep(0.025)
         if before is not None and selection(element) not in (None, before):
-            return True
-    return False
+            return

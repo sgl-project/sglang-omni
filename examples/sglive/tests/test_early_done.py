@@ -4,7 +4,6 @@ import asyncio
 
 import pytest
 from gateway.executor import model
-from gateway.executor.actions import is_command, parse_action
 from gateway.model_profiles import ModelProfile
 from test_executor_lines import run_script
 
@@ -90,20 +89,3 @@ def test_the_first_thought_stays_in_sight(monkeypatch: pytest.MonkeyPatch) -> No
     lines = [f"click 78 25 Name\ntype {n}\n" for n in range(9)]
     lines = [*lines, "click 78 150 Save plan", "done"]
     run_script(monkeypatch, lines, check, FORM, on_request=think)
-
-
-@pytest.mark.parametrize(
-    "line, wanted",
-    [
-        (
-            "hold Control 201 495 Report.pdf",
-            {"action": "click", "modifiers": "Control"},
-        ),
-        ("hold Shift 201 495", {"action": "click", "modifiers": "Shift"}),
-        ("hold Shift 800", {"action": "hold", "key": "Shift", "ms": 800}),
-        ("hold 201 495 800 Record", {"action": "long_press", "ms": 800}),
-    ],
-)
-def test_a_click_with_a_key_held_can_be_written_as_hold(line, wanted) -> None:
-    assert is_command(line)
-    assert wanted.items() <= parse_action(line).items()

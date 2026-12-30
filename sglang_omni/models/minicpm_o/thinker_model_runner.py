@@ -47,27 +47,11 @@ def thinker_length_penalty(sched_req: SchedulerRequest) -> float:
     return thinker_params.get("length_penalty", 1.0)
 
 
-def tokens_over_thinking_budget(sched_req: SchedulerRequest, end_id: int) -> int | None:
-    """How far an unfinished thought is past its budget, negative before it; None without a budget or once the thought has ended."""
-    params = sched_req.data.stage_payload.request.params or {}
-    budget = params.get("thinking_budget")
-    if budget is None or not params.get("enable_thinking"):
-        return None
-    else:
-        output_ids = sched_req.data.req.output_ids
-    if len(output_ids) >= budget - 2 and end_id in output_ids:
-        return None
-    else:
-        return len(output_ids) - budget
-
-
 class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
     """Run the thinker and accumulate hidden states for speech conditioning."""
 
     speculative_verify_takes_logits_hooks = True
     speculative_ignores_request_seed = True
-    # The newline and </think> that end a thought at its budget; unknown to a runner without budgets.
-    thought_end_ids: tuple[int, int] = (-1, -1)
 
     def __init__(
         self,
@@ -123,16 +107,9 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
         logits_output: LogitsProcessorOutput,
         requests: list[SchedulerRequest],
     ) -> None:
-        """Scale end-of-sequence logits by each request's length_penalty, and end a thought at its budget."""
+        """Scale end-of-sequence logits by each request's length_penalty."""
         logits = logits_output.next_token_logits
-        newline_id, end_id = self.thought_end_ids
         for row_idx, sched_req in enumerate(requests):
-            over = tokens_over_thinking_budget(sched_req, end_id)
-            if over is not None and over >= 0:
-                logits[row_idx, :] = float("-inf")
-                logits[row_idx, newline_id if over == 0 else end_id] = 0.0
-            else:
-                pass
             length_penalty = thinker_length_penalty(sched_req)
             if length_penalty == 1.0:
                 continue
@@ -158,19 +135,6 @@ class MiniCPMOThinkerModelRunner(ThinkerModelRunner):
         else:
             pass
         return self.eos_token_id_cache
-
-    def lookahead_eligible(self, batch: ScheduleBatch) -> bool:
-        """Decode in step near a thought's budget, where the choice depends on the tokens so far."""
-        for req in batch.reqs:
-            over = tokens_over_thinking_budget(
-                SchedulerRequest(request_id=req.rid, data=req.omni_data),
-                self.thought_end_ids[1],
-            )
-            if over is not None and over >= -2:
-                return False
-            else:
-                pass
-        return super().lookahead_eligible(batch)
 
     def sample_lookahead(
         self,

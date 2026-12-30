@@ -2448,17 +2448,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         )
                                     else:
                                         pass
-                                    if (
-                                        observation.get("typing_seen") is False
-                                        and self.metrics
-                                        and self.metrics[-1].step == step
-                                        and self.metrics[-1].action["action"]
-                                        in ("click", "double_click")
-                                    ):
-                                        # The field that the click opens may not have been there yet.
-                                        raise Unanswered("The text was not seen")
-                                    else:
-                                        pass
                                 else:
                                     pass
                                 if clicked:

@@ -204,14 +204,18 @@ def test_a_done_on_a_page_that_shows_everything_counts(
     run_script(monkeypatch, ["done Ann"], check, "<!doctype html><body><p>Ann</p>")
 
 
-@pytest.mark.parametrize("budget, content", ((400, "I look.\nclick 5 5 Next"), (0, "")))
-def test_the_commands_of_a_thought_that_was_not_closed_count(
+@pytest.mark.parametrize(
+    "budget, content", ((400, "click 5 5 Next\nwait 100"), (0, ""))
+)
+def test_the_last_commands_of_a_thought_that_was_not_closed_count(
     monkeypatch: pytest.MonkeyPatch, budget: int, content: str
 ) -> None:
     profile = ModelProfile(thinking_budget=budget)
     monkeypatch.setattr(model, "model_profile", lambda _: profile)
     runner = Executor("", "local", Tabs([]), None, None)
-    thought = {"reasoning_content": "I look.\nclick 5 5 Next"}
+    # What it only considered is not done.
+    text = "I could write\nclick 9 9 Delete\nbut this is better:\nclick 5 5 Next\nwait 100\n"
+    thought = {"reasoning_content": text}
     for choice in ({"delta": thought}, {"delta": {}, "finish_reason": "stop"}):
         contents = runner.read_chunk("data: " + json.dumps({"choices": [choice]}))
     assert contents == [content]
@@ -247,23 +251,6 @@ def test_a_scroll_in_an_open_dropdown_closes_it_and_says_to_select(
         """<!doctype html><body style="margin:0"><select id=time aria-label=Start style="width:128px;height:40px">
 <option>9:00<option>15:30<option>17:00</select><p style="height:2000px">x</p>""",
     )
-
-
-@pytest.mark.parametrize(
-    "command, order", [("150 250 150 50", "CAB"), ("150 50 150 250", "BCA")]
-)
-def test_a_drag_onto_the_middle_of_an_item_moves_past_it(
-    monkeypatch: pytest.MonkeyPatch, listed: None, command: str, order: str
-) -> None:
-    content = """<!doctype html><body style="margin:0"><style>#list div{height:80px;width:384px;cursor:grab}</style>
-<div id=list><div>A</div><div>B</div><div>C</div></div><script>let held;list.onpointerdown=e=>held=e.target;
-onpointerup=e=>{const to=e.target,b=to.getBoundingClientRect(),y=e.clientY-b.y;
-if(to!==held&&y!==40)y<40?to.before(held):to.after(held)}</script>"""
-
-    async def check(page, runner, answer, texts) -> None:
-        assert await page.evaluate("list.textContent") == order
-
-    run_script(monkeypatch, [f"drag {command} item\n", "done"], check, content)
 
 
 def test_the_amount_between_two_buttons_is_listed(

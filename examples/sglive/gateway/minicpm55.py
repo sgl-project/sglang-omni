@@ -247,6 +247,7 @@ Forget the second one, only send the first. -> change
 停一下，我想想。 -> stop"""
 STOP_OR_CHANGE = 'The user says: "{}" stop or change?'
 SGLIVE, OTHERS = "assistant", "others"
+ASKED_LATER = "Not done: SGLive asked its question after these words. Ask it out loud and wait for the answer."
 NOT_FOR_YOU = "Not started: these words were not for SGLive. Say nothing."
 # Utterances closer together than this are judged as one: a pause can cut a request in two.
 SAME_TALK_S = 3.0
@@ -385,6 +386,8 @@ class MiniCPMFront(SophonFront):
         if time.perf_counter() - ended > SAME_TALK_S:
             self.whom = []
         self.is_new_utterance = True
+        # A sound too short to be asked about must not stand for the words before it.
+        self.last_words = b""
         self.show_again()
         super().on_speech_start()
 
@@ -523,6 +526,7 @@ class MiniCPMFront(SophonFront):
     async def stop_or_remind(self, reminder: str) -> None:
         """The model can miss a "停下来" and the reminder too, so a plain stop in its own transcript stops the task."""
         call, ended, said = self.open_call, self.last_speech_end, ""
+        front = self.gateway.front
         try:
             if self.last_words:
                 said = await self.ask_chat(None, recording(self.last_words), TRANSCRIBE)
@@ -532,6 +536,8 @@ class MiniCPMFront(SophonFront):
             return
         elif is_stop(said):
             await self.gateway.stop("voice", ended)
+            if self.gateway.front is not front or self.open_call not in (None, call):
+                return
             self.open_call = call
             await self.close_call(HAS_STOPPED[self.task_lang])
         else:
@@ -586,7 +592,7 @@ class MiniCPMFront(SophonFront):
         asked = pending and not pending.done() or gateway.pending_question
         self.next_call.set()
         next_call = self.next_call = asyncio.Event()
-        whom = SGLIVE
+        whom, asked_at = SGLIVE, self.asked_at
         # "Not now, I'll come over later" ends no task; a clear stop never waits for the answer.
         is_clear_stop = name == "stop" and re.search(STOP_WORDS, words.lower())
         is_early = not self.utterance_closed.is_set()
@@ -601,7 +607,7 @@ class MiniCPMFront(SophonFront):
         if (name == "computer" and not asked) or (name == "stop" and not is_clear_stop):
             whom = await self.words_for()
         elif is_clear_stop and self.running() and not asked:
-            if await self.is_change(words):
+            if await self.is_change(words) and gateway.front is front:
                 gateway.executor.may_act.set()
                 changed = json.dumps({"request": words})
                 event = {**event, "name": "computer", "arguments": changed}
@@ -610,6 +616,10 @@ class MiniCPMFront(SophonFront):
         elif whom == OTHERS:
             self.settle()
             await super().send(sophon.tool_result(call_id, NOT_FOR_YOU))
+        elif name == "computer" and self.asked_at != asked_at and clear_yes(words):
+            # The question came up while this waited: the yes was for something else.
+            self.settle()
+            await super().send(sophon.tool_result(call_id, ASKED_LATER))
         else:
             await self.take_call(event)
 

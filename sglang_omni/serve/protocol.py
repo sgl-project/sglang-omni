@@ -215,14 +215,6 @@ class ImageGenerationParams(BaseModel):
         return self
 
 
-class ChatTemplateKwargs(BaseModel):
-    """Chat template switches; unknown ones are ignored."""
-
-    enable_thinking: bool | None = None
-    # Most tokens a thought may take before the answer must start.
-    thinking_budget: int | None = Field(default=None, ge=1)
-
-
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request."""
 
@@ -253,9 +245,6 @@ class ChatCompletionRequest(BaseModel):
 
     # Streaming
     stream: bool = False
-
-    # Read by MiniCPM-o's chat; other models ignore it.
-    chat_template_kwargs: ChatTemplateKwargs | None = None
 
     # Multi-modal output control
     modalities: list[str] | None = None  # e.g. ["text", "audio"]
@@ -299,14 +288,6 @@ class ChatCompletionRequest(BaseModel):
     return_spec_tokens_details: bool = False
     request_id: str | None = None
     user: str | None = None
-
-    @property
-    def thinking(self) -> bool | None:
-        """The thinking switch in either spelling; None when the request leaves it open."""
-        if self.enable_thinking is not None or self.chat_template_kwargs is None:
-            return self.enable_thinking
-        else:
-            return self.chat_template_kwargs.enable_thinking
 
     @model_validator(mode="after")
     def validate_input_present(self) -> ChatCompletionRequest:
@@ -377,7 +358,6 @@ class ChatCompletionStreamDelta(BaseModel):
 
     role: str | None = None
     content: str | None = None
-    reasoning_content: str | None = None
     audio: ChatCompletionAudio | None = None
 
 

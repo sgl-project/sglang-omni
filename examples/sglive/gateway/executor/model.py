@@ -15,8 +15,8 @@ from collections.abc import (
     Iterator,
     Sequence,
 )
-from contextlib import aclosing, asynccontextmanager, suppress
-from itertools import groupby
+from contextlib import aclosing, asynccontextmanager, nullcontext, suppress
+from itertools import groupby, takewhile
 
 import anthropic
 import httpx
@@ -81,6 +81,7 @@ from gateway.executor.prompts import (
     tools_prompt,
 )
 from gateway.executor.requests import (
+    DIRECT_LOOPBACK,
     LINE_MAX_TOKENS,
     LOG_PREFIX,
     MODEL_TIMING,
@@ -1504,8 +1505,9 @@ class ModelCalls:
         request = self.clarified_task(user_words(self.user_request)).replace(
             "\n", " / "
         )
-        if not (is_effect or switch) or name.casefold() in request.casefold():
+        if not (is_effect or switch):
             return False
+        # A name in the request is no yes by itself: "do not share it" names the button Share too.
         # "Show my status" alone does not tell that the press hides it.
         if switch:
             verb = "turn off" if self.switches[switch] else "turn on"
@@ -1537,8 +1539,15 @@ class ModelCalls:
             ],
         }
         try:
-            async with model_call("asked") as call_id:
-                reply = await (self.http or httpx).post(
+            async with (
+                (
+                    nullcontext(self.http)
+                    if self.http
+                    else httpx.AsyncClient(mounts=DIRECT_LOOPBACK)
+                ) as client,
+                model_call("asked") as call_id,
+            ):
+                reply = await client.post(
                     f"{self.base_url}/chat/completions",
                     json=with_call_id(body, call_id, self.base_url),
                     headers=executor_headers(self.key_variable),
@@ -1593,7 +1602,8 @@ class ModelCalls:
             return action, call
         if copied := COPIED_OPTION.match(action.get("option") or ""):
             wanted = copied[1] or copied[2]
-            call = call.replace(action["option"], wanted)
+            if isinstance(call, str):
+                call = call.replace(action["option"], wanted)
             action["option"] = wanted
         try:
             option = await asyncio.wait_for(
@@ -1983,8 +1993,11 @@ class ModelCalls:
                 and not (self.last_reply + content).strip()
                 and model_profile(self.model).thinking_budget
             ):
-                # MiniCPM-o 5.5 sometimes ends without closing its thought: its commands are the last lines in there.
-                content = self.last_reasoning
+                # MiniCPM-o 5.5 sometimes ends without closing its thought: its commands are the last lines in there. What it
+                # only considered stands before them.
+                lines = self.last_reasoning.rstrip().splitlines(keepends=True)
+                last = [*takewhile(is_command, reversed(lines))]
+                content = "".join(reversed(last))
             contents.append(content)
         return contents
 

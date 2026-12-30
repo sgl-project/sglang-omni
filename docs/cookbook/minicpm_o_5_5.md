@@ -36,10 +36,6 @@ The draft has a 15-token block and verifies 16 tokens per step, so the thinker r
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
 
-## Thinking in chat
-
-Set `"chat_template_kwargs": {"enable_thinking": true, "thinking_budget": 400}` in a chat request to let the model think before it answers. `thinking_budget` is optional and limits the thought to that many tokens, after which the answer starts. The thought comes back in `reasoning_content` and the answer in `content`, also when streaming.
-
 ## Full-duplex Agent (FC)
 
 In the continuous-stream full-duplex protocol in the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md#full-duplex), the model listens and speaks in one-second units, and on Realtime-Venus checkpoints it can hand a task to the client with the built-in `delegate` call. MiniCPM-o 5.5 Omni Agent checkpoints add a tool-calling loop to the same endpoint with the FC slot protocol. In each one-second unit the thinker writes a spoken slot and a non-spoken slot; a tool call written in the non-spoken slot is executed by the client, and its output is fed into a later unit.

@@ -183,11 +183,6 @@ CLICK_KEY = "|".join(CLICK_KEYS)
 HELD_CLICK_LINE = re.compile(
     rf"^click\s+((?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*)\s+(?=#?-?\d)", re.IGNORECASE
 )
-# "hold Control 201 495 Report.pdf" is a click with the key held; "hold Shift 800" holds the key alone.
-HOLD_AND_CLICK = re.compile(
-    rf"^hold(?=\s+(?:{CLICK_KEY})(?:\+(?:{CLICK_KEY}))*\s+\d+[\s,]+\d+(?:\s|$))",
-    re.IGNORECASE,
-)
 
 # Actions the model can mark with "ask" in front, so the user confirms them first.
 ASKABLE = (
@@ -232,9 +227,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
         return not DESKTOP and bool(DRAW_LINE.match(rest.strip()))
     elif kind == "hold":
         arguments = rest.strip()
-        if HOLD_AND_CLICK.match(cleaned):
-            return True
-        elif not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
+        if not DESKTOP and MOUSE_HOLD_LINE.match(arguments):
             return True
         return not CLIENT and bool(HOLD_LINE.match(arguments))
     else:
@@ -276,7 +269,6 @@ def parse_action(line: str) -> dict:
         pass
     lines = cleaned.splitlines()
     line = next(part for part in lines if part.strip()).strip()
-    line = HOLD_AND_CLICK.sub("click", line)
     if held := HELD_CLICK_LINE.match(line):
         return {
             **parse_action("click " + line[held.end() :]),

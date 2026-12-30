@@ -1090,33 +1090,6 @@ def common_model_info_value(
     return None
 
 
-class ThoughtSplitter:
-    """Tell a thinking reply's thought from its answer, whole or in pieces."""
-
-    # note: the end mark is one token, so a streamed piece never holds half of it.
-    END = "</think>"
-
-    def __init__(self, *, thinking: bool = False) -> None:
-        self.in_thought = thinking
-        self.at_answer_start = False
-
-    def split(self, text: str) -> tuple[str, str]:
-        """Return the thought and the answer in text."""
-        thought = ""
-        if self.in_thought:
-            thought, mark, text = text.partition(self.END)
-            self.in_thought = not mark
-            self.at_answer_start = bool(mark)
-        else:
-            pass
-        if self.at_answer_start:
-            text = text.lstrip()
-            self.at_answer_start = not text
-        else:
-            pass
-        return thought, text
-
-
 def register_chat_completions(app: FastAPI) -> None:
     @app.post("/v1/chat/completions")
     async def chat_completions(
@@ -1155,9 +1128,6 @@ def register_chat_completions(app: FastAPI) -> None:
             pass
 
         gen_req = build_chat_generate_request(req)
-        thoughts = ThoughtSplitter(
-            thinking=bool(req.thinking) and "MiniCPMO" in app.state.architectures
-        )
 
         # Determine audio format from request
         audio_format = "wav"
@@ -1177,7 +1147,6 @@ def register_chat_completions(app: FastAPI) -> None:
                     model,
                     req,
                     audio_format,
-                    thoughts,
                 ),
                 media_type="text/event-stream",
             )
@@ -1194,7 +1163,6 @@ def register_chat_completions(app: FastAPI) -> None:
             model,
             req,
             audio_format,
-            thoughts,
         )
 
 
@@ -1208,7 +1176,6 @@ async def chat_non_stream(
     model: str,
     req: ChatCompletionRequest,
     audio_format: str,
-    thoughts: ThoughtSplitter | None = None,
 ) -> JSONResponse:
     """Handle non-streaming chat completions."""
     try:
@@ -1235,14 +1202,8 @@ async def chat_non_stream(
     # Build message content
     message: dict[str, str | dict[str, str | None]] = {"role": "assistant"}
 
-    thought, answer = (thoughts or ThoughtSplitter()).split(result.text or "")
-    if thought:
-        message["reasoning_content"] = thought
-    else:
-        pass
-
-    if "text" in requested_modalities and answer:
-        message["content"] = answer
+    if "text" in requested_modalities and result.text:
+        message["content"] = result.text
     else:
         pass
 
@@ -1261,7 +1222,7 @@ async def chat_non_stream(
         pass
 
     if "content" not in message and "audio" not in message:
-        message["content"] = answer
+        message["content"] = result.text
     else:
         pass
 
@@ -1308,7 +1269,6 @@ async def chat_stream(
     model: str,
     req: ChatCompletionRequest,
     audio_format: str,
-    thoughts: ThoughtSplitter | None = None,
 ) -> AsyncIterator[str]:
     """Report failures inside an already-started event stream."""
     try:
@@ -1322,7 +1282,6 @@ async def chat_stream(
                 model=model,
                 req=req,
                 audio_format=audio_format,
-                thoughts=thoughts,
             )
         ) as events:
             async for event in events:
@@ -1358,10 +1317,8 @@ async def chat_stream_events(
     model: str,
     req: ChatCompletionRequest,
     audio_format: str,
-    thoughts: ThoughtSplitter | None = None,
 ) -> AsyncIterator[str]:
     """Streaming chat completion generator (yields SSE events)."""
-    thoughts = thoughts or ThoughtSplitter()
     role_sent = False
     requested_modalities = req.modalities or ["text"]
     finish_reason: str | None = None
@@ -1428,10 +1385,8 @@ async def chat_stream_events(
                 and chunk.text
                 and "text" in requested_modalities
             ):
-                thought, answer = thoughts.split(chunk.text)
-                delta.reasoning_content = thought or None
-                delta.content = answer or None
-                emit = emit or bool(thought or answer)
+                delta.content = chunk.text
+                emit = True
             else:
                 pass
 
@@ -1628,11 +1583,7 @@ def build_chat_generate_request(req: ChatCompletionRequest) -> GenerateRequest:
         ("talker_top_k", req.talker_top_k),
         ("talker_repetition_penalty", req.talker_repetition_penalty),
         ("talker_max_new_tokens", req.talker_max_new_tokens),
-        ("enable_thinking", req.thinking),
-        (
-            "thinking_budget",
-            req.chat_template_kwargs and req.chat_template_kwargs.thinking_budget,
-        ),
+        ("enable_thinking", req.enable_thinking),
     ):
         if value is not None:
             extra_params[field_name] = value

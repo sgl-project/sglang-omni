@@ -351,7 +351,7 @@ LIST_CONTROLS_JS = (
     "const made=e=>points(e)&&parent(e)&&!points(parent(e))&&!up(e,listed);"
     "const field=e=>e.matches('textarea,[contenteditable],input:not([type=checkbox],[type=radio],[type=button],"
     "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
-    "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
+    "const kind=e=>e.matches('[role=switch]')?'switch':e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
     "e.matches('input[type=checkbox],input[type=radio]')?e.type:e.getAttribute('role')||"
     "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
     "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
@@ -467,17 +467,6 @@ ANY_OPEN_SELECT_JS = (
 AREA_PLACES_JS = (
     f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
     "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
-)
-# Where to drop an item that is dragged onto the middle of another one: a little past the middle, as a person does. A sortable
-# list puts it before or after the other by the half it is dropped on, and on the middle itself often leaves it where it was.
-PAST_MIDDLE_JS = (
-    "([x1,y1,x2,y2])=>{const item=(x,y)=>{let e=document.elementFromPoint(x,y);"
-    "while(e&&!e.draggable&&!/grab|move/.test(getComputedStyle(e).cursor))e=e.parentElement;"
-    # The cursor is inherited, so the item is the outermost part that has it.
-    "while(e?.parentElement&&!e.draggable&&/grab|move/.test(getComputedStyle(e.parentElement).cursor))e=e.parentElement;return e};"
-    "const from=item(x1,y1),to=item(x2,y2);if(!from||!to||from===to||from.contains(to)||to.contains(from))return [x2,y2];"
-    "const b=to.getBoundingClientRect(),past=(end,middle,size,by)=>by&&Math.abs(end-middle)<size/8?middle+Math.sign(by)*size/4:end;"
-    "return Math.abs(y2-y1)>=Math.abs(x2-x1)?[x2,past(y2,b.y+b.height/2,b.height,y2-y1)]:[past(x2,b.x+b.width/2,b.width,x2-x1),y2]}"
 )
 # Tables with headers for both their columns and their rows, such as a spreadsheet: the middle and header of each column on
 # the screen, then the middle and texts of each row that has any, and of the first that has none.
