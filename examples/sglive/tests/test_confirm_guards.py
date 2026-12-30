@@ -3,6 +3,7 @@
 import asyncio
 import html
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -485,6 +486,133 @@ def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
         "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["testpage_subject", "testpage_body", "toolbar_subject", "toolbar_body"],
+)
+def test_send_rechecks_standalone_mail_composer_without_form(case: str) -> None:
+    """Edits to a non-form mail composer or toolbar-wrapped Send must invalidate confirmation."""
+    if case.startswith("testpage_"):
+        content = (
+            Path(__file__).resolve().parents[1] / "testpage" / "mail.html"
+        ).read_text(encoding="utf-8")
+        edited = "#subject" if case == "testpage_subject" else "#body"
+        unrelated = None
+    else:
+        content = (
+            "<header><input id=search value=query></header>"
+            "<section id=compose>"
+            "<div class=line><input id=to type=email value=a@example.org></div>"
+            "<div class=line><input id=subject value=Plans></div>"
+            "<textarea id=msg>Red</textarea>"
+            "<div class=actions><button id=send type=button "
+            'onclick="window.sent.push([to.value,subject.value,msg.value])">Send</button></div>'
+            "</section><script>window.sent=[]</script>"
+        )
+        edited = "#subject" if case == "toolbar_subject" else "#msg"
+        unrelated = "#search"
+
+    async def check(page: Page) -> None:
+        if case.startswith("testpage_"):
+            await page.fill("#to", "a@example.org")
+            await page.fill("#subject", "Plans")
+            await page.fill("#body", "Red")
+        edits = iter(
+            (
+                (edited, "Blue"),
+                *((unrelated, "other") for _ in [0] if unrelated),
+            )
+        )
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            next_edit = next(edits, None)
+            if next_edit is not None:
+                selector, value = next_edit
+                await page.eval_on_selector(
+                    selector, "(field, value) => { field.value = value }", value
+                )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            retry = {"action": "enter", "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        if case.startswith("testpage_"):
+            result = await page.locator("#result").inner_text()
+            assert "Blue" in result
+        else:
+            expected = (
+                ["a@example.org", "Blue", "Red"]
+                if case == "toolbar_subject"
+                else ["a@example.org", "Plans", "Blue"]
+            )
+            assert await page.evaluate("window.sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "attr", ["contenteditable", 'contenteditable="plaintext-only"']
+)
+def test_send_rechecks_and_distinguishes_shorthand_contenteditable(attr: str) -> None:
+    """Standalone contenteditable composers without =true must recheck edits and track new drafts."""
+    content = (
+        f"<section><div id=msg {attr}>Red</div>"
+        "<div class=actions><button id=send type=button>Send</button></div></section>"
+    )
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Edited'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            runner.confirm = decline
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main>",
+        "<div id=root><header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main></div>",
+    ],
+)
+def test_standalone_send_without_composer_ignores_unrelated_header_input(
+    content: str,
+) -> None:
+    """An unrelated header search field must not bypass repeat-send confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#search", "e => e.value = 'second'")
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
 
 
 def test_an_approved_repeat_on_a_row_goes_through() -> None:

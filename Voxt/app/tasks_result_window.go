@@ -16,6 +16,7 @@ import (
 type taskResultNotice struct {
 	win        *mygo.Window
 	frame      mygo.Rectangle
+	scale      float64
 	drag       *taskPanelDrag
 	rows       []taskResultRow
 	scroll     taskResultScroll
@@ -189,6 +190,9 @@ func (a *app) endTaskResultDrag() bool {
 
 func (a *app) drawTaskResults() {
 	n := &a.panel.result
+	if len(n.rows) == 0 {
+		return
+	}
 	area := a.overlayArea()
 	if n.frame.Width > 0 && a.overlayNative() {
 		area = mygo.Screen.DisplayMatching(n.frame).WorkArea
@@ -199,19 +203,24 @@ func (a *app) drawTaskResults() {
 		frame.X, frame.Y = n.frame.X, n.frame.Y
 		frame = a.onScreen(frame, area)
 	}
-	n.frame = frame
+	scale := a.prefs.Appearance.Scale
+	resize := n.frame != frame || n.scale != scale
+	n.frame, n.scale = frame, scale
 	if !a.overlayNative() {
 		return
 	}
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
-			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, cardTint: a.prefs.Appearance.CardTint, dark: a.prefs.Overlay.Dark, scale: a.prefs.Appearance.Scale}
 		})
-		opts := floatingWindowOptions("Voxt", frame.Width, frame.Height, content)
+		scaled := scaledCardFrame(frame, scale)
+		opts := floatingWindowOptions("Voxt", scaled.Width, scaled.Height, content)
 		opts.HoverWhileInactive = true
 		n.win = mygo.NewWindow(opts)
 	}
-	n.win.SetContentBounds(frame)
+	if resize {
+		n.win.SetContentBounds(scaledCardFrame(frame, scale))
+	}
 	n.win.SetContentProtection(true)
 	n.win.Invalidate()
 	showFloating(n.win, frame.X, frame.Y)

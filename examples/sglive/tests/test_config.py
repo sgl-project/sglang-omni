@@ -248,6 +248,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
+        ("reply_seconds: true", "reply_seconds"),
+        ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -270,8 +272,10 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\n")
-    assert config.from_command_line(["--config", str(file)]).port == 0
+    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded.port == 0
+    assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )

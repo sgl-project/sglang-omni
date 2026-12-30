@@ -198,6 +198,12 @@ func modelsFixtureScenarios() []meetingFixtureScenario {
 	add("models-keep-unknown", func(input *modelsViewStateInput) {
 		input.Settings.Models.KeepLoaded = "unknown"
 	})
+	add("models-keep-resident-off", func(input *modelsViewStateInput) {
+		input.OffersKeepResident = true
+	})
+	add("models-keep-resident-on", func(input *modelsViewStateInput) {
+		input.OffersKeepResident, input.Settings.Models.KeepResident = true, true
+	})
 
 	add("models-delete-plain", func(input *modelsViewStateInput) {
 		input.ModelAsk = models.ASRAccurate

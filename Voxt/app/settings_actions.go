@@ -24,6 +24,7 @@ type settingsAppearanceActions interface {
 	setFeatureOn(id string, on bool)
 	setTasksFeatureOn(on bool)
 	setSGLiveOn(on bool)
+	setCardTint(color string)
 	setPaletteColor(color string) // "#0d9384"
 }
 
@@ -87,6 +88,7 @@ type settingsShortcutsActions interface {
 
 type settingsTasksActions interface {
 	keyActions
+	setTasksFeatureOn(on bool)
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAccount(chrome bool)

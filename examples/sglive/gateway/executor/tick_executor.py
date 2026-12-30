@@ -131,6 +131,7 @@ class TickExecutor(Executor):
                 episode.permission = self.may_act.generation
                 self.phone.may_press = lambda: (
                     not self.stopped.is_set()
+                    and not self.words_wait()
                     and not episode.interrupted()
                     and self.phone.page is self.page
                     and target == self.tabs.typing_target

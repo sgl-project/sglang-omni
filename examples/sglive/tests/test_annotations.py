@@ -119,3 +119,107 @@ def test_marks_across_blocks_and_page_edits(case: str) -> None:
                 await path.wait_for(state="detached", timeout=2000)
 
     asyncio.run(run())
+
+
+async def expect_circle_on_word(page: Page) -> None:
+    await page.wait_for_function(
+        """() => {
+          const path = document.querySelector('sglive-ink').shadowRoot.querySelector('path');
+          if (!path) return false;
+          const mark = path.getBoundingClientRect();
+          const word = document.querySelector('b').getBoundingClientRect();
+          return Math.abs(mark.x + mark.width / 2 - word.x - word.width / 2) < 1 &&
+            Math.abs(mark.y + mark.height / 2 - word.y - word.height / 2) < 1;
+        }""",
+        timeout=2000,
+    )
+
+
+def test_marks_in_scrolling_article() -> None:
+    """A clipped match drew over the heading and blocked marking the next visible match."""
+
+    async def run() -> None:
+        async with annotation_page() as (page, executor):
+            await page.set_content(
+                '<h1 style="height:180px">Web protocols</h1>'
+                '<article style="height:120px;overflow:auto">'
+                '<section style="height:160px">HTTP basics</section>'
+                '<section style="height:160px"><b>HTTP</b> headers</section></article>'
+            )
+            await executor.execute(actions.parse_action("annotate arrow HTTP | basics"))
+            host = page.locator("sglive-ink")
+            await expect(host.locator("div")).to_have_text("basics")
+            article = page.locator("article")
+            await article.evaluate("e => e.scrollTop = 160")
+            await expect(host.locator("path")).to_have_count(0, timeout=2000)
+            await expect(host.locator("div")).to_have_count(0)
+            await executor.execute(actions.parse_action("annotate circle HTTP"))
+            await expect_circle_on_word(page)
+            await article.evaluate("e => e.scrollTop = 0")
+            await expect(host.locator("div")).to_have_text("basics")
+
+    asyncio.run(run())
+
+
+def test_marks_after_page_zoom() -> None:
+    """Root CSS zoom scaled the overlay a second time, moving the circle off its word."""
+
+    async def run() -> None:
+        async with annotation_page() as (page, executor):
+            await page.set_content(
+                '<p style="text-align:center">The <b>HTTP</b> protocol</p>'
+            )
+            await executor.execute(actions.parse_action("annotate circle HTTP"))
+            await expect_circle_on_word(page)
+            await page.evaluate("document.documentElement.style.zoom = '125%'")
+            await expect_circle_on_word(page)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("case", "html", "query"),
+    [
+        (
+            "display_none_inline",
+            '<p style="margin:40px"><b>Total <span style="display:none">hidden</span> Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "hidden_suffix",
+            '<p style="margin:40px">Total <span style="display:none">Price</span></p>'
+            '<p style="margin:40px"><b>Total Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "visibility_hidden",
+            '<p style="margin:40px">Total <span style="visibility:hidden">Price</span></p>'
+            '<p style="margin:40px"><b>Total Price</b></p>',
+            "Total Price",
+        ),
+        (
+            "collapsed_details",
+            "<details><summary>Summary</summary>Hidden body</details>"
+            '<p style="margin:40px"><b>Summary Hidden body</b></p>',
+            "Summary Hidden body",
+        ),
+        (
+            "display_contents",
+            '<p style="margin:40px"><span style="display:contents;visibility:hidden">Total Price</span></p>'
+            '<p style="margin:40px"><b><span style="display:contents">Total Price</span></b></p>',
+            "Total Price",
+        ),
+    ],
+)
+def test_marks_skip_hidden_inline_text_and_collapsed_details(
+    case: str, html: str, query: str
+) -> None:
+    """Hidden text nodes must not break matching or cause marks to land on the wrong line."""
+
+    async def run() -> None:
+        async with annotation_page() as (page, executor):
+            await page.set_content(html)
+            await executor.execute(actions.parse_action(f"annotate circle {query}"))
+            await expect_circle_on_word(page)
+
+    asyncio.run(run())

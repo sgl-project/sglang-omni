@@ -65,7 +65,7 @@ func meetingSegment(c *ui.Context, row meetingSegmentViewState, query string, hi
 		actions.seekMeetingPlayback(meetingID, row.StartMS)
 	}
 	line.Children(func() {
-		ui.Text(c, row.TimeText).FontSize(px(t, 12)).TextColor(k.Ink(.34)).FontFeatures("tnum").Width(px(t, 44)).Shrink(0).Margin(px(t, 1), 0, 0)
+		ui.Text(c, row.TimeText).FontSize(px(t, 12)).TextColor(k.Text3).FontFeatures("tnum").Width(px(t, 44)).Shrink(0).Margin(px(t, 1), 0, 0)
 		if row.Speaker != "" {
 			ui.Text(c, row.Speaker).FontWeight(600).TextColor(speakerColor(row.SpeakerID, t.Dark)).SingleLine().Ellipsis("…").Width(px(t, 86)).Shrink(0)
 		}
@@ -79,7 +79,7 @@ func meetingSegment(c *ui.Context, row meetingSegmentViewState, query string, hi
 			if row.Translation != "" {
 				ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Stretch).Children(func() {
 					ui.Box(c).Width(px(t, 2)).Background(k.Ink(.15)).Shrink(0)
-					readingFont(markedText(c, row.Translation, query, -1).FontSize(px(t, fsCaption)).TextColor(k.Ink(.55)).Grow(1).MinWidth(0), font)
+					readingFont(markedText(c, row.Translation, query, -1).FontSize(px(t, fsCaption)).TextColor(k.Text2).Grow(1).MinWidth(0), font)
 				})
 			}
 		})
