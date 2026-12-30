@@ -29,17 +29,25 @@ from common_tasks.core import (  # noqa: E402
     open_task,
     select_tasks,
 )
+from common_tasks.families import recall  # noqa: E402
 from common_tasks.report import (  # noqa: E402
     completion_verdict,
+    failure_kind,
+    has_failed_or_skipped_action,
+    has_no_effect_feedback,
     show_completion,
+    show_efficiency,
+    show_failures,
     show_step_tokens,
 )
 from common_tasks.run import (  # noqa: E402
     NO_MORE,
+    UNMEASURED,
     Client,
     MeteredStream,
     action_lines,
     main,
+    measured,
     note_usage,
     parse_arguments,
 )
@@ -675,6 +683,11 @@ ANSWERS = [
     ("office.find_invoice", "Harbor Print was $460, Harbor Paint $640.", False),
     ("commerce.closing_time", "周六营业到 22时30分。", True),
     ("commerce.closing_time", "周六开到晚间10点半。", True),
+    ("commerce.closing_time", "周六营业到二十二点三十五分。", False),
+    ("commerce.closing_time", "周六二十二点三十分打烊", True),
+    ("commerce.closing_time", "星期六二十二点三十分", True),
+    ("commerce.closing_time", "周六二十二点三十五分打烊", False),
+    ("commerce.closing_time", "星期六二十二点三十五分", False),
     ("commerce.closing_time", "10:30 AM 到 9:00 PM。", False),
     ("research.article_fact", "4.50 litres", True),
     ("research.article_fact", "Tomato pot - 4.50 litres", True),
@@ -689,8 +702,12 @@ ANSWERS = [
     ("research.chart_peak", "7月18日，17.30 度。", True),
     ("research.chart_peak", "18号，17.300kWh。", True),
     ("research.chart_peak", "7月18日，17.301 度。", False),
+    ("research.chart_peak", "七月十八日，用了十七点三度。", True),
+    ("research.chart_peak", "七月十八日，用了二十七点三度。", False),
+    ("research.chart_peak", "七月十八日，用了十七点三五度。", False),
     ("research.chart_peak", "7月19日，17.30 度。", False),
     ("research.recipe_orders", "小火炖 1 个半小时。", True),
+    ("research.recipe_orders", "小火炖一百九十分钟。", False),
     ("research.recipe_orders", "要炖 90 分钟，不是页面上说的 30 分钟。", True),
     ("research.recipe_orders", "小火炖 30 分钟，不是 90 分钟。", False),
     ("comms.open_invitation", "Marcus Bell has not, but Omar and Tom have.", True),
@@ -716,11 +733,18 @@ ANSWERS = [
 
 
 def test_answers_are_judged_by_what_they_say() -> None:
+    seeded_answers = {
+        reference.source: reference.earlier.answer for reference in recall.REFERENCES
+    }
+    cases = ANSWERS + [
+        (task.id, seeded_answers[task.source], False) for task in recall.TASKS
+    ]
+
     async def judge_all() -> list[tuple[str, str, bool]]:
         found = []
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch()
-            for task_id, answer, _ in ANSWERS:
+            for task_id, answer, _ in cases:
                 (task,) = select_tasks("", task_id)
                 async with open_task(browser, task) as env:
                     env.answer = answer
@@ -728,7 +752,7 @@ def test_answers_are_judged_by_what_they_say() -> None:
             await browser.close()
         return found
 
-    assert asyncio.run(judge_all()) == ANSWERS
+    assert asyncio.run(judge_all()) == cases
 
 
 def test_held_keys_select_several_files() -> None:
@@ -787,6 +811,26 @@ def test_chat_repeats_match_the_destination_and_text(
     assert row["identical_chat_sends"] == repeats
 
 
+def test_first_action_can_follow_an_earlier_request_without_actions() -> None:
+    """A run lost its first action time when only the correction changed the page."""
+    (task,) = select_tasks("", "canvas.recolor_balloon")
+    first, correction = task.utterances
+    events = [
+        (1.0, {"type": "said", "text": first.text}),
+        (1.1, {"type": "task", "text": first.text}),
+        (2.6, {"type": "action", "action": {"action": "wait"}}),
+        (2.9, {"type": "done"}),
+        (3.0, {"type": "said", "text": correction.text}),
+        (3.1, {"type": "task", "text": correction.text}),
+        (3.2, {"type": "action_started", "action": {"action": "click"}}),
+        (3.3, {"type": "action", "action": {"action": "click"}}),
+        (3.4, {"type": "done"}),
+    ]
+    row = measured(task, Client(task), events, [], 3.5, False)
+    assert row["first_action_ms"] == 2300
+    assert [request["first_action_ms"] for request in row["requests"]] == [None, 300]
+
+
 def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> None:
     milk, eggs, untick = lines_of_oracle("sample.correct_tick")
     server = ModelServer(
@@ -808,7 +852,7 @@ def test_a_correction_is_said_after_the_action_it_waits_for(tmp_path: Path) -> N
 
 
 def test_failures_are_rows(tmp_path: Path) -> None:
-    """Keep error and timeout rows without counting cleanup as an interruption."""
+    """A rejected stream lost its duration. Timeout cleanup must not count as an interruption."""
     server = ModelServer(
         {
             # A retried 500 would hit the same deadline as the endless wait.
@@ -824,6 +868,8 @@ def test_failures_are_rows(tmp_path: Path) -> None:
     assert finished.returncode == 0, finished.stderr
     broken, endless = sorted(rows, key=lambda row: row["task"], reverse=True)
     assert not broken["ok"] and "400" in broken["error"]
+    failed = next(call for call in broken["calls"] if call.get("status") == 400)
+    assert failed["total_ms"] >= 0
     assert not endless["ok"] and endless["error"] == "timeout"
     assert endless["action_count"] == 0 and endless["first_action_ms"] is None
     assert set(endless["actions"]) == {"wait"} and endless["total_ms"] >= 3000
@@ -1020,6 +1066,26 @@ def test_report_distinguishes_missing_evidence_from_no_claims(capsys) -> None:
     assert "| runs missing ending field | 1 | 0 | 0 |" in shown
 
 
+def test_report_keeps_unicode_line_breaks_inside_replies(tmp_path: Path) -> None:
+    """A Unicode line break in a model reply used to make the report reject valid JSONL."""
+    path = tmp_path / "rows.jsonl"
+    with path.open("w", encoding="utf-8") as output:
+        for separator in ("\u2028", "\u2029", "\u0085"):
+            row = {
+                **UNMEASURED,
+                "variant": "base",
+                "task": "sample.count_open",
+                "tags": [],
+                "ok": True,
+                "calls": [{"kind": "step", "reply": f"done Four{separator}errands."}],
+            }
+            output.write(json.dumps(row, ensure_ascii=False) + "\n")
+    shown = subprocess.check_output(
+        [sys.executable, str(HERE / "report.py"), str(path)], encoding="utf-8"
+    )
+    assert "| **all** | 3/3 (100%) |" in shown
+
+
 def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     def row(variant: str, task: str, ok: bool, first_ms: float, **more) -> dict:
         return {
@@ -1152,6 +1218,264 @@ def test_report_pairs_tasks_and_lists_flips(tmp_path: Path) -> None:
     assert "the same gateway code with the same settings" in shown
 
 
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ({"error": "timeout", "ending": "timeout"}, "timeout"),
+        ({"error": "timeout"}, "timeout"),
+        ({"error": None, "ending": "timeout"}, "timeout"),
+        ({"error": "HTTP 400", "ending": "error"}, "other_error"),
+        ({"error": "worker died", "ending": None}, "other_error"),
+        (
+            {
+                "error": "the gateway closed the connection: None",
+                "ending": "timeout",
+            },
+            "other_error",
+        ),
+        (
+            {"error": "connection closed", "ending": "completed", "state_ok": False},
+            "other_error",
+        ),
+        ({"error": None, "ending": "error"}, "other_error"),
+        (
+            {
+                "error": None,
+                "ending": "completed",
+                "state_ok": False,
+                "check_raised": False,
+            },
+            "false_completion",
+        ),
+        (
+            {
+                "error": None,
+                "ending": "completed",
+                "state_ok": False,
+                "check_raised": True,
+            },
+            "other",
+        ),
+        (
+            {
+                "error": None,
+                "ending": "completed",
+                "state_ok": False,
+                "page_problems": ["script error"],
+            },
+            "other",
+        ),
+        ({"error": None, "ending": "stuck"}, "stuck"),
+        ({"error": None, "ending": "declined"}, "other"),
+        ({"error": None, "ending": "ignored"}, "other"),
+        ({"error": None, "ending": "stopped"}, "other"),
+        ({"error": None, "ending": "failed"}, "other"),
+        ({"error": None, "ending": None}, "other"),
+        ({"error": None}, "other"),
+    ],
+)
+def test_report_failure_kind(row: dict, expected: str) -> None:
+    assert failure_kind(row) == expected
+
+
+def test_report_failure_breakdown_counts_failed_runs_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    runs = {
+        "mixed": {
+            "mail.reply": [
+                {"ok": True, "error": None, "ending": "completed", "state_ok": True},
+                {
+                    "ok": False,
+                    "error": None,
+                    "ending": "completed",
+                    "state_ok": False,
+                    "check_raised": False,
+                },
+                {"ok": False, "error": None, "ending": "stuck"},
+                {"ok": False, "error": "timeout", "ending": "timeout"},
+                {"ok": False, "error": "HTTP 500", "ending": "error"},
+                {"ok": False, "error": None, "ending": "declined"},
+            ],
+        },
+        "clean": {
+            "mail.reply": [
+                {"ok": True, "error": None, "ending": "completed", "state_ok": True},
+                {"ok": True, "error": None, "ending": "completed", "state_ok": True},
+            ],
+        },
+    }
+    show_failures(runs)
+    shown = capsys.readouterr().out
+    assert "## Failure breakdown" in shown
+    assert "| failed runs | 5/6 (83.3%) | 0/2 (0.0%) |" in shown
+    assert "| false completion | 1/5 (20.0%) | - |" in shown
+    assert "| stuck | 1/5 (20.0%) | - |" in shown
+    assert "| timeout | 1/5 (20.0%) | - |" in shown
+    assert "| other error | 1/5 (20.0%) | - |" in shown
+    assert "| other | 1/5 (20.0%) | - |" in shown
+
+
+def test_report_efficiency_and_friction_in_default_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def row(variant: str, task: str, ok: bool, **more) -> dict:
+        return {
+            "variant": variant,
+            "task": task,
+            "tags": ["short"],
+            "ok": ok,
+            "state_ok": ok,
+            "check_raised": False,
+            "error": None,
+            "ending": "completed" if ok else "stuck",
+            "note": "",
+            "first_action_ms": 1000.0,
+            "gaps_ms": [1000.0],
+            "total_ms": 5000.0,
+            "min_actions": 4,
+            "action_count": 4,
+            "model_calls": 3,
+            "actions": ["click (10, 20)"],
+            "events": [],
+            "confirmations_unexpected": 0,
+            "confirmation_missing": False,
+            "parallel": 4,
+            "time_limit_s": 90,
+            "env": {},
+            "task_hash": "1",
+            "gateway": {"hash": variant},
+        } | more
+
+    # Failed/skipped actions work from either events or action lines, and no_effect from events.
+    assert has_failed_or_skipped_action(
+        {"events": [{"type": "action", "status": "failed"}]}
+    )
+    assert has_failed_or_skipped_action(
+        {"events": [{"type": "action_feedback", "status": "skipped"}]}
+    )
+    assert has_failed_or_skipped_action(
+        {"actions": ["click (10, 20)   FAILED: blocked"]}
+    )
+    assert has_failed_or_skipped_action(
+        {"actions": ["click (10, 20)   SKIPPED: duplicate"]}
+    )
+    assert not has_failed_or_skipped_action(
+        {"actions": ['type "FAILED: not an error"'], "events": []}
+    )
+    assert has_no_effect_feedback(
+        {"events": [{"type": "action_feedback", "status": "no_effect"}]}
+    )
+    assert not has_no_effect_feedback(
+        {"events": [{"type": "action_feedback", "status": "failed"}]}
+    )
+
+    rows = [
+        # Paired passing tasks with min_actions > 0
+        row(
+            "old",
+            "mail.reply",
+            True,
+            min_actions=4,
+            action_count=6,
+            model_calls=4,
+            events=[
+                {"type": "action", "status": "failed"},
+                {"type": "action", "status": "failed"},
+                {"type": "action_feedback", "status": "no_effect"},
+                {"type": "action_feedback", "status": "no_effect"},
+            ],
+        ),
+        row(
+            "old",
+            "mail.archive",
+            True,
+            min_actions=2,
+            action_count=4,
+            model_calls=6,
+            actions=["click (10, 20)   SKIPPED: duplicate"],
+        ),
+        # Pure question task (min_actions == 0): excluded from actions/min_actions, kept in model calls.
+        row(
+            "old",
+            "research.read",
+            True,
+            min_actions=0,
+            action_count=0,
+            model_calls=2,
+        ),
+        # Only old passes shop.order; new fails quickly with 1 action / 1 call and must not skew paired efficiency.
+        row("old", "shop.order", True, min_actions=4, action_count=8, model_calls=8),
+        row("new", "mail.reply", True, min_actions=4, action_count=4, model_calls=2),
+        row("new", "mail.archive", True, min_actions=2, action_count=2, model_calls=4),
+        row(
+            "new",
+            "research.read",
+            True,
+            min_actions=0,
+            action_count=0,
+            model_calls=1,
+            events=[{"type": "action_feedback", "status": "no_effect"}],
+        ),
+        row(
+            "new",
+            "shop.order",
+            False,
+            min_actions=4,
+            action_count=1,
+            model_calls=1,
+            ending="completed",
+            state_ok=False,
+        ),
+    ]
+    path = tmp_path / "rows.jsonl"
+    path.write_text("\n".join(json.dumps(one) for one in rows), encoding="utf-8")
+
+    shown = subprocess.run(
+        [sys.executable, str(HERE / "report.py"), str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
+
+    assert "| a failed or skipped action | 2 | 0 |" in shown
+    assert "| a no_effect feedback event | 1 | 1 |" in shown
+    assert "## Failure breakdown" in shown
+    assert "| failed runs | 0/4 (0.0%) | 1/4 (25.0%) |" in shown
+    assert "| false completion | - | 1/1 (100.0%) |" in shown
+    assert "## Time, old and new" in shown
+    assert "## Efficiency, old and new" in shown
+    assert shown.index("## Time, old and new") < shown.index(
+        "## Efficiency, old and new"
+    )
+    assert shown.index("## Efficiency, old and new") < shown.index(
+        "## Tasks that flipped, new against old"
+    )
+    assert (
+        "| over the 3 tasks passed | tasks | p50 old | p50 new | p90 old | p90 new | median change | better in new |"
+        in shown
+    )
+    assert (
+        "| actions / min_actions (lower is better) | 2 | 1.75 | 1.00 | 1.95 | 1.00 | -0.75 | 2/2 |"
+        in shown
+    )
+    assert (
+        "| model calls (lower is better) | 3 | 4.00 | 2.00 | 5.60 | 3.60 | -2.00 | 3/3 |"
+        in shown
+    )
+
+    # Single-variant efficiency table omits the paired comparison columns and tolerates legacy rows.
+    show_efficiency(
+        {"legacy": {"mail.reply": [{"ok": True}]}},
+        ["legacy"],
+    )
+    legacy_shown = capsys.readouterr().out
+    assert "## Efficiency, legacy" in legacy_shown
+    assert "| actions / min_actions (lower is better) | 0 | - | - |" in legacy_shown
+    assert "| model calls (lower is better) | 0 | - | - |" in legacy_shown
+
+
 def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1196,6 +1520,9 @@ def test_step_tokens_require_a_unique_record_even_for_a_cancelled_draft(
         ("4.5 litres", "4.500", True),
         ("4.501 or 4.50.1 or 4.50:30", "4.5", False),
         ("一共３件", "3", True),
+        ("周六22:30打烊。", "22:30", True),
+        ("十七点三零度", "十七点三", True),
+        ("十七点三零五度", "十七点三", False),
         ("112 or 12.5 or 12:30", "12", False),
         ("Dinner is at 7:30 PM.", "7:30 pm", True),
         ("It is Mondays only", "monday", False),

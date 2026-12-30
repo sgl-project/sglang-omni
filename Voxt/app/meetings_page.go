@@ -155,7 +155,7 @@ func meetingRow(c *ui.Context, row *meetingRowViewState, query string, at int, a
 		rowText(c).Grow(1).Children(func() {
 			markedText(c, row.Title, query, curIn(at, 0)).FontWeight(500).SingleLine().Ellipsis("…").MinWidth(0)
 			ui.Row(c).Gap(px(t, 6)).MinWidth(0).Children(func() {
-				caption(c, meta).TextColor(k.Ink(.55)).SingleLine().Shrink(0)
+				caption(c, meta).TextColor(k.Text2).SingleLine().Shrink(0)
 				if query != "" && row.Snippet != "" {
 					markedText(c, row.Snippet, query, curIn(at, len(findFolded(row.Title, query)))).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Ellipsis("…").MinWidth(0)
 				}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from gateway.bar.image import (
@@ -27,6 +28,7 @@ from gateway.bar.state import (
     Bar,
     BarView,
     BoxDrag,
+    Phase,
     ReplyTimer,
     box_content,
     box_edges,
@@ -86,7 +88,7 @@ def test_the_capsule_has_a_steady_state_above_the_request() -> None:
             "麦克风已断开",
         ),
         ([{"type": "speech_started"}], "正在听"),
-        ([TASK, {"type": "speech_started"}], "正在听"),
+        ([TASK, {"type": "speech_started"}], "正在思考"),
         ([TASK, {"type": "user_text", "text": "进度怎么样"}], "进度怎么样"),
         ([{"type": "phase", "phase": "routing"}], "正在思考"),
         ([TASK, {"type": "confirm_request", "action": SEND}], "等待确认"),
@@ -238,6 +240,108 @@ def test_the_first_transcript_is_a_preview_until_accepted() -> None:
     bar, view = follow({"type": "user_text", "text": "有人说话", "partial": True})
     assert view.command == "有人说话"
     assert not bar.apply({"type": "ignored", "text": "有人说话"}).command
+
+
+COUGH = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "", "reason": "no_speech"},
+]
+SIDE_TALK = [
+    {"type": "speech_started"},
+    {"type": "phase", "phase": "recognizing"},
+    {"type": "user_text", "text": "我在打电话"},
+    {"type": "phase", "phase": "routing"},
+    {"type": "speech_stopped"},
+    {"type": "ignored", "text": "我在打电话"},
+]
+
+
+@pytest.mark.parametrize("sound", [COUGH, SIDE_TALK, COUGH[-1:]])
+@pytest.mark.parametrize(
+    "ending, brief",
+    [
+        ({"type": "done", "answer": "都整理好了。"}, "已完成"),
+        ({"type": "done", "status": "failed", "answer": "打不开"}, "没有完成"),
+        ({"type": "stopped", "reason": "key"}, "已停止"),
+    ],
+)
+def test_sound_that_is_no_request_leaves_the_ended_one_as_it_was(
+    ending: dict[str, object], brief: str, sound: list[dict[str, object]]
+) -> None:
+    bar, ended = follow(TASK, ending)
+    assert capsule(ended) == (brief, TASK["text"])
+    for _ in range(2):
+        for event in sound:
+            view = bar.apply(event)
+        assert capsule(view) == capsule(ended)
+        assert (view.phase, view.status) == (ended.phase, ended.status)
+        assert box_content(view) == box_content(ended)
+
+
+def test_words_after_a_task_show_how_far_they_were_read() -> None:
+    bar, _ = follow(TASK, {"type": "done", "answer": "都整理好了。"})
+    shown = []
+    for event in SIDE_TALK[:-1]:
+        view = bar.apply(event)
+        shown.append((view.brief, view.command, view.phase, view.status))
+    assert shown == [
+        ("正在听", TASK["text"], Phase.HEARING, "✓ 都整理好了。"),
+        ("正在听", TASK["text"], Phase.HEARING, "正在识别语音…"),
+        ("正在听", "我在打电话", Phase.HEARING, "正在识别语音…"),
+        ("正在听", "我在打电话", Phase.HEARING, "正在理解指令…"),
+        ("正在思考", "我在打电话", Phase.WORKING, "正在理解指令…"),
+    ]
+    stopped = bar.apply({"type": "stopped", "reason": "key"})
+    assert capsule(stopped) == ("已停止", TASK["text"])
+
+
+def test_side_talk_that_began_before_the_end_leaves_the_result() -> None:
+    bar, _ = follow(TASK, *SIDE_TALK[:2])
+    ended = bar.apply({"type": "done", "answer": "都整理好了。"})
+    for event in SIDE_TALK[2:]:
+        view = bar.apply(event)
+    assert capsule(view) == ("已完成", TASK["text"])
+    assert box_content(view) == box_content(ended)
+
+
+@pytest.mark.parametrize(
+    "before", [[], [TASK, {"type": "done", "answer": "都整理好了。"}]]
+)
+@pytest.mark.parametrize(
+    "request_events",
+    [
+        [
+            # A sound too short to be a word, then typing.
+            {"type": "speech_started"},
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "phase", "phase": "routing"},
+            {"type": "ignored", "text": "那个什么", "from_text": True},
+        ],
+        [
+            *SIDE_TALK[:2],
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": "那个什么"},
+            {"type": "task", "text": "那个什么", "route": "look"},
+            {"type": "ignored", "text": "那个什么", "terminal": True},
+        ],
+    ],
+    ids=["typed", "spoken"],
+)
+def test_a_request_that_was_not_understood_is_shown_with_its_own_words(
+    before: list[dict[str, object]], request_events: list[dict[str, object]]
+) -> None:
+    bar, view = follow(*before, *request_events)
+    assert capsule(view) == ("未识别为指令", "那个什么")
+    for event in COUGH:
+        view = bar.apply(event)
+    assert capsule(view) == ("未识别为指令", "那个什么")
+    if before:
+        # The old answer stays, under the request it belongs to.
+        assert box_content(view).text == "都整理好了。"
+        assert box_content(view).title == TASK["text"]
 
 
 def test_a_reply_without_a_task_is_in_the_box_only() -> None:
@@ -541,6 +645,32 @@ def test_only_a_box_without_a_question_can_be_closed() -> None:
     assert control_at(WIDTH - 16, 16, 300) is None
 
 
+def test_the_windows_cross_dismisses_only_the_current_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An error above the Windows capsule stayed visible after clicking its close button."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    error = {"type": "error", "message": "Recognition timed out", "terminal": True}
+    bar, view = follow(error)
+
+    def height() -> int:
+        return windows.user.UpdateLayeredWindow.call_args.args[3]._obj.cy
+
+    def script() -> None:
+        windows.show(view)
+        assert height() > HEIGHT
+        windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
+        windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
+        assert height() == HEIGHT
+        windows.show(bar.apply(error))
+        assert height() == HEIGHT
+        windows.show(bar.apply({**error, "message": "Recognizer unavailable"}))
+        assert height() > HEIGHT
+
+    windows.run(script)
+
+
 def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -574,6 +704,39 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         assert windows.sent()[-1]["command"] == "toggle_mic"
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("delta", [-120, -30, -240])
+def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
+    monkeypatch: pytest.MonkeyPatch,
+    delta: int,
+) -> None:
+    """A short caption skipped every third line after the next task brought back its title."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    rows = [f"报告 {number}: Reviewed" for number in range(1, 9)]
+    bar, reply = follow(TASK, {"type": "done", "answer": "\n".join(rows)})
+
+    def script() -> None:
+        windows.show(reply)
+        windows.mouse("<ButtonPress-1>", 100, 2)
+        windows.mouse("<B1-Motion>", 100, BOX_HEIGHT)
+        windows.mouse("<ButtonRelease-1>", 100, 2)
+        with patch.object(
+            ImageDraw.ImageDraw,
+            "text",
+            autospec=True,
+            side_effect=ImageDraw.ImageDraw.text,
+        ) as draw_text:
+            windows.show(bar.apply(TASK | {"text": "核对明天的订单"}))
+            for _ in rows:
+                windows.mouse_wheel(delta)
+        assert set(rows) <= {call.args[2] for call in draw_text.call_args_list}
+        updates = windows.user.UpdateLayeredWindow.call_count
+        windows.mouse_wheel(delta)
+        assert windows.user.UpdateLayeredWindow.call_count == updates
 
     windows.run(script)
 

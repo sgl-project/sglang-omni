@@ -133,6 +133,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `appearance.theme` | string | `system` | `system`, `light`, `dark`, `black`, `transparent` (else `system`); `black` is the neutral dark main-window palette | Theme |
+| `appearance.cardTint` | string | absent | Optional `#rrggbb` tint for floating recording, transcript, translation, rewrite and task cards | Card tint |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
 | `appearance.scale` | number | `1` | `0.9`, `1`, `1.1`, `1.25` (snapped to the nearest) | Interface size |
@@ -177,7 +178,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.devices` | array of strings | `[]` | capture device ids, preferred first; `[]` = the system's input | Order of preference (also the menu bar) |
 | `audio.deviceNames` | object, string → string | `{}` | device id → name, for `audio.devices` only | (kept by Voxt) |
 | `audio.muteOutput` | bool or absent | absent (= off) | true or false | Mute other audio while recording (except during Voxt meetings) |
-| `audio.sounds` | bool | `true` | Start and stop sounds |
+| `audio.sounds` | bool | `true` | Start and stop sounds, of a recording and of SGLive's microphone |
 | `audio.startSound`, `audio.stopSound` | string | `""` | `""` (default), `none`, `system:<macOS sound name>`, a built-in sound's id | Sound: a pair of built-in sounds. macOS sounds are in this file only |
 | `audio.soundVolume` | integer | `0` (= 70) | 1–100 percent; negative = muted | Volume: Quiet, Medium or Loud; a value between them is in this file only |
 | `audio.liveResult` | bool | `false` | `true` keeps the live text instead of recognising the recording again | In this file only: Settings → How it works lists it once changed, and puts it back |
@@ -239,7 +240,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.cancel` | shortcut | `{"keys": "Escape", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Cancel |
 | `features.note` | shortcut | `{"keys": "RightCommand", "trigger": "tap"}` (tap only; `"keys": ""` = off) | Save a note |
 | `features.taskCapsule` | bool | absent (`false`) | Settings → Tasks → Show floating task capsule. When off, an unseen reply or failure appears briefly in the top right. Click a result to open its task, drag to move the group, hover to pause dismissal, or click × at the upper right to dismiss. The task shortcut and approval prompts stay available. |
-| `features.task` | shortcut | absent (off) | Speak a task (shown while Tasks is on). Double tap and long press require Accessibility access |
+| `features.task` | shortcut | `{"keys": "Control+Option+C", "trigger": "tap"}` | Press once to record a Vocode task and again to review the draft. Existing installs keep their shortcut, including no shortcut. Double tap and long press require Accessibility access |
 | `features.taskModel.provider` | string | absent (official DeepSeek) | General → Model for tasks (shown while Tasks is on). It lists the services saved in Models. The model must support streaming and tool calls through the OpenAI Chat Completions API. Voxt reads only that service’s key from the Keychain. |
 | `features.taskModel.baseURL` | string | absent (official endpoint) | The selected API root. Use HTTPS or a loopback HTTP server. If the service is removed or its address changes, select a model again before sending. |
 | `features.taskModel.model` | string | absent (shown as `deepseek-flash`) | The model ID selected for tasks. The built-in and configured official Flash choices share one menu entry. Follow-ups require the same service, address and model as the original task. |
@@ -255,7 +256,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `features.sglive.shortcut` | shortcut | absent (off) | Settings → SGLive → Shortcut (tap only). It opens the SGLive bar with the microphone on, then turns the microphone on and off. |
 | `features.sglive.largeBar` | bool | absent (`false`) | Settings → SGLive → Larger floating bar. The next time SGLive opens, the Mac bar uses larger text, buttons and captions. |
 | `features.sglive.approveAll` | bool | absent (`false`) | Settings → SGLive → Ask only about money and permanent deletion. If it is off, SGLive also asks when it is not sure. Voxt starts the gateway with `--approve-all`. A change closes SGLive. |
-| `features.sglive.maxSteps` | integer | absent (25) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
+| `features.sglive.maxSteps` | integer | absent (50) | Settings → SGLive → Most steps in one task: 10, 25, 50 or 100. Any other number counts as absent. A step is one look at the screen and what SGLive does then. At the limit the task stops unfinished. A change closes SGLive. |
 | `features.sglive.polish` | bool | absent (`false`) | Settings → SGLive → Polish what you say to SGLive. What you say goes through the clean-up of Transcribe, also if AI polish is off there, and SGLive shows and uses the result. The model for text clean-up gets the words. Voxt starts the gateway with `--polish-requests`. A change closes SGLive. |
 | `features.sglive.stopShortcut` | shortcut | absent (Esc) | Settings → SGLive → Stop (tap only). It stops what SGLive does while its bar is open, and can be the same as `features.sglive.shortcut`. With keys that do not work, or that another feature has, it is Esc. |
 | `features.sglive.model.provider` | string | absent (none chosen) | Settings → SGLive → Model. The menu has every preset model of each service that is ready, except ChatGPT sign-in, services that use the Responses or Messages format, and a plain http address of another computer. Voxt first sends the service one small test picture, and uses the model only if it names the two colours. It sends the picture again each time SGLive opens. The choice does not change the model for text clean-up. |
@@ -445,6 +446,7 @@ to Pat. The saved name stays in the meeting.
 | Path | Type | Default | Allowed values | On the page |
 |---|---|---|---|---|
 | `models.keepLoaded` | string | `""` | `""` (Automatic), `5m`, `15m`, `30m`, `1h`, `quit` | Models → Keep speech models loaded |
+| `models.keepResident` | bool | `false` | `true` keeps a loaded Qwen3-ASR in memory while idle, so macOS does not swap it out when memory is short; other apps have that much less. Macs with Apple silicon only; a change applies the next time the model loads | Models → Stay fast when memory is short |
 | `models.hidden` | array of strings | `[]` | speech model ids | In this file only: Settings → How it works lists it once changed, and puts it back. The features’ menus leave these out; the model list does not |
 | `models.faster` | object, string → bool | `{}` | speech model id → on; absent = on while the draft is installed, `false` leaves it unused | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `models.llmWait` | string | `""` | `""` (Automatic: 20 s to a minute, longer for long text), `1m`, `2m`, `5m`, `10m`, `30m`, `60m`, `none` (no limit); another `<n>m` for 1–60 also works; after it the recognised text is inserted | In this file only: Settings → How it works lists it once changed, and puts it back |

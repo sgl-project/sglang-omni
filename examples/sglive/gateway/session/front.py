@@ -83,7 +83,11 @@ class Front:
             token = REQUEST_ID.set(None)
             try:
                 await self.broadcast(
-                    {"type": "error", "message": f"front closed: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front closed: {exc}",
+                        "terminal": False,
+                    }
                 )
             finally:
                 REQUEST_ID.reset(token)
@@ -287,7 +291,11 @@ class Front:
                             )
             except Exception as exc:
                 await self.broadcast(
-                    {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front: {type(exc).__name__}: {exc}",
+                        "terminal": False,
+                    }
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.reset_front()
@@ -295,10 +303,9 @@ class Front:
 
     async def frame_loop(self) -> None:
         last_front = 0.0
-        timed_front = None
+        front_session = None
         heard_mic_ms = next_frame_after_ms = 0.0
         gate = ChangeGate()
-        gated_front = None
         gated_mic_ms: float | None = None
         while True:
             await asyncio.sleep(0.2)
@@ -314,9 +321,12 @@ class Front:
                 for client in self.clients
                 if client not in self.without_frames
             )
-            if self.front is not timed_front:
-                timed_front = self.front
+            if self.front is not front_session:
+                # A new session has not seen any screen yet.
+                front_session = self.front
+                last_front = 0.0
                 heard_mic_ms = next_frame_after_ms = 0.0
+                gate, gated_mic_ms = ChangeGate(), None
             else:
                 pass
             is_timer_due = (
@@ -352,14 +362,9 @@ class Front:
                         "active": self.tabs.index,
                     }
                 )
-            if self.front is None:
+            if self.front is None or self.front is not front_session:
                 images = []
             elif settings.front_frames_on_change:
-                if self.front is not gated_front:
-                    # A new session has not seen any screen yet.
-                    gate, gated_front, gated_mic_ms = ChangeGate(), self.front, None
-                else:
-                    pass
                 # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
                 if self.mic_ms != gated_mic_ms:
                     images = gate.frames_to_send(shot, self.mic_ms / 1000)
@@ -375,6 +380,10 @@ class Front:
                 next_frame_after_ms = self.mic_ms + FRONT_FRAME_AUDIO_GAP_MS
                 async with screen_upload(self.broadcast):
                     for image in images:
+                        if self.front is not front_session:
+                            break
+                        else:
+                            pass
                         await self.front_send(
                             {
                                 "type": "sglang.input_image.append",

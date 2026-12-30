@@ -108,8 +108,8 @@ func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 			}
 			ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).SingleLine().Ellipsis("…").MinWidth(0)
 			if sub != "" {
-				// Down to the title's baseline.
-				truncText(c, sub).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
+				// Down to the title's baseline. It gives way before the title does.
+				truncText(c, sub).Grow(1).Basis(0).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
 			}
 		})
 		if trailing != nil {
@@ -146,7 +146,7 @@ func tabs(c *ui.Context, key, label string, at *int, names ...string) bool {
 // listTitle heads one of several cards of a list: "Today".
 func listTitle(c *ui.Context, title string) ui.Element {
 	t := c.Theme()
-	return caption(c, title).TextColor(tok(t).Ink(.55)).FontSize(px(t, fsBody)).FontWeight(600).SingleLine().Padding(0, px(t, sp1), px(t, 5))
+	return caption(c, title).TextColor(tok(t).Text2).FontSize(px(t, fsBody)).FontWeight(600).SingleLine().Padding(0, px(t, sp1), px(t, 5))
 }
 
 // topSearch is the top bar's search field.
@@ -192,7 +192,7 @@ const groupGap = 18
 func groupTitle(c *ui.Context, title string, trailing func()) {
 	t := c.Theme()
 	ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Margin(0, 0, px(t, 6), px(t, 2)).Children(func() {
-		settingsName(c, title).FontWeight(600).TextColor(tok(t).Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
+		settingsName(c, title).FontWeight(600).TextColor(tok(t).Text2).SingleLine().Ellipsis("…").MinWidth(0)
 		if trailing != nil {
 			ui.Spacer(c)
 			ui.Row(c).FontWeight(600).AlignItems(ui.Center).Gap(px(t, sp1)).Margin(0, -px(t, 4), 0, 0).Children(trailing)

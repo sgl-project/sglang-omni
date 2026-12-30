@@ -6689,6 +6689,8 @@ class OmniScheduler(Generic[RequestDataT]):
                                 self.handle_batch_failure(prev_pending.batch, exc)
                     else:
                         pass
+                    # note (shichangs): Loop locals otherwise retain both steps and their model outputs after a drain.
+                    del prev_pending, sched_output, pending_step
             else:
                 # Prefill, empty batches, decode batches below the configured
                 # threshold and batches the runner marks ineligible for the

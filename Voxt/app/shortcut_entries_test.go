@@ -8,8 +8,10 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // TestEveryShortcutFeatureHasBothSettingsEntries checks the two places a user
@@ -56,6 +58,9 @@ func TestEveryShortcutFeatureHasBothSettingsEntries(t *testing.T) {
 			}
 			if feature == hotkey.Task && central.Title != "Vocode" {
 				t.Errorf("Vocode's central shortcut name = %q, want the sidebar name Vocode", central.Title)
+			}
+			if feature == hotkey.Task && central.Hint != "Press once to record a task. Press again to finish and review the draft." {
+				t.Errorf("Vocode recording hint: %q", central.Hint)
 			}
 			a.navigate(routes[feature])
 			frames(tt)
@@ -158,5 +163,23 @@ func TestFeatureShortcutEditUpdatesCentralShortcuts(t *testing.T) {
 	frames(tt)
 	if !hasExact(tt, "Used by Translate") {
 		t.Fatalf("central conflict check after the feature-page edit: %q", tt.Texts())
+	}
+}
+
+func TestVocodeDoubleTapHints(t *testing.T) {
+	tr := i18n.NewTranslator("en")
+	for _, tc := range []struct{ keys, stop, settingsStop string }{
+		{"RightShift", "once", "Press once"},
+		{"Control+Option+C", "twice again", "Double-tap again"},
+	} {
+		binding := settings.Hotkey{Keys: tc.keys, Trigger: settings.TriggerDouble}
+		row := buildSettingsShortcutRow(tr, hotkey.Task, 0, &binding, nil, keyRecording{})
+		if want := "Double-tap to record a task. " + tc.settingsStop + " to finish and review the draft."; row.Hint != want {
+			t.Errorf("%s settings hint: %q, want %q", tc.keys, row.Hint, want)
+		}
+		page := buildTasksViewState(tr, tasksViewStateInput{Keys: tc.keys, Trigger: binding.Trigger})
+		if want := "Press " + uitext.HotkeyTextFor(tr, tc.keys) + " twice to speak and " + tc.stop + " to stop, or type here."; page.Hint != want {
+			t.Errorf("%s page hint: %q, want %q", tc.keys, page.Hint, want)
+		}
 	}
 }
