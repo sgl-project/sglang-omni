@@ -1,0 +1,4 @@
+executor_base_url: http://127.0.0.1:28904/v1
+executor_model: MiniCPM-o-5_5
+executor_reasoning: none
+executor_check: true

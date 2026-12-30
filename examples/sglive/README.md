@@ -45,6 +45,23 @@ WebSocket clients receive previews by default. Send `{"type":"hello","frames":fa
 If the models are on another machine, forward the ports first
 (`ssh -N -L 28900:127.0.0.1:28900 -L 28902:127.0.0.1:28902 -L 28903:127.0.0.1:28903 <box>`).
 
+### MiniCPM-o 5.5 with Qwen3-ASR
+
+To use [MiniCPM-o 5.5](../../docs/cookbook/minicpm_o_5_5.md) for both routing and screen actions, skip `serve_models.sh`.
+From `examples/sglive`, run each command in a separate terminal. Set `MODEL_PATH` to the local MiniCPM-o 5.5 checkpoint directory.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve --config ../configs/minicpm_o5_5_chat_tp2.yaml \
+  --model-path "$MODEL_PATH" --model-name MiniCPM-o-5_5 --host 127.0.0.1 --port 28904
+
+CUDA_VISIBLE_DEVICES=2 sgl-omni serve --model-path Qwen/Qwen3-ASR-1.7B --host 127.0.0.1 --port 28902
+
+python -m gateway --config minicpm-o-5_5.yaml
+```
+
+Qwen3-ASR transcribes speech. The gateway sends the transcript and screenshots to the same chat server and checks the page before reporting completion.
+Try saying “Fill in Ada Lovelace as the full name and submit the form” on the sample page. Check that the page shows `SUBMITTED` and `Ada Lovelace`.
+
 ### Settings
 
 `python -m gateway --help` lists every launch argument with its default. Only write the ones you change:

@@ -5412,6 +5412,22 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
 
 @pytest.mark.parametrize(
+    "line,expected_url",
+    [
+        ("goto URL https://example.org", "https://example.org"),
+        ("goto url  http://example.org/URL?q=URL", "http://example.org/URL?q=URL"),
+        ("goto https://example.org", "https://example.org"),
+        ("goto URL file:///example", "URL file:///example"),
+    ],
+)
+def test_parse_action_goto_url(line: str, expected_url: str) -> None:
+    assert executor_actions.parse_action(line) == {
+        "action": "goto",
+        "url": expected_url,
+    }
+
+
+@pytest.mark.parametrize(
     "line,expected_dy",
     [
         ("scroll 500", 500),

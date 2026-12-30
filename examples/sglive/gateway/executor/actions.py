@@ -157,6 +157,7 @@ LINE_COMMANDS = (
 COPIED_NAME = re.compile(
     r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
 )
+GOTO_URL_PREFIX = re.compile(r"^URL\s+(?=https?://)", re.IGNORECASE)
 # The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
 SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
@@ -424,11 +425,12 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind in ("goto", "type", "append", "done"):
+    elif kind == "goto":
+        return {"action": kind, "url": GOTO_URL_PREFIX.sub("", rest)}
+    elif kind in ("type", "append", "done"):
         return {
             "action": kind,
             {
-                "goto": "url",
                 "type": "text",
                 "append": "text",
                 "done": "answer",
