@@ -107,6 +107,59 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert call == "c" and ("名字已经填好了" in output) is done
             assert len(self.results()) == 5
 
+    async def test_only_a_yes_for_sglive_confirms(self) -> None:
+        hooks, gateway = self.gateway.hooks, self.gateway
+
+        def whom(answer: str) -> None:
+            hooks.whom = asyncio.get_running_loop().create_future()
+            hooks.whom.set_result(answer)
+
+        for answer, refusal in (
+            (minicpm55.OTHERS, minicpm55.YES_FOR_OTHERS),
+            (minicpm55.UNKNOWN, minicpm55.YES_UNKNOWN),
+        ):
+            for call, words in (
+                ("answer", {"words": "Yes, okay."}),
+                ("computer", {"request": "Yes, okay."}),
+            ):
+                self.sent.clear()
+                hooks.forget_talk()
+                await self.say_and_call("a", "computer", request="submit the form")
+                await self.ask_aloud()
+                with patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"):
+                    whom(answer)
+                    await self.say_and_call("b", call, **words)
+                    assert self.results()[-1] == ("b", refusal)
+                    assert not gateway.pending_confirm.done()
+                    # Other words to somebody else do not replace the task either.
+                    if answer == minicpm55.OTHERS:
+                        await self.say_and_call("c", "computer", request="Get the door")
+                        assert self.results()[-1] == ("c", minicpm55.NOT_FOR_YOU)
+                    else:
+                        pass
+                    # A no needs no check.
+                    await self.ask_aloud()
+                    await self.say_and_call("d", "answer", words="No, not now.")
+                    assert "名字" not in self.results()[-1][1] and not hooks.running()
+        hooks.forget_talk()
+        await self.say_and_call("a", "computer", request="submit the form")
+        await self.ask_aloud()
+        with patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"):
+            whom(minicpm55.SGLIVE)
+            await self.say_and_call("e", "answer", words="Yes, okay.")
+        assert "名字已经填好了" in self.results()[-1][1]
+
+    async def test_a_talk_goes_on_longer_while_a_question_is_open(self) -> None:
+        hooks, gateway = self.gateway.hooks, self.gateway
+        for asked, kept in ((False, []), (True, [b"hello"])):
+            gateway.pending_confirm = (
+                asyncio.get_running_loop().create_future() if asked else None
+            )
+            hooks.talk = [b"hello"]
+            hooks.last_speech_end = gateway.last_speech_end = time.perf_counter() - 9
+            hooks.on_speech_start()
+            assert hooks.talk == kept
+
     async def test_a_yes_before_a_question_does_not_answer_it(self) -> None:
         hooks, gateway = self.gateway.hooks, self.gateway
 
@@ -383,9 +436,17 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert hooks.talk_for() == minicpm55.SGLIVE
             await hear("assistant", "assistant", during="nobody")
             assert hooks.talk_for() == minicpm55.OTHERS
-            gateway.pending_question = "Which one?"
-            await hear("nobody", "nobody", during="nobody")
+            # With an open question, the words are judged as an answer to it.
+            gateway.pending_question, hooks.question = object(), "Which one?"
+            await hear("nobody", "nobody", during="task")
             assert hooks.talk_for() == minicpm55.SGLIVE
+            [part] = next(
+                messages[-1]["content"]
+                for call in reversed(gateway.http.post.call_args_list)
+                if (messages := call.kwargs["json"]["messages"])[0]["content"]
+                == minicpm55.IS_FOR_TASK_PROMPT
+            )
+            assert part["text"].endswith("SGLive asks: Which one? | the words")
             gateway.pending_question = None
             await self.say_and_call("g", "stop", spoke=False, words="Stop.")
             assert not hooks.running()

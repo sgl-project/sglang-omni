@@ -845,6 +845,10 @@ class SophonFront(FrontHooks):
         else:
             pass
 
+    async def refuse_yes(self) -> str | None:
+        """Why the user's yes does not count, told to the model; None when it does."""
+        return None
+
     async def answer_confirmation(
         self,
         approve: bool,
@@ -881,6 +885,13 @@ class SophonFront(FrontHooks):
                 return NO_CONFIRMATION, NO_CONFIRMATION
             else:
                 pass
+        else:
+            pass
+        refusal = await self.refuse_yes() if approve else None
+        if refusal is not None:
+            return refusal, None
+        elif pending.done() or gateway.pending_confirm is not pending:
+            return NO_CONFIRMATION, NO_CONFIRMATION
         else:
             pass
         pending.set_result(approve)

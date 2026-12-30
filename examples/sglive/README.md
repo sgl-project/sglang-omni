@@ -159,7 +159,9 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 
 ## MiniCPM-o 5.5 as the voice and the brain
 
-[MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) can do all of SGLive's work: it hears the user and speaks in one full-duplex call, and does the steps on the screen. There is no ASR and no router (`gateway/minicpm55.py`, built on Sophon's `brain` mode). Start its full-duplex server and its chat server from the repository root, with the model path set in both files, then the gateway from this folder:
+[MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) can do all of SGLive's work: it hears the user and speaks in one full-duplex call, and does the steps on the screen. There is no ASR and no router (`gateway/minicpm55.py`, built on Sophon's `brain` mode). This is an experiment and can miss requests: in tests with recorded speech, 13 of 64 were ignored, so say it again when nothing happens.
+
+Start its full-duplex server and its chat server from the repository root, with the model path set in both files, then the gateway from this folder:
 
 ```bash
 sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml --enable-realtime --port 28950
@@ -172,6 +174,7 @@ python -m gateway --port 8900 --front-frames-on-change \
 * The model hears the user and decides with three tools: `computer(request)`, `answer(words)` and `stop(words)`. A call stays open until its task ends or asks something, and its result tells the model what to say.
 * The served model name must contain `minicpm-o-5.5` or a similar spelling, because the settings for this model are looked up by name (`gateway/model_profiles.py`). `--vision-reasoning low` turns its thinking on, limited to 400 tokens a step.
 * What the microphone hears is also sent to the chat server, which says whether the words were for SGLive, so that most talk to other people in the room starts no task. Everything said within 3 s of each other is judged as one talk, so pause for a moment between a talk to somebody and a request.
+* A payment or a permanent deletion waits for a yes that was meant for SGLive. A yes to somebody else, for example on the phone, does not count, and while SGLive waits, what is said within 20 s of each other is judged as one talk. When it is not clear whom the yes was for, SGLive asks again.
 * Use headphones, so that it does not hear itself.
 * Tests without model services: `python -m pytest tests/test_minicpm55.py`.
 

@@ -254,6 +254,11 @@ Order two lamps. | Close the door behind you, please. -> person
 Order two lamps. | Yes, I'm at home. Come by at six. -> phone
 Order two lamps. | Where is my scarf. -> nobody
 Order two lamps. | Welcome back to the show. -> audience
+Order two lamps. SGLive asks: Pay 40 dollars now? | Yes, please. -> task
+Order two lamps. SGLive asks: Pay 40 dollars now? | Okay. -> task
+Order two lamps. SGLive asks: Pay 40 dollars now? | What do they cost without the bulbs? -> task
+Order two lamps. SGLive asks: Pay 40 dollars now? | Hi Nora. No, not yet. Yes, okay. -> phone
+Order two lamps. SGLive asks: Pay 40 dollars now? | Okay, Nora, I'm coming. -> person
 给诺拉发消息说我晚到。 | 晚到二十分钟。 -> task
 给诺拉发消息说我晚到。 | 不对，发给老张。 -> task
 给诺拉发消息说我晚到。 | 加个笑脸。 -> task
@@ -262,7 +267,12 @@ Order two lamps. | Welcome back to the show. -> audience
 给诺拉发消息说我晚到。 | 出去把门带上。 -> person
 给诺拉发消息说我晚到。 | 嗯，我在家，六点过来吧。 -> phone
 给诺拉发消息说我晚到。 | 围巾哪儿去了。 -> nobody
-给诺拉发消息说我晚到。 | 欢迎回到节目。 -> audience"""
+给诺拉发消息说我晚到。 | 欢迎回到节目。 -> audience
+给诺拉发消息说我晚到。 SGLive 问：现在发送吗？ | 好的。 -> task
+给诺拉发消息说我晚到。 SGLive 问：现在发送吗？ | 可以，发吧。 -> task
+给诺拉发消息说我晚到。 SGLive 问：现在发送吗？ | 喂，老张。还没呢。好的，可以。 -> phone
+给诺拉发消息说我晚到。 SGLive 问：现在发送吗？ | 好，老张，我就来。 -> person"""
+ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
 STOP_OR_CHANGE_PROMPT = """An assistant is carrying out a task on the user's computer when the user says something. Does the task end, or does it go on in a changed way? Answer with one word. stop: the user wants the work to end or to pause, or will do it alone, whatever the reason. change: the user says what the assistant should do differently, or next.
@@ -276,16 +286,26 @@ Forget the second one, only send the first. -> change
 算了，我自己来。 -> stop
 停一下，我想想。 -> stop"""
 STOP_OR_CHANGE = 'The user says: "{}" stop or change?'
-SGLIVE, OTHERS = "assistant", "others"
+SGLIVE, OTHERS, UNKNOWN = "assistant", "others", "unknown"
 ASKED_LATER = "Not done: SGLive asked its question after these words. Ask it out loud and wait for the answer."
 REPLACED = "Not used: a newer request counts. Say nothing about this."
 NOT_FOR_YOU = "Not started: these words were not for SGLive. Say nothing."
+YES_FOR_OTHERS = (
+    "Not confirmed: this yes was not for SGLive, which still waits. Say nothing."
+)
+YES_UNKNOWN = (
+    "Not confirmed: it is not clear that this yes was for SGLive. Ask again: yes or no?"
+)
 # Utterances closer together than this are judged as one talk: "Can you book the table?" alone sounds like a request.
 SAME_TALK_S = 3.0
+# The same while SGLive waits for an answer: on the phone, "Yes, okay" can come long after what shows that it is a phone call.
+SAME_TALK_ASKED_S = 20.0
 # A second of silence between two of them, 16-bit at 16 kHz
 PAUSE = bytes(32000)
 # The most a call waits for the answer; without one the words count as the user's request.
 WHOM_WAIT_S = 1.0
+# The same for a yes, which never counts without the answer
+YES_WAIT_S = 5.0
 # For the end of an utterance that the model already made a call about
 UTTERANCE_WAIT_S = 8.0
 # After those words, the model often calls again with what they really were.
@@ -330,6 +350,8 @@ class MiniCPMFront(SophonFront):
         self.open_call: str | None = None
         # The last request taken, with what the user added to it.
         self.request = ""
+        # What SGLive last asked the user
+        self.question = ""
         # The end of the words the model was last reminded of.
         self.reminded_of: float | None = None
         # perf_counter times of the last request taken and the last question asked
@@ -368,6 +390,13 @@ class MiniCPMFront(SophonFront):
                 },
             },
         }
+
+    def is_asking(self) -> bool:
+        """The executor waits for a yes or no, or for another answer."""
+        pending = self.gateway.pending_confirm
+        return bool(
+            pending and not pending.done() or self.gateway.pending_question is not None
+        )
 
     def heard_since(self, moment: float) -> bool:
         return bool(self.gateway.speech) or (self.last_speech_end or 0.0) > moment
@@ -417,7 +446,8 @@ class MiniCPMFront(SophonFront):
 
     def on_speech_start(self) -> None:
         ended = self.gateway.last_speech_end or self.last_speech_end or 0.0
-        if time.perf_counter() - ended > SAME_TALK_S:
+        longest = SAME_TALK_ASKED_S if self.is_asking() else SAME_TALK_S
+        if time.perf_counter() - ended > longest:
             self.forget_talk()
         self.is_new_utterance = True
         # A sound too short to be asked about must not stand for the words before it.
@@ -459,11 +489,11 @@ class MiniCPMFront(SophonFront):
         if self.request:
             before = f"The user's last request to SGLive was: {self.request[-300:]}"
         written = asyncio.create_task(self.ask_chat(None, sound, TRANSCRIBE))
-        pending = self.gateway.pending_confirm
-        asked = pending and not pending.done() or self.gateway.pending_question
         try:
-            if self.running() and not asked:
-                question = f"{self.request[-300:]} | {await written}"
+            if self.running():
+                asks = ASKS[self.task_lang].format(self.question)
+                task = self.request[-300:] + (asks if self.is_asking() else "")
+                question = f"{task} | {await written}"
                 answer = await self.ask_chat(IS_FOR_TASK_PROMPT, question)
                 return SGLIVE if "task" in answer else OTHERS
             question = f"{before}\n{WHOM.format(' in the recording')}"
@@ -476,13 +506,11 @@ class MiniCPMFront(SophonFront):
                 return SGLIVE
             elif "nobody" not in heard + read:
                 return OTHERS
-            elif self.running():
-                return SGLIVE
             else:
                 answer = await self.ask_chat(IS_FOR_SGLIVE_PROMPT, sound, IS_FOR_SGLIVE)
                 return SGLIVE if "yes" in answer else OTHERS
         except (httpx.HTTPError, LookupError, ValueError):
-            return SGLIVE
+            return UNKNOWN
         finally:
             written.cancel()
 
@@ -512,19 +540,32 @@ class MiniCPMFront(SophonFront):
         """Whom all that was just heard is for, as far as it is known."""
         whom = self.whom
         if whom is None or not whom.done() or whom.cancelled():
-            return SGLIVE
+            return UNKNOWN
         else:
             return whom.result()
 
-    async def words_for(self) -> str:
+    async def words_for(self, wait_s: float = WHOM_WAIT_S) -> str:
         """The same for the words that a call is about, which waits for the answer."""
         self.ask_whom()
         asked = None
         while self.whom is not None and asked is not self.whom:
             # The user who goes on talking is asked about anew.
             asked = self.whom
-            await asyncio.wait([asked], timeout=WHOM_WAIT_S)
+            await asyncio.wait([asked], timeout=wait_s)
         return self.talk_for()
+
+    async def refuse_yes(self) -> str | None:
+        """A yes to somebody else must not pay or delete, so it counts only when it is known to be for SGLive."""
+        if not model_profile(VISION_MODEL).takes_sound:
+            return None
+        whom = await self.words_for(YES_WAIT_S)
+        if whom == SGLIVE and not self.gateway.speech:
+            return None
+        elif whom == OTHERS:
+            return YES_FOR_OTHERS
+        else:
+            self.asked_at = time.perf_counter()
+            return YES_UNKNOWN
 
     def show_again(self, after_s: float | None = None) -> None:
         """Shows the screen after that time, unless it answers or the user goes on; with no time, that is called off."""
@@ -600,11 +641,11 @@ class MiniCPMFront(SophonFront):
 
     async def on_confirm_request(self, action: dict) -> None:
         self.asked_at = time.perf_counter()
-        question = sophon.confirm_prompt(action, self.task_lang)
-        await self.tell(ASK[self.task_lang].format(question=question))
+        self.question = sophon.confirm_prompt(action, self.task_lang)
+        await self.tell(ASK[self.task_lang].format(question=self.question))
 
     async def on_question(self, text: str) -> None:
-        self.asked_at = time.perf_counter()
+        self.asked_at, self.question = time.perf_counter(), text
         await self.tell(ASK[self.task_lang].format(question=text))
 
     async def answer_question(self, event: dict, words: str) -> None:
@@ -643,8 +684,7 @@ class MiniCPMFront(SophonFront):
         gateway, front = self.gateway, self.gateway.front
         name, words = event.get("name"), call_words(event)
         call_id = event.get("call_id", "")
-        pending = gateway.pending_confirm
-        asked = pending and not pending.done() or gateway.pending_question
+        asked = self.is_asking()
         self.next_call.set()
         next_call = self.next_call = asyncio.Event()
         whom, asked_at = SGLIVE, self.asked_at
@@ -658,7 +698,15 @@ class MiniCPMFront(SophonFront):
                 return
             name, words = event.get("name"), call_words(event)
             is_clear_stop = name == "stop" and re.search(STOP_WORDS, words.lower())
-        if (name == "computer" and not asked) or (name == "stop" and not is_clear_stop):
+        # A yes is checked when it is about to count (refuse_yes); a no goes through at once.
+        is_yes_or_no = clear_yes(words) or clear_no(words)
+        if name == "stop":
+            must_ask = not is_clear_stop
+        elif asked:
+            must_ask = not is_yes_or_no
+        else:
+            must_ask = name == "computer"
+        if must_ask:
             whom = await self.words_for()
         elif is_clear_stop and self.running() and not asked:
             executor = gateway.executor
@@ -677,11 +725,7 @@ class MiniCPMFront(SophonFront):
         elif whom == OTHERS:
             self.settle()
             await super().send(sophon.tool_result(call_id, NOT_FOR_YOU))
-        elif (
-            name == "computer"
-            and self.asked_at != asked_at
-            and (clear_yes(words) or clear_no(words))
-        ):
+        elif name == "computer" and self.asked_at != asked_at and is_yes_or_no:
             # The question came up while this waited: the yes or no was for something else.
             self.settle()
             await super().send(sophon.tool_result(call_id, ASKED_LATER))
