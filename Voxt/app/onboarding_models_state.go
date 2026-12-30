@@ -109,7 +109,7 @@ func buildOnboardingModels(translator *i18n.Translator, input onboardingViewStat
 		found, onDisk := onboardingModelFound(modelInput, modelInput.SpeechID)
 		state.Speech.OnDisk = onDisk
 		if onDisk {
-			state.Speech.InstalledBy = translator.T("Already on this Mac")
+			state.Speech.InstalledBy = i18n.PlatformFor(translator, "Already on this Mac", "Already on this PC")
 			if len(found.By) > 0 {
 				state.Speech.InstalledBy = translator.T("Installed · from %s", found.By[0])
 			}

@@ -158,6 +158,10 @@ final class TextIO: @unchecked Sendable {
         var caretOnly = false
         var emptyRead = false
         var settling = false
+        // A web page's field with an empty caret (Chrome, Slack, a terminal
+        // in Electron): the text may be selected outside the field, where
+        // only ⌘C reads it.
+        var webCaret = false
         while true {
             if let r = await world.read() {
                 steps.append("focus=\(r.role ?? "?")")
@@ -186,6 +190,7 @@ final class TextIO: @unchecked Sendable {
                 // AXGroup's range as nil); after the settle it falls
                 // through to ⌘C, while a real editable caret stays
                 // caret-only.
+                webCaret = caretOnly && r.marker != nil && p.allowCopy == true && copyWorld.map { !SelectionRead.blocksCopy($0.heldFlags()) } == true
                 emptyRead = !blankAX && !r.editable && (r.range?.length ?? 0) == 0
             } else {
                 // focus=nil is a state (nothing is focused: the desktop),
@@ -193,7 +198,9 @@ final class TextIO: @unchecked Sendable {
                 steps.append("focus=nil")
                 caretOnly = false
                 emptyRead = false
+                webCaret = false
             }
+            if webCaret { break } // ⌘C sees a selection made just now too
             // A caret can be the reading from before the selection: ⌘A and
             // the shortcut leave in one motion, and the accessibility
             // reading lags the keys. Read again for a moment before
@@ -204,15 +211,20 @@ final class TextIO: @unchecked Sendable {
             let pollMs = p.caretPollMs ?? Int(SelectionRead.defaultCaretPollMs)
             await world.sleep(UInt64(pollMs) * 1_000_000)
         }
-        if caretOnly {
+        if caretOnly && !webCaret {
             steps.append("caret-only")
             return done(nil, SelectionVia.none)
         }
         guard p.allowCopy == true, let copyWorld else { return done(nil, SelectionVia.none) }
-        let copied = await Self.copySelection(timeoutMs: Double(p.copyTimeoutMs ?? 300),
+        let copyMs = Double(p.copyTimeoutMs ?? 300)
+        let copied = await Self.copySelection(timeoutMs: webCaret ? min(copyMs, 300) : copyMs,
                                               modifierWaitMs: Double(p.modifierWaitMs ?? Int(SelectionRead.defaultModifierWaitMs)),
                                               world: copyWorld)
         steps.append(copied.note)
+        if webCaret, let text = copied.text, SelectionRead.isWholeLine(text) {
+            steps.append("a whole line")
+            return done(nil, SelectionVia.none)
+        }
         return SelectionResult(text: copied.text, image: copied.image, via: copied.text != nil ? SelectionVia.copy : SelectionVia.none,
                                ms: round1(world.now() - t0), steps: steps)
     }
@@ -271,6 +283,7 @@ final class TextIO: @unchecked Sendable {
             guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
         }
         let held = flags(f)
+        let key = await world.copyKey()
         // The snapshot comes after the wait: a clipboard change during it
         // is someone's newer clipboard, not the ⌘C's result, and it is
         // what the restore puts back.
@@ -278,7 +291,7 @@ final class TextIO: @unchecked Sendable {
         // A modifier may have gone down while the earlier paste finished.
         f = world.heldFlags()
         guard !SelectionRead.blocksCopy(f) else { return (nil, nil, "copy: skipped" + flags(f)) }
-        world.postCopy()
+        world.postCopy(key)
         let deadline = world.now() + timeoutMs
         var changed = false
         while world.now() < deadline {
@@ -352,10 +365,15 @@ final class TextIO: @unchecked Sendable {
             }
         }
         let restore = !(p.keepClipboard ?? false)
-        let (board, ours, wrote) = await onMain {
+        // Where Accessibility shows no cursor (WeChat, a web page), whether
+        // the app asks for the text tells if ⌘V had somewhere to go.
+        let blind = verifyMs > 0 && restore && !targetOnly &&
+            (!before.readable || watched.flatMap { string($0, kAXRoleAttribute) } == "AXWebArea")
+        let (board, ours, wrote, promise, pasteKey) = await onMain {
             let board = self.clipboard
-            let write = board.writeChecked(p.text, restore: restore || targetOnly)
-            return (board, write.count, write.wrote)
+            let promise = blind ? PromisedText(p.text) : nil
+            let write = board.writeChecked(p.text, restore: restore || targetOnly, promise: promise)
+            return (board, write.count, write.wrote, promise, shortcutKey("v", us: UInt16(kVK_ANSI_V)))
         }
         let secure = secureInputOwner()
         if targetOnly {
@@ -366,7 +384,7 @@ final class TextIO: @unchecked Sendable {
                                       focused: self.taskField(in: now.pid, skipOwn: false),
                                       ready: wrote && board.board.changeCount == ours,
                                       asks: p.yieldToPrompt == true && ScreenWindow.systemAsks(front: now),
-                                      start: t0, post: TaskPaste.post, putBack: {
+                                      start: t0, post: { TaskPaste.post(to: $0, key: pasteKey) }, putBack: {
                                           let restored = board.restore(ours)
                                           return (restored, !restored)
                                       })
@@ -374,7 +392,7 @@ final class TextIO: @unchecked Sendable {
             if let refused { return refused }
             if !restore { _ = await board.keep(ours) }
         } else {
-            postKey(UInt16(kVK_ANSI_V), flags: .maskCommand)
+            postKey(pasteKey, flags: .maskCommand)
         }
         let posted = monotonicMs()
 
@@ -407,6 +425,12 @@ final class TextIO: @unchecked Sendable {
                 check = PasteCheck.unknown
                 checkMs = nil
             }
+            if let promise, check == PasteCheck.unknown {
+                while !promise.asked, monotonicMs() < posted + verifyMs {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+                check = PasteChecker.blindOutcome(asked: promise.asked, ours: await onMain { board.board.changeCount == ours })
+            }
             if check != PasteCheck.unknown { checkMs = round1(monotonicMs() - posted) }
             field = PasteField(role: watched.flatMap { string($0, kAXRoleAttribute) }, before: before.state, after: last?.state)
         }
@@ -429,7 +453,7 @@ final class TextIO: @unchecked Sendable {
                                  check: check, checkMs: checkMs, field: field, secureInput: secure,
                                  pressSkipped: pressSkipped ? true : nil)
         if restore && unchanged {
-            if await board.keep(ours) { result.kept = true }
+            if await onMain({ promise != nil ? board.keepPromised(p.text, ours) : board.keep(ours) }) { result.kept = true }
         } else if restore {
             let elapsed = monotonicMs() - posted
             let wait = PasteChecker.restoreWaitMs(before: before, after: last, elapsedMs: elapsed,
@@ -631,7 +655,9 @@ struct CopyWorld: Sendable {
     var snapshot: @Sendable () async -> ([[NSPasteboard.PasteboardType: Data]], Int)
     var changeCount: @Sendable () async -> Int
     var heldFlags: @Sendable () -> CGEventFlags
-    var postCopy: @Sendable () -> Void
+    /// The key of C in the keyboard layout in use.
+    var copyKey: @Sendable () async -> UInt16
+    var postCopy: @Sendable (UInt16) -> Void
     var readAndRestore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> (String?, [String], [String: Data], URL?)
     /// Puts the snapshot back again (a late write by the app).
     var restore: @Sendable ([[NSPasteboard.PasteboardType: Data]]) async -> Void = { _ in }
@@ -643,7 +669,8 @@ struct CopyWorld: Sendable {
             snapshot: { await clipboard().snapshotForSelection() },
             changeCount: { await onMain { clipboard().board.changeCount } },
             heldFlags: { CGEventSource.flagsState(.hidSystemState) },
-            postCopy: { postKey(UInt16(kVK_ANSI_C), flags: .maskCommand) },
+            copyKey: { await onMain { shortcutKey("c", us: UInt16(kVK_ANSI_C)) } },
+            postCopy: { postKey($0, flags: .maskCommand) },
             readAndRestore: { snap in
                 await onMain { () -> (String?, [String], [String: Data], URL?) in
                     let pb = clipboard().board

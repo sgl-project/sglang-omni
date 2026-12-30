@@ -27,7 +27,7 @@ func (a *app) overlayTranscriptResult(context *uiContext, request sessionOverlay
 		// (streamHeadroom), and a page as high as its text had no room for
 		// the next line, so it scrolled to its end and flashed its scroll
 		// bar until the card caught up (#3836 feedback).
-		preview.Height(request.bodyHeight).Margin(layout.CardRuleGap, -layout.CardInset, 0, 0)
+		preview.Height(request.bodyHeight).Margin(0, resultCloseSpace-layout.CardInset, 0, 0)
 		return true
 	}
 	for len(a.bubbleTranscripts) <= request.blockIndex {

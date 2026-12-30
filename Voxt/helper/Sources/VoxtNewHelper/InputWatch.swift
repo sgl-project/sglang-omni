@@ -12,7 +12,7 @@ final class InputWatch: @unchecked Sendable {
     private let gate: PressGate
     private let queue = DispatchQueue(label: "voxtnew.screen.watch", qos: .userInteractive)
     private let lock = NSLock()
-    private var tap: WatchTap?
+    private var tap: PassingTap?
 
     init(out: Writer, gate: PressGate) {
         self.out = out
@@ -27,7 +27,7 @@ final class InputWatch: @unchecked Sendable {
     func set(_ p: ScreenWatchParams, answer: @escaping @Sendable (RPCError?) -> Void) {
         queue.async { [self] in
             gate.watch(false)
-            let old = lock.withLock { () -> WatchTap? in
+            let old = lock.withLock { () -> PassingTap? in
                 defer { tap = nil }
                 return tap
             }
@@ -38,7 +38,9 @@ final class InputWatch: @unchecked Sendable {
             }
             // Without AppKit loaded, WindowAt finds no window.
             onMainSync { _ = NSApplication.shared }
-            let new = WatchTap(gate: gate, out: out, ignore: p.ignore ?? 0)
+            let input = WatchedInput(gate: gate, out: out, ignore: p.ignore ?? 0)
+            // Input may pass unseen while macOS has the tap disabled.
+            let new = PassingTap(mask: PressRules.watched, name: "voxtnew.screen.watch", handle: input.handle, missed: input.userInput)
             guard new.run() else {
                 return answer(RPCError(Code.internal, "macOS did not let Voxt watch the keyboard and the mouse; check Accessibility and Input Monitoring"))
             }
@@ -49,17 +51,12 @@ final class InputWatch: @unchecked Sendable {
     }
 }
 
-/// One watch's event tap, on a thread of its own. It passes every event on
-/// unchanged.
-private final class WatchTap: @unchecked Sendable {
+/// One watch: tells the gate and the app of the user's input among the
+/// events of its tap.
+private final class WatchedInput: Sendable {
     private let gate: PressGate
     private let out: Writer
     private let ignore: Int
-    private let lock = NSLock()
-    // Under lock.
-    private var port: CFMachPort?
-    private var loop: CFRunLoop?
-    private var stopped = false
 
     init(gate: PressGate, out: Writer, ignore: Int) {
         self.gate = gate
@@ -67,96 +64,8 @@ private final class WatchTap: @unchecked Sendable {
         self.ignore = ignore
     }
 
-    var alive: Bool {
-        guard let p = lock.withLock({ port }) else { return false }
-        return CGEvent.tapIsEnabled(tap: p) && AXIsProcessTrusted()
-    }
-
-    /// Whether the tap runs and sees every event of the mask.
-    func run() -> Bool {
-        let ready = DispatchSemaphore(value: 0)
-        // The thread keeps the tap (refcon) alive until its run loop stops.
-        let thread = Thread { [self] in
-            guard let p = create() else {
-                ready.signal()
-                return
-            }
-            let l = CFRunLoopGetCurrent()
-            CFRunLoopAddSource(l, CFMachPortCreateRunLoopSource(kCFAllocatorDefault, p, 0), .commonModes)
-            let kept = lock.withLock { () -> Bool in
-                guard !stopped else { return false } // gave up waiting for it
-                port = p
-                loop = l
-                return true
-            }
-            guard kept else {
-                CFMachPortInvalidate(p)
-                ready.signal()
-                return
-            }
-            // Note (Jiaxin Deng): macOS reports create()'s own disabling as tapDisabledByUserInput. Taken here, before the gate
-            // watches, it does not count as the user's input and end the request.
-            CFRunLoopRunInMode(.defaultMode, 0, false)
-            CGEvent.tapEnable(tap: p, enable: true)
-            ready.signal()
-            CFRunLoopRun()
-        }
-        thread.name = "voxtnew.screen.watch"
-        thread.qualityOfService = .userInteractive
-        thread.start()
-        guard ready.wait(timeout: .now() + 1) == .success, lock.withLock({ port != nil }) else {
-            stop()
-            return false
-        }
-        return true
-    }
-
-    /// A disabled tap that kept every requested event, or nil: macOS can
-    /// strip the keyboard's (EventTapValidation).
-    private func create() -> CFMachPort? {
-        let callback: CGEventTapCallBack = { _, type, event, user in
-            if let user { Unmanaged<WatchTap>.fromOpaque(user).takeUnretainedValue().handle(type, event) }
-            return Unmanaged.passUnretained(event)
-        }
-        guard let before = EventTapValidation.currentTaps(),
-              // Note (Jiaxin Deng): at the tail, after the hotkey tap, so a shortcut to Voxt that it swallows never arrives here.
-              let p = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .defaultTap,
-                                        eventsOfInterest: PressRules.watched, callback: callback,
-                                        userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return nil }
-        CGEvent.tapEnable(tap: p, enable: false)
-        guard let now = EventTapValidation.currentTaps(),
-              EventTapValidation.newTapHasRequiredEvents(eventMask: PressRules.watched, location: .cgSessionEventTap,
-                                                         processIdentifier: ProcessInfo.processInfo.processIdentifier,
-                                                         previousTapIDs: Set(before.map(\.eventTapID)), installedTaps: now) else {
-            CFMachPortInvalidate(p)
-            return nil
-        }
-        return p
-    }
-
-    func stop() {
-        let (p, l): (CFMachPort?, CFRunLoop?) = lock.withLock {
-            stopped = true
-            defer { port = nil; loop = nil }
-            return (port, loop)
-        }
-        if let p {
-            CGEvent.tapEnable(tap: p, enable: false)
-            CFMachPortInvalidate(p)
-        }
-        if let l { CFRunLoopStop(l) }
-    }
-
     /// In the user's input path: it does nothing after a watch's first input.
-    private func handle(_ type: CGEventType, _ event: CGEvent) {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            // Input may have passed unseen.
-            if let p = lock.withLock({ port }) {
-                CGEvent.tapEnable(tap: p, enable: true)
-                userInput()
-            }
-            return
-        }
+    func handle(_ type: CGEventType, _ event: CGEvent) {
         guard gate.waiting,
               PressRules.counts(type, userData: event.getIntegerValueField(.eventSourceUserData),
                                 keyCode: UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
@@ -166,7 +75,7 @@ private final class WatchTap: @unchecked Sendable {
         userInput()
     }
 
-    private func userInput() {
+    func userInput() {
         guard gate.userInput() else { return }
         DispatchQueue.global(qos: .userInteractive).async { [out] in out.notify(Method.screenUserInput, Empty()) }
     }

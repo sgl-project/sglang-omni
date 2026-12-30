@@ -125,7 +125,7 @@ func command(ctx context.Context, client *sglive.Client, turn *sglive.Turn, line
 		}
 		id := rand.Text()
 		turn.Sent(id)
-		return client.SendText(ctx, id, line, "")
+		return client.SendText(ctx, id, line, "", "")
 	}
 }
 

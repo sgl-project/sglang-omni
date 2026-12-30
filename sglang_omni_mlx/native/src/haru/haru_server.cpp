@@ -31,6 +31,36 @@ int HandleCapabilities(mg_connection *connection, void *data) {
   return 200;
 }
 
+// The name the page header shows: the repository of a Hugging Face snapshot,
+// otherwise the directory's own name.
+std::string ModelName(const std::filesystem::path &model_directory) {
+  const std::filesystem::path directory =
+      std::filesystem::canonical(model_directory);
+  const std::string prefix = "models--";
+  const std::string repository =
+      directory.parent_path().parent_path().filename().string();
+  if (directory.parent_path().filename() == "snapshots" &&
+      repository.starts_with(prefix)) {
+    std::string name = repository.substr(prefix.size());
+    const size_t separator = name.find("--");
+    if (separator != std::string::npos) {
+      name.replace(separator, 2, "/");
+    } else {
+    }
+    return name;
+  } else {
+  }
+  return directory.filename().string();
+}
+
+std::string CapabilitiesJson(const std::filesystem::path &model_directory,
+                             int input_sample_rate, int model_sample_rate) {
+  nlohmann::json capabilities =
+      haru::Capabilities(input_sample_rate, model_sample_rate);
+  capabilities["model"] = ModelName(model_directory);
+  return capabilities.dump();
+}
+
 class HaruServedModel : public asr_service::ServedModel {
 public:
   HaruServedModel(const std::filesystem::path &model_directory,
@@ -39,10 +69,13 @@ public:
       : model_(model_directory), tokenizer_(model_directory),
         instructions_(std::move(instructions)),
         input_sample_rate_(input_sample_rate),
-        capabilities_(
-            haru::Capabilities(input_sample_rate, model_.config().sample_rate)
-                .dump()) {
+        capabilities_(CapabilitiesJson(model_directory, input_sample_rate,
+                                       model_.config().sample_rate)) {
     mlx::core::set_cache_limit(asr_service::kDecodeBufferCacheLimitBytes);
+    // Keep the weights resident: a frame reads all of them.
+    mlx::core::set_wired_limit(
+        std::get<size_t>(mlx::core::device_info(mlx::core::Device::gpu)
+                             .at("max_recommended_working_set_size")));
     if (!reference_wav.empty()) {
       reference_ =
           haru::PrepareReference(reference_wav, model_.config().sample_rate);

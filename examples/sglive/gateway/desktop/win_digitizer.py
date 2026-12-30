@@ -325,7 +325,12 @@ class Receiver(threading.Thread):
     def run(self) -> None:
         # A process has one Raw Input target per collection. Respect other owners.
         try:
-            if registrations().keys() & {0, *USAGES} or self.closing.is_set():
+            if registrations().keys() & {0, *USAGES}:
+                logger.warning(
+                    "Skipping browser touch and pen input because a digitizer is already registered"
+                )
+                return
+            if self.closing.is_set():
                 return
             hwnd = create_window(
                 0, "STATIC", "", 0, 0, 0, 0, 0, HWND_MESSAGE, None, None, None

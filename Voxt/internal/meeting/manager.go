@@ -25,6 +25,8 @@ type Manager struct {
 	// there).
 	modeStarted func()
 
+	micDevices []string // input priority at meeting start
+
 	voice    *voiceRun
 	acoustic acousticSpeakers
 	speakers speakerTracker
@@ -131,6 +133,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	id := core.NewID(started)
 	m.id = id
 	m.mode = req.Mode
+	m.micDevices = req.MicDevices
 	m.state = StateStarting
 	m.jobGen = 0
 	m.timeline = newTimeline(m.cfg.Now, started)
@@ -279,6 +282,8 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not paused")
 	}
+	// Start the archive period before any new PCM can arrive: startTracks may
+	// deliver audio before it returns.
 	m.timeline.NoteResume()
 	if m.archive != nil {
 		// The tracks from before the pause have stopped: the files line up again here.
@@ -292,9 +297,28 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	runCtx := m.resumeContextLocked()
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
+		// A failed Resume is paused again: startTracks stopped what it opened,
+		// and the clock must not run while no track records.
+		m.mu.Lock()
+		rolledBack := m.id == id && m.state == StateRecording
+		if rolledBack {
+			m.state = StatePaused
+			m.snap.State = StatePaused
+			m.timeline.NotePause()
+			m.snap.Elapsed = m.timeline.Elapsed()
+		}
+		s := m.snap
+		m.mu.Unlock()
+		if rolledBack {
+			m.notify(s)
+		}
 		return err
 	}
 	m.mu.Lock()
+	if m.id != id || m.state != StateRecording {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: not paused")
+	}
 	m.snap.Elapsed = m.timeline.Elapsed()
 	m.mu.Unlock()
 	m.notify(m.Current())
@@ -360,7 +384,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		Status: store.MeetingDone, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
-	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
+	mistake := m.mistakeLocked(elapsed)
 	if !keep || mistake {
 		m.state = StateAsking
 		m.snap.State, m.snap.Stage = StateAsking, "" // no longer saving: it asks
@@ -568,14 +592,4 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 	endMerged(merged, end)
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
-}
-
-// noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
-func (m *Manager) noteSpeech(src Source) {
-	m.mu.Lock()
-	m.diag.track(src).speech = m.cfg.Now()
-	if m.timeline != nil {
-		m.heard = m.timeline.Elapsed()
-	}
-	m.mu.Unlock()
 }

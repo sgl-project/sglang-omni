@@ -84,7 +84,7 @@ func (c *player) step(t *testing.T, recorded string) {
 		id := rand.Text()
 		c.turn.Sent(id)
 		c.hand.Begin(id, &c.screen)
-		err = c.SendText(t.Context(), id, m.Text, m.App)
+		err = c.SendText(t.Context(), id, m.Text, m.App, "")
 	case "confirm":
 		err = c.Confirm(t.Context(), c.turn.Ask.ID, m.OK)
 	case "question_response":

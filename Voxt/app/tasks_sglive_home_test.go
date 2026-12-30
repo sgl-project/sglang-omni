@@ -103,12 +103,11 @@ func TestSGLiveLeavesTheKeyboardInATextField(t *testing.T) {
 			}
 		}
 	}
-	click(t, tt, "Your rules")
-	click(t, tt, "System prompt for Transcribe")
+	click(t, tt, "Find in settings")
 	if pid := front(); pid != 0 {
 		t.Errorf("in a text field: brought back %d", pid)
 	}
-	click(t, tt, "What the language model receives")
+	click(t, tt, "Show icons only")
 	if pid := front(); pid != 41 {
 		t.Errorf("on a button: brought back %d, want 41", pid)
 	}

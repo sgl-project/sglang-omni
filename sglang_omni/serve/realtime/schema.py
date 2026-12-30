@@ -150,12 +150,21 @@ class SamplingConfig(TypedDict, total=False):
     top_p: Annotated[float, Field(gt=0, le=1)]
     repetition_penalty: Annotated[float, Field(ge=1)]
     listen_prob_scale: Annotated[float, Field(ge=0)]
+    length_penalty: Annotated[float, Field(gt=0)]
     greedy: bool
     force_listen_count: Annotated[int, Field(ge=0)]
     max_new_tokens_per_unit: Annotated[int, Field(ge=1)]
     repetition_window_size: Annotated[int, Field(ge=1)]
+    listen_speak_decision_mode: Literal["legacy", "binary"]
+    speak_threshold: Annotated[float, Field(gt=0, lt=1)]
+    strict_unit: bool
+    log_prob: bool
     talker_temperature: Annotated[float, Field(ge=0, le=2)]
     talker_repetition_penalty: Annotated[float, Field(ge=1)]
+    duplex_protocol: Literal["chat", "fc"]
+    non_spoken_budget_while_listening: Annotated[int, Field(ge=0)]
+    non_spoken_budget_while_speaking: Annotated[int, Field(ge=0)]
+    tts_pad_protocol: Literal["legacy", "revised"]
     talker_top_k: Annotated[
         int, Field(ge=-1), AfterValidator(disabled_or_positive_top_k)
     ]
@@ -232,14 +241,18 @@ class SessionExtension(TypedDict, total=False):
     timebase: TimebaseConfig
     sampling: SamplingConfig
     priority_output_control: bool
+    tentative_barge_in: bool
     voice: str
     reference_audio: AudioReference
     tts_reference_audio: AudioReference
     max_slice_nums: Annotated[int, Field(ge=1)]
+    # Options of the Session's nodes by node name, for a graph whose nodes take options (a cascade).
+    nodes: dict[str, dict[str, object]]
     stack_frames: Annotated[int, Field(ge=1)]
     avatar: AvatarConfig
     # Options of the deployment's own engine by name, for an engine that takes them per session (Sophon-Realtime v2)
     engine: dict[str, object]
+    post_audio_instructions: str
 
 
 class FunctionTool(TypedDict, total=False):
@@ -288,6 +301,8 @@ class GrantedCapabilities(TypedDict, total=False):
     supports_resume: bool
     supports_natural_finish: bool
     supports_priority_output_control: bool
+    supports_tentative_barge_in: bool
+    tentative_barge_in: bool
     partial_style: PartialStyle
     pressure_policy: Literal["reject"]
     strict_order: bool
@@ -296,6 +311,7 @@ class GrantedCapabilities(TypedDict, total=False):
     avatar_settings: list[AvatarSetting]
     supports_instruction_updates: bool
     supports_sampling_updates: bool
+    supports_text_injection: bool
     skips_screen_blocks: bool
     voices: list[str]
     input_audio_channels: list[int]
@@ -366,11 +382,32 @@ class FunctionCallOutputItem(BaseModel):
     output: str
 
 
+class InputTextContent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["input_text"]
+    text: str
+
+
+class MessageItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+    type: Literal["message"]
+    role: Literal["user", "system"]
+    content: list[InputTextContent] = Field(min_length=1)
+
+
+ConversationItem = Annotated[
+    FunctionCallOutputItem | MessageItem,
+    Field(discriminator="type"),
+]
+
+
 class ConversationItemCreateEvent(ClientEvent):
-    """The result of a function call the session asked the client to run."""
+    """A function call output or an injected text message for the open session."""
 
     type: Literal["conversation.item.create"]
-    item: FunctionCallOutputItem
+    item: ConversationItem
 
 
 # The longest text a client asks the session to speak

@@ -305,6 +305,14 @@ class CoordinatorSessions:
         else:
             graph.output_control_sink = sink
 
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        graph = self.graphs.get(session_identity.id)
+        return bool(
+            graph is not None
+            and graph.session_identity == session_identity
+            and graph.tentative_barge_in_policy is not None
+        )
+
     def observe_graph_output(
         self,
         graph: SessionGraphRuntime,
@@ -1021,6 +1029,7 @@ class CoordinatorSessions:
         async def run() -> None:
             await self.completion_futures[request_id]
 
+        clean_close = False
         try:
             if operation in ("close", "read"):
                 await run()
@@ -1048,12 +1057,13 @@ class CoordinatorSessions:
                 and not future.cancelled()
                 and isinstance(future.exception(), asyncio.CancelledError)
             )
-            if (
+            clean_close = (
                 operation == "read"
                 and isinstance(exc, asyncio.CancelledError)
                 and session.is_closing
                 and not is_aborted
-            ):
+            )
+            if clean_close:
                 # note (CuzMi): Closing a session cancels its read, so a read cancel after the close began is the expected end.
                 pass
             else:
@@ -1075,7 +1085,9 @@ class CoordinatorSessions:
             self.session_stream_handlers.pop(request_id, None)
             future = self.completion_futures.get(request_id)
             if future is not None:
-                await self.release_submission(request_id, future)
+                await self.release_submission(
+                    request_id, future, clean_session_close=clean_close
+                )
             else:
                 pass
 

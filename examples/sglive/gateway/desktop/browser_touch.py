@@ -67,6 +67,7 @@ class BrowserInput:
             owner is not None
             and owner[1] is task
             and owner[0] is self.gateway.executor
+            and not self.gateway.native_controls_active
             and self.gateway.client_process_id is None
             and self.gateway.pending_confirm is None
         ):

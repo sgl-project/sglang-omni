@@ -3,220 +3,198 @@
   "kind": "overlay",
   "overlay": {
     "visible": true,
+    "shape": "strip",
+    "at_edge": true,
     "id": "fixture-live",
     "state": "recording",
-    "stage": "",
     "mode": "captions",
-    "progress": 0,
-    "collapsed": false,
-    "show_bar": true,
-    "show_expanded": true,
-    "show_asking": false,
-    "asking_text": "",
-    "asking_hint": "",
-    "keep_label": "",
-    "discard_label": "",
-    "show_finishing": false,
-    "live": true,
-    "paused": false,
-    "starting": false,
-    "status_text": "会议进行中",
+    "dot": "live",
     "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": true,
+    "time_stays": false,
     "mode_title": "字幕",
-    "mode_hint": "在字幕条中显示最新一句",
-    "finishing_text": "正在结束会议…",
-    "problem_key": "",
-    "problem_text": "",
-    "show_microphone": true,
-    "show_system": true,
-    "microphone_levels": [
-      0.1,
-      0.4,
-      0.8
-    ],
-    "system_levels": [
-      0.2,
-      0.5,
-      0.7
-    ],
-    "rows": null,
     "modes": [
       {
         "id": "meeting",
         "title": "会议",
-        "hint": "麦克风与系统音频",
+        "hint": "Zoom、Meet 或 Teams 通话",
         "selected": false
       },
       {
         "id": "captions",
         "title": "字幕",
-        "hint": "在字幕条中显示最新一句",
+        "hint": "给演讲、视频或你自己的幻灯片配字幕",
         "selected": true
       },
       {
         "id": "recording",
-        "title": "录音",
-        "hint": "仅麦克风",
+        "title": "语音备忘",
+        "hint": "边想边说，或现场的讲话",
         "selected": false
       }
     ],
-    "presenting": true,
-    "translation_on": true,
-    "target_title": "→ 简体中文",
+    "translates": true,
+    "target_title": "简体中文",
     "targets": [
       {
-        "id": "zh-Hans",
-        "title": "简体中文",
-        "hint": "",
-        "selected": true
+        "id": "",
+        "title": "不翻译",
+        "selected": false
       },
       {
         "id": "auto",
-        "title": "自动",
-        "hint": "",
+        "title": "自动（现在用：）",
         "selected": false
       },
       {
         "id": "en",
         "title": "英语",
-        "hint": "",
         "selected": false
+      },
+      {
+        "id": "zh-Hans",
+        "title": "简体中文",
+        "selected": true
       },
       {
         "id": "zh-Hant",
         "title": "繁体中文",
-        "hint": "",
         "selected": false
       },
       {
         "id": "ja",
         "title": "日语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "ko",
         "title": "韩语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "es",
         "title": "西班牙语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "fr",
         "title": "法语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "de",
         "title": "德语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "it",
         "title": "意大利语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "pt",
         "title": "葡萄牙语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "ru",
         "title": "俄语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "nl",
         "title": "荷兰语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "tr",
         "title": "土耳其语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "pl",
         "title": "波兰语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "uk",
         "title": "乌克兰语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "ar",
         "title": "阿拉伯语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "he",
         "title": "希伯来语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "hi",
         "title": "印地语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "th",
         "title": "泰语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "vi",
         "title": "越南语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "id",
         "title": "印度尼西亚语",
-        "hint": "",
         "selected": false
       },
       {
         "id": "ms",
         "title": "马来语",
-        "hint": "",
         "selected": false
       }
     ],
     "more_items": [
       {
-        "id": "dictionary",
-        "label": "词典…",
-        "selected": false,
-        "danger": false
+        "id": "only-translation",
+        "label": "只显示译文"
       },
       {
-        "id": "cancel",
-        "label": "取消会议",
-        "selected": false,
-        "danger": true
+        "id": "move",
+        "label": "移到顶部"
+      },
+      {
+        "id": "fold",
+        "label": "收起为小条"
+      },
+      {
+        "id": "copy",
+        "label": "复制转录稿",
+        "rule": true
+      },
+      {
+        "id": "context",
+        "label": "这场会议的背景…",
+        "rule": true
+      },
+      {
+        "id": "dictionary",
+        "label": "词典…"
+      },
+      {
+        "id": "discard",
+        "label": "丢弃会议…",
+        "danger": true,
+        "rule": true
       }
     ],
-    "card_size": 1
+    "note": "正在听…",
+    "rows": null
   }
 }

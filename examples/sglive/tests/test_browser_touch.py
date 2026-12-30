@@ -47,7 +47,15 @@ def desktop_hooks(
 
 @pytest.mark.parametrize(
     "source",
-    ["tap", "tap first", "mouse first", "queued tap", "late mouse", "fallback"],
+    [
+        "tap",
+        "tap first",
+        "mouse first",
+        "queued tap",
+        "late mouse",
+        "fallback",
+        "native question",
+    ],
 )
 def test_browser_tap_stops_once(source: str) -> None:
     """A browser tap stops the task once even when a promoted click also arrives."""
@@ -77,6 +85,14 @@ def test_browser_tap_stops_once(source: str) -> None:
                 assert allowed == {"chrome.exe", "msedge.exe"}
                 native = install.call_args.args[0]
                 gateway.task = task = asyncio.create_task(asyncio.Event().wait())
+                if source == "native question":
+                    gateway.client_process_id = None
+                    gateway.native_controls_active = True
+                    gateway.executor = Mock(stopped=asyncio.Event())
+                    gateway.question_owner = gateway.executor, task
+                    gateway.pending_question = (
+                        asyncio.get_running_loop().create_future()
+                    )
                 assert current() is task
                 if source in ("mouse first", "fallback"):
                     native(False)
@@ -169,7 +185,7 @@ def test_queued_tap_cannot_interrupt_a_different_target(change: str) -> None:
 
 @pytest.mark.parametrize("usage", [0, 1, 2, 4])
 def test_existing_digitizer_registration_is_not_replaced(
-    monkeypatch: pytest.MonkeyPatch, usage: int
+    monkeypatch: pytest.MonkeyPatch, usage: int, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(win_digitizer, "registrations", lambda: {usage: None})
     with patch.object(win_digitizer, "create_window") as create:
@@ -177,6 +193,7 @@ def test_existing_digitizer_registration_is_not_replaced(
         worker.run()
         assert worker.ready.is_set() and worker.hwnd is None
         create.assert_not_called()
+        assert "already registered" in caplog.text
 
 
 def test_registration_list_can_grow() -> None:
