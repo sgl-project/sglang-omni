@@ -3,6 +3,7 @@
 import asyncio
 import html
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
@@ -13,7 +14,9 @@ from gateway.executor.actions import (
     SENDS,
     is_checkout,
     is_command,
+    is_deletion_key,
     is_harmless_button,
+    is_risky_key,
     parse_action,
     presses_enter,
     presses_focused,
@@ -485,6 +488,133 @@ def test_a_new_message_in_a_contenteditable_textarea_is_not_a_repeat() -> None:
         "<form><textarea contenteditable=true>Red</textarea><button>Send</button></form>",
         check,
     )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["testpage_subject", "testpage_body", "toolbar_subject", "toolbar_body"],
+)
+def test_send_rechecks_standalone_mail_composer_without_form(case: str) -> None:
+    """Edits to a non-form mail composer or toolbar-wrapped Send must invalidate confirmation."""
+    if case.startswith("testpage_"):
+        content = (
+            Path(__file__).resolve().parents[1] / "testpage" / "mail.html"
+        ).read_text(encoding="utf-8")
+        edited = "#subject" if case == "testpage_subject" else "#body"
+        unrelated = None
+    else:
+        content = (
+            "<header><input id=search value=query></header>"
+            "<section id=compose>"
+            "<div class=line><input id=to type=email value=a@example.org></div>"
+            "<div class=line><input id=subject value=Plans></div>"
+            "<textarea id=msg>Red</textarea>"
+            "<div class=actions><button id=send type=button "
+            'onclick="window.sent.push([to.value,subject.value,msg.value])">Send</button></div>'
+            "</section><script>window.sent=[]</script>"
+        )
+        edited = "#subject" if case == "toolbar_subject" else "#msg"
+        unrelated = "#search"
+
+    async def check(page: Page) -> None:
+        if case.startswith("testpage_"):
+            await page.fill("#to", "a@example.org")
+            await page.fill("#subject", "Plans")
+            await page.fill("#body", "Red")
+        edits = iter(
+            (
+                (edited, "Blue"),
+                *((unrelated, "other") for _ in [0] if unrelated),
+            )
+        )
+
+        async def confirm(question: dict[str, str]) -> bool:
+            assert "Send" in question["target"]
+            next_edit = next(edits, None)
+            if next_edit is not None:
+                selector, value = next_edit
+                await page.eval_on_selector(
+                    selector, "(field, value) => { field.value = value }", value
+                )
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            retry = {"action": "enter", "ask": True}
+            assert await runner.allowed(retry, None)
+            await runner.execute(retry)
+        if case.startswith("testpage_"):
+            result = await page.locator("#result").inner_text()
+            assert "Blue" in result
+        else:
+            expected = (
+                ["a@example.org", "Blue", "Red"]
+                if case == "toolbar_subject"
+                else ["a@example.org", "Plans", "Blue"]
+            )
+            assert await page.evaluate("window.sent") == [expected]
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "attr", ["contenteditable", 'contenteditable="plaintext-only"']
+)
+def test_send_rechecks_and_distinguishes_shorthand_contenteditable(attr: str) -> None:
+    """Standalone contenteditable composers without =true must recheck edits and track new drafts."""
+    content = (
+        f"<section><div id=msg {attr}>Red</div>"
+        "<div class=actions><button id=send type=button>Send</button></div></section>"
+    )
+
+    async def check(page: Page) -> None:
+        async def confirm(question: dict[str, str]) -> bool:
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Edited'")
+            return True
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "enter", "ask": True}, None)
+            runner.confirm = decline
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#msg", "e => e.textContent = 'Blue'")
+            assert await runner.allowed({"action": "enter"}, None)
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main>",
+        "<div id=root><header><input id=search value=first></header>"
+        "<main><button id=send type=button>Send</button></main></div>",
+    ],
+)
+def test_standalone_send_without_composer_ignores_unrelated_header_input(
+    content: str,
+) -> None:
+    """An unrelated header search field must not bypass repeat-send confirmation."""
+
+    async def check(page: Page) -> None:
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        await page.focus("#send")
+        async with runner.reading():
+            assert await runner.allowed({"action": "enter"}, None)
+            await page.eval_on_selector("#search", "e => e.value = 'second'")
+            assert not await runner.allowed({"action": "enter"}, None)
+
+    run_on_page(content, check)
 
 
 def test_an_approved_repeat_on_a_row_goes_through() -> None:
@@ -1661,6 +1791,52 @@ def test_enter_in_a_field_of_a_checkout_page_asks_first(
     on_shop({url: content}, check)
 
 
+@pytest.mark.parametrize(
+    "markup,change",
+    [
+        (
+            "<button id=first>Pay $20</button><button id=second>Pay $200</button>",
+            "document.querySelector('#second').focus()",
+        ),
+        (
+            "<button id=first>Pay for the full order including shipping and applicable sales tax: $20</button>",
+            "document.querySelector('#first').textContent += '0'",
+        ),
+        (
+            "<form><input id=first><button disabled>Send</button></form>",
+            "document.querySelector('button').disabled = false",
+        ),
+    ],
+)
+def test_checkout_key_rejects_a_target_change_before_the_question(
+    monkeypatch: pytest.MonkeyPatch,
+    markup: str,
+    change: str,
+) -> None:
+    """Enter could activate a different button, a new amount or a newly enabled Send."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#first")
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        presses_checkout = runner.presses_checkout
+
+        async def change_target(action: dict[str, str], activates: bool) -> bool:
+            checkout = await presses_checkout(action, activates)
+            await page.evaluate(change)
+            return checkout
+
+        monkeypatch.setattr(runner, "presses_checkout", change_target)
+        async with runner.reading():
+            with pytest.raises(PlaywrightError, match="confirmation target changed"):
+                await runner.allowed({"action": "key", "key": "Enter"}, None)
+        confirm.assert_not_awaited()
+        assert not runner.handles
+
+    on_shop({SHOP: markup}, check)
+
+
 def test_the_next_step_of_a_checkout_is_not_called_a_repeat() -> None:
     async def check(page) -> None:
         asked: list[dict] = []
@@ -1895,6 +2071,199 @@ def test_presses_focused_and_enter_recognize_modified_activation_shortcuts(
     """Modified Space and Enter shortcuts must classify as activating without matching literal plus."""
     assert presses_focused(action) is expected_focused
     assert presses_enter(action) is expected_enter
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_deletion",
+    [
+        ("Delete", True),
+        ("Backspace", True),
+        ("ForwardDelete", True),
+        ("NumpadDecimal", True),
+        ("Shift+ForwardDelete", True),
+        ("Command+NumpadDecimal", True),
+        ("++NumpadDecimal", True),
+        ("++ForwardDelete", True),
+        ("Control+ForwardDelete", True),
+        ("Numpad0", False),
+        ("NumpadAdd", False),
+        ("NumpadEnter", False),
+        ("Enter", False),
+        ("Escape", False),
+        ("KeyW", False),
+        ("Space", False),
+        ("+", False),
+        ("", False),
+    ],
+)
+def test_is_deletion_key_recognizes_forward_delete_and_numpad_decimal(
+    shortcut: str, expected_deletion: bool
+) -> None:
+    """ForwardDelete and Playwright NumpadDecimal count as deletion keys alongside Delete and Backspace."""
+    assert is_deletion_key(shortcut) is expected_deletion
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_risky",
+    [
+        ("Shift+ForwardDelete", True),
+        ("ShiftLeft+Delete", True),
+        ("ShiftRight+Delete", True),
+        ("ShiftLeft+ForwardDelete", True),
+        ("ShiftRight+ForwardDelete", True),
+        ("Shift+NumpadDecimal", True),
+        ("ShiftLeft+NumpadDecimal", True),
+        ("ShiftRight+NumpadDecimal", True),
+        ("ShiftLeft+++Delete", True),
+        ("++ShiftLeft+Delete", True),
+        ("Command+Shift+ForwardDelete", True),
+        ("Command+Shift+NumpadDecimal", True),
+        ("Command+ShiftLeft+Backspace", True),
+        ("Command+ShiftRight+Delete", True),
+        ("ControlOrMeta+ShiftLeft+Backspace", True),
+        ("ControlOrMeta+ShiftRight+NumpadDecimal", True),
+        ("MetaLeft+Shift+Backspace", True),
+        ("MetaRight+Shift+Delete", True),
+        ("MetaLeft+ShiftLeft+Backspace", True),
+        ("MetaRight+ShiftRight+Delete", True),
+        ("MetaLeft+ShiftLeft+ForwardDelete", True),
+        ("MetaRight+ShiftRight+NumpadDecimal", True),
+        ("Command+Option+ForwardDelete", True),
+        ("Command+Option+NumpadDecimal", True),
+        ("Command+AltLeft+Backspace", True),
+        ("Command+AltRight+Delete", True),
+        ("ControlOrMeta+AltLeft+Backspace", True),
+        ("ControlOrMeta+AltRight+NumpadDecimal", True),
+        ("MetaLeft+Option+Backspace", True),
+        ("MetaRight+Alt+Delete", True),
+        ("MetaLeft+AltLeft+Backspace", True),
+        ("MetaRight+AltRight+Delete", True),
+        ("MetaLeft+AltLeft+ForwardDelete", True),
+        ("MetaRight+AltRight+NumpadDecimal", True),
+        ("MetaLeft+++AltLeft+++Backspace", True),
+        ("Delete", False),
+        ("ForwardDelete", False),
+        ("NumpadDecimal", False),
+        ("Backspace", False),
+        ("Shift+Backspace", False),
+        ("ShiftLeft+Backspace", False),
+        ("ShiftRight+Backspace", False),
+        ("AltLeft+Backspace", False),
+        ("AltRight+Backspace", False),
+        ("AltLeft+Delete", False),
+        ("AltRight+NumpadDecimal", False),
+        ("Control+Delete", False),
+        ("ControlLeft+Delete", False),
+        ("ControlRight+Backspace", False),
+        ("ControlLeft+NumpadDecimal", False),
+        ("MetaLeft+Backspace", False),
+        ("MetaRight+Delete", False),
+        ("MetaLeft+NumpadDecimal", False),
+        ("MetaLeft+ShiftLeft+Escape", False),
+        ("MetaLeft+AltLeft+Escape", False),
+        ("MetaLeft+KeyW", False),
+        ("AltLeft+F4", False),
+        ("ShiftLeft+Numpad0", False),
+        ("MetaLeft+ShiftLeft+a", False),
+        ("", False),
+    ],
+)
+def test_is_risky_key_recognizes_permanent_deletion_codes_and_sided_modifiers(
+    shortcut: str, expected_risky: bool
+) -> None:
+    """Permanent deletion shortcuts using ForwardDelete, NumpadDecimal, or sided modifiers must ask."""
+    assert is_risky_key(shortcut) is expected_risky
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_asks",
+    [
+        ("NumpadDecimal", True),
+        ("ForwardDelete", True),
+        ("Numpad0", False),
+    ],
+)
+def test_marked_forward_delete_and_numpad_decimal_keep_ask_confirmation(
+    shortcut: str, expected_asks: bool
+) -> None:
+    """An explicit ask mark on ForwardDelete or NumpadDecimal must not be dropped as needless."""
+    page_html = "<input id=box value=hello>"
+
+    async def check(page: Page) -> None:
+        await page.focus("#box")
+        await page.eval_on_selector("#box", "e=>e.setSelectionRange(1,1)")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        allowed = await runner.allowed(
+            {"action": "key", "key": shortcut, "ask": True}, None
+        )
+        assert allowed is (not expected_asks)
+        assert confirm.await_count == int(expected_asks)
+        if shortcut == "NumpadDecimal":
+            await executor_browser.press_shortcut(page, shortcut)
+            assert await page.eval_on_selector("#box", "e=>e.value") == "hllo"
+        else:
+            pass
+
+    run_on_page(page_html, check)
+
+
+@pytest.mark.parametrize(
+    "shortcut, expected_key, expected_code, expected_meta, expected_alt, expected_shift",
+    [
+        ("ShiftLeft+Delete", "Delete", "Delete", False, False, True),
+        ("ShiftRight+Delete", "Delete", "Delete", False, False, True),
+        ("ShiftLeft+++Delete", "Delete", "Delete", False, False, True),
+        ("MetaLeft+ShiftLeft+Backspace", "Backspace", "Backspace", True, False, True),
+        ("MetaRight+ShiftRight+Delete", "Delete", "Delete", True, False, True),
+        ("MetaLeft+AltLeft+Backspace", "Backspace", "Backspace", True, True, False),
+        (
+            "MetaRight+AltRight+NumpadDecimal",
+            "Delete",
+            "NumpadDecimal",
+            True,
+            True,
+            False,
+        ),
+    ],
+)
+def test_playwright_permanent_deletion_shortcuts_ask_before_dispatch(
+    shortcut: str,
+    expected_key: str,
+    expected_code: str,
+    expected_meta: bool,
+    expected_alt: bool,
+    expected_shift: bool,
+) -> None:
+    """Sided-modifier and NumpadDecimal permanent deletion shortcuts ask first and dispatch matching browser events."""
+    page_html = (
+        "<input id=box value=hello>"
+        "<script>window.events=[];addEventListener('keydown',e=>window.events.push("
+        "{key:e.key,code:e.code,meta:e.metaKey,alt:e.altKey,shift:e.shiftKey}));</script>"
+    )
+
+    async def check(page: Page) -> None:
+        await page.focus("#box")
+        await page.eval_on_selector("#box", "e=>e.setSelectionRange(1,1)")
+        confirm = AsyncMock(return_value=False)
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert not await runner.allowed({"action": "key", "key": shortcut}, None)
+        assert confirm.await_count == 1
+        assert await page.eval_on_selector("#box", "e=>e.value") == "hello"
+
+        await executor_browser.press_shortcut(page, shortcut)
+        events = await page.evaluate("window.events")
+        assert events[-1] == {
+            "key": expected_key,
+            "code": expected_code,
+            "meta": expected_meta,
+            "alt": expected_alt,
+            "shift": expected_shift,
+        }
+
+    run_on_page(page_html, check)
 
 
 @pytest.mark.parametrize(
@@ -2287,11 +2656,21 @@ def test_click_checks_the_button_activated_by_a_label(
             "<label for=go>Next</label><form method=post><button id=go>Next</button></form>",
             True,
         ),
+        (
+            "<label for=go>Next</label><form method=post><input id=go type=image alt=Next></form>",
+            True,
+        ),
+        (
+            "<label for=go>Next</label><form method=post><input id=go type=image alt=Next formmethod=get></form>",
+            False,
+        ),
     ],
 )
 def test_a_label_waits_for_the_words_as_its_button_does(
     markup: str, waits: bool
 ) -> None:
+    """A label could submit an image button's POST before a spoken stop was heard."""
+
     async def check(page: Page) -> None:
         runner = Executor("", "", Tabs([page]), no_events, decline)
         action = {"action": "click", "x": 40, "y": 40}

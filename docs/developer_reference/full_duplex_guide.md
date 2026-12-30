@@ -24,7 +24,7 @@ Then add what the strategy needs:
 | Native: MiniCPM-o | `uv pip install onnx einops` (the `minicpm-o` extra) | `hf download openbmb/MiniCPM-o-4_5` |
 | Native: PersonaPlex / Moshi | `pyloudnorm`, only for PersonaPlex recorded voice prompts | `hf download nvidia/personaplex-7b-v1` (gated) or `hf download kyutai/moshiko-pytorch-bf16` / `kyutai/moshika-pytorch-bf16` (open) |
 | Native: Nemotron VoiceChat | None | `hf download nvidia/NVIDIA-NemotronLabs-VoiceChat-11B` (the tokenizer comes from `nvidia/NVIDIA-Nemotron-Nano-9B-v2`; see [Nemotron VoiceChat](../cookbook/nemotron_voicechat.md)) |
-| Native: Haru | `haru-speech==0.1.1` (the `haru` extra) | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
+| Native: Haru | None | `hf download higurashi-ai/Haru-4B` or `hf download higurashi-ai/Haru-122B-A10B-Preview` (see [Haru](../cookbook/haru.md)) |
 | Native: AmphionLive-1.0 | None | `hf download AmphionLive/AmphionLive-1.0-9B` (or `4B`, `1.7B`) and `AmphionLive/AmphionLive-1.0-Talker`, exported with `scripts/export_amphionlive.py` (see [AmphionLive-1.0](../cookbook/amphionlive.md)) |
 | Turn-based: Fish Realtime1-Mini | S2-Pro codec dependencies | [Fish Audio Realtime1-Mini](../cookbook/fishaudio_realtime1_mini.md) |
 | Turn-based: Qwen3-Omni | None | `hf download Qwen/Qwen3-Omni-30B-A3B-Instruct` |
@@ -44,7 +44,7 @@ A session server accepts only realtime sessions; serve the model's default pipel
 
 ### Native Full Duplex: MiniCPM-o
 
-[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is served for full duplex with its `session` variant; [MiniCPM-o](../cookbook/minicpm_o.md) covers its installation and chat usage.
+[MiniCPM-o 4.5](https://huggingface.co/openbmb/MiniCPM-o-4_5) is served for full duplex with its `session` variant; [MiniCPM-o 4.5](../cookbook/minicpm_o_4_5.md) covers its installation and chat usage.
 
 ```bash
 python -m sglang_omni.cli serve \
@@ -77,7 +77,7 @@ sgl-omni config resolve --model-path openbmb/MiniCPM-o-4_5 --variant session
 | `speech.n_timesteps` | 5 | Flow-matching steps per audio chunk; fewer steps decode faster at some cost in voice quality |
 | `speech.enable_fused_qkv` | `false` | Fuse the query, key and value projections for streamed Flow attention with shared weight storage. On Ascend 910C at concurrency 4, the requalified benchmark showed 21.2% fewer unit deadline misses, 6.6% higher p99 unit lag and a 10.9% larger simulated p90 startup buffer. Four-stream Ascend comparisons showed numerical differences from separate projections. The H200 comparison with chunk graphs and compilation enabled was neutral within run-to-run variation. See the [Ascend results](https://github.com/sgl-project/sglang-omni/pull/4572#issuecomment-7608677478) and [H200 results](https://github.com/sgl-project/sglang-omni/issues/4843#issuecomment-7359204101) |
 | `speech.enable_chunk_cuda_graph` | `true` | Replay the voice decoder's flow from the CUDA graphs described below; `false` decodes every chunk eagerly and skips their capture at startup |
-| `speech.enable_chunk_npu_graph` | `false` | Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the [Ascend NPU recipe](../cookbook/minicpm_o.md#ascend-npu) |
+| `speech.enable_chunk_npu_graph` | `false` | Opt-in Ascend graph replay for FP32 Speech; requires the graph-compatible Host queues in the [Ascend NPU recipe](../cookbook/minicpm_o_4_5.md#ascend-npu) |
 | `speech.chunk_npu_graph_max_streams` | `1` | Maximum Ascend Flow graph width when enabled, from 1 to 4. Larger widths require more device memory. Batches beyond the limit run eagerly. |
 | `speech.gather_window_ms` | 22.5 | How long an idle speech stage waits for the other conversations' next second so it can decode them together; the wait ends once every open conversation has one. `0` decodes what is ready |
 | `stages.thinker/talker.engine.enable_torch_compile` | `false` | Compiles every decode graph batch size; adds minutes to startup |
@@ -226,10 +226,9 @@ The whole session is one response, and every unit brings 80 ms of agent audio, s
 
 ### Native Full Duplex: Haru
 
-[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, install the Haru extra and start the realtime server (`--model-path` also accepts a local checkpoint directory):
+[Haru-4B](https://huggingface.co/higurashi-ai/Haru-4B) and [Haru-122B-A10B-Preview](https://huggingface.co/higurashi-ai/Haru-122B-A10B-Preview) serve full-duplex conversations on `/v1/realtime`; [Haru](../cookbook/haru.md) covers installation, options, and benchmarks. On Linux with CUDA, start the realtime server (`--model-path` also accepts a local checkpoint directory):
 
 ```bash
-uv pip install --prerelease=allow -e '.[haru]'
 # Haru-4B on one GPU
 sgl-omni serve --model-path higurashi-ai/Haru-4B --enable-realtime --port 8000
 # Haru-122B-A10B-Preview on four 80 GB GPUs (TP=4)

@@ -633,6 +633,37 @@ func TestKeyboardLit(t *testing.T) {
 			}
 		}
 	}
+	for _, row := range keyboardRows {
+		for _, k := range row {
+			switch k.id {
+			case "shift-left", "shift-right":
+				if k.legend != "⇧" || k.name != "shift" {
+					t.Errorf("%s: got legend %q name %q, want ⇧ / shift", k.id, k.legend, k.name)
+				}
+			case "control-left":
+				if k.legend != "⌃" || k.name != "control" {
+					t.Errorf("%s: got legend %q name %q, want ⌃ / control", k.id, k.legend, k.name)
+				}
+			case "option-left", "option-right":
+				if k.legend != "⌥" || k.name != "option" {
+					t.Errorf("%s: got legend %q name %q, want ⌥ / option", k.id, k.legend, k.name)
+				}
+			case "command-left", "command-right":
+				if k.legend != "⌘" || k.name != "command" {
+					t.Errorf("%s: got legend %q name %q, want ⌘ / command", k.id, k.legend, k.name)
+				}
+			}
+		}
+	}
+	// At the minimum 680 DIP window and 125% interface scale, the keyboard
+	// must scale down to fit inside the dialog content width without clipping.
+	scaled := &ui.Theme{FontSize: baseFontSize * 1.25}
+	dw, _ := onboardingDialogSize(scaled, 680, 560)
+	avail := dw - 2*px(scaled, obPadX) - 2*hairline
+	unit, gap, scale := keyboardMetrics(scaled, avail)
+	if rowW := keyboardRowWidth(unit, gap); rowW > avail+0.01 || scale >= 1 {
+		t.Errorf("680 DIP @ 125%%: rowW %.2f (scale %.3f) exceeds avail %.2f", rowW, scale, avail)
+	}
 }
 
 // TestOnboardingWalk walks the whole guide with its own buttons, from

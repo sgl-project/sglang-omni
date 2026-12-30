@@ -27,6 +27,7 @@ from gateway.session import speech as speech_module
 from gateway.session import tts as tts_module
 from gateway.session.front import REQUEST_ID
 from gateway.session.memory import EventKind
+from gateway.session.routing import WaitingRequest
 from gateway.session.tts import (
     InterruptedSpeech,
     SpeechConfig,
@@ -801,6 +802,63 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(sending.wait(), timeout=5)
         return resume, pending
 
+    async def test_typed_answer_stops_only_the_matching_question(self) -> None:
+        """A question could start or keep playing after the browser accepted its answer."""
+        gateway = self.gateway
+        gateway.task = asyncio.current_task()
+        owner = gateway.executor = gateway.make_executor(
+            False, gateway.on_executor_event
+        )
+        owner.may_act.set()
+        for chunks in ((), (bytes(2400),)):
+            stream = PcmStream(*chunks, pause=True)
+            self.response = httpx.Response(200, stream=stream)
+            question = asyncio.create_task(gateway.ask_user("Which month?", owner))
+            await asyncio.wait_for(stream.paused.wait(), timeout=5)
+            question_id = gateway.question_id
+            await gateway.answer_question(question_id - 1, "April")
+            await gateway.answer_question(question_id, "  ")
+            assert not stream.closed and not question.done()
+            await gateway.answer_question(question_id, "May")
+            assert await question == "May"
+            assert stream.closed
+            assert self.events[-1] == {
+                "type": "tts_stop",
+                "speech_id": self.synthesizer.next_speech_id,
+                "reason": "superseded",
+            }
+
+        self.response = httpx.Response(200, content=bytes(2400))
+        await gateway.on_executor_event({"type": "done", "answer": "May report."})
+        await self.finish_stream()
+        await gateway.answer_question(question_id, "June")
+        assert self.events[-1]["type"] == "tts_done"
+        assert not any("speech interrupted" in line for line in gateway.memory.lines())
+
+    async def test_typed_answer_leaves_a_replacement_playing(self) -> None:
+        """A newer reply can already own the speaker when the answer arrives."""
+        gateway = self.gateway
+        gateway.task = asyncio.current_task()
+        owner = gateway.executor = gateway.make_executor(
+            False, gateway.on_executor_event
+        )
+        owner.may_act.set()
+        question = asyncio.create_task(gateway.ask_user("Which month?", owner))
+        await asyncio.sleep(0)
+        await self.finish_stream()
+        replacement = PcmStream(bytes(2400), pause=True)
+        self.response = httpx.Response(200, stream=replacement)
+        await gateway.broadcast(
+            {"type": "assistant_message", "kind": "progress", "text": "Checking."}
+        )
+        await asyncio.wait_for(replacement.paused.wait(), timeout=5)
+        await gateway.answer_question(gateway.question_id, "May")
+        assert await question == "May"
+        assert not replacement.closed
+        await self.synthesizer.cancel(
+            "shutdown", emit_stop=False, record_interruption=False
+        )
+
     async def test_quiet_progress_keeps_captions_and_requested_speech(self) -> None:
         """An automatic update must not cut off the status the user just asked for."""
         quiet = from_command_line(["--no-tts-progress"])
@@ -816,7 +874,7 @@ class GatewaySpeechTest(unittest.IsolatedAsyncioTestCase):
         assert self.events[-1]["text"] == "Comparing"
         assert not any(event["type"] == "tts_stop" for event in self.events)
 
-        self.gateway.waiting.append("Open the report")
+        self.gateway.waiting.append(WaitingRequest("Open the report", from_text=False))
         await self.gateway.ask_about_waiting()
         await self.finish_stream()
         spoken = [json.loads(request.content)["input"] for request in self.requests]

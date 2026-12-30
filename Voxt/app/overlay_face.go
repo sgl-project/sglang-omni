@@ -37,7 +37,18 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	if c.Preferences().ReduceTransparency {
 		alpha = 1
 	}
-	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
+	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha).Background(faceFill(c, alpha))
+}
+
+// faceFill is the face's fill at opacity alpha. The native window's dark
+// vibrancy is gray, so pure black shows black through the face instead, as
+// the Settings preview does.
+func faceFill(c *ui.Context, alpha float32) ui.Color {
+	fill := voiceFaceFill(c.Theme(), alpha)
+	if black := ui.Hex("#000000"); c.Vibrancy() && tok(c.Theme()).Bg == black {
+		return fill.Over(black)
+	}
+	return fill
 }
 
 // Fade the top highlight into the original fill before the transcript starts.
@@ -53,7 +64,6 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Preferences().ReduceTransparency || alpha >= 1 {
 		return face
 	}
-	tint := voiceFaceFill(c.Theme(), 1)
 	// Fade only the top 18 points, including on tall result cards.
 	fade := min(float32(.06), 1-alpha, max(0, alpha-.5))
 	end := float32(18) / float32(max(18, height))
@@ -61,15 +71,23 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Theme().Dark {
 		rim = .32
 	}
-	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: tint.Alpha(alpha - fade), To: tint.Alpha(alpha), End: end})
+	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: faceFill(c, alpha-fade), To: faceFill(c, alpha), End: end})
 	return face.BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
 }
 
 // sessionCardTheme is the one appearance source shared by the transcription,
 // translation, Rewrite and Vocode cards. hideScrollbar is for cards that fade
 // overflowing content instead; the live recording preview keeps its scrollbar.
-func sessionCardTheme(palette string, dark, black, hideScrollbar bool) *ui.Theme {
+func sessionCardTheme(palette, tint string, dark, black, hideScrollbar bool) *ui.Theme {
 	theme := overlayThemeMode(palette, dark, black)
+	if tint != "" {
+		k := tok(theme)
+		strength := float32(.16)
+		if theme.Dark {
+			strength = .21
+		}
+		theme.Panel = popAt(k, 1).Mix(ui.Hex(tint), strength)
+	}
 	if hideScrollbar {
 		theme.Scrollbar = ui.Transparent
 	}

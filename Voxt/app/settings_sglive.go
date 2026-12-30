@@ -28,9 +28,13 @@ func sgliveSection(c *ui.Context, state settingsSGLiveViewState, actions setting
 		sgliveConsent(c, "sglive-hearing", i18n.T("What SGLive sends to the speech service"), state.Hearing, actions.allowSGLiveHearing)
 	})
 	settingGroup(c, "", func() {
-		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), state.KeysDo, state.KeysNote,
-			func() { problemLines(c, state.Problems) }, func() { keyButton(c, state.Key, actions) })
-		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), i18n.T("Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive."), "",
+		settingRowWith(c, "sglive-keys-row", i18n.T("Shortcut"), "", state.KeysDo, func() {
+			if state.KeysNote != "" {
+				caption(c, state.KeysNote)
+			}
+			problemLines(c, state.Problems)
+		}, func() { keyButton(c, state.Key, actions) })
+		settingRowWith(c, "sglive-stop-row", i18n.T("Stop"), "", i18n.T("Stops what SGLive is doing, or cancels what it asks you. It can be the same as the shortcut that opens SGLive."),
 			func() { problemLines(c, state.StopProblems) }, func() { keyButton(c, state.StopKey, actions) })
 		title := i18n.T("Larger floating bar")
 		settingRowNote(c, "sglive-large-bar-row", title, i18n.T("Use larger text, buttons and captions the next time you open SGLive."), func() {
@@ -86,7 +90,8 @@ func sgliveSteps(c *ui.Context, state settingsSGLiveViewState, actions settingsS
 func sgliveModels(c *ui.Context, state settingsSGLiveViewState, actions settingsSGLiveActions) {
 	title, note := i18n.T("Model"), i18n.T("The model must see pictures. When you choose one, and each time SGLive opens, Voxt sends its service one small test picture.")
 	if len(state.Models) == 0 {
-		note = i18n.T("No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.")
+		note = i18n.Platform("No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this Mac. ChatGPT sign-in does not work here.",
+			"No LLM service is ready that SGLive can use. Add one with an API key and an https address, or a server on this PC. ChatGPT sign-in does not work here.")
 	}
 	if state.Address != "" {
 		note = state.Address + "\n" + note
@@ -145,7 +150,8 @@ func sgliveStatus(c *ui.Context, state settingsSGLiveViewState, actions settings
 	if state.Next != "" {
 		note = state.Next
 	}
-	settingRowWith(c, "sglive-open-row", "SGLive", i18n.T("Open shows the bar with the microphone off. Click the microphone on the bar to speak, or type there."), note, func() {
+	settingRowWith(c, "sglive-open-row", "SGLive", "", i18n.T("Open shows the bar with the microphone off. Click the microphone on the bar to speak, or type there."), func() {
+		caption(c, note)
 		if state.Problem != "" {
 			warnLine(c, state.Problem)
 		}
