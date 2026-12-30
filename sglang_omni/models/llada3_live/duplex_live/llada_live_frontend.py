@@ -15,6 +15,7 @@ from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.sampling.sampling_params import SamplingParams
 
+from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.prefill_inputs import (
@@ -39,6 +40,7 @@ from sglang_omni.models.llada3_live.duplex_live.system_prompt import session_pro
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionAdapter
+from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
@@ -196,6 +198,21 @@ class LLaDA3LiveAdapter(ARSessionAdapter):
             ],
             "owner": sid,
         }
+
+    def plan_history_cut(
+        self,
+        identity: SessionIdentity,
+        request_data: SGLangARRequestData,
+        history_length: int,
+        history_capacity: int,
+    ) -> HistoryCut | None:
+        if history_length > history_capacity:
+            # note (Junnan Li): Past this point the scheduler would shorten the chunk's token budget, and a reply cut before its closing token reads as a broken frame.
+            raise ContextExhaustedError(
+                f"{ContextExhaustedError.CODE}: the call reached the Thinker's context of {CONTEXT_LENGTH} tokens. Start a new session."
+            )
+        else:
+            return None
 
     def result(
         self, identity: SessionIdentity, data: SGLangARRequestData
@@ -388,8 +405,8 @@ class LLaDA3LiveEngine:
             )
         )
         if len(ids) + len(self.chunk) + MAX_DUPLEX_TOKENS > CONTEXT_LENGTH:
-            raise ValueError(
-                "The instructions leave no room for audio in the Thinker's context"
+            raise ContextExhaustedError(
+                f"{ContextExhaustedError.CODE}: the instructions take {len(ids)} tokens and leave no room for audio in the Thinker's context of {CONTEXT_LENGTH} tokens"
             )
         else:
             return ids
