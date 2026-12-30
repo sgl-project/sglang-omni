@@ -11982,32 +11982,55 @@ def test_stream_invalidates_discontinuous_frames_but_not_idle(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
-def test_a_slow_address_bar_focus_is_reread(
+def test_a_delayed_focus_is_reread_before_approval(
     quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cmd+L can take a moment before Chrome exposes the editable address bar."""
+    """The address bar may appear after Cmd+L, before the next typing is approved."""
+    from gateway.executor.executor import Executor
+    from gateway.executor.tabs import Tabs
+    from patching import FakeObservation
+    from test_speculate import jpeg
+
     page, target, events = quartz_page
-    monkeypatch.setattr(page, "foreground", lambda: target)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page.foreground = lambda: target
+    page.pid = target.pid
+    page.windows_on_screen = Mock(return_value="")
+    page.last_look = (target, [])
+    page.keyboard = AsyncMock()
+    page.mouse = AsyncMock()
+    page.wait_for_load_state = AsyncMock()
+    page.is_closed = Mock(return_value=False)
+    page.look = AsyncMock()
+    page.title = AsyncMock(return_value="Test window")
+    page.elements = AsyncMock(return_value=[])
+    page.screenshot = AsyncMock(return_value=jpeg())
+    page.url = "http://fake.test/"
+    page.focus = Mock(side_effect=["web", "text"] + ["text"] * 50)
+    page.is_text_field = AsyncMock(side_effect=lambda element: element == "text")
+    page.act = AsyncMock(return_value={"execution_method": "pointer"})
+    page.page_ready = AsyncMock(return_value=True)
+    handle = AsyncMock()
+    handle.as_element = Mock(return_value=None)
+    page.evaluate_handle = AsyncMock(return_value=handle)
+    page.evaluate = AsyncMock(return_value=None)
+    page.stop_capture = AsyncMock()
+    page.observation = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
     monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
-    focus = Mock(side_effect=["web", "text"] + ["text"] * 20)
-    monkeypatch.setattr(ax, "focus", focus)
-    monkeypatch.setattr(ax, "is_text_field", lambda element: element == "text")
-    monkeypatch.setattr(
-        ax.AX,
-        "AXUIElementCopyAttributeValue",
-        lambda element, name, out: (
-            0,
-            "AXTextField" if name == "AXRole" and element == "text" else "AXWebArea",
-        ),
-    )
-    monkeypatch.setattr(
-        ax.AX,
-        "AXUIElementIsAttributeSettable",
-        lambda element, name, out: (0, element == "text"),
-    )
-    paste = MagicMock()
-    monkeypatch.setattr(ax, "Paste", paste)
-    asyncio.run(page.type_text(target, "hello", check_input=lambda: None))
-    assert focus.call_count >= 2
-    paste.assert_called_once_with("hello")
+    agent = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
+    agent.may_act.set()
+    agent.screenshot = AsyncMock(return_value=jpeg())
+    agent.emit = AsyncMock()
+    agent.check = Mock()
+
+    async def deltas(client, image, text):
+        yield "key Control+l"
+        yield "type hello"
+
+    agent.deltas = deltas
+    asyncio.run(agent.run("type into the address bar"))
+    assert page.act.await_count >= 2

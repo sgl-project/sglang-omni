@@ -1363,14 +1363,6 @@ class DesktopPage:
     ) -> bool:
         """Whether the text went into a field that the page rebuilt after the approval."""
         element = ax.focus(target.pid)
-        for _ in range(15):
-            if element is None or ax.is_text_field(element):
-                break
-            # Chrome can expose the address bar a moment after Cmd+L. Only a
-            # focused element that is not yet editable is re-read; a password
-            # field and a missing field still fail below.
-            await asyncio.sleep(0.02)
-            element = ax.focus(target.pid)
         if expected_text_focus is None:
             approved_focus = element
         ax.check_input(element, for_typing=True)

@@ -19,6 +19,7 @@ from typing import Awaitable, Callable, Protocol
 import anthropic
 import httpx
 from gateway.config import settings
+from gateway.desktop import macos
 from gateway.executor import browser
 from gateway.executor.actions import (
     AIMED,
@@ -2398,6 +2399,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     await asyncio.sleep(0.08)
                                 # Command+l or Tab moves the focus as a click does; the next line types into the new field.
                                 focus = self.page.focus(fence)
+                                if macos.is_chromium(self.page.pid) and action[
+                                    "action"
+                                ] in ("key", "click", "double_click"):
+                                    deadline = time.monotonic() + 0.3
+                                    while (
+                                        focus is not None
+                                        and not await self.page.is_text_field(focus)
+                                        and time.monotonic() < deadline
+                                    ):
+                                        # The address bar can appear a moment after Cmd+L or Tab.
+                                        # Re-read before the next typing action is approved.
+                                        await asyncio.sleep(0.02)
+                                        focus = self.page.focus(fence)
                             elif entry is not None and "taskbar_runtime_id" in entry:
                                 if action["action"] != "click" or action.get(
                                     "modifiers"
