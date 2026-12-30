@@ -350,7 +350,12 @@ class Tabs:
             return asking.result() or page.url
 
     async def titles(self) -> list[str]:
-        return await asyncio.gather(*(self.title(page) for page in self.pages))
+        # Note (XXXXRT666): The executor can follow a popup and renumber tabs while the router waits for titles.
+        titles: dict[Page, str] = {}
+        while pending := [page for page in self.pages if page not in titles]:
+            answers = await asyncio.gather(*(self.title(page) for page in pending))
+            titles.update(zip(pending, answers))
+        return [titles[page] for page in self.pages]
 
     async def describe_for_executor(self, size: tuple[int, int]) -> str:
         """size is the range of the coordinates that the model writes."""
@@ -367,9 +372,12 @@ class Tabs:
     async def describe(self) -> str:
         if DESKTOP:
             return f"Active window: {await self.page.title()}"
-        elif len(self.pages) == 1:
+        else:
+            titles = await self.titles() if len(self.pages) > 1 else []
+        if len(titles) < 2:
             return ""
-        return "Tabs: " + "  ".join(
-            f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
-            for i, title in enumerate(await self.titles())
-        )
+        else:
+            return "Tabs: " + "  ".join(
+                f"[{i + 1}] {title}{' (active)' if i == self.index else ''}"
+                for i, title in enumerate(titles)
+            )

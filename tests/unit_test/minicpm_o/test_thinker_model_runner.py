@@ -856,6 +856,60 @@ def test_the_thinker_stage_sizes_its_context_and_pool_for_the_draft_reserve(
         pass
 
 
+def test_the_thinker_stage_wires_the_minicpm_o_5_5_dspark_draft(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        stages_module, "checkpoint_uses_hybrid_backbone", lambda model_path: True
+    )
+    monkeypatch.setattr(
+        stages_module,
+        "AutoConfig",
+        SimpleNamespace(
+            from_pretrained=lambda *args, **kwargs: SimpleNamespace(
+                max_position_embeddings=262144
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        stages_module, "speculative_reserve_tokens", lambda server_args: 32
+    )
+    built: list[dict[str, Any]] = []
+
+    def record_server_args(model_path: str, **kwargs: Any) -> dict[str, Any]:
+        built.append(kwargs)
+        return kwargs
+
+    def stop_after_build(**kwargs: Any) -> None:
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", record_server_args)
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", stop_after_build
+    )
+    draft_revision = "efff87e91521f08351929323db606f89cfd15f85"
+    with pytest.raises(ServerArgsBuilt):
+        stages_module.create_sglang_thinker_executor_from_config(
+            "openbmb/MiniCPM-o-5_5",
+            max_seq_len=32768,
+            server_args_overrides={
+                "disable_radix_cache": True,
+                "speculative_algorithm": "DSPARK",
+                "speculative_draft_model_path": "openbmb/MiniCPM-o-5_5-VL-only-DSpark",
+                "speculative_draft_model_revision": draft_revision,
+            },
+        )
+    assert built[-1]["enable_mixed_chunk"] is False
+    assert built[-1]["disable_radix_cache"] is True
+    assert built[-1]["speculative_algorithm"] == "DSPARK"
+    assert (
+        built[-1]["speculative_draft_model_path"]
+        == "openbmb/MiniCPM-o-5_5-VL-only-DSpark"
+    )
+    assert built[-1]["speculative_draft_model_revision"] == draft_revision
+    assert built[-1]["context_length"] == 32768 + 32
+
+
 @pytest.mark.parametrize(
     ("running_requests", "maximum_draft_tokens", "error", "message"),
     [
