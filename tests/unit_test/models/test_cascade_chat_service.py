@@ -355,6 +355,10 @@ def test_extract_total_gpu_memory_fraction_arg_parses_and_validates() -> None:
         )
     with pytest.raises(ValueError, match="must be in"):
         chat_kv_budget.extract_total_gpu_memory_fraction_arg(
+            ["--total-gpu-memory-fraction=1.0"]
+        )
+    with pytest.raises(ValueError, match="must be in"):
+        chat_kv_budget.extract_total_gpu_memory_fraction_arg(
             ["--total-gpu-memory-fraction=1.5"]
         )
 

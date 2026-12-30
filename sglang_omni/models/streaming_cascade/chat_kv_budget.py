@@ -110,7 +110,7 @@ def extract_total_gpu_memory_fraction_arg(
         if arg == TOTAL_GPU_MEMORY_FRACTION_FLAG:
             if index + 1 >= len(argv):
                 raise ValueError(
-                    f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} requires a float value in (0, 1]."
+                    f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} requires a float value in (0, 1)."
                 )
             else:
                 fraction_raw = argv[index + 1]
@@ -143,12 +143,12 @@ def extract_total_gpu_memory_fraction_arg(
         fraction = float(fraction_raw)
     except ValueError as exc:
         raise ValueError(
-            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} must be a float in (0, 1], "
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} must be a float in (0, 1), "
             f"got {fraction_raw!r}."
         ) from exc
-    if not 0.0 < fraction <= 1.0:
+    if not 0.0 < fraction < 1.0:
         raise ValueError(
-            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} must be in (0, 1], got {fraction}."
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG} must be in (0, 1), got {fraction}."
         )
     else:
         pass
@@ -185,10 +185,19 @@ def profile_available_bytes_total_gpu_fraction(
     non-CUDA devices, Mamba models, or missing/failing NVML attribution.
     """
     if not str(configurator.device).startswith("cuda"):
+        logger.warning(
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG}={total_gpu_memory_fraction:.3f} "
+            f"is inactive on non-CUDA device {configurator.device!r}; "
+            "falling back to upstream SGLang KV profiling."
+        )
         return SGLANG_PROFILE_AVAILABLE_BYTES(configurator, pre_model_load_memory)
     else:
         pass
     if configurator.mambaish_config is not None:
+        logger.warning(
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG}={total_gpu_memory_fraction:.3f} "
+            "is inactive for Mamba models; falling back to upstream SGLang KV profiling."
+        )
         return SGLANG_PROFILE_AVAILABLE_BYTES(configurator, pre_model_load_memory)
     else:
         pass
@@ -206,9 +215,10 @@ def profile_available_bytes_total_gpu_fraction(
         process_memory = get_process_gpu_memory_bytes(configurator.gpu_id)
         total_memory = get_gpu_device_info(configurator.gpu_id).total_memory_bytes
     except Exception as exc:
-        logger.debug(
+        logger.warning(
             f"Cascade chat NVML query failed on gpu_id={configurator.gpu_id}; "
-            f"falling back to upstream KV profiling: {exc}"
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG}={total_gpu_memory_fraction:.3f} "
+            f"falling back to upstream SGLang KV profiling: {exc}"
         )
         process_memory = None
         total_memory = None
@@ -224,6 +234,11 @@ def profile_available_bytes_total_gpu_fraction(
         else 0
     )
     if can_use_nvml == 0:
+        logger.warning(
+            f"{TOTAL_GPU_MEMORY_FRACTION_FLAG}={total_gpu_memory_fraction:.3f} "
+            f"could not attribute process GPU memory via NVML on gpu_id={configurator.gpu_id}; "
+            "falling back to upstream SGLang KV profiling."
+        )
         return SGLANG_PROFILE_AVAILABLE_BYTES(configurator, pre_model_load_memory)
     else:
         pass
