@@ -514,6 +514,10 @@ class ModelCalls:
             # Its request holds the screenshots too.
             self.lost_reply = None
 
+    def is_command(self, line: str) -> bool:
+        kind = line.strip().strip("`").strip().partition(" ")[0]
+        return is_command(line) and (self.takes_notes or kind.rstrip(".。") != "note")
+
     def earlier(self) -> list[dict]:
         return [message for turn in self.turns for message in turn.messages()]
 
@@ -536,7 +540,9 @@ class ModelCalls:
             if len(shown) >= self.kept_screens:
                 # Half of them at once: each cut makes the server prefill again all that follows it.
                 older = shown[: self.kept_screens + 1 - self.kept_screens // 2]
-                self.ask_for_screen_notes(older)
+                self.notes_request = older, asyncio.create_task(
+                    self.screen_notes(older)
+                )
             else:
                 pass
             return
@@ -553,22 +559,11 @@ class ModelCalls:
             older[-1].notes = notes
             for turn in older:
                 turn.screen = None
-        elif request.done():
-            self.ask_for_screen_notes(older, is_retry=True)
         else:
             pass
 
-    def ask_for_screen_notes(
-        self, older: Sequence[Turn], *, is_retry: bool = False
-    ) -> None:
-        self.notes_request = older, asyncio.create_task(
-            self.screen_notes(older, is_retry=is_retry)
-        )
-
-    async def screen_notes(
-        self, older: Sequence[Turn], *, is_retry: bool = False
-    ) -> str:
-        """What the model read on the oldest screenshots; empty when it did not finish or could not be asked."""
+    async def screen_notes(self, older: Sequence[Turn]) -> str:
+        """What the model read on the oldest screenshots; empty when asking again did not help or would not."""
         # Note (Jiaxin Deng): with newer screenshots there too, the model sometimes noted the start of the request again.
         end = next(at for at, turn in enumerate(self.turns, 1) if turn is older[-1])
         body = self.request(
@@ -588,41 +583,51 @@ class ModelCalls:
                 ],
             }
         )
-        if is_retry or not model_profile(self.model).thinking_switch:
+        if not model_profile(self.model).thinking_switch:
             body = with_more_room(body)
         else:
             pass
-        try:
-            async with (
-                screen_upload(self.emit),
-                model_call("screen_notes") as call_id,
-            ):
-                reply = await self.notes_client.post(
-                    f"{self.base_url}/chat/completions",
-                    json=with_call_id(body, call_id, self.base_url),
-                    headers=executor_headers(self.key_variable),
-                    timeout=SCREEN_NOTES_TIMEOUT_S,
-                )
-                reply.raise_for_status()
-                data = reply.json()
-                timing = MODEL_TIMING.get()
-                if timing is not None:
-                    timing.usage = data.get("usage")
+        for lost_replies in range(len(LOST_REPLY_WAITS_S) + 1):
+            try:
+                async with (
+                    screen_upload(self.emit),
+                    model_call("screen_notes") as call_id,
+                ):
+                    reply = await self.notes_client.post(
+                        f"{self.base_url}/chat/completions",
+                        json=with_call_id(body, call_id, self.base_url),
+                        headers=executor_headers(self.key_variable),
+                        timeout=SCREEN_NOTES_TIMEOUT_S,
+                    )
+                    reply.raise_for_status()
+                    data = reply.json()
+                    timing = MODEL_TIMING.get()
+                    if timing is not None:
+                        timing.usage = data.get("usage")
+                    else:
+                        pass
+                    choice = data["choices"][0]
+                    notes = choice["message"]["content"]
+                    is_cut = choice.get("finish_reason") == "length"
+            except httpx.HTTPError as error:
+                logger.warning(f"No notes on the older screenshots: {error!r}")
+                pause_s = wait_after(error, lost_replies)
+                if pause_s is None:
+                    return ""
                 else:
-                    pass
-                choice = data["choices"][0]
-                notes = choice["message"]["content"]
-                is_cut = choice.get("finish_reason") == "length"
-        except (httpx.HTTPError, ValueError, LookupError, TypeError) as error:
-            logger.warning(f"No notes on the older screenshots: {error!r}")
-            return ""
-        if isinstance(notes, str) and notes.strip() and not is_cut:
-            return f"{SCREEN_NOTES}\n{notes.strip()}\n"
-        else:
-            logger.warning(
-                "No notes on the older screenshots: the reply has no text or was cut off"
-            )
-            return ""
+                    await asyncio.sleep(pause_s)
+                    continue
+            except (ValueError, LookupError, TypeError) as error:
+                logger.warning(f"No notes on the older screenshots: {error!r}")
+                return ""
+            if isinstance(notes, str) and notes.strip() and not is_cut:
+                return f"{SCREEN_NOTES}\n{notes.strip()}\n"
+            else:
+                logger.warning(
+                    "No notes on the older screenshots: the reply has no text or was cut off"
+                )
+                body = with_more_room(body)
+        return ""
 
     def request(self, body: dict) -> dict:
         if self.reasoning == "none":
@@ -987,7 +992,7 @@ class ModelCalls:
                                 or held
                                 or question
                                 or TOOL_CALL_START in before
-                            ) or any(map(is_command, before.splitlines()))
+                            ) or any(map(self.is_command, before.splitlines()))
                             if not started:
                                 pending = after
                             elif self.reasoning == "none":
@@ -1046,7 +1051,7 @@ class ModelCalls:
                         elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
                             yielded += 1
                             held = [line]
-                        elif is_command(line):
+                        elif self.is_command(line):
                             yielded += 1
                             action, call = self.read_line(line)
                             yield last_part(typed, action, call)
@@ -1150,7 +1155,7 @@ class ModelCalls:
             ("type ", "append ", "type_json ", "append_json ", "done ")
         ):
             return
-        elif is_command(pending) and yielded < MAX_LINES:
+        elif self.is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
         elif not yielded and not self.cut_off:
             for kimi_line in extract_kimi_tool_lines(self.last_reply):

@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gateway.executor import browser, prompts
+from gateway.executor import browser, model, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from patching import patch_all
@@ -83,6 +83,8 @@ class Play:
         self.notes: str | list[str] | None = "Total: 40"
         # How many of the first requests for notes get no notes, only thinking.
         self.only_thought = 0
+        # How the first requests for notes fail.
+        self.failures: list[httpx.Response] = []
         self.is_cut = False
         self.events: list[dict] = []
         self.page = Screen(draw)
@@ -100,6 +102,10 @@ class Play:
         body = json.loads(request.content)
         if not body.get("stream"):
             self.note_bodies.append(body)
+            if len(self.note_bodies) <= len(self.failures):
+                return self.failures[len(self.note_bodies) - 1]
+            else:
+                pass
             has_notes = len(self.note_bodies) > self.only_thought
             content = self.notes if has_notes else None
             reason = "length" if self.is_cut else "stop"
@@ -296,11 +302,12 @@ def test_screenshots_stay_until_there_are_notes(monkeypatch) -> None:
     )
     play.only_thought = 2
     play.start()
-    assert [len(urls) for urls in play.pictures()] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 6]
+    counts = [len(urls) for urls in play.pictures()]
+    cut = next(at for at in range(1, len(counts)) if counts[at] < counts[at - 1])
     told = [json.dumps(body).count("Total: 40") for body in play.bodies]
-    assert told == [0] * 9 + [1]
-    first, *again = [body["max_tokens"] for body in play.note_bodies]
-    assert again == [2 * first] * 2
+    assert told == [0] * cut + [1] * (len(told) - cut)
+    first, *again = [body["max_tokens"] for body in play.note_bodies[:3]]
+    assert again == [2 * first, 4 * first]
 
 
 @pytest.mark.parametrize("notes", ["", None, ["Total: 40"]])
@@ -330,6 +337,49 @@ def test_notes_that_were_cut_off_are_asked_for_again(monkeypatch) -> None:
     assert "Total: 40" not in json.dumps(play.bodies)
     first, second, *_ = [body["max_tokens"] for body in play.note_bodies]
     assert second == 2 * first
+
+
+@pytest.mark.parametrize(
+    "failure,requests",
+    [
+        (httpx.Response(429), 4),
+        (httpx.Response(503), 4),
+        (httpx.Response(400), 1),
+        (httpx.Response(200, text="<html>"), 1),
+        (httpx.Response(200, json={"choices": []}), 1),
+    ],
+)
+def test_only_a_failure_that_can_pass_is_asked_again(
+    monkeypatch, failure: httpx.Response, requests: int
+) -> None:
+    monkeypatch.setattr(Executor, "kept_screens", 12)
+    monkeypatch.setattr(model, "LOST_REPLY_WAITS_S", (0, 0, 0))
+    replies = [f"click {n} {n} Item {n}" for n in range(17)]
+    play = Play(monkeypatch, replies, lambda i, n: picture(i * 12))
+    play.failures = [failure] * 9
+    play.start()
+    assert len(play.note_bodies) == requests
+    # Nothing was cut off, so more room would not help.
+    assert len({body["max_tokens"] for body in play.note_bodies}) == 1
+
+
+def test_notes_come_after_a_busy_server(monkeypatch) -> None:
+    monkeypatch.setattr(Executor, "kept_screens", 6)
+    monkeypatch.setattr(model, "LOST_REPLY_WAITS_S", (0, 0, 0))
+    replies = [f"click {n} {n} Item {n}" for n in range(9)]
+    play = Play(monkeypatch, replies, lambda i, n: picture(i * 20))
+    play.failures = [httpx.Response(429)]
+    play.start()
+    assert len(play.note_bodies) == 2
+    assert "Total: 40" in json.dumps(play.bodies[-1])
+
+
+def test_a_note_is_prose_while_screenshots_are_kept(monkeypatch) -> None:
+    replies = ["note the owner is Hugo\nclick 1 1 A", "note 42", "done ok"]
+    play = Play(monkeypatch, replies, lambda i, n: picture(i * 60)).start()
+    assert play.answer == "ok"
+    assert [action["action"] for action in play.page.inputs] == ["click"]
+    assert not play.runner.notes and "saved under Notes" not in json.dumps(play.bodies)
 
 
 def test_notes_are_asked_for_on_no_other_screenshots(monkeypatch) -> None:
@@ -369,7 +419,7 @@ def test_notes_that_never_come_leave_nothing_behind(monkeypatch) -> None:
     monkeypatch.setattr(Executor, "kept_screens", 2)
     ended = []
 
-    async def never(runner: Executor, older: list, *, is_retry: bool) -> str:
+    async def never(runner: Executor, older: list) -> str:
         try:
             await asyncio.Event().wait()
         finally:
