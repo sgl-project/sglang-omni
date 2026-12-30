@@ -314,7 +314,7 @@ func meetingCardNotice(c *ui.Context, problem *meetingProblemViewState, height i
 		ui.Icon(c, icons.DangerTriangle.Linear).Size(13, 13).TextColor(k.Warning).Shrink(0)
 		cardNote(c, problem.Text).FixedLineHeight(meetingCardSubH).TextColor(k.Text).Grow(1).MinWidth(0)
 		if problem.Action != "" {
-			allow := ui.ButtonBase(c.Key("mt-problem-act")).Height(20).Padding(0, 4).Radius(6).Center().Shrink(0).Label(problem.Action)
+			allow := ui.ButtonBase(c.Key("mt-problem-act-"+problem.Action)).Height(20).Padding(0, 4).Radius(6).Center().Shrink(0).Label(problem.Action)
 			if at := allow.Bounds(); at.W > 0 {
 				local.controls = append(local.controls, at)
 			} else {

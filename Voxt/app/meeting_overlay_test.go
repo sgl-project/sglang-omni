@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
@@ -253,6 +254,39 @@ func TestMeetingCaptionsNoticeGetsAButton(t *testing.T) {
 	}
 	if over, through := captionPointerAt(r.X+r.W/2, r.Y+r.H/2, before, &a.meetOvUI); !over || through {
 		t.Error("a click on Retry goes through")
+	}
+}
+
+// A button that takes the place of another one in a notice takes clicks over
+// its own width at once: Allow… is wider than Retry.
+func TestMeetingCaptionsNoticeSwitchesItsButton(t *testing.T) {
+	failed := func(err error) *meetingActionError {
+		return &meetingActionError{err: &meeting.StartError{Source: meeting.SourceMic, Err: err}, resume: true}
+	}
+	allow, retry := failed(&proto.Error{Code: proto.CodePermissionDenied}), failed(errors.New("no input device"))
+	for _, tc := range []struct {
+		button      string
+		first, then *meetingActionError
+	}{{"Allow…", retry, allow}, {"Retry", allow, retry}} {
+		a := recordingCard(t, meeting.ModeCaptions)
+		a.meetSnap.State, a.meetAction = meeting.StatePaused, tc.first
+		tt, before := meetingCardTester(t, a, true)
+		a.meetAction = tc.then
+		a.syncMeetingOverlay()
+		if a.meetOvModel != before {
+			t.Fatalf("the strip was %+v, is %+v: its new size draws it twice", before, a.meetOvModel)
+		}
+		tt.Frame()
+		r, ok := tt.Find(tc.button)
+		if !ok {
+			t.Fatalf("no %q in %q", tc.button, tt.Texts())
+		}
+		if _, through := captionPointerAt(r.X+1, r.Y+r.H/2, before, &a.meetOvUI); through {
+			t.Errorf("a click on the edge of %q goes through", tc.button)
+		}
+		if _, through := captionPointerAt(r.X-2, r.Y+r.H/2, before, &a.meetOvUI); !through {
+			t.Errorf("a click beside %q does not go through", tc.button)
+		}
 	}
 }
 
