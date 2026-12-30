@@ -142,6 +142,13 @@ minicpm-o = [
 
 haru = ["haru-speech==0.1.1"]
 
+# The Talker's text normalization needs the wetext release that bundles its
+# FSTs; fun-cosyvoice3 pins an older one, so the two extras do not install together.
+llada3-live = [
+    "wetext==0.1.7",
+    "contractions==0.1.73",
+]
+
 # Drama 3 vocoder imports dac and audiotools. These stay out of the base
 # dependencies, so `uv pip install -e .` for other models is unchanged.
 # descript-audiotools pins protobuf<3.20; tool.uv.override-dependencies keeps
