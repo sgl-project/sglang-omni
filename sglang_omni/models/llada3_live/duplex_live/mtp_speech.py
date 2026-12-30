@@ -64,7 +64,7 @@ class MTPSpeech:
         batch_wait_ms=1.0,
         speaker="llada_female",
         pin_first_frames=4,
-        reindex_stride=0,
+        reindex_stride=48,
     ):
         self.model_package = str(model_package)
         self.device = device
