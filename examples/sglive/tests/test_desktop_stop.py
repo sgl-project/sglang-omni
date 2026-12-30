@@ -15,7 +15,7 @@ import pytest
 from gateway.bar.state import Bar, Phase
 from gateway.config import Settings
 from gateway.executor import browser
-from gateway.executor.executor import Executor
+from gateway.executor.executor import IGNORED, Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
@@ -460,6 +460,12 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
         ("小王，晚饭吃什么？不要提交。", True, False),
         ("小助手，先別付款", True, False),
         ("Please don't pay yet.", True, False),
+        ("小助手，等一下，不对！", True, False),
+        ("Wait, that’s wrong.", True, False),
+        ("等等，不对，改成周六。", False, False),
+        ("小王，等等，不对。", False, False),
+        ("他说“等等，不对”。", False, False),
+        ("Wait, switch to Saturday instead.", False, False),
         ("Use the second draft instead, do not send.", True, False),
         ("改成第二份，先别发。", True, False),
         ("Lunch is ready. Don’t pay.", True, False),
@@ -509,6 +515,44 @@ def test_a_spoken_refusal_blocks_a_later_payment(
         assert len(prompts) == (1 if cannot else 2)
         assert desktop.injected == ([] if cannot else [(1, "click")])
         assert confirm.await_count == int(not refused)
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize(
+    "words", ["等等，不对。", "wait, don't send it", "Wait don't send it."]
+)
+def test_retain_none_cannot_authorize_a_send_after_an_objection(
+    monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, words, router)
+        session.task_words = ["Send the email."]
+        agent = session.executor
+        assert agent is not None
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                yield "click 300 200 Send\n"
+            else:
+                assert len(prompts) == 2 and words in text
+                assert desktop.injected == []
+                yield "retain none\nclick 300 200 Send\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run(session.task_words[0]) is None
+        assert len(prompts) == 2 and not desktop.injected
+        router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
@@ -1118,3 +1162,185 @@ def test_a_buffered_microphone_packet_cannot_replace_a_typed_desktop_stop(
             assert events == ["user_text", "speech_started", "stopped"]
 
     asyncio.run(scenario())
+
+
+def test_ignore_can_still_decline_an_initial_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready.", AsyncMock())
+        agent = session.executor
+        assert agent is not None
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            yield "ignore\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run("Lunch is ready.") is IGNORED
+        assert not desktop.injected
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("ending", ["ignore", "done All set"])
+@pytest.mark.parametrize("in_flight", [True, False])
+def test_background_speech_does_not_end_or_stall_a_screen_task(
+    monkeypatch: pytest.MonkeyPatch, ending: str, in_flight: bool
+) -> None:
+    """The next look can make progress even before the speaker pauses."""
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready.", router)
+        agent = session.executor
+        assert agent is not None and agent.may_act.speech is not None
+        agent.may_act.speech.pause_seconds = 30.0
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                yield "click 200 300 Calendar\n"
+            elif len(prompts) == 2:
+                assert "Lunch is ready" in text
+                if in_flight:
+                    for _ in range(6):
+                        await session.on_mic(LOUD)
+                    assert session.first_words.job is not None
+                    await session.first_words.job
+                    assert not agent.may_act.understood.is_set()
+                else:
+                    await speak(session)
+                    assert session.pending is not None
+                    await session.pending
+                yield f"retain none\n{ending}\n"
+            elif len(prompts) == 3:
+                assert agent.may_act.understood.is_set() != in_flight
+                assert desktop.injected == [(1, "click")]
+                yield "retain none\nclick 400 400 Friday\n"
+            else:
+                assert len(prompts) <= 5
+                assert len(desktop.injected) == 2
+                if session.speech:
+                    await end_speech(session)
+                    assert session.pending is not None
+                    await session.pending
+                else:
+                    pass
+                yield "retain none\ndone Selected\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run(session.task_words[0]) == "Selected"
+        assert desktop.injected == [(1, "click"), (1, "click")]
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 4))
+
+
+def test_ignore_dismisses_the_remark_and_keeps_the_correction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, "Saturday instead.", router)
+        agent = session.executor
+        assert agent is not None
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                yield 'retain ["Saturday instead"]\nclick 200 300 Calendar\n'
+            elif len(prompts) == 2:
+                monkeypatch.setattr(
+                    session, "transcribe", AsyncMock(return_value="Lunch is ready.")
+                )
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                yield "done Old plan\n"
+            elif len(prompts) == 3:
+                assert "Lunch is ready" in text
+                yield "retain none\nignore\n"
+            elif len(prompts) == 4:
+                assert "Saturday instead" in text and "Lunch is ready" not in text
+                yield "click 400 400 Saturday\n"
+            else:
+                assert len(prompts) == 5
+                yield "done Selected Saturday\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            await speak(session)
+            assert session.pending is not None
+            await session.pending
+            assert await agent.run(session.task_words[0]) == "Selected Saturday"
+        assert desktop.injected == [(1, "click"), (1, "click")]
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 4))
+
+
+def test_second_done_waits_for_evidence_and_a_partial_correction_wakes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready.", router)
+        agent = session.executor
+        assert agent is not None
+        second = asyncio.Event()
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                await session.on_mic(LOUD)
+                yield "done Friday\n"
+            elif len(prompts) == 2:
+                second.set()
+                yield "done Friday\n"
+            elif len(prompts) == 3:
+                assert not agent.may_act.understood.is_set()
+                assert "Saturday instead" in text
+                monkeypatch.setattr(
+                    session, "transcribe", AsyncMock(return_value="Saturday instead.")
+                )
+                await end_speech(session)
+                assert session.pending is not None
+                await session.pending
+                yield "click 300 200 Saturday\n"
+            else:
+                assert len(prompts) == 4 and "Saturday instead" in text
+                yield 'retain ["Saturday instead"]\ndone Saturday\n'
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            task = session.task = asyncio.create_task(agent.run(session.task_words[0]))
+            await second.wait()
+            await asyncio.sleep(0.05)
+            assert len(prompts) == 2 and not task.done()
+            session.first_words.settled_text = "Saturday instead."
+            await session.first_words.hear("Saturday instead.", is_final=False)
+            assert await task == "Saturday"
+        assert desktop.injected == [(1, "click")]
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))

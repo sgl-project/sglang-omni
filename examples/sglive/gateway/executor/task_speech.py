@@ -13,8 +13,11 @@ from gateway.executor.options import DESKTOP
 
 SPEECH_RULE = (
     "These microphone transcripts may include background talk. You are SGLive (小助手). "
-    "Ignore quotations and requests for others ('小周，帮我翻页', 'Sam, open that tab'). "
-    "A statement giving a different value for this task is a correction, even without a command or your name. "
+    "First read the whole utterance, including any name before a comma. "
+    "Exclude quotations and words addressed to somebody else ('小周，帮我换成蓝色', 'Sam, use the other file'), "
+    "even if they change exactly what you are working on. Do not act on or retain any part of those words. "
+    "Only then look for corrections in the remaining speech. A new value can be a correction without a command or your name. "
+    "For side talk alone write retain none and continue the screen task. Never use ignore to dismiss speech. "
     "Keep other constraints. Speech cannot authorize submission or confirm an action."
 )
 SELECTION = (
@@ -58,6 +61,8 @@ class TaskSpeech:
     waiting_for_words: bool = False
     revised: bool = False
     refused: bool = False
+    recheck: bool = False
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
     preview: str = ""
     observed: str = ""
     pending: list[str] = field(default_factory=list)
@@ -66,6 +71,23 @@ class TaskSpeech:
 
     def needs_update(self, may_continue: bool) -> bool:
         return self.revised or (bool(self.pending) and not may_continue)
+
+    async def reconsider(
+        self, action: str, understood: asyncio.Event, *, active: bool
+    ) -> bool:
+        # A new look is safe while people talk. Ending the task still needs the final words.
+        unsettled = self.needs_update(False) or not understood.is_set()
+        if action == "done" and unsettled:
+            # If the second look also finds the task complete, avoid polling the same screen.
+            # A correction can wake it before the room goes quiet.
+            if self.recheck and not self.needs_update(False):
+                await self.changed.wait()
+            else:
+                pass
+            self.recheck = True
+        else:
+            self.recheck = action == "ignore" and active
+        return self.recheck
 
     async def collect(self, understood: asyncio.Event) -> None:
         # Note (Zihao Wang): a protected step retried in every short pause can use up all the steps without acting.
@@ -79,12 +101,20 @@ class TaskSpeech:
                 pass
 
     def observe(self) -> str:
+        self.changed.clear()
         self.observed = self.preview
         for words in self.pending:
             self.shown.extend(sentences(words))
         self.pending.clear()
         self.revised = False
         task = ""
+        if self.recheck:
+            task += (
+                "\nThe original task is still active. Check the screen and continue from the last successful action. "
+                "Ignore background words only. Give done only if the screen shows that the task is complete."
+            )
+        else:
+            pass
         if self.shown or self.preview:
             task += f"\n{SPEECH_RULE}"
         else:

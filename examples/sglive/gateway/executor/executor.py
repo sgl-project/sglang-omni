@@ -319,6 +319,7 @@ class ActionPermission(asyncio.Event):
     def set(self) -> None:
         self.is_paused = False
         if self.speech is not None:
+            self.speech.changed.set()
             self.speech.waiting_for_words = False
             self.speech.revised |= bool(self.speech.observed)
             self.speech.preview = self.speech.observed = ""
@@ -1589,8 +1590,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         if speech is not None:
-                            more_words_at_reply = bool(
-                                self.speech_context and speech.pending
+                            active = self.accept_request is None and bool(
+                                self.metrics
+                                or speech.shown
+                                or speech.preview
+                                or speech.observed
+                                or speech.pending
+                                or not self.may_act.understood.is_set()
                             )
                             first_screen_action = len(calls) == communication_results
                             if not first_screen_action and (
@@ -1605,6 +1611,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 speech.remember(self.last_reply)
                             else:
                                 pass
+                            if await speech.reconsider(
+                                action["action"], self.may_act.understood, active=active
+                            ):
+                                refresh = True
+                                break
+                            else:
+                                more_words_at_reply = bool(
+                                    self.speech_context and speech.pending
+                                )
                             may_continue = first_screen_action and can_continue(action)
                             if not may_continue:
                                 await self.may_act.understood.wait()
@@ -3059,6 +3074,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if (
                     speech is not None
                     and more_words_at_reply
+                    and not speech.recheck
                     and (refresh or self.may_act.is_careful)
                 ):
                     await speech.collect(self.may_act.understood)

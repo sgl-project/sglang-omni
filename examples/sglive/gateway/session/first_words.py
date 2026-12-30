@@ -33,8 +33,14 @@ FIRST_WORDS_LONGEST_S = 3.0
 CORRECTION = re.compile(
     REVISION.pattern + r"|改到|换成|换到|\b(?:change|switch)\b", REVISION.flags
 )
+ADDRESSEE = rf"(?:{OWN_NAME}[,， ]*)?"
+PAUSE = r"(?:先?(?:等等|等一下|停一下)|wait\b)[,，、 ]*"
+OBJECTION = re.compile(
+    rf"{ADDRESSEE}{PAUSE}(?:不对|说错了|错了|(?:that(?:['’]s| is) )?(?:wrong|not right))",
+    re.IGNORECASE,
+)
 REFUSAL = re.compile(
-    rf"(?:{OWN_NAME}[,， ]*)?(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
+    rf"{ADDRESSEE}(?:{PAUSE})?(?:请?先?(?:不要|别)再?|(?:please )?(?:do not|don['’]?t) )"
     r"(.+?)(?: it)?(?: yet|了)?",
     re.IGNORECASE,
 )
@@ -51,10 +57,17 @@ def revisions(text: str) -> list[str]:
 def record_transcript(speech: TaskSpeech, text: str) -> None:
     changes = revisions(text)
     speech.pending.append(text)
+    speech.changed.set()
     speech.revised |= changes != revisions(speech.observed)
     speech.observed = ""
     # Note (Zihao Wang): a retry after the model declined to submit can ask to pay anyway.
     for change in changes:
+        # A standalone objection has no replacement value to retain. It still vetoes a later send.
+        if OBJECTION.fullmatch(change.strip()):
+            speech.refused = True
+            break
+        else:
+            pass
         # Note (Zihao Wang): a correction may end in a refusal, but a name before a comma can address somebody else.
         refusal = REFUSAL.fullmatch(change.strip())
         parts = re.split(r"[,，;；]", change, maxsplit=1)
@@ -179,6 +192,10 @@ class FirstWords(AsrPartials):
                 )
             elif self.settled_text:
                 speech.revised |= changes != revisions(speech.observed)
+            else:
+                pass
+            if speech.revised:
+                speech.changed.set()
             else:
                 pass
             permission.be_careful(permission.is_careful)
