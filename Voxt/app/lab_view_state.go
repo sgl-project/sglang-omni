@@ -25,18 +25,22 @@ type labChangeViewState struct {
 	Text    string `json:"text"`    // "When to polish: After you stop"
 }
 
-// The features with instructions.
+// The features How it works lists. Notes and SGLive use the models of
+// Transcribe and of the SGLive gateway, respectively.
 const (
 	labTranscribe = hotkey.Transcribe
 	labMeeting    = settings.HideMeetings
+	labNotes      = settings.HideNotes
 	labTasks      = "tasks"
+	labSGLive     = hotkey.SGLive
 )
 
-var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labTasks}
+var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labNotes, labTasks, labSGLive}
 
 type labFeatureViewState struct {
-	Feature string `json:"feature"`
-	Title   string `json:"title"`
+	Feature string    `json:"feature"`
+	Title   string    `json:"title"`
+	Models  labModels `json:"models"`
 	// Note says what the feature does its own way, or where its text goes when that is nothing.
 	Note    string `json:"note"`
 	Changed bool   `json:"changed,omitempty"`
@@ -132,7 +136,8 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 	}
 	state.Hears = labModelUses(translator, input, func(_ string, model labModels) (string, bool) { return model.ASR, true })
 	state.Polishes = labModelUses(translator, input, func(feature string, model labModels) (string, bool) {
-		return model.LLM, feature != hotkey.Transcribe || prefs.Features.Transcribe.Enhance
+		// Notes shares Transcribe's clean-up switch with Transcribe itself.
+		return model.LLM, (feature != hotkey.Transcribe && feature != labNotes) || prefs.Features.Transcribe.Enhance
 	})
 	return state
 }
@@ -184,7 +189,7 @@ func dictionaryInUse(translator *i18n.Translator, prefs settings.Settings, words
 
 func buildLabFeature(translator *i18n.Translator, input labViewStateInput, feature string, changes []labChangeViewState) labFeatureViewState {
 	prefs := input.Settings
-	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature)}
+	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature), Models: input.Models[feature]}
 	if feature == labTasks {
 		state.Note = translator.T("Works in %s", input.TaskFolder)
 		return state
@@ -195,6 +200,8 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		result = translator.T("Replaces the selection")
 	case settings.HideMeetings:
 		result = translator.T("Kept on the Meetings page")
+	case settings.HideNotes:
+		result = translator.T("Kept on the Notes page")
 	}
 	if prefs.Features.ShowsCard(feature) {
 		result = translator.T("Shown in a card")
@@ -206,9 +213,21 @@ func buildLabFeature(translator *i18n.Translator, input labViewStateInput, featu
 		notes = append(notes, translator.T("Needs a speech model"))
 	}
 	if needsLLM && model.LLM == "" && feature != hotkey.Transcribe {
-		notes = append(notes, translator.T("Needs an AI service"))
+		notes = append(notes, translator.T("Needs an LLM service"))
 	}
-	if len(notes) == 0 {
+	if feature == labNotes || feature == labSGLive {
+		llm := model.LLM
+		if feature == labNotes && !prefs.Features.Transcribe.Enhance {
+			llm = translator.T("Off")
+		}
+		notes = []string{
+			translator.T("Speech model: %s", cmp.Or(model.ASR, translator.T("Not set up"))),
+			translator.T("LLM: %s", cmp.Or(llm, translator.T("Not set up"))),
+		}
+		if feature == labNotes {
+			notes = append(notes, result)
+		}
+	} else if len(notes) == 0 {
 		uses := model.LLM
 		if !needsLLM || uses == "" {
 			uses = model.ASR
@@ -245,7 +264,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 		if feature == hotkey.Transcribe {
 			add(now.EndWord != "", feature, "endword", "/settings/transcribe", translator.T("Say a word to stop"), now.EndWord)
 		}
-		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("AI service"), models[feature].LLM)
+		add(own.LLM != "", feature, "llm", "/settings/"+feature, translator.T("LLM service"), models[feature].LLM)
 		if feature == hotkey.Transcribe {
 			add(!now.Transcribe.Cleanup, feature, "cleanup", "/settings/transcribe", translator.T("Voxt’s clean-up rules"), onOff(false))
 			add(now.Transcribe.CleanWhen() != was.Features.Transcribe.CleanWhen(), feature, "when", "/settings/transcribe", translator.T("When it polishes"), featureCleanWhen(translator, now.Transcribe.CleanWhen()).Value)
@@ -259,7 +278,7 @@ func buildLabChanges(translator *i18n.Translator, prefs settings.Settings, model
 	add(meeting.ASR != "", settings.HideMeetings, "asr", "/settings/meetings", translator.T("Speech model"), models[settings.HideMeetings].ASR)
 	add(meeting.LiveSpeakers, settings.HideMeetings, "livespeakers", "/settings/meetings", translator.T("Live speaker labels"), onOff(true))
 	add(meeting.Speakers, settings.HideMeetings, "speakers", "/settings/meetings", translator.T("Speaker labels"), onOff(true))
-	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("AI service"), models[settings.HideMeetings].LLM)
+	add(meeting.LLM != "", settings.HideMeetings, "llm", "/settings/meetings", translator.T("LLM service"), models[settings.HideMeetings].LLM)
 	add(strings.TrimSpace(meeting.CorrectionStyle) != "", settings.HideMeetings, "style", "/settings/meetings", translator.T("Your own instructions"), "")
 	add(strings.TrimSpace(meeting.Prompt) != "", settings.HideMeetings, "template", "/settings/meetings", translator.T("Your own summary template"), "")
 	add(meeting.PowerSaving, settings.HideMeetings, "powersaving", "/settings/meetings", translator.T("Use less power"), onOff(true))

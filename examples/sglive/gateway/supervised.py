@@ -364,7 +364,7 @@ class SupervisedServer(uvicorn.Server):
         wanted, self.wanted_mic = self.wanted_mic, None
         self.owes_mic_event = True
         if wanted != self.gateway.mic_active:
-            await self.gateway.handle_bar_command("toggle_mic")
+            await self.gateway.handle_bar_command("toggle_mic", "Voxt")
         else:
             pass
         # Nothing to do, or refused during a hold: no mic_state will say so.

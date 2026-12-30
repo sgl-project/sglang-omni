@@ -1,4 +1,4 @@
-"""A spoken request is cleaned up for the screen model, and nothing else waits for that."""
+"""What the user says is cleaned up as a dictation, and that text is the request. A stop never waits for it."""
 
 import asyncio
 import time
@@ -11,13 +11,12 @@ from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session import routing
 from gateway.session.gateway import Gateway
-from gateway.session.polish import without_cut_words
+from gateway.session.memory import EventKind
 from patching import unfocused_page
 from test_speculate import jpeg
 
-SAID = "um open uh the red, no, the blue menu"
-CLEAN = "Open the blue menu."
-KEPT = "open the blue menu"
+SAID = "um open uh the red, no, the voct menu"
+CLEAN = "Open the Voxt menu."
 
 
 class Session:
@@ -37,7 +36,7 @@ class Session:
 
     async def route_request(self, *args: object, **options: object) -> dict:
         self.routed.append(args[3])
-        return self.route
+        return {**self.route, "text": args[3]}
 
     async def deltas(self, agent: Executor, client: object, image: str, text: str):
         self.planned.append(str(agent.messages) + text)
@@ -96,23 +95,120 @@ def test_the_screen_model_gets_the_polished_request(speculate: bool) -> None:
         assert session.routed == [SAID] and session.planned == []
         session.may_answer.set()
         await request
-        assert f'says: "{KEPT}"' in session.planned[0]
-        assert SAID not in session.planned[0]
-        assert SAID in str(session.gateway.memory.lines())
+        # The words as heard say what to do, in case the clean-up lost a "no, don't".
+        assert f'says: "{SAID}"' in session.planned[0]
+        assert f'cleaned up: "{CLEAN}"' in session.planned[0]
+        assert SAID not in str(session.gateway.memory.lines())
+        assert CLEAN in str(session.gateway.memory.lines())
+        assert [event["text"] for event in session.events("user_text")] == [SAID, CLEAN]
+        assert [event["text"] for event in session.events("task")] == [CLEAN]
 
     asyncio.run(scenario(check, {"action": "look"}, speculate=speculate))
 
 
-@pytest.mark.parametrize("route", ["stop", "ignore", "type_text"])
+@pytest.mark.parametrize(
+    ("last", "alone", "with_history"),
+    [
+        (EventKind.RESULT, True, False),
+        (EventKind.RESULT, False, True),
+        (EventKind.INTERRUPTION, True, True),
+    ],
+)
+def test_polishing_keeps_the_history_of_the_adopted_request(
+    last: EventKind, alone: bool, with_history: bool
+) -> None:
+    async def check(session: Session) -> None:
+        memory = session.gateway.memory
+        memory.record(EventKind.INSTRUCTION, "Select the folder.")
+        memory.record(last, "Previous step")
+        request = await session.say(SAID.encode())
+        await session.polishing.wait()
+        if last is EventKind.INTERRUPTION:
+            # An update during cleanup must not enter the already prepared prompt.
+            memory.record(EventKind.ACTION, "Late update")
+        session.may_answer.set()
+        await request
+        assert session.routed == [SAID]
+        plan = session.planned[-1]
+        assert ("Previous step" in plan) == with_history
+        assert "Late update" not in plan and plan.count(SAID) == 1
+        assert plan.count("The user now says:") == 1
+        assert f'The user now says: "{SAID}"' in plan and plan.count(CLEAN) == 1
+        assert [line for line in memory.lines() if line.startswith("User:")][-1] == (
+            f'User: "{CLEAN}"'
+        )
+
+    asyncio.run(scenario(check, {"action": "look", "alone": alone}))
+
+
+@pytest.mark.parametrize("route", ["stop", "ignore"])
 def test_other_routes_do_not_wait(route: str) -> None:
     async def check(session: Session) -> None:
         session.gateway.fast = AsyncMock()
         await (await session.say(SAID.encode()))
         assert not session.may_answer.is_set() and session.planned == []
-        if route == "type_text":
-            assert session.gateway.fast.await_args.args[0]["text"] == SAID
+        assert session.events("user_text")[-1]["text"] == SAID
 
-    asyncio.run(scenario(check, {"action": route, "text": SAID}))
+    asyncio.run(scenario(check, {"action": route}))
+
+
+@pytest.mark.parametrize("again", ["type_text", "ignore"])
+def test_the_text_to_type_comes_from_the_polished_request(again: str) -> None:
+    async def check(session: Session) -> None:
+        session.gateway.fast = AsyncMock()
+        request = await session.say(SAID.encode())
+        await session.polishing.wait()
+        await asyncio.sleep(0.05)
+        assert session.routed == [SAID]
+        session.route = {"action": again}
+        session.may_answer.set()
+        await request
+        assert session.routed == [SAID, CLEAN]
+        assert CLEAN in str(session.gateway.memory.lines())
+        if again == "type_text":
+            assert session.gateway.fast.await_args.args[0]["text"] == CLEAN
+        else:
+            # The two disagree, so nothing is typed blindly: the screen model gets the request.
+            session.gateway.fast.assert_not_awaited()
+            assert CLEAN in session.planned[-1]
+
+    asyncio.run(scenario(check, {"action": "type_text"}))
+
+
+@pytest.mark.parametrize(
+    ("words", "typed"), [("um tell the voct team", CLEAN), ("undo", None)]
+)
+def test_dictation_mode_types_the_polished_words(words: str, typed: str | None) -> None:
+    async def check(session: Session) -> None:
+        gateway = session.gateway
+        gateway.dictating, gateway.fast = True, AsyncMock(return_value=True)
+        if typed:
+            session.may_answer.set()
+        await (await session.say(words.encode()))
+        action = gateway.fast.await_args.args[0]
+        assert action.get("text") == typed and session.routed == []
+        assert session.polishing.is_set() == bool(typed)
+        assert session.events("user_text")[-1]["text"] == (typed or words)
+
+    asyncio.run(scenario(check, {"action": "look"}))
+
+
+def test_the_answer_to_a_question_is_polished() -> None:
+    async def check(session: Session) -> None:
+        gateway = session.gateway
+        gateway.clients.add(object())
+        session.may_answer.set()
+        gateway.answer_question = AsyncMock()
+        gateway.pending_question = asyncio.get_running_loop().create_future()
+        with (
+            patch.object(gateway, "owns_question", return_value=True),
+            # A spoken reply answers only with the router's verdict that it is one.
+            patch.object(routing, "judge_for_task", AsyncMock(return_value="change")),
+        ):
+            await (await session.say(SAID.encode()))
+        assert gateway.answer_question.await_args.args[1] == CLEAN
+
+    asyncio.run(scenario(check, {"action": "look"}))
 
 
 def test_a_stop_ends_a_request_that_is_being_polished() -> None:
@@ -133,15 +229,15 @@ def test_a_stop_ends_a_request_that_is_being_polished() -> None:
         httpx.Response(404),
         httpx.Response(200, text="no json"),
         httpx.Response(200, json={}),
-        httpx.Response(200, json={"text": "Open the green menu."}),
+        httpx.Response(200, json={"text": " "}),
         None,
     ],
 )
-def test_without_an_answer_the_words_as_heard_are_planned(answer) -> None:
+def test_without_an_answer_the_words_as_heard_are_used(answer) -> None:
     async def check(session: Session) -> None:
         if answer is not None:
             session.may_answer.set()
-        with patch.object(routing, "POLISH_TIMEOUT_S", 0.05 if answer is None else 3):
+        with patch.object(routing, "POLISH_TIMEOUT_S", 0.05 if answer is None else 5):
             await (await session.say(SAID.encode()))
         assert SAID in session.planned[0]
 
@@ -153,10 +249,6 @@ def test_without_an_answer_the_words_as_heard_are_planned(answer) -> None:
     [
         (SAID, True),
         (b"undo", True),
-        (b"um type uh hello in the box", True),
-        ("呃在消息框里輸入我觉得吧还行".encode(), True),
-        ("备注是嗯我觉得这个不行".encode(), True),
-        (b"the memo is um no not today", True),
         (SAID.encode(), False),
     ],
 )
@@ -167,80 +259,3 @@ def test_what_is_not_polished(words, polish) -> None:
         assert not session.polishing.is_set()
 
     asyncio.run(scenario(check, {"action": "look"}, polish=polish))
-
-
-@pytest.mark.parametrize(
-    ("said", "cleaned", "kept"),
-    [
-        ("嗯，把这个窗口最大化。", "把这个窗口最大化", "把这个窗口最大化。"),
-        (
-            "点一下红色的，哦不对，绿色的那个按钮",
-            "点一下绿色的那个按钮。",
-            "点一下绿色的那个按钮",
-        ),
-        (
-            "I want to I want to close all Tabs",
-            "I want to close all tabs.",
-            "I want to close all Tabs",
-        ),
-        ("um open version 3.5", "Open version 3.5.", "open version 3.5"),
-        # Another word, another order, an addition, the end cut off, nothing left, no words.
-        ("嗯打开二零二六年总结", "打开2026年总结", None),
-        ("the blue button uh click", "Click the blue button.", None),
-        ("uh close it", "Close it now.", None),
-        ("delete the file no wait don't", "Delete the file.", None),
-        ("uh close it", "", None),
-        ("...", "", None),
-        # A correction goes, but a "not" in front of what stays does not.
-        (
-            "click the red no wait the blue button",
-            "Click the blue button.",
-            "click the blue button",
-        ),
-        ("请勾选红色，不要勾选蓝色", "请勾选红色，勾选蓝色", None),
-        ("嗯别关这个窗口", "关这个窗口", None),
-        ("um do not close this", "Close this.", None),
-        ("um don't close this", "Close this.", None),
-        ("把亮度调到负五", "把亮度调到五", None),
-        ("um I don't want to close this", "Close this.", None),
-        ("不对齐这一行", "对齐这一行", None),
-        ("嗯不是红色的那个", "红色的那个", None),
-        ("点红色，不，蓝色的那个", "点蓝色的那个", "点蓝色的那个"),
-    ],
-)
-def test_a_clean_up_only_leaves_words_out(said, cleaned, kept) -> None:
-    assert without_cut_words(said, cleaned) == (kept or said)
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        "-5 percent on the selected row",
-        "  “你好”这个标题居中。 ",
-        "¥20 as the price",
-        ".5 opacity",
-        "...",
-    ],
-)
-def test_the_same_words_come_back_untouched(said) -> None:
-    assert without_cut_words(said, said) == said
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["-5", "−5", "+5", "3.5", ".5", "5%", "$20", "¥20", "1,000", "12:30", '"Notes"', "“备注”", "(a)", "C:\\a\\", "/tmp/a.txt", "~/a", "C++", "#3", "@Jo", "a_b"],
-)  # fmt: skip
-def test_signs_stay_with_what_is_kept(value) -> None:
-    for said, cleaned, kept in (
-        (f"um {value} on the uh row", f"{value} on the row.", f"{value} on the row"),
-        (f"嗯{value}呃这一行", f"{value}这一行。", f"{value}这一行"),
-        (f"the uh row um {value}", f"The row {value}.", f"the row {value}"),
-    ):
-        assert without_cut_words(said, cleaned) == kept
-    # A clean-up that loses the value or its signs is not taken.
-    bare = "".join(char for char in value if char.isalnum())
-    for lost in ("", bare):
-        said = f"um put {value} on the row"
-        assert without_cut_words(said, f"Put {lost} on the row.") == said
-        said = f"嗯把{value}放到这一行"
-        assert without_cut_words(said, f"把{lost}放到这一行。") == said

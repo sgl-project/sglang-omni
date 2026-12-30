@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import concurrent.futures
 import os
 import queue
 import threading
@@ -185,13 +184,11 @@ class MossReferenceEncoder(
             pass
 
     def encode_leader(self, item: MossAudioReference) -> torch.Tensor:
-        assert self.batch_queue is not None
-        future: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
         with self.lock:
             if self.closed:
                 raise RuntimeError("MOSS-TTS reference encoder is closed")
             else:
-                self.batch_queue.put((item, future))
+                future = self.enqueue_reference(item)
         return self.wait_for_batch_result(future)
 
     def encode(self, source: str | os.PathLike[str]) -> torch.Tensor:

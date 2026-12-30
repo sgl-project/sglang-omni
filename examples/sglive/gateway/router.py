@@ -7,21 +7,36 @@ import os
 import re
 import string
 import sys
+from collections.abc import Callable, Coroutine
 
 import httpx
-from gateway.executor.actions import TOOL_CALL, parse_tool_call
+from gateway.executor.actions import (
+    TOOL_CALL,
+    ActionText,
+    after_thinking,
+    parse_tool_call,
+)
 from gateway.executor.browser import shortcut_key_names
 from gateway.executor.executor import MAX_STEPS
 from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
+    MODEL_TIMING,
     executor_headers,
+    least_reasoning,
     model_call,
     with_call_id,
     with_reasoning,
 )
 from gateway.model_profiles import model_profile
-from gateway.session.phrases import DICTATION_MENTION, DICTATION_THANKS, in_simplified
+from gateway.session.phrases import (
+    DICTATION_MENTION,
+    DICTATION_THANKS,
+    OWN_NAME,
+    OWN_NAMES,
+    in_simplified,
+    split_last_sentence,
+)
 from gateway.tool_calls import ToolCall, ToolDefinition, tool_parameters
 
 # Note (Jiaxin Deng): in the tool description this rule did not hold on Qwen3.8-27B, which still opened the app and
@@ -100,7 +115,29 @@ MESSAGE_THANKS_RULE = (
 )
 # Note (Jiaxin Deng): httpx limits only the silence between two pieces, so a server that kept sending a little held a request forever.
 ROUTE_LIMIT_S = 60
+# The longest wait for a router that refuses a request for its rate: words during a task may be a stop.
+RATE_WAIT_S = 2.0
 
+# Always part of the prompt, also before the first request, so that the warm-up and every request share one prefix.
+LOOK_BACK_RULE = (
+    "\nlook_back of look: yes for words that leave something out that only the session holds: they point back "
+    "(the same again, that one, also for her, 再来一个, 跟刚才一样, 那周六呢), correct or continue an earlier request, "
+    "name something without saying what it is, or use a value without giving it, because it was said, set or found "
+    "before (as loud as the TV, the number I gave you, my brother's birthday, 跟车库一样的密码). The agent that sees the "
+    "screen gets the earlier requests only with yes; without them it would have to guess. no when the words give "
+    "every value themselves, or ask for what the page shows. When unsure, yes."
+)
+# One tool with an answer, as Qwen4-35B often wrote a second tool of this name as an argument of look.
+LOOK_TOOL = tool(
+    "look",
+    "Hand the request to the agent that sees the screen",
+    {
+        "look_back": {
+            "type": "string",
+            "description": "yes when the words need the earlier requests of the session, otherwise no",
+        }
+    },
+)
 SYSTEM_VOLUME_TOOL = tool(
     "system_volume",
     "Change the default output volume or mute state only for the whole computer. "
@@ -296,7 +333,14 @@ def router_tools(desktop: bool, macos: bool) -> list[ToolDefinition]:
                 {"index": {"type": "integer", "description": "Tab number"}},
             ),
         )
-    if desktop and not macos and sys.platform == "win32":
+    if (
+        desktop
+        and not CLIENT
+        and (
+            (not macos and sys.platform == "win32")
+            or (macos and sys.platform == "darwin")
+        )
+    ):
         tools.append(SYSTEM_VOLUME_TOOL)
     else:
         pass
@@ -338,7 +382,7 @@ DICTATE_PREFIX = POLITE + r"(?:再|接着|继续)?"
 # note (XinhhD): What follows 输入框 (input field) or 输入法 (input method) distinguishes them from typing 框架 or 法语.
 INPUT_FIELD_OR_METHOD = re.compile(
     DICTATE_PREFIX
-    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|怎么|如何))"
+    + r"输入(?:框[里内中填]|法(?:切换|[切换改][到回成]|改为)|[框法](?:在|的|是|有|怎么|如何))"
 )
 DICTATE = re.compile(
     DICTATE_PREFIX
@@ -362,8 +406,9 @@ TYPE_THEN_ACT = re.compile(
     + r"(?:一下|键|它|(?:这个|当前)?(?:文件|文档|窗口))?[。.!！\s]*$",
     re.IGNORECASE | re.DOTALL,
 )
+ENGLISH_TYPE_PREFIX = r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+"
 ENGLISH_TYPE_THEN_ACT = re.compile(
-    r"^(?:please\s+)?(?:type|write|enter|put\s+down)\s+\S.*(?:,|\band|\bthen)\s+"
+    ENGLISH_TYPE_PREFIX + r"\S.*(?:,|\band|\bthen)\s+"
     r"(?:(?:press|hit)\s+(?:the\s+)?(?:enter|return|send|submit|save)(?:\s+(?:key|button))?"
     rf"|(?:press|hit)\s+{SHORTCUT}(?:\s+to\s+(?:save|send|submit|close)(?:\s+(?:it|this|the\s+(?:file|document|window|note|message)))?)?"
     r"|(?:save|send|submit|close)(?:\s+(?:it|this|(?:the|this)\s+(?:file|document|window|note|message)))?)"
@@ -562,26 +607,46 @@ def is_dictating(log: list[str]) -> bool:
     )
 
 
+def retry_wait_s(response: httpx.Response) -> float:
+    """How long a response that refuses the request for its rate asks to wait, RATE_WAIT_S at most."""
+    try:
+        asked_s = float(response.headers.get("retry-after", ""))
+    except ValueError:
+        asked_s = RATE_WAIT_S
+    return min(max(asked_s, 0.0), RATE_WAIT_S)
+
+
 async def ask_router(
     http: httpx.AsyncClient, base_url: str, body: dict[str, object]
 ) -> object:
     try:
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
-            response = await http.post(
-                f"{base_url}/chat/completions",
-                json=with_call_id(body, call_id, base_url),
-                headers=executor_headers(),
-            )
+            for is_again in (False, True):
+                response = await http.post(
+                    f"{base_url}/chat/completions",
+                    json=with_call_id(body, call_id, base_url),
+                    headers=executor_headers(),
+                )
+                if response.status_code != 429 or is_again:
+                    break
+                else:
+                    # Note (Jiaxin Deng): a router that limits its rate lost the verdict on 1 part of 4 at 20 % of
+                    # refusals, and every task beside talk then asked before its Send. It says how long to wait.
+                    await asyncio.sleep(retry_wait_s(response))
+            response.raise_for_status()
+            timing = MODEL_TIMING.get()
+            if timing is not None:
+                timing.text_received()
+            return response.json()
     except TimeoutError as exc:
         raise httpx.ReadTimeout(
             f"The model did not finish its answer in {ROUTE_LIMIT_S} s"
         ) from exc
-    return response.raise_for_status().json()
 
 
 DIRECT_QUESTION = re.compile(
     r"^\s*(?:(?:hey|hi|hello)\s+|(?:请问|你好|顺便问一下|想问一下)[，, ]*)?"
-    r"(?:s\.?[ \t]*g\.?[ \t]*live(?![a-z0-9_])|小助手)\s*[,，:：!！、.。]?\s*"
+    rf"{OWN_NAME}\s*[,，:：!！、.。]?\s*"
     r"((?!\s)(?:[^,，、;；:：。.!！?？“”\"「」\n]|(?<=\d)\.(?=\d))+[。.!！?？]?)\s*$",
     re.IGNORECASE,
 )
@@ -604,6 +669,14 @@ async def answer_side_question(
     reasoning: str | None,
 ) -> str | None:
     """Answer from the question alone. This request gets no tools, screen or task history."""
+    # Answering “type how many days are in a year” would also discard the queued request.
+    text = in_simplified(question)
+    if (
+        re.match(ENGLISH_TYPE_PREFIX, text, re.IGNORECASE | re.ASCII)
+        or (DICTATE.match(text) and not INPUT_FIELD_OR_METHOD.match(text))
+        or re.fullmatch(POLITE + r"把.+打出来[。.!！?？]?", text)
+    ):
+        return None
     body = {
         "model": model,
         "max_tokens": 80,
@@ -646,22 +719,116 @@ async def answer_side_question(
             return None
 
 
+# Note (Jiaxin Deng): a second request, only for words the router ignored. As one more tool of the router it changed other
+# routes, and Qwen4-35B wrote its sentence as plain text instead of calling the tool.
+SPOKEN_TO_PROMPT = (
+    "You are SGLive (小助手), a voice agent that operates the user's {target}: it opens pages and apps, clicks, types "
+    "and searches. The microphone hears everything in the room, and you are doing nothing now. Decide whom the newly "
+    "heard words are for.\n"
+    "First, output PASS when they name or greet anyone who is not SGLive or 小助手, such as 小周, 宝贝, 大家, Tom or "
+    "Sarah, are about he, she or they, or fit a person or a phone call better than a computer agent.\n"
+    "Output PASS also for a remark, thanks, praise, agreement, a filler, a request to do something, a question about "
+    "people, plans, things or facts, and words that repeat your own last answer, whose sound can come back.\n"
+    "Only a greeting or a question to you about yourself is left: whether you are there or can hear, who you are, what "
+    "you can do, what you are doing, what you just did, or why it went wrong. For those output ANSWER: followed by one "
+    "short sentence in the language of the heard words, whatever the language of the session. Say what was done only "
+    "when the session shows it, otherwise that there is nothing yet. Never say that you will do something, and never "
+    "ask a question. If uncertain output PASS."
+)
+SPOKEN_TO_ANSWER = re.compile(
+    r"\s*ANSWER[ \t]*[:：][ \t]*([^\r\n<>{}]{1,192})\s*", re.IGNORECASE
+)
+# Nothing would wait for the reply to a question such as “有什么可以帮你的吗？” at the end.
+LAST_QUESTION = re.compile(r"[，,]?[^。.!！?？，,]*[?？]\s*$")
+
+
+async def answer_when_spoken_to(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    text: str,
+    log: list[str],
+    reasoning: str | None,
+) -> str | None:
+    """A short answer to words that are for SGLive itself, or None when they are not."""
+    target = (
+        ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
+    )
+    session = "\n".join(log) or "(nothing yet)"
+    # The Chinese name in the prompt drew a Chinese answer to English words.
+    language = "in Chinese" if re.search(r"[\u3400-\u9fff]", text) else "not in Chinese"
+    body = {
+        "model": model,
+        "max_tokens": 120,
+        "chat_template_kwargs": {"enable_thinking": False},
+        **(
+            {}
+            if model_profile(model).anthropic_api
+            else {"temperature": 0, "priority": 100}
+        ),
+        "messages": [
+            {"role": "system", "content": SPOKEN_TO_PROMPT.format(target=target)},
+            {
+                "role": "user",
+                "content": f'Session so far:\n{session}\nHeard now, {language}: "{text}"',
+            },
+        ],
+    }
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    try:
+        reply = await ask_router(http, base_url, body)
+    except (httpx.HTTPError, ValueError):
+        return None
+    match reply:
+        case {
+            "choices": [
+                {
+                    "finish_reason": "stop" | "end_turn",
+                    "message": {"content": str(content)} as message,
+                }
+            ]
+        } if not message.get("tool_calls"):
+            found = SPOKEN_TO_ANSWER.fullmatch(answer_after_thinking(content))
+            answer = LAST_QUESTION.sub("", found[1]).strip() if found else ""
+            is_pass = answer.rstrip("。.!！").upper() == "PASS"
+            return None if is_pass or not re.search(r"\w", answer) else answer
+        case _:
+            return None
+
+
 WRITTEN_IGNORE = re.compile(r'\s*(?:ignore|\{\s*"tool"\s*:\s*"ignore"\s*\})\s*')
 
 TASK_WORDS = ("change", "stop", "progress", "other", "ignore")
 TASK_PROMPT = (
-    "You listen while an agent does one task on the user's {target}. The microphone hears everything in the room. The "
-    "agent does only this task until it is done or stopped. Decide what the newly heard words are to this task. They are "
-    "a speech transcript, so a word can be misheard (for example {vocabulary}). Answer with exactly one word: change, "
-    "stop, progress, {resume_option}other or ignore.\n"
-    "change: the words say how this task should be done or what it should produce: a correction, a detail, a limit, an "
-    "addition, a next part, a question about what the task finds, or giving it up for something else that they name.\n"
-    "stop: the user wants the task to end and names nothing to do instead.\n"
-    "progress: the user asks how far the task is.\n"
+    "You listen while an agent, which the user calls {names}, does one task on the user's {target}. The microphone hears "
+    "everything in the room, and the user often talks with other people while the agent works (a meeting, a call, a "
+    "presentation), sometimes about the agent, its task or the things it works with. The agent goes on with the task "
+    "until the user tells it otherwise. Decide what the newly heard words are to this task. They are a speech "
+    "transcript, so a word can be misheard (for example {vocabulary}) and the words can break off mid-sentence. Answer "
+    "with exactly one word: change, stop, progress, {resume_option}other or ignore.\n"
+    "change: the user tells the agent how this task should be done or what it should produce: a correction, a detail, a "
+    "limit, an addition, a next part, a question about what the task finds, or giving it up for something else that they name.\n"
+    "stop: the user tells the agent to end the task and names nothing to do instead.\n"
+    "progress: the user asks the agent how far the task is.\n"
     "other: a request to the computer that has nothing to do with this task.\n"
-    "ignore: not meant for the agent: talk with a person who is there or on the phone, a remark, thoughts, thanks, a filler.\n"
-    "Judge by the task and not by the form of the words: a short phrase that fits into the task is a change, and a "
-    "command that only a person could follow is ignore. When it is unclear whether the words concern the task, ignore."
+    "ignore: not said to the agent: talk with a person who is there or on the phone, explaining, describing or quoting "
+    "something (also what an agent does when someone says stop, open or send), an answer or objection to another person, "
+    "a remark, thoughts, thanks, a filler, or the start of a sentence that does not yet say what is wanted.\n"
+    "First decide who is spoken to. Words that call the agent by its name to tell or ask it something are for the agent "
+    "and never ignore; a sentence that only talks about it is not. Without the name, words are for the agent when they "
+    "only make sense as an order or a question about the steps, the content or the result of this task, such as undoing "
+    "or repeating a step, leaving one out, waiting before the last one, or reporting when it is done. A fact, a story, "
+    "an explanation, an example or a plan for people is talk, even with words such as stop, open, send, cancel, wrong or "
+    "change, and even on the topic of the task. The user may well be telling other people about the very thing the task "
+    "works on: what they hear about it (what it is, how it works, how good it is, what is planned, what one of them "
+    "should do) is ignore; an order to the agent, however short, is still for the agent. A "
+    "command that fits a listener in a conversation (let me finish, say it "
+    "again, mute, share the screen, next slide, close the door) is ignore. A call to wait is weighed by what the agent "
+    "may do next: when the task sends, deletes, pays for or submits something or does anything else that cannot be taken "
+    "back, and the steps so far do not show that done, such a call with nothing after it is a change, because a needless "
+    "pause costs little and that step cannot be undone; when the words go on to a person (what to wait for, a question, "
+    "an objection), or nothing in the task is beyond undoing, it is ignore. A short phrase that fits into the task as an "
+    "order is a change. When it is unclear whether the words are for the agent, ignore."
 )
 RESUME_QUESTION_RULE = (
     '\nThe original task is paused after a failed change. The agent has asked "Would you like to resume the original task?" '
@@ -670,6 +837,70 @@ RESUME_QUESTION_RULE = (
 )
 PAUSED_TASK_VERDICT = re.compile(
     r'\s*(?:([a-z]+)[.!。]?|\{\s*"tool"\s*:\s*"([a-z]+)"\s*\})\s*'
+)
+
+
+# A reading that has not come back yet, for first_decided.
+PENDING = "pending"
+
+
+async def first_decided(
+    readings: list[Coroutine[None, None, str | None]],
+    decide: Callable[[list[str | None]], str | None],
+) -> str | None:
+    """What the readings decide, as soon as those that are back do so. None is left running.
+
+    A stop that one reading had found was lost when another reading failed or never came back. A reading that failed
+    counts as no verdict, and its failure is raised when the others decide nothing without it.
+    """
+    tasks = [asyncio.ensure_future(reading) for reading in readings]
+    waiting = set(tasks)
+    try:
+        while waiting:
+            _, waiting = await asyncio.wait(
+                waiting, return_when=asyncio.FIRST_COMPLETED
+            )
+            verdict = decide(
+                [
+                    (
+                        PENDING
+                        if task in waiting
+                        else None if task.exception() else task.result()
+                    )
+                    for task in tasks
+                ]
+            )
+            if verdict is not None:
+                return verdict
+            else:
+                pass
+        for task in tasks:
+            task.result()
+        return None
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# Note (Jiaxin Deng): calling the words before just talk made Qwen3.8 ignore "收件人是 Bob。" after it, 13 times of 48.
+TALK_BEFORE_LINE = (
+    'Heard just before, not meant for the agent: "{}". New words that fit what the task works with '
+    "(its fields, its recipient, its content) better than that talk are for the agent.\n"
+)
+
+
+REPLY_PROMPT = (
+    "You listen while an agent, which the user calls {names}, does one task on the user's {target}. The agent has just "
+    "asked the user something and waits for the reply. The microphone hears everything in the room, and the user often "
+    "talks with other people (a meeting, a call), sometimes about the agent or its task. Decide only who the newly heard "
+    "words are said to. They are a speech transcript, so a word can be misheard (for example {vocabulary}) and the words "
+    "can break off mid-sentence. Answer with exactly one word: agent or other.\n"
+    "agent: said to the agent. A reply to what it asked is often short and has no name in it: a value, a choice, a yes or "
+    "a no, or an order about the task.\n"
+    "other: said to a person who is there or on the phone, or to nobody: words that go on to a person, that answer what a "
+    "person said, that tell a story or explain something, also when they contain a word that could reply to the agent.\n"
+    "When it is unclear who the words are for, other."
 )
 
 
@@ -685,13 +916,194 @@ async def judge_for_task(
     reasoning: str | None = None,
     *,
     resume_question: bool = False,
+    asked: str | None = None,
+    talk_before: str | None = None,
+    to_agent: bool = False,
 ) -> str:
-    """Classify words against the task and any open question about resuming it."""
+    """Classify words against the task and what it has asked the user, if anything.
+
+    talk_before: the part heard just before these words, which was judged as talk among people.
+    to_agent: a change also needs a second reading, of who the words are said to, to name the agent; "unsure" when it
+    does not. That reading raises like the first when it fails, so words are never taken for a reply without it.
+
+    Raises ValueError when the model gives no usable verdict twice: that is not an ignore, as the words may be a stop.
+    "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
+    """
+    context = (task_words, actions, screen, vocabulary, reasoning)
+    if to_agent:
+        # Note (Jiaxin Deng): one reading took words said to people for the reply when their content fitted the question,
+        # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
+        heard = f'The agent asked: "{asked}"\nHeard now: "{text}"'
+        who = asyncio.ensure_future(
+            ask_about_task(http, base_url, model, REPLY_PROMPT, heard, *context)
+        )
+        try:
+            verdict = await judge_for_task(
+                http,
+                base_url,
+                model,
+                text,
+                *context,
+                asked=asked,
+                talk_before=talk_before,
+            )
+            if verdict != "change":
+                return verdict
+            else:
+                words = re.findall(r"[a-z]+", (await who)[0].lower())
+                return "change" if words == ["agent"] else "unsure"
+        finally:
+            who.cancel()
+            await asyncio.gather(who, return_exceptions=True)
+    else:
+        pass
+    earlier, last = split_last_sentence(text)
+    if asked:
+        opening = f'The task waits for the user\'s reply to: "{asked}". Words that reply to it are a change.\n'
+    else:
+        opening = ""
+    # Note (Jiaxin Deng): with the talk before it in every request, "No, that's wrong" at the end of a part of two
+    # sentences was ignored. Its last sentence alone is read without that talk, so the readings can disagree.
+    alone_opening = opening
+    if talk_before:
+        opening += TALK_BEFORE_LINE.format(talk_before)
+    else:
+        pass
+
+    def whole() -> Coroutine[None, None, tuple[str, list[dict]]]:
+        return ask_about_task(
+            http,
+            base_url,
+            model,
+            TASK_PROMPT,
+            f'{opening}Heard now: "{text}"',
+            *context,
+            resume_question=resume_question,
+        )
+
+    if resume_question:
+        content, choices = await whole()
+        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
+        answer = PAUSED_TASK_VERDICT.fullmatch(content)
+        if (
+            not answer
+            or len(choices) != 1
+            or choices[0]["message"].get("tool_calls")
+            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
+        ):
+            return "ignore"
+        else:
+            verdict = answer[1] or answer[2]
+            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
+    else:
+        pass
+    # Note (Jiaxin Deng): the models took side talk with a stop as its last sentence for side talk as a whole.
+    heard = f'{opening}Said just before, maybe to someone else: "{earlier}"\nHeard now: "{last}"'
+    alone = f'{alone_opening}Heard now: "{last}"'
+
+    async def read(words: str | None) -> str | None:
+        answer = await (
+            ask_about_task(http, base_url, model, TASK_PROMPT, words, *context)
+            if words
+            else whole()
+        )
+        return task_verdict(*answer)
+
+    def decide(verdicts: list[str | None]) -> str | None:
+        verdict, last_verdict, alone_verdict = verdicts
+        if verdict not in (None, "ignore", PENDING):
+            return verdict
+        elif verdict == PENDING:
+            return None
+        elif last_verdict == "stop":
+            return "stop"
+        elif verdict is None:
+            return None
+        elif last_verdict == "change":
+            # Note (Jiaxin Deng): "等等，不对" after a sentence of side talk read as talk with it. Too weak to change
+            # the task, as side talk reads so in 1 to 2 of 100 parts, but no step that sends goes out on it.
+            return "unsure"
+        elif PENDING in (last_verdict, alone_verdict):
+            return None
+        elif alone_verdict in ("change", "stop"):
+            return "unsure"
+        elif None in (last_verdict, alone_verdict):
+            # A reading that failed may have been the one that acts.
+            return None
+        else:
+            return "ignore"
+
+    failure: Exception = ValueError("The router gave no verdict on words during a task")
+    for _ in range(2):
+        if earlier:
+            try:
+                verdict = await first_decided(
+                    [read(None), read(heard), read(alone)], decide
+                )
+            except (httpx.HTTPError, ValueError) as exc:
+                # Note (Jiaxin Deng): kept for the caller, which takes a router that is down for another case
+                # than a reply that cannot be read.
+                verdict, failure = None, exc
+        elif talk_before:
+            # Note (Jiaxin Deng): one sentence had this reading only. "等等，不对。" after talk was an ignore with the
+            # talk in 6 to 14 of 24 readings and a change alone, so the two are read and have to agree.
+            try:
+                verdict = await first_decided(
+                    [read(None), read(alone)],
+                    lambda verdicts: decide([verdicts[0], "ignore", verdicts[1]]),
+                )
+            except (httpx.HTTPError, ValueError) as exc:
+                verdict, failure = None, exc
+        else:
+            verdict = await read(None)
+        if verdict is not None:
+            return verdict
+        else:
+            pass
+    raise failure
+
+
+def answer_after_thinking(content: str) -> str:
+    """The reply without its reasoning, empty when the reasoning never closes.
+
+    Kimi closes it with another tag than </think>, so a verdict named while reasoning counted as the answer.
+    """
+    return after_thinking(ActionText().feed(content))
+
+
+def task_verdict(content: str, choices: list[dict]) -> str | None:
+    """None for an answer that is cut off, empty, or names several verdicts without leading with one."""
+    words = re.findall(r"[a-z]+", content)
+    found = {word for word in words if word in TASK_WORDS}
+    if not found or choices[0].get("finish_reason") == "length":
+        return None
+    elif words[0] in found:
+        return words[0]
+    else:
+        return found.pop() if len(found) == 1 else None
+
+
+async def ask_about_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    prompt: str,
+    heard: str,
+    task_words: list[str],
+    actions: list[str],
+    screen: str,
+    vocabulary: str,
+    reasoning: str | None,
+    *,
+    resume_question: bool = False,
+) -> tuple[str, list[dict]]:
+    """The model's answer without its reasoning, and the choices it came from."""
     target = (
         ("Mac" if MACOS or CLIENT else "Windows computer") if DESKTOP else "web browser"
     )
-    prompt = TASK_PROMPT.format(
+    prompt = prompt.format(
         target=target,
+        names=OWN_NAMES,
         vocabulary=vocabulary,
         resume_option="resume, " if resume_question else "",
     )
@@ -704,53 +1116,28 @@ async def judge_for_task(
         "model": model,
         "max_tokens": 300,
         "chat_template_kwargs": {"enable_thinking": False},
-        **(
-            {}
-            if model_profile(model).anthropic_api
-            else {"temperature": 0, "priority": 100}
-        ),
+        **({} if model_profile(model).anthropic_api else {"temperature": 0}),
+        # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
+        **({"priority": 100} if not model_profile(model).anthropic_api else {}),
         "messages": [
             {"role": "system", "content": prompt},
             {
                 "role": "user",
                 "content": f"The current task, in the user's words, oldest first:\n{said}\n"
                 f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
-                f'{screen}\nHeard now: "{text}"',
+                f"{screen}\n{heard}",
             },
         ],
     }
-    reply = await ask_router(http, base_url, with_reasoning(body, reasoning, base_url))
+    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
+    reply = await ask_router(http, base_url, body)
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")
     message = choices[0].get("message")
     if not isinstance(message, dict):
         raise ValueError("Expected a routing message")
-    content = str(message.get("content") or "").split("</think>")[-1].lower()
-    if resume_question:
-        # Note (rickymao-apple): finding "resume" in an explanation such as "do not resume" cannot authorize an action.
-        answer = PAUSED_TASK_VERDICT.fullmatch(content)
-        if (
-            not answer
-            or len(choices) != 1
-            or message.get("tool_calls")
-            or choices[0].get("finish_reason") not in (None, "stop", "end_turn")
-        ):
-            return "ignore"
-        else:
-            verdict = answer[1] or answer[2]
-            return verdict if verdict in (*TASK_WORDS, "resume") else "ignore"
-    else:
-        pass
-    words = re.findall(r"[a-z]+", content)
-    found = {word for word in words if word in TASK_WORDS}
-    # Note (Jiaxin Deng): an answer that is cut off or names several without leading with one keeps the task as it is.
-    if not found or choices[0].get("finish_reason") == "length":
-        return "ignore"
-    elif words[0] in found:
-        return words[0]
-    else:
-        return found.pop() if len(found) == 1 else "ignore"
+    return answer_after_thinking(str(message.get("content") or "")).lower(), choices
 
 
 async def route_request(
@@ -767,6 +1154,7 @@ async def route_request(
     *,
     allow_stop: bool = False,
 ) -> dict:
+    """A look has alone=True when the router found that the words need no earlier request."""
     if not is_dictation_mode and (route := instant(text)) is not None:
         return route
     tools = (
@@ -784,7 +1172,11 @@ async def route_request(
         prompt = dictation_prompt(DESKTOP)
         prompt += MESSAGE_THANKS_RULE if THANKS.search(in_simplified(text)) else ""
     else:
-        prompt = router_prompt(DESKTOP, MACOS or CLIENT)
+        prompt = router_prompt(DESKTOP, MACOS or CLIENT) + LOOK_BACK_RULE
+        tools = [
+            LOOK_TOOL if entry["function"]["name"] == "look" else entry
+            for entry in tools
+        ]
         if allow_stop:
             prompt += STOP_TASK_RULE
             tools = [*tools, STOP_TASK_TOOL]
@@ -982,5 +1374,10 @@ async def route_request(
             "action": "press_key",
             "key": "Enter" if shortcut.lower() in ("enter", "return") else shortcut,
         }
+    elif route["action"] == "look" and route.get("look_back") in ("no", "false"):
+        return {"action": "look", "alone": True}
+    elif route["action"] == "look":
+        # Without a clear no the task gets the session.
+        return {"action": "look"}
     else:
         return route

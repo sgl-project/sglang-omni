@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       omni_ci_model:
-        description: Omni model preset selected by the parent workflow.
+        description: Omni model preset selected by the parent workflow (qwen3-omni, minicpmo or minicpmo5).
         type: string
         required: false
         default: qwen3-omni
@@ -85,6 +85,7 @@ jobs:
           TORCHINDUCTOR_CACHE_DIR: ${{ env.OMNI_CI_HOME }}/.torchinductor
 
       - name: Test MiniCPM-o Thinker DSpark request seeds
+        # The DSpark draft serves MiniCPM-o 4.5 only; 5.5's hybrid backbone does not support it.
         if: inputs.omni_ci_model == 'minicpmo'
         shell: bash
         run: |

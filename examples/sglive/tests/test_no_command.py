@@ -1,13 +1,14 @@
 """A reply without a valid command line does nothing and is asked for again, without telling the user before the last try."""
 
 import asyncio
+import io
 import json
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from gateway import config
-from gateway.executor import model, requests
+from gateway.executor import executor, model, requests
 from gateway.executor.model import ModelCalls
 from gateway.executor.requests import (
     LINE_MAX_TOKENS,
@@ -16,6 +17,7 @@ from gateway.executor.requests import (
     with_more_room,
     with_reasoning,
 )
+from PIL import Image
 from test_executor_dialogue import line_executor
 
 FAILED = "The model gave no usable step. Say it again, or choose another model."
@@ -45,10 +47,15 @@ CALLED = (
 
 
 def run_task(
-    monkeypatch: pytest.MonkeyPatch, replies: list[str], ask=None, on_request=None
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list,
+    ask=None,
+    on_request=None,
+    steps: int = 30,
 ) -> tuple[str | None, list[dict], list[dict], list[dict]]:
     """The answer, the bodies of the requests, the actions performed and the events of one task."""
     agent, _, _ = line_executor(monkeypatch, [], ask)
+    monkeypatch.setattr(executor, "MAX_STEPS", steps)
     monkeypatch.setattr(agent, "deltas", ModelCalls.deltas.__get__(agent))
     agent.may_act.set()
     bodies: list[dict] = []
@@ -57,7 +64,8 @@ def run_task(
         bodies.append(json.loads(request.content))
         if on_request:
             on_request(agent, len(bodies))
-        return httpx.Response(200, text=replies[len(bodies) - 1])
+        text = replies[len(bodies) - 1]
+        return httpx.Response(200, text=text(bodies[-1]) if callable(text) else text)
 
     async def run() -> str | None:
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
@@ -123,7 +131,7 @@ def test_the_user_hears_of_it_only_when_every_try_failed(
     assert ended is None and not performed
     assert len(bodies) == model.REPLIES_PER_STEP == 4
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "no_command", "answer": FAILED}
     ]
 
 
@@ -187,8 +195,17 @@ def test_the_log_that_voxt_keeps_names_the_kind_and_nothing_of_the_reply(
         chunk({"refusal": "No secret."}) + reply(""),
         chunk({"refusal": "No secret."}) + reply("[CLICK] 200 500 Send"),
         chunk({"refusal": "No secret."}) + reply("", "length"),
+        chunk({"refusal": "No secret."}) + reply("key x\n"),
+        chunk({"content": "done Finished"}) + reply("", "refusal"),
     ],
-    ids=["finish reason", "delta", "delta with words", "delta cut off"],
+    ids=[
+        "finish reason",
+        "delta",
+        "delta with words",
+        "delta cut off",
+        "command after refusal",
+        "buffered answer",
+    ],
 )
 @pytest.mark.parametrize("before", [[], [""]], ids=["first", "after an empty reply"])
 def test_a_refusal_ends_the_task_and_is_not_asked_again(
@@ -203,11 +220,77 @@ def test_a_refusal_ends_the_task_and_is_not_asked_again(
     assert ended is None and not performed
     assert len(bodies) == len(before) + 1
     assert [e for e in events if e["type"] == "done"] == [
-        {"type": "done", "status": "failed", "answer": FAILED}
+        {"type": "done", "status": "failed", "reason": "refused", "answer": FAILED}
     ]
     lines = [r.getMessage() for r in caplog.records]
     kept = [line for line in lines if line.startswith(requests.LOG_PREFIX)]
     assert "(refused)" in kept[-1] and "secret" not in "".join(kept)
+
+
+def test_refusal_after_a_key_stops_the_remaining_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal after one key still pressed the buffered key and started another step."""
+    stream = chunk({"content": "key a\nkey b"}) + reply("", "refusal")
+    ended, bodies, performed, events = run_task(monkeypatch, [stream, reply("done Ok")])
+    assert ended is None and len(bodies) == 1
+    assert performed == [{"action": "key", "key": "a"}]
+    assert [event["reason"] for event in events if event["type"] == "done"] == [
+        "refused"
+    ]
+
+
+def picture(body: dict) -> str:
+    return body["messages"][1]["content"][0]["image_url"]["url"]
+
+
+def painted() -> bytes:
+    screen = io.BytesIO()
+    Image.new("RGB", (16, 10), "white").save(screen, "PNG")
+    return screen.getvalue()
+
+
+@pytest.mark.parametrize("bad", ["", "Hm.", "[CLICK] OK"])
+def test_text_that_shows_late_is_seen_before_the_third_try(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    """The text shows after two replies without a command: a model that is still told of no effect types it again."""
+
+    def show(agent, count: int) -> None:
+        if count == 3:
+            agent.screenshot.return_value = painted()
+
+    def look(body: dict) -> str:
+        if "NO EFFECT" in told(body):
+            return reply("append hello\n")
+        else:
+            return reply("done Typed\n")
+
+    replies = [reply("append hello\n"), reply(bad), reply(bad), look, reply("done Ok")]
+    ended, bodies, performed, _ = run_task(monkeypatch, replies, on_request=show)
+    assert "NO EFFECT" in told(bodies[1]) and "NO EFFECT" in told(bodies[2])
+    assert picture(bodies[1]) == picture(bodies[2]) != picture(bodies[3])
+    assert "NO EFFECT" not in told(bodies[3])
+    assert ended == "Typed" and [a["action"] for a in performed] == ["append"]
+
+
+def test_a_new_look_counts_neither_a_step_nor_an_idle_action_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_ = [reply("key a\n"), reply("Hm."), reply("Hm.")]
+    replies = [*round_, *round_, reply("done Finished\n")]
+    limits = []
+
+    def limit(agent, count: int) -> None:
+        limits.append(agent.screenshot.await_count)
+
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, replies, on_request=limit, steps=3
+    )
+    assert ended == "Finished" and len(performed) == 2
+    assert limits == [1, 2, 2, 3, 4, 4, 5]
+    assert told(bodies[3]).count("NO EFFECT") == 1
+    assert told(bodies[6]).count("NO EFFECT") == 2
 
 
 @pytest.mark.parametrize("number", [1, 2, 3, 4])
@@ -235,10 +318,12 @@ def test_a_question_in_plain_words_reaches_the_user_after_a_retry(
     ask.assert_awaited_once_with("Which one?")
 
 
+@pytest.mark.parametrize("fragment", ["", "click 500 5"])
 def test_a_cut_off_reply_gets_more_room_and_less_thinking(
     monkeypatch: pytest.MonkeyPatch,
+    fragment: str,
 ) -> None:
-    replies = [reply("", "length"), reply("key a\n"), reply("done Finished\n")]
+    replies = [reply(fragment, "length"), reply("key a\n"), reply("done Finished\n")]
     _, bodies, _, _ = run_task(monkeypatch, replies)
     limits = [body["max_tokens"] for body in bodies]
     assert limits == [LINE_MAX_TOKENS, 2 * LINE_MAX_TOKENS, LINE_MAX_TOKENS]
@@ -353,3 +438,118 @@ def test_a_reply_in_another_form_is_never_performed(
     ended, bodies, performed, _ = run_task(monkeypatch, replies)
     assert ended == "Finished" and len(bodies) == 5
     assert [action["action"] for action in performed] == ["key"]
+
+
+@pytest.mark.parametrize(
+    "kimi_reply, expected_actions",
+    [
+        pytest.param(
+            'I\'ll check today\'s new emails.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>click 200 500 First email<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>',
+            [{"action": "click", "x": 200, "y": 500, "element": "First email"}],
+            id="single-coordinate-click",
+        ),
+        pytest.param(
+            '<|open|>think<|sep|>Switch to the Sum tab.<|close|>think<|sep|>Let me open it.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|><|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|><|close|>call<|sep|><|open|>call tool="computer" index="2"<|sep|><|open|>argument key="action" type="string"<|sep|>key b<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|>',
+            [{"action": "key", "key": "a"}, {"action": "key", "key": "b"}],
+            id="think-then-two-calls",
+        ),
+    ],
+)
+def test_kimi_tool_call_action_argument_is_performed(
+    monkeypatch: pytest.MonkeyPatch,
+    kimi_reply: str,
+    expected_actions: list[dict[str, str | int]],
+) -> None:
+    """Complete line commands inside Kimi tool-call action arguments execute without retrying."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [reply(kimi_reply), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert performed == expected_actions
+
+
+def test_kimi_tool_call_numbered_click_resolves_desktop_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A numbered click inside Kimi's action argument resolves against the listed controls."""
+    kimi_reply = (
+        'I need to read the sum.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+        '<|open|>argument key="action" type="string"<|sep|>click #1<|close|>argument<|sep|>'
+        "<|close|>call<|sep|><|close|>tools<|sep|>"
+    )
+
+    def populate_controls(agent: executor.Executor, count: int) -> None:
+        if count == 1:
+            agent.page.mouse.size = (1280, 800)
+            agent.table = [{"role": "tab", "name": "Sum", "rect": (100, 20, 200, 50)}]
+        else:
+            pass
+
+    ended, bodies, performed, _ = run_task(
+        monkeypatch,
+        [reply(kimi_reply), reply("done Finished\n")],
+        on_request=populate_controls,
+    )
+    assert ended == "Finished" and len(bodies) == 2
+    assert len(performed) == 1
+    assert performed[0]["action"] == "click"
+    assert performed[0]["element"] == "Sum"
+
+
+@pytest.mark.parametrize(
+    "bad_kimi",
+    [
+        pytest.param(
+            reply(
+                'Let me switch tabs.<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>click<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123, 50]<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="separate-coordinate-argument",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>",
+                "length",
+            ),
+            id="cut-off-at-token-limit",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>think<|sep|><|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|><|close|>think<|sep|>Still deciding."
+            ),
+            id="tool-markup-inside-thinking",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>think<|sep|>For example:<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key x<|close|>argument<|sep|>'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="example-in-unfinished-thought",
+        ),
+        pytest.param(
+            reply(
+                '<|open|>tools<|sep|><|open|>call tool="computer" index="1"<|sep|>'
+                '<|open|>argument key="action" type="string"<|sep|>key a<|close|>argument<|sep|>'
+                '<|open|>argument key="coordinate" type="array"<|sep|>[123'
+                "<|close|>call<|sep|><|close|>tools<|sep|>"
+            ),
+            id="unclosed-second-argument",
+        ),
+    ],
+)
+def test_kimi_tool_call_with_unchecked_arguments_or_cutoff_is_not_performed(
+    monkeypatch: pytest.MonkeyPatch, bad_kimi: str
+) -> None:
+    """Separate coordinate arguments, cut-off replies, and thinking blocks must never execute."""
+    ended, bodies, performed, _ = run_task(
+        monkeypatch, [bad_kimi, reply("key a\n"), reply("done Finished\n")]
+    )
+    assert ended == "Finished" and len(bodies) == 3
+    assert performed == [{"action": "key", "key": "a"}]

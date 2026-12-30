@@ -47,6 +47,7 @@ SEMANTIC_VAD = "semantic_vad"
 
 COMMIT = "commit"  # the utterance ends here
 CONFIGURE = "configure"  # settings change; answered with CONFIGURED
+INJECT_TEXT = "inject_text"  # mid-session text message injected into a running session
 INTERRUPT = "interrupt"  # stop the reply of the chunk's turn, or the open reply
 YIELD_OUTPUT = "yield_output"
 RESUME_OUTPUT = "resume_output"

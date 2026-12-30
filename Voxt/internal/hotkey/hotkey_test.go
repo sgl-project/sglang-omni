@@ -100,6 +100,11 @@ func TestOverlaps(t *testing.T) {
 
 func TestBuildDefaults(t *testing.T) {
 	f := settings.Defaults().Features
+	plan := Build(f, []string{Transcribe})
+	if len(plan.Bindings) != 4 || len(plan.Carbon) != 2 || plan.Bindings[3].ID != Task || plan.Bindings[3].Behavior != proto.BehaviorTap {
+		t.Fatalf("default Vocode shortcut: %+v", plan)
+	}
+	f.TasksOn = false
 	if off := Build(f, []string{Transcribe}); len(off.Bindings) != 3 || len(off.Carbon) != 1 || HotkeysOf(f, Sessions[0]) != nil {
 		t.Fatalf("sessions are off by default: %+v", off.Bindings)
 	}
@@ -400,7 +405,7 @@ func TestCheck(t *testing.T) {
 		SessionsOn: true,
 	}
 	got := map[string]Problem{}
-	for _, p := range Check(f) {
+	for _, p := range checkOn("darwin", f) {
 		got[ID(p.Feature, p.Index)+" "+p.Code] = p
 	}
 	for key, check := range map[string]func(Problem) bool{

@@ -35,11 +35,17 @@ ROW_TEXT = (
     f"(c.matches('{BOXES}')&&!(c.labels&&c.labels.length)&&!c.getAttribute('aria-label')?"
     f"({ROW}.innerText||''):'')"
 )
+# Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in).
+ONE_WORD = ".replace(/^\\s*([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])\\s*$/,'$1$2')"
 CONTROL_TEXT = (
     "[renderedText(c),c.value,c.placeholder,c.getAttribute('aria-label'),c.name,c.id,c.title,"
     f"c.labels?[...c.labels].map(renderedText).join(' '):'',{ROW_TEXT}].filter(Boolean)"
-    # Note (if212): Ant Design draws a button of two Chinese characters with a space between them, 登 录 for 登录 (Log in). A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
-    ".map(t=>c.matches('label')?t:String(t).replace(/^([\\u4e00-\\u9fff])\\s+([\\u4e00-\\u9fff])$/,'$1$2')).join(' ')"
+    # A label element keeps the space, or a click in the field of 密 码 (Password) would move onto the label.
+    f".map(t=>c.matches('label')?t:String(t){ONE_WORD}).join(' ')"
+)
+ANCESTOR_JS = (
+    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    "if(e.matches&&e.matches(s))return e;return null};"
 )
 # What each control was on the screenshot: its place, its text with its row's, and whether a click reached its middle.
 # Open shadow roots and frames of the same origin are searched too; a frame counts from its own corner.
@@ -50,8 +56,7 @@ CONTROL_JS = (
     ".map(n=>n.textContent).join('');const own=e=>e.tagName+said(e);"
     "const slotText=e=>[...e.querySelectorAll('slot')].flatMap(s=>s.assignedNodes().length?s.assignedNodes({flatten:true}):[])"
     ".map(n=>n.innerText??n.textContent).join('');const renderedText=e=>(e.innerText||'')+slotText(e);"
-    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
-    "if(e.matches&&e.matches(s))return e;return null};"
+    f"{ANCESTOR_JS}"
     "const holds=(e,h)=>{for(let n=h;n;n=n.assignedSlot||n.parentElement)if(e===n)return true;return false};"
     # The row of a button in a shadow root can be outside it.
     "const rowOf=e=>{for(;e;e=e.getRootNode().host){const r=e.closest(ROWS);if(r)return r}return null};"
@@ -261,11 +266,24 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Translate a viewport point into an iframe's inner viewport, accounting for scale, border, and CSS padding.
+FRAME_POINT_JS = (
+    "(frame,[x,y])=>{const rect=frame.getBoundingClientRect(),style=getComputedStyle(frame);"
+    "if(!rect.width||!rect.height||!frame.offsetWidth||!frame.offsetHeight)return null;"
+    "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft-(parseFloat(style.paddingLeft)||0),"
+    "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop-(parseFloat(style.paddingTop)||0)]}"
+)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
+# Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
+BUTTON_LABEL_JS = (
+    "const buttonLabel=e=>{const label=up(e,'label,a[href],button,input,select,textarea,summary');"
+    f"return label?.control?.matches('{BUTTONS}')?label:null}};"
+)
 # Whether a press on an element presses a button, and not a link, a field, a tab, a radio button or a dropdown.
 PRESSES_BUTTON_JS = (
-    "e=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
+    f"(e,click)=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}if(click)e=buttonLabel(e)?.control||e;"
+    "for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)"
     "if(e.matches('button,a,input,select,textarea,[role=button]'))return e.matches('button:not([role]),[role=button],"
     "input[type=submit],input[type=button],input[type=image]')&&!e.matches('[aria-haspopup=true],[aria-haspopup=menu],"
     "[aria-haspopup=listbox]');return false}"
@@ -275,7 +293,7 @@ ROLES = "summary,[role=menuitem],[role=link],[role=tab],[role=switch],[role=opti
 # up() is closest() through shadow roots: from an icon component to the button around it. The label of a button component
 # is in the page and only shown in its slot.
 PRESSED_JS = (
-    "const up=(e,s)=>{for(;e;e=e.assignedSlot||e.parentElement||e.getRootNode().host)if(e.matches(s))return e;return null};"
+    f"{ANCESTOR_JS}"
     # An icon button says what it does only to a screen reader: aria-label, aria-labelledby, title, alt, the svg's title.
     # A button inside the element has a name of its own.
     f"const own=(e,n)=>{{const b=n.closest('{BUTTONS},{ROLES}');return !b||b===e||!e.contains(b)}};"
@@ -287,7 +305,7 @@ PRESSED_JS = (
     "const shown=e=>[e.innerText,...[...e.querySelectorAll('slot')].filter(n=>own(e,n))"
     ".flatMap(s=>s.assignedNodes({flatten:true})).map(n=>n.textContent)].map(s=>(s||'').trim()).filter(Boolean).join(' ');"
     "const t=e=>e?[...new Set([shown(e)||e.value,...said(e)]"
-    ".map(s=>String(s||'').trim()).filter(Boolean))].join(' '):'';"
+    f".map(s=>String(s||'').trim(){ONE_WORD}).filter(Boolean))].join(' '):'';"
     # A div made into a button by a script shows it by onclick, by taking the focus or by a pointer cursor. Its text
     # counts as a label only while it is as short as one; a field holds what the user typed. An icon inside inherits the
     # cursor, so the search goes on until something has a name.
@@ -296,6 +314,16 @@ PRESSED_JS = (
     f"if(e.matches('{ROLES},[onclick],[tabindex]:not([tabindex^=\"-\"])')||getComputedStyle(e).cursor==='pointer'){{"
     "if(shown(e).length>30)return null;if(/\\p{L}/u.test(t(e)))return e}return null};"
 )
+# The button a press would hit and its icon. The icon is null if the content does not show it (drawn by the button's own
+# class, a slot or a shadow root), or if a second press could submit a form twice.
+READ_ICON_JS = (
+    f"e=>{{{PRESSED_JS}const button=up(e,'{BUTTONS}');"
+    "if(!button||button.matches('a:not([role=button],[onclick])'))return {};"
+    "const hidden=[button,...button.querySelectorAll('*')].some(n=>n.localName==='slot'||n.shadowRoot);"
+    "const submits=button.form&&button.type==='submit';"
+    "return {button,icon:button.firstElementChild&&!hidden&&!submits?button.innerHTML:null}}"
+)
+SAME_ICON_JS = "(now,first)=>!now.button||now.icon!==null&&now.button===first?.button&&now.icon===first.icon"
 # A label around its dropdown contains the text of every option too. Many pages have only plain text before the dropdown.
 OWN_NAMES_JS = (
     "e=>[(()=>{let n=e;while(n&&n!==document.body){if(!n.previousSibling)n=n.parentNode;"
@@ -304,28 +332,127 @@ OWN_NAMES_JS = (
     "c.querySelectorAll('select').forEach(s=>s.remove());return c.textContent})]"
     ".map(s=>s.replace(/\\s+/g,' ').replace(/^ | ?[:：*]* ?$/g,'')).filter(Boolean)"
 )
+EDITABLE = "[contenteditable]:not([contenteditable=false i])"
+# Whether the value of a field is private: only that there is one goes into the prompt. Every text of the page passes hide,
+# which takes out what is in private editable parts; shownText is the text of a part of the page without private fields.
+PRIVATE_FIELD_JS = (
+    "const labelled=e=>(e.getAttribute('aria-labelledby')||'').split(/\\s+/).filter(Boolean)"
+    ".map(id=>e.getRootNode().getElementById?.(id)?.textContent||'').join(' ');"
+    "const isPrivateItself=e=>e.type==='password'||/password|one-time-code|\\bcc-/i.test(e.getAttribute('autocomplete')||'')||"
+    "/passw|pwd|passcode|\\b(?:pin|otp|cvv|cvc)\\b|(?:card|account).?n(?:o\\b|um)|(?:verification|security|one.?time|login|sms).?code"
+    "|密码|口令|验证码|校验码|安全码|卡号/i.test([e.name,e.id,e.placeholder,e.getAttribute('aria-label'),labelled(e),"
+    "...[...(e.labels||[])].map(l=>l.textContent)].join(' '));"
+    f"const isPrivate=e=>{{for(;e;e=e.parentElement?.closest('{EDITABLE}'))if(isPrivateItself(e))return true;return false}};"
+    f"const inPrivate=e=>isPrivate(e?.closest('{EDITABLE}'));"
+    f"const privateTexts=[...document.querySelectorAll('{EDITABLE}')].filter(isPrivate).flatMap(e=>e.innerText.split('\\n'))"
+    ".map(t=>t.replace(/\\s+/g,' ').trim()).filter(Boolean).sort((a,b)=>b.length-a.length);"
+    # A short one, such as a digit of a code, would also be found inside other words.
+    "const hide=t=>{for(const s of privateTexts)t=t===s?'(filled)':s.length>3?t.split(s).join('(filled)'):t;return t};"
+    "const shownText=part=>{const walk=document.createTreeWalker(part,4);let text='';for(let n=walk.nextNode();n;n=walk.nextNode())"
+    "if(!n.parentElement.closest('textarea,script,style')&&!inPrivate(n.parentElement))text+=n.data;return text};"
+)
 # The page's text by line, and which boxes are ticked. What is typed into a field is not in it.
 PAGE_LINES_JS = (
-    "()=>[...document.body.innerText.split('\\n'),"
+    f"()=>{{{PRIVATE_FIELD_JS}return [...document.body.innerText.split('\\n'),"
     f"...[...document.querySelectorAll('{BOXES}')].filter(c=>c.checkVisibility())"
     ".map(c=>(c.checked||c.getAttribute('aria-checked')==='true'?'ticked: ':'not ticked: ')"
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
-    f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
+    f"||{ROW_TEXT}||c.innerText))].map(l=>hide(l.replace(/\\s+/g,' ').trim())).filter(Boolean)}}"
+)
+# What can be clicked or filled on the screen, one line for each: its middle, kind, name and state.
+LIST_CONTROLS_JS = (
+    f"([most,longest])=>{{{CONTROL_JS}{PRIVATE_FIELD_JS}"
+    f"const listed='{CONTROLS},{CLICKABLE_PARENTS},[role=gridcell],[draggable=true],{EDITABLE},video,summary';"
+    "const flat=(t,n=longest)=>{t=hide(String(t||'').replace(/\\s+/g,' ').trim());return t.length>n?t.slice(0,n)+'…':t};"
+    "const points=e=>/pointer|cell|grab/.test(getComputedStyle(e).cursor);"
+    "const parent=e=>e.assignedSlot||e.parentElement||e.getRootNode().host;"
+    # A script's own control shows itself by the cursor, which what is inside it inherits.
+    "const made=e=>points(e)&&parent(e)&&!points(parent(e))&&!up(e,listed);"
+    f"const field=e=>e.matches('textarea,{EDITABLE},input:not([type=checkbox],[type=radio],[type=button],"
+    "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
+    "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
+    "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
+    "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
+    "const name=e=>inPrivate(e)&&!field(e)?'':flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
+    # The label around a dropdown holds the text of its options too.
+    "flat([...(e.labels||[])].map(l=>{const c=l.cloneNode(true);c.querySelectorAll('select,textarea').forEach(n=>n.remove());"
+    "return c.textContent}).join(' '))||(field(e)||e.matches('select')?'':flat(renderedText(e)))||"
+    "(e.matches('input[type=button],input[type=submit],input[type=reset]')?flat(e.value):'')||"
+    "flat(e.placeholder||e.title||e.querySelector('[alt],[aria-label]')?.getAttribute('alt')||"
+    "e.querySelector('[aria-label]')?.getAttribute('aria-label')||e.querySelector('svg title')?.textContent||e.name);"
+    "const state=e=>{const s=[],on=a=>e.getAttribute('aria-'+a),box=e.matches('input[type=checkbox],input[type=radio]');"
+    "if(e.matches('select')){s.push('now '+JSON.stringify(flat(e.selectedOptions[0]?.label)));"
+    "const most=100,left=e.options.length-most;"
+    "s.push('options '+[...e.options].slice(0,most).map(o=>flat(o.label)).join(' | ')+(left>0?` | and ${left} more`:''))}"
+    "else if(e.matches('input[type=range]'))s.push(`now ${e.value} (${e.min||0} to ${e.max||100})`);"
+    "else if(field(e)){const v=e.value??e.innerText;"
+    "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
+    # A label hides what the control itself says, such as the date on a button that is called "Start date".
+    "else if(!box&&!inPrivate(e)){const own=flat(renderedText(e));if(/[\\p{L}\\p{N}]/u.test(own)&&!name(e).includes(own))s.push('now '+JSON.stringify(own))}"
+    "if(box?e.checked:on('checked')==='true')s.push('checked');else if(box||on('checked')==='false')s.push('not checked');"
+    "if(on('pressed'))s.push(on('pressed')==='true'?'on':'off');"
+    "if(on('selected')==='true'||(on('current')||'false')!=='false')s.push('selected');"
+    "if(e.matches('details>summary'))s.push(e.parentElement.open?'open':'closed');"
+    "if(on('expanded'))s.push(on('expanded')==='true'?'open':'closed');"
+    "let focus=document.activeElement;while(focus?.shadowRoot?.activeElement)focus=focus.shadowRoot.activeElement;"
+    "if(focus===e&&e!==document.body)s.push('focused');"
+    "if(e.matches(':disabled')||e.closest('[aria-disabled=\"true\"],[inert]'))s.push('greyed out');return s.join(', ')};"
+    # Of controls with one name, each is told apart by the largest part of the page that has no other of them.
+    "const place=(e,same)=>{let best=null;for(let p=parent(e);p&&p!==document.body;p=parent(p)){"
+    "if(same.some(o=>o!==e&&p.contains(o)))break;best=p}"
+    "if(best&&inPrivate(best))return '';"
+    "const t=best&&flat(best.innerText,1e4);return t&&t.length<=300&&t!==name(e)?flat(t):''};"
+    "const found=[];for(const root of roots())for(const e of root.querySelectorAll('*')){"
+    "if(!e.matches(listed)&&!made(e)||e.matches('body,iframe'))continue;"
+    # A label stands for its box only where the box itself is hidden.
+    "let of=e;if(e.matches('label')){of=e.control;if(!of)continue;const b=rect(of);if(b.width>4&&b.height>4&&open(of,b))continue}"
+    "const r=rect(e);if(r.width<4||r.height<4)continue;const x=r.x+r.width/2,y=r.y+r.height/2;"
+    "if(x<0||y<0||x>=innerWidth||y>=innerHeight||!open(e,r)||found.some(f=>f.of===of))continue;"
+    "const called=name(of)||name(e);"
+    "found.push({of,x,y,name:called})}"
+    "found.sort((a,b)=>Math.abs(a.y-b.y)>8?a.y-b.y:a.x-b.x);const names=new Map();"
+    "for(const f of found)names.set(f.name,[...(names.get(f.name)||[]),f.of]);"
+    "return found.slice(0,most).map(f=>{"
+    "const same=names.get(f.name);const by=same.length>1||!f.name?place(f.of,same):'';"
+    "return [f.x,f.y,kind(f.of),f.name,by,state(f.of)]})}"
+)
+# Inputs and controls that take a click or press rather than typed text.
+NON_TEXT_CONTROLS = (
+    "button,select,"
+    "input[type=button],input[type=submit],input[type=reset],"
+    "input[type=checkbox],input[type=radio],input[type=range],"
+    "input[type=color],input[type=file],input[type=image]"
 )
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement;if(!e?.contains(document.elementFromPoint(...point)))return null;"
+    "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
+    "while(e&&e===hit&&e.shadowRoot){const next=e.shadowRoot.activeElement,over=e.shadowRoot.elementFromPoint(...point);"
+    "if(!next||!over)break;root=e.shadowRoot;roots.push(root);e=next;hit=over}"
+    "if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
-    "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
+    f"if(e.matches('input,textarea')&&!e.matches('{NON_TEXT_CONTROLS}')&&!e.readOnly)return ['field',''];"
+    "if(e.isContentEditable&&hit.isContentEditable&&document.hasFocus()&&e.hasAttribute('contenteditable')&&"
+    "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
+    "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
+    f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
+    "const caret=roots.length?document.caretPositionFromPoint?.(...point,{shadowRoots:roots}):document.caretPositionFromPoint?.(...point);"
+    "const selection=root.getSelection?.()||getSelection();"
+    "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
+    "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"
 )
 
-# Note (Jiaxin Deng): each command of the path is sampled on its own, so its corners stay sharp.
-STROKES_JS = """d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+# Note (Jiaxin Deng): each segment is sampled on its own, so corners stay sharp, also where the letter is not repeated. Lengths start
+# again at each M, as rounding in a longer path moved the points, and a path that came in parts was drawn differently.
+STROKES_JS = r"""d=>{const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+const counts={M:2,L:2,H:1,V:1,C:6,S:4,Q:4,T:2},number=/[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?/gi,parts=[];
+for(let [command,name] of d.matchAll(/([a-df-z])[^a-df-z]*/gi)){const count=counts[name.toUpperCase()],values=command.match(number)||[];
+if(!count)parts.push(command);else for(let i=0;i+count<=values.length;i+=count){parts.push(name+values.slice(i,i+count).join(' '));
+name={M:'L',m:'l'}[name]||name}}
 const at=length=>{const p=path.getPointAtLength(length);return [p.x,p.y]};const strokes=[];let data='',from=0;
-for(const part of d.match(/[a-df-z][^a-df-z]*/gi)||[]){data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
+for(const part of parts){if(part[0]==='M'){data='';from=0}data+=part;path.setAttribute('d',data);const to=path.getTotalLength();
 if(/m/i.test(part[0]))strokes.push([]);const stroke=strokes.at(-1);if(to>from){if(!stroke.length)stroke.push(at(from+.01));
 const steps=Math.ceil((to-from)/Math.max(4,Math.min(16,(to-from)/12)));
 for(let i=1;i<=steps;i++)stroke.push(at(from+(to-from)*i/steps));from=to}}return strokes.filter(s=>s.length)}"""
@@ -339,9 +466,70 @@ ON_AREA_JS = (
     "const area=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).find(n=>n&&big(n));"
     f"return !!area&&!up(e,'{BUTTONS},input,select,textarea,label')&&(area.contains(e)||!made(e))}})}}"
 )
-# Which of draw and hold the page needs. The names of buttons that show only a picture count as its words.
+# note (guoeho): :is() ignores unsupported selectors. A page can shadow CSS.supports.
+OPEN_SELECT_JS = (
+    "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
+    "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+ANY_OPEN_SELECT_JS = (
+    "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+    "if(found)return found;for(const element of root.querySelectorAll('*')){"
+    "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+    "return null};return find(document)}"
+)
+# The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
+# Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
+AREA_PLACES_JS = (
+    f"p=>{{{BIG_JS}const areas=document.elementsFromPoint(...p).map(n=>n.closest('canvas,svg')).filter(n=>n&&big(n));"
+    "return [performance.timeOrigin,areas.map(n=>n.getBoundingClientRect()).map(r=>[r.x,r.y,r.width,r.height])]}"
+)
+# How far the page goes on below and above the screen: the page itself, or a part of it that scrolls. That is the part under
+# the pointer, else the one in the middle, else the first that has more; its middle comes last, for the wheel.
+BEYOND_JS = (
+    "()=>{const page=document.scrollingElement,middle=e=>{const r=e.getBoundingClientRect();"
+    "return e===page?[innerWidth/2,innerHeight/2]:[(Math.max(r.left,0)+Math.min(r.right,innerWidth))/2,(Math.max(r.top,0)+Math.min(r.bottom,innerHeight))/2]};"
+    "const more=e=>e.scrollHeight>e.clientHeight+40&&(e===page||/auto|scroll/.test(getComputedStyle(e).overflowY));"
+    "const up=e=>{for(;e&&e!==page;e=e.parentElement)if(more(e))return e;return more(page)?page:null};"
+    "const at=up([...document.querySelectorAll(':hover')].pop()),mid=up(document.elementFromPoint(innerWidth/2,innerHeight/2));"
+    "const e=at&&at!==page?at:mid||[...document.querySelectorAll('body *')].find(n=>more(n)&&n.checkVisibility()"
+    "&&n.contains(document.elementFromPoint(...middle(n))))||page;"
+    "return [Math.round(e.scrollHeight-e.clientHeight-e.scrollTop),Math.round(e.scrollTop),...middle(e)]}"
+)
+# The text above and below what the screen shows of the page and of its parts that scroll, a line for each row, with the
+# values of its fields; and the text of closed parts, one line for each.
+UNSEEN_JS = (
+    f"()=>{{{PRIVATE_FIELD_JS}"
+    "const flat=t=>hide(String(t||'').replace(/\\s+/g,' ').trim());"
+    "const parts=[...document.querySelectorAll('body *')].filter(e=>e.scrollHeight>e.clientHeight+8&&/auto|scroll/.test(getComputedStyle(e).overflowY));"
+    "const walk=document.createTreeWalker(document.body,5),range=document.createRange(),rows={above:[],below:[]};"
+    "for(let n=walk.nextNode(),count=0;n&&count<20000;n=walk.nextNode(),count++){let text='',e=n;"
+    "if(n.nodeType===3){e=n.parentElement;if(!n.data.trim()||e.closest('select,textarea,script,style')||e.closest('details:not([open])')&&!e.closest('summary')||inPrivate(e))continue;text=flat(n.data)}"
+    "else if(n.matches('select'))text=flat(n.selectedOptions[0]?.label);"
+    "else if(n.matches('input[type=checkbox],input[type=radio]'))text=n.checked?'(checked)':'(not checked)';"
+    "else if(n.matches('textarea,input:not([type=password],[type=hidden])'))text=isPrivate(n)&&n.value?'(filled)':flat(n.value)||'(empty)';else continue;"
+    "if(!text)continue;if(e===n)range.selectNode(n);else range.selectNodeContents(n);const r=range.getBoundingClientRect(),y=r.y+r.height/2;"
+    "if(!r.height||!r.width)continue;let side=y<0?'above':y>=innerHeight?'below':'';"
+    "for(const p of parts)if(!side&&p.contains(e)){const c=p.getBoundingClientRect();side=y<c.top?'above':y>c.bottom?'below':''}"
+    "if(!side||!e.checkVisibility({visibilityProperty:true,opacityProperty:true}))continue;"
+    "const last=rows[side].at(-1);if(last&&Math.abs(last.y-y)<=8)last.text+=' | '+text;else rows[side].push({y,text})}"
+    "const closed=[...document.querySelectorAll('details:not([open])>summary,[aria-expanded=false][aria-controls]')].filter(e=>e.checkVisibility())"
+    ".map(e=>{const part=e.matches('summary')?e.parentElement:document.getElementById(e.getAttribute('aria-controls'));"
+    "const name=flat(shownText(e)),text=part?flat(shownText(part)):'';return [name,e.matches('summary')?flat(text.slice(name.length)):text]})"
+    ".filter(([,text])=>text).map(([name,text])=>`${name}: ${text.slice(0,400)}`);"
+    "return [...[rows.above,rows.below].map(part=>part.map(r=>r.text)),closed]}"
+)
+# Which of draw, hold and select the page needs. The names of buttons that show only a picture count as its words.
 OFFERS_JS = (
-    f"hold=>{{{BIG_JS}return [[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
+    f"([hold,clicked,selected])=>{{{BIG_JS}const e=({INNERMOST_JS})([]);"
+    f"const picker=e?.matches('iframe,frame')||({OPEN_SELECT_JS})(e);"
+    "const menu='select:enabled:not([multiple])',visible=s=>{if(s.size>1||s.closest('[inert],[aria-disabled=true i]')||"
+    "!s.checkVisibility?.({opacityProperty:true,visibilityProperty:true}))return false;"
+    "const r=s.getBoundingClientRect();return document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)===s};"
+    "const field=document.activeElement;let count=0;"
+    "return [picker?'picker':(clicked&&field?.matches(menu)&&visible(field)&&"
+    "field.closest('dialog[open],[role=dialog],[role=alertdialog]')||selected&&"
+    "[...document.querySelectorAll(menu)].some(s=>visible(s)&&++count===2))&&'menu',"
+    "[...document.querySelectorAll('canvas,svg')].some(big)&&'draw',"
     "RegExp(hold,'i').test(document.body?.innerText+' '+[...document.querySelectorAll('[aria-label],[title]')]"
     ".map(e=>(e.ariaLabel||'')+' '+e.title).join(' '))&&'hold']}"
 )
@@ -356,17 +544,336 @@ TEXT_INPUTS = (
 )
 # Note (Shichang Liao): Enter in a field uses the first associated submit button in tree order, even outside the form.
 PRESS_TARGET_JS = (
-    f"{PRESSED_JS}const pressTarget=(e,enter)=>{{const submits='{SUBMITS}';"
+    f"{PRESSED_JS}{BUTTON_LABEL_JS}const pressTarget=(e,enter,click)=>{{const submits='{SUBMITS}';"
+    "if(click)e=buttonLabel(e)?.control||e;"
     f"const field=enter&&e?.matches('{TEXT_INPUTS}')&&!e.matches(submits);"
     "const form=field||e?.matches(submits)?e.form:null;"
     "const target=field&&form?[...form.getRootNode().querySelectorAll(submits)]"
     f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
-# The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
+# Whether the field is an input that the page says searches: of a search kind, or in a form that names GET as its method.
+# Not next to a longer text in the same form or search region, and not when anything names another method.
+# Note (Jiaxin Deng): a form that names no method is not one of them. Chat boxes are such forms, and "等等，不对。" in
+# doubt went out with Enter in 5 of 6 of them.
+ENTER_SEARCHES_JS = (
+    f"e=>{{if(!e.matches('{TEXT_INPUTS}')||e.matches('{SUBMITS}'))return false;"
+    "const form=e.form,region=e.closest('[role=search]');"
+    "if([form,region].some(r=>r?.querySelector('textarea,[contenteditable]:not([contenteditable=false])')))return false;"
+    "const said=(node,name)=>(node.getAttribute(name)||'').toLowerCase(),other=v=>v&&v!=='get';"
+    f"if(form&&(other(said(form,'method'))||[...form.getRootNode().querySelectorAll('{SUBMITS}')]"
+    ".some(b=>b.form===form&&other(said(b,'formmethod')))))return false;"
+    "return !!form&&said(form,'method')==='get'||e.type==='search'||e.matches('[role=searchbox]')||!!region}"
+)
 ADDRESSES_JS = (
-    f"e=>{{const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
-    "let n=e;while(n&&!n.querySelector(s))n=n.parentElement;"
-    "return [...n?.querySelectorAll(s)||[]].filter(f=>f.checkVisibility())"
+    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
+    "const form=control?.form;let fields;"
+    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)].filter(f=>f.matches(s));"
+    "else{let n=e;while(n&&!n.querySelector(s))n=n.parentElement;fields=[...n?.querySelectorAll(s)||[]]}"
+    "return fields.filter(f=>f.checkVisibility())"
     '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
 )
+
+ANNOTATE_JS = r"""({ kind, text, note }) => {
+  const slot = Symbol.for("sglive.annotations");
+  if (kind === "clear") {
+    window[slot]?.clear();
+    return;
+  }
+  if (window[slot]) return window[slot].mark(kind, text, note);
+  const key = "sglive-ink";
+  const records = [];
+  let frame = 0,
+    host,
+    sheet,
+    layer,
+    observer,
+    mutations,
+    events,
+    marks;
+
+  function locate(text) {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const nodes = [];
+    const shown = new WeakMap();
+    const hiddenInDetails = (el) => {
+      for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) {
+        const sum = d.querySelector(":scope > summary");
+        if (!sum || !sum.contains(el)) return true;
+      }
+      return false;
+    };
+    const isVisible = (el) => {
+      if (!el) return false;
+      let ok = shown.get(el);
+      if (ok !== undefined) return ok;
+      if (hiddenInDetails(el)) ok = false;
+      else {
+        let box = el;
+        while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+        ok =
+          !!box &&
+          (box === el
+            ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            : getComputedStyle(el).visibility === "visible" && box.checkVisibility({ opacityProperty: true }));
+      }
+      shown.set(el, ok);
+      return ok;
+    };
+    let str = "";
+    let previousBlock;
+    for (let n; (n = walker.nextNode());) {
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        if (n.tagName === "BR" && isVisible(n)) previousBlock = null;
+        continue;
+      }
+      const el = n.parentElement;
+      if (!n.data || !isVisible(el)) continue;
+      // Preserve words split by inline formatting, but not words across paragraphs.
+      let block = el;
+      while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
+        block = block.parentElement;
+      if (nodes.length && block !== previousBlock) str += " ";
+      previousBlock = block;
+      nodes.push({ n, start: str.length });
+      str += n.data;
+    }
+    const words = text
+      .trim()
+      .split(/\s+/)
+      .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    if (!words[0]) throw Error("Empty text");
+    const pattern = new RegExp(words.join("\\s+"), "g");
+    let index = 0;
+    for (const match of str.matchAll(pattern)) {
+      const i = match.index,
+        end = i + match[0].length;
+      while (nodes[index + 1]?.start <= i) index++;
+      const a = nodes[index];
+      while (nodes[index + 1]?.start < end) index++;
+      const b = nodes[index];
+      const range = new Range();
+      range.setStart(a.n, i - a.start);
+      range.setEnd(b.n, end - b.start);
+      if (lines(range).some((r) => r.y > 0 && r.y < innerHeight && r.left < innerWidth && r.right > 0))
+        return range;
+    }
+    throw Error("No visible match for the requested text");
+  }
+
+  function lines(range) {
+    let result = [];
+    for (const r of range.getClientRects()) {
+      if (!r.width || !r.height) continue;
+      const prev = result.at(-1);
+      if (
+        prev &&
+        Math.abs(prev.y - (r.top + r.height / 2)) < r.height * 0.35 &&
+        r.left <= prev.right + 4 &&
+        r.right >= prev.left - 4
+      ) {
+        prev.left = Math.min(prev.left, r.left);
+        prev.right = Math.max(prev.right, r.right);
+        prev.h = Math.max(prev.h, r.height);
+      } else result.push({ left: r.left, right: r.right, y: r.top + r.height / 2, h: r.height });
+    }
+    // Range rectangles include text scrolled out of an overflow container.
+    const common = range.commonAncestorContainer;
+    let parent = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
+    for (; parent && parent !== document.body && result.length; parent = parent.parentElement) {
+      const { overflowX, overflowY, display } = getComputedStyle(parent);
+      if (display === "inline" || display === "contents") continue;
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const box = parent.getBoundingClientRect();
+      if (overflowY !== "visible") result = result.filter((r) => r.y >= box.top && r.y <= box.bottom);
+      if (overflowX !== "visible") {
+        for (const row of result) {
+          row.left = Math.max(row.left, box.left);
+          row.right = Math.min(row.right, box.right);
+        }
+        result = result.filter((r) => r.left < r.right);
+      }
+    }
+    return result;
+  }
+
+  function mount() {
+    host = document.createElement("sglive-ink");
+    host.style.cssText =
+      "all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483647!important;overflow:hidden!important";
+    layer = host.attachShadow({ mode: "open" });
+    sheet = document.createElement("style");
+    sheet.textContent = "::highlight(sglive-ink){background-color:#87caff45}";
+    if (CSS.highlights && window.Highlight && !CSS.highlights.has(key)) {
+      marks = new Highlight();
+      CSS.highlights.set(key, marks);
+      document.head.append(sheet);
+    }
+    document.documentElement.append(host);
+    events = new AbortController();
+    for (const type of ["scroll", "resize", "load"]) {
+      window.addEventListener(type, schedule, { capture: true, passive: true, signal: events.signal });
+    }
+    observer = new ResizeObserver(schedule);
+    observer.observe(document.body);
+    // Reflow can move a range without resizing the body. The overlay lives outside it.
+    mutations = new MutationObserver(schedule);
+    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+    mutations.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "open"],
+    });
+  }
+
+  function schedule() {
+    if (!frame && records.length) frame = requestAnimationFrame(render);
+  }
+
+  function render() {
+    frame = 0;
+    // Range coordinates already include the page's CSS zoom.
+    host.style.setProperty("zoom", 1 / document.documentElement.currentCSSZoom, "important");
+    const content = document.createDocumentFragment();
+    const width = document.documentElement.clientWidth;
+    const height = innerHeight;
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+    content.append(svg);
+    function stroke(d, color, size, blur = 0) {
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", color);
+      path.setAttribute("stroke-width", size);
+      path.setAttribute("stroke-linecap", "round");
+      if (blur) path.style.filter = "blur(" + blur + "px)";
+      svg.append(path);
+    }
+    const occupied = [];
+    for (const { range, kind, note } of records) {
+      const all = lines(range);
+      const rows = all.filter((r) => r.y >= 0 && r.y <= height && r.right > 0 && r.left < width);
+      if (!rows.length) continue;
+      if (kind === "ring") {
+        // A loose loop around the entire range, including offscreen lines.
+        const l = Math.min(...all.map((r) => r.left)) - 13;
+        const t = Math.min(...all.map((r) => r.y - r.h / 2)) - 10;
+        const w = Math.max(...all.map((r) => r.right)) + 13 - l;
+        const h = Math.max(...all.map((r) => r.y + r.h / 2)) + 10 - t;
+        const p = (u, v) => l + w * u + " " + (t + h * v);
+        const d = `M${p(0.74, 0.012)} C${p(0.52, -0.027)} ${p(0.054, -0.043)} ${p(0.015, 0.081)}
+          C${p(-0.007, 0.15)} ${p(-0.006, 0.83)} ${p(0.013, 0.912)}
+          C${p(0.046, 1.058)} ${p(0.862, 1.006)} ${p(0.961, 0.956)}
+          C${p(1.015, 0.929)} ${p(1.006, 0.116)} ${p(0.973, 0.064)}
+          C${p(0.94, 0.012)} ${p(0.69, -0.047)} ${p(0.582, 0.017)}`;
+        stroke(d, "#78c7ff70", 5, 2.6);
+        stroke(d, "#349cebe0", 2.25);
+        svg.lastChild.setAttribute("fill", "#8ed4ff16");
+        stroke(`M${p(0.59, 0.024)} Q${p(0.65, -0.019)} ${p(0.79, 0.033)}`, "#2e94da96", 1);
+      }
+      if (kind === "arrow") {
+        const row = rows[0];
+        const x = (row.left + row.right) / 2;
+        const dir = width - x >= 120 + Math.min(170, note.length * 16) || x < width / 2 ? 1 : -1;
+        const v = row.y > 90 ? -1 : 1;
+        const y = row.y + v * (row.h / 2 + 4);
+        const p = (a, b) => x + dir * a + " " + (y + v * b);
+        const d = `M${p(108, 55)} C${p(76, 61)} ${p(26, 53)} ${p(0, 0)}
+          M${p(1, 16)} Q${p(-1, 8)} ${p(0, 0)} Q${p(7, 3)} ${p(15, 8)}`;
+        stroke(d, "#75caff88", 4.5, 2.3);
+        stroke(d, "#238fe7", 2.5);
+        stroke(`M${p(0, 1)} Q${p(19, 42)} ${p(58, 49)}`, "#389be4b0", 1);
+        if (note) {
+          const label = document.createElement("div");
+          label.textContent = note;
+          label.style.cssText =
+            "position:absolute;overflow-wrap:anywhere;max-width:184px;color:#1477ba;font:500 15px system-ui;text-shadow:0 0 3px white;writing-mode:horizontal-tb;top:" +
+            (y + v * 55 - 12) +
+            "px;" +
+            (dir > 0 ? "left:" : "right:") +
+            ((dir > 0 ? x : width - x) + 115) +
+            "px";
+          content.append(label);
+        }
+        continue;
+      }
+      if (kind !== "ring")
+        for (const { left: l, right: r, y, h } of rows) {
+          stroke(
+            `M${l + 2} ${y}H${r - 2}`,
+            kind === "highlight" && !marks ? "#85ccff77" : "#83cdff40",
+            h * 0.88,
+            3,
+          );
+          if (kind !== "circle") continue;
+          // Two unequal arcs with a short overlapping, tapered pen exit.
+          const x = (l + r) / 2,
+            a = (r - l) / 2 + 6,
+            b = h * 0.62;
+          const p = (u, v) => x + a * u + " " + (y + b * v);
+          const d = `M${p(0.46, -0.92)} C${p(-0.15, -1.27)} ${p(-1.04, -0.91)} ${p(-1, 0.1)}
+          C${p(-0.96, 1.32)} ${p(0.96, 1.21)} ${p(1, -0.03)}
+          C${p(1.02, -0.76)} ${p(0.36, -1.21)} ${p(-0.21, -0.94)}`;
+          stroke(d, "#57afff56", 3.4, 1.7);
+          stroke(d, "#3299e8ed", 1.85);
+          stroke(`M${p(0.63, -0.85)} Q${p(0.25, -1.23)} ${p(-0.44, -0.81)}`, "#3299e8ad", 0.85);
+        }
+      if (!note) continue;
+      const { right, y, h: lineHeight } = rows[0];
+      const label = document.createElement("div");
+      label.textContent = note;
+      label.style.cssText =
+        "position:absolute;box-sizing:border-box;width:max-content;max-width:min(184px,90vw);padding:5px 10px;background:#edf8fff5;color:#116293;border-left:2px solid #69baff;border-radius:2px 8px 8px 2px;box-shadow:0 3px 12px #195f9220;font:500 14px/1.5 system-ui;overflow-wrap:anywhere;writing-mode:horizontal-tb";
+      content.append(label);
+      occupied.push({ label, right, y, lineHeight });
+    }
+    layer.replaceChildren(content);
+    let bottom = 5;
+    for (const { label, right, y, lineHeight } of occupied.sort((a, b) => a.y - b.y)) {
+      const w = label.offsetWidth,
+        h = label.offsetHeight;
+      const x = Math.max(6, Math.min(width - w - 10, right + 13));
+      const above = y - lineHeight / 2 - 12 - h;
+      const top = Math.min(
+        height - h - 6,
+        Math.max(bottom, above >= bottom ? above : y + lineHeight / 2 + 12),
+      );
+      bottom = top + h + 6;
+      label.style.left = x + "px";
+      label.style.top = top + "px";
+      const end = Math.max(x + 4, Math.min(x + w - 5, right + 12));
+      const sign = top < y ? -1 : 1;
+      const start = y + sign * lineHeight * 0.53;
+      stroke(
+        `M${right - 5} ${start} Q${right + 3} ${start + sign * 7} ${end} ${sign < 0 ? top + h - 2 : top + 2}`,
+        "#5cb3efcc",
+        1.35,
+      );
+    }
+  }
+
+  function clear() {
+    cancelAnimationFrame(frame);
+    events.abort();
+    observer.disconnect();
+    mutations.disconnect();
+    if (marks && CSS.highlights.get(key) === marks) CSS.highlights.delete(key);
+    host.remove();
+    sheet.remove();
+    delete window[slot];
+  }
+
+  function mark(kind, text, note) {
+    const range = locate(text);
+    if (!host) mount();
+    records.push({ range, kind, note });
+    if (kind === "highlight") marks?.add(range);
+    window[slot] = { mark, clear };
+    schedule();
+  }
+  mark(kind, text, note);
+}"""

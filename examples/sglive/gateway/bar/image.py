@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
-from gateway.bar.colors import COLORS, mix
+from gateway.bar.colors import COLORS, legible, mix
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
@@ -81,6 +81,7 @@ def control_at(
     width: float = WIDTH,
     capsule_left: float = 0,
     capsule_height: float = BAR_HEIGHT,
+    capsule_width: float = WIDTH,
 ) -> Control | None:
     """The control at a point of a picture of this size, in points from its top left corner. The buttons are at the lower end of a high capsule."""
     if (
@@ -92,9 +93,12 @@ def control_at(
         return Control.DISMISS
     else:
         x -= capsule_left
-    if not (0 <= x < WIDTH and height - capsule_height <= y < height):
+    if not (0 <= x < capsule_width and height - capsule_height <= y < height):
         return None
-    elif y < height - BAR_HEIGHT:
+    else:
+        # The buttons stay at the right end.
+        x -= capsule_width - WIDTH
+    if y < height - BAR_HEIGHT:
         return Control.COMPOSE
     elif x >= CLOSE_LEFT:
         return Control.CLOSE
@@ -420,10 +424,12 @@ def draw_base(
     first_line: int = 0,
     box: BoxLayout | None = None,
     capsule_left: float = 0,
+    capsule_size: tuple[float, float] = (WIDTH, BAR_HEIGHT),
 ) -> Image.Image:
-    """Everything but the wave, which moves. The picture is see-through around the card and the capsule."""
+    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which a long request makes higher than this size."""
     request = command_lines(view, scale, fonts, max_height) if controls else []
-    bar_height = capsule_height(request, scale, fonts)
+    capsule_width = capsule_size[0]
+    bar_height = max(capsule_size[1], capsule_height(request, scale, fonts))
     if max_height is not None:
         # What the request adds to the capsule is taken from the box or the card.
         max_height -= round((bar_height - BAR_HEIGHT) * scale)
@@ -433,7 +439,7 @@ def draw_base(
         box = box_layout(view, scale, fonts, max_height)
     else:
         pass
-    width = box.width / scale if box is not None else WIDTH
+    width = box.width / scale if box is not None else capsule_width
     unit = scale * OVERSAMPLING
     tint = PHASE_COLORS[view.phase]
     question = (
@@ -537,23 +543,26 @@ def draw_base(
     rounded(
         capsule_left,
         bar_top,
-        capsule_left + WIDTH,
+        capsule_left + capsule_width,
         bar_top + bar_height,
         BAR_HEIGHT / 2,
         glass,
         blend(tint, 0.72),
     )
+    pill_color = blend(tint, 0.15)
     rounded(
         capsule_left + 7,
         pill_top,
         capsule_left + 7 + PILL_WIDTH,
         pill_top + PILL_HEIGHT,
         PILL_HEIGHT / 2,
-        blend(tint, 0.15),
+        pill_color,
         blend(tint, 0.72),
     )
     if controls:
-        draw_controls(pen, view, capsule_left, controls_top, unit)
+        draw_controls(
+            pen, view, capsule_left + capsule_width - WIDTH, controls_top, unit
+        )
         status_right = BUTTON_LEFT - 8
     else:
         status_right = WIDTH - 18
@@ -607,7 +616,7 @@ def draw_base(
         ((capsule_left + CIRCLE + 17) * scale, middle),
         view.phase.value,
         font=fonts.label,
-        fill=tint,
+        fill=legible(tint, pill_color, COLORS.ink),
         anchor="lm",
     )
     status_width = (status_right - STATUS_LEFT) * scale

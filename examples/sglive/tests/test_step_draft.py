@@ -190,9 +190,9 @@ def test_same_request_uses_the_draft(
         executor_requests.LINE_MAX_TOKENS,
         executor_requests.LINE_MAX_TOKENS,
     ]
-    assert run.bodies[1]["messages"][0]["content"].count(
-        executor.WAIT_INSTRUCTION
-    ) == int(event_driven)
+    system = run.bodies[0]["messages"][0]
+    assert system["content"].count(executor.WAIT_INSTRUCTION) == 1
+    assert run.bodies[1]["messages"][0] == system
     assert [event["drafted"] for event in run.events("done")] == [True]
     assert run.load_checks == 2 and run.draft_posts == 1
     assert [event["action"]["action"] for event in run.actions] == ["click"]
@@ -275,24 +275,25 @@ def test_only_the_first_completion_can_act(
 def test_live_stream_error_discards_the_last_line(text: str) -> None:
     """An error followed by [DONE] used to run the buffered line as a complete action."""
     run = Run([Reply(text, "error"), "done fresh"])
-    with pytest.raises(ValueError, match="stream"):
-        asyncio.run(run.answer())
+    assert asyncio.run(run.answer()) == "fresh"
     assert run.clicks == 0
-    assert not run.events("done")
+    assert len(run.events("done")) == 1
 
 
-@pytest.mark.parametrize(
-    "text, reason", [("click 10 10 field", "abort"), ("done partial", "content_filter")]
-)
+@pytest.mark.parametrize("text", ["click 10 10 field", "done partial"])
+@pytest.mark.parametrize("reason", ["abort", "content_filter"])
 def test_rejected_live_reply_does_not_dispatch_its_last_line(
     text: str, reason: str
 ) -> None:
-    """An aborted or filtered reply could click a control or claim success."""
+    """An aborted or filtered reply could click a control or claim success; only an aborted one is asked for again."""
     run = Run([Reply(text, reason), "done fresh"])
-    with pytest.raises(ValueError, match=reason):
-        asyncio.run(run.answer())
+    if reason == "abort":
+        assert asyncio.run(run.answer()) == "fresh"
+    else:
+        with pytest.raises(ValueError, match=reason):
+            asyncio.run(run.answer())
     assert not run.clicks
-    assert not run.events("done")
+    assert len(run.events("done")) == (reason == "abort")
 
 
 @pytest.mark.parametrize("draft", ["", "<think>\nclick 90 90 example\n"])
@@ -412,20 +413,29 @@ def test_terminal_verification_at_the_action_limit(
             "reload": HeldReply("done stale\n"),
             "stopped": HeldReply("done stale\n"),
             "unconfirmed": "done\n",
-            "plain": "done finished\n",
+            "plain": "note 42\ndone finished\n",
             "failed": "done unexpected\n",
             "uncertain": "done unexpected\n",
         }[case]
         second = "click 20 20 next\n"
         draft_text = second
+        if case == "plain":
+            second += "note 41\n"
+        else:
+            pass
         if case == "wait":
             draft_text = "wait\n"
         elif case == "unconfirmed":
             draft_text += "done prior answer\n"
         elif case in ("failed", "uncertain"):
             draft_text += "click 40 40 broken\n"
+        so_far = "Checked so far\n"
         run = Run(
-            [FIRST, second, terminal] if case == "plain" else [FIRST, terminal],
+            (
+                [FIRST, second, terminal]
+                if case == "plain"
+                else [FIRST, terminal, so_far]
+            ),
             draft=Reply(draft_text),
         )
         if case in ("failed", "uncertain"):
@@ -464,7 +474,9 @@ def test_terminal_verification_at_the_action_limit(
             assert [event["drafted"] for event in run.actions] == [False] + [True] * (
                 len(run.actions) - 1
             )
-        assert len(run.bodies) == (2 if case in ("wait", "failed", "uncertain") else 3)
+        is_looked_at = case not in ("wait", "failed", "uncertain")
+        is_summed_up = case not in ("done", "unconfirmed", "plain", "stopped")
+        assert len(run.bodies) == 2 + is_looked_at + is_summed_up
         assert not run.confirm.await_count
         assert all(call.args[0].get("x") != 30 for call in snap.await_args_list)
         done = run.events("done")
@@ -485,6 +497,9 @@ def test_terminal_verification_at_the_action_limit(
         else:
             assert answer is None
             assert done[0]["status"] == "stuck"
+            assert done[0]["partial_result"] == (
+                "Checked so far" if is_looked_at else ""
+            )
 
     asyncio.run(check())
 

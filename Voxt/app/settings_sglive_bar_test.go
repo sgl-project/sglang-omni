@@ -84,7 +84,7 @@ func TestSGLiveSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames(tt)
-	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an AI service…") || has(tt, "Not set") || has(tt, "First choose a model.") {
+	if sgliveSaved(a).On || fake.closed != 1 || has(tt, "Add an LLM…") || has(tt, "Not set") || has(tt, "First choose a model.") {
 		t.Fatalf("off: %q", tt.Texts())
 	}
 	sgliveShipped = func() bool { return false }
@@ -156,7 +156,7 @@ func TestSGLiveNoUsableService(t *testing.T) {
 		if ready := providers.Ready(a.prefs, func(id string) bool { return a.hasKey(local.LLM, id) }); len(ready) != 1 {
 			t.Fatalf("%s is not ready: %+v", p.ID, ready)
 		}
-		if len(a.sgliveSettingsModel().Models) != 0 || !has(tt, "No AI service is ready that SGLive can use.") || !has(tt, "https address") || !has(tt, "ChatGPT sign-in does not work here.") {
+		if len(a.sgliveSettingsModel().Models) != 0 || !has(tt, "No LLM service is ready that SGLive can use.") || !has(tt, "https address") || !has(tt, "ChatGPT sign-in does not work here.") {
 			t.Errorf("%s: %q", p.ID, tt.Texts())
 		}
 	}
@@ -315,7 +315,7 @@ func TestSGLiveConsents(t *testing.T) {
 	agreed(true, true)
 	a.setSGLiveModel("ollama gemma3")
 	agreed(false, true)
-	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, "a server on this Mac") {
+	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, platformText("a server on this Mac")) {
 		t.Fatalf("a model and a recognizer on this Mac: %+v", state)
 	}
 }

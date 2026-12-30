@@ -1188,7 +1188,7 @@ struct ActiveLanguagePickerSheet: View {
         .presentationDragIndicator(.visible)
     }
 
-    private var quickAccessRefs: [String] {
+    var quickAccessRefs: [String] {
         var refs: [String] = []
         for r in model.settings.recentLanguageModels {
             if !refs.contains(r) { refs.append(r) }
@@ -1196,7 +1196,9 @@ struct ActiveLanguagePickerSheet: View {
         }
         return refs.filter { ref in
             guard let parsed = AppModel.parseModelRefKey(ref) else { return false }
-            return model.configuredLanguageAccounts.contains(where: { $0.id == parsed.accountID })
+            return model.configuredLanguageAccounts.contains { account in
+                account.id == parsed.accountID && model.enabledLanguageModels(for: account).contains(parsed.modelID)
+            }
         }
     }
 

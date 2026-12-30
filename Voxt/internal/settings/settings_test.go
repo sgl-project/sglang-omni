@@ -55,6 +55,17 @@ func TestMigrate(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyImageSendingKeys(t *testing.T) {
+	for _, data := range []string{
+		`{"version":1,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+		`{"version":8,"privacy":{"sendWindow":true,"sendClipboardImage":true}}`,
+	} {
+		if _, err := Migrate([]byte(data)); err != nil {
+			t.Errorf("legacy image-sending keys %s: %v", data, err)
+		}
+	}
+}
+
 func TestMeetingCorrectionStyleDocument(t *testing.T) {
 	s, err := Migrate([]byte(`{"version":4,"features":{"meeting":{"prompt":"Summary style"}}}`))
 	if err != nil || s.Features.Meeting.CorrectionStyle != "" || s.Features.Meeting.Prompt != "Summary style" {
@@ -94,12 +105,14 @@ func TestStore(t *testing.T) {
 	}
 	if err := s.Update(ctx, func(s *Settings) {
 		s.General.Language = "zh-Hans"
+		s.Appearance.HomeStatsRange = "90d"
 		s.Appearance.Scale = 1.12
 		s.Features.SGLive.LargeBar = true
 		s.Appearance.Theme = "sepia"
 		s.Appearance.Palette = " #B25280 "
 		s.Appearance.WindowTransparency = 25
 		s.Appearance.SidebarWidth = 900
+		s.Appearance.SidebarHidden = []string{"translate", "rewrite"}
 		s.Appearance.HistoryDetailWidth = 900
 		s.General.OtherLanguages = []string{" en ", "en", ""}
 		s.Features.Translate.Hotkeys = append(s.Features.Translate.Hotkeys, Hotkey{Keys: " "}, Hotkey{Keys: "Option+T", Trigger: "weird"})
@@ -108,7 +121,7 @@ func TestStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := s.Get()
-	if got.General.Language != "zh-Hans" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
+	if got.General.Language != "zh-Hans" || got.Appearance.HomeStatsRange != "90d" || got.Appearance.Scale != 1.1 || got.Appearance.Theme != ThemeSystem || got.Appearance.Palette != "#b25280" || got.Appearance.WindowTransparency != MaxWindowTransparency ||
 		got.Appearance.SidebarWidth != MaxSidebarWidth || got.Appearance.HistoryDetailWidth != MaxHistoryDetailWidth || !reflect.DeepEqual(got.General.OtherLanguages, []string{"en"}) ||
 		len(got.Features.Translate.Hotkeys) != 2 || got.Features.Translate.Hotkeys[1].Trigger != TriggerTap || got.Overlay.Opacity != 0.5 {
 		t.Fatalf("normalized: %+v", got)
@@ -117,9 +130,10 @@ func TestStore(t *testing.T) {
 		t.Fatalf("events %+v", events)
 	}
 	// A copy: changing it changes nothing.
+	got.Appearance.SidebarHidden[0] = "x"
 	got.General.OtherLanguages[0] = "x"
 	got.Features.Translate.Hotkeys[0].Keys = "x"
-	if s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
+	if !reflect.DeepEqual(s.Get().Appearance.SidebarHidden, []string{"translate", "rewrite"}) || s.Get().General.OtherLanguages[0] != "en" || s.Get().Features.Translate.Hotkeys[0].Keys != DefaultTranslate {
 		t.Error("Get returned shared state")
 	}
 	// No change: nothing published.
@@ -430,6 +444,7 @@ func TestMigrateShortcuts(t *testing.T) {
 		"pasteLast":{"keys":"Control+Command+V","trigger":"tap"}}}`
 	s, err := Migrate([]byte(old))
 	want := Defaults().Features
+	want.Task = Hotkey{}         // Existing installs keep their own shortcuts.
 	want.Meeting.Speakers = true // kept for an existing install (version 8)
 	if err != nil || !reflect.DeepEqual(s.Features, want) || s.Version != Version {
 		t.Fatalf("old defaults: %+v %v", s.Features, err)
@@ -711,6 +726,24 @@ func TestPolishInstructionDefault(t *testing.T) {
 		back, err := Migrate(data)
 		if err != nil || back.Features.Rewrite.PolishInstruction != on {
 			t.Errorf("%v round trip: %v %v", on, back.Features.Rewrite.PolishInstruction, err)
+		}
+	}
+}
+
+func TestVocodeShortcutOnFreshInstallOnly(t *testing.T) {
+	s, err := Migrate(nil)
+	if err != nil || s.Features.Task != (Hotkey{Keys: "Control+Option+C", Trigger: TriggerTap}) {
+		t.Fatalf("fresh: %+v %v", s.Features.Task, err)
+	}
+	for _, key := range []Hotkey{{}, {Keys: "Fn", Trigger: TriggerLong}, s.Features.Task} {
+		s.Features.Task = key
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Migrate(data)
+		if err != nil || got.Features.Task != key {
+			t.Errorf("saved %+v, loaded %+v: %v", key, got.Features.Task, err)
 		}
 	}
 }
