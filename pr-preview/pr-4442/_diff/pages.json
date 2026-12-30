@@ -1,0 +1,20 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/companies/openmoss.html",
+      "title": "OpenMOSS",
+      "added": 1,
+      "removed": 0
+    },
+    {
+      "page": "get_started/installation.html",
+      "title": "Installation \u2014 CUDA",
+      "added": 1,
+      "removed": 0
+    }
+  ],
+  "added": [
+    "cookbook/moss_speech.html"
+  ],
+  "removed": []
+}
