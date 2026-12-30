@@ -1831,6 +1831,24 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             assert await page.evaluate(
                 "[scrollY, document.querySelector('#items').scrollTop]"
             ) == [0, 450]
+            await page.evaluate("items.firstElementChild.style.width='120%'")
+            assert await seconds(runner, -150) < 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 300]
+            await runner.execute({"action": "scroll", "dy": -400})
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 0]
+            assert await seconds(runner, -400) >= 1
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:hidden">'
+            '<div style="height:2000px">Articles</div></div>'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            await page.evaluate(
+                "items.scrollTop=800; items.addEventListener('wheel', e=>items.scrollTop+=e.deltaY, {passive:true})"
+            )
+            assert await seconds(runner, -400) >= 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 400]
 
         async with browser_page(
             '<body style="height:2000px"><div id="rail" style="width:300px;height:180px;display:flex;overflow:auto;scroll-snap-type:x mandatory" '
@@ -1842,6 +1860,13 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             await page.evaluate("rail.scrollLeft=900")
             await page.mouse.move(100, 100)
             assert await seconds(runner, -300) >= 1
+            await page.evaluate(
+                "rail.firstElementChild.style.height='300px'; rail.scrollLeft=900"
+            )
+            assert await seconds(runner, -300) >= 1
+            assert await page.evaluate(
+                "[scrollY, rail.scrollTop, rail.scrollLeft]"
+            ) == [0, 0, 600]
             await page.evaluate(
                 "rail.addEventListener('wheel', e=>e.preventDefault(), {passive:false})"
             )

@@ -1,4 +1,6 @@
 feature	level	check	gap
+Accessibility drag guide in setup and Settings	L	TestAccessibilityGuide	Dragging into System Settings and confirming the grant need a Mac
+Accessibility revocation in setup and Settings	L	TestPermissionsAccessibilityRevoked	Revoking a real grant while the helper is running needs a Mac
 Transcribe	L	TestSessionEndToEnd	Pasting into a real app is checked by hand only
 Voice input while playing audio	L	TestRecordingKeepsPlaybackByDefault	Real output routes require a manual check
 Voice input during a meeting	L	TestMicTeeMeetingEcho	Room echoes and double talk over real speakers need a hardware check

@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, TypedDict, TypeVar
@@ -895,7 +896,19 @@ class Coordinator(SessionGraphRunner):
         # request in flight, as SGLang does, even when a stage fails or the call
         # times out. Requests a stage drops end through their own output path.
         mode = str((payload or {}).get("mode") or "abort")
-        in_flight = list(self.requests) if mode == "abort" and stages is None else []
+        # note (shichangs): IDs can be reused while stages reply. Avoid pinning results.
+        if mode == "abort" and stages is None:
+            in_flight = [weakref.ref(request) for request in self.requests.values()]
+        else:
+            in_flight = []
+
+        async def abort_if_current(owner: weakref.ReferenceType[RequestInfo]) -> None:
+            request = owner()
+            if request is not None and self.requests.get(request.request_id) is request:
+                await self.abort(request.request_id)
+            else:
+                pass
+
         try:
             return await self.admin(
                 "pause_generation",
@@ -905,7 +918,7 @@ class Coordinator(SessionGraphRunner):
             )
         finally:
             await asyncio.gather(
-                *(self.abort(request_id) for request_id in in_flight),
+                *(abort_if_current(owner) for owner in in_flight),
                 return_exceptions=True,
             )
 

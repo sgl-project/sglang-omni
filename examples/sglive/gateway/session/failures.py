@@ -206,19 +206,20 @@ def paused_task_instruction(chinese: bool) -> str:
         return "The original task is paused. Would you like to resume it? Say yes or 'resume previous task' to continue, no to stop, or repeat your instruction."
 
 
-def paused_sentence(reason: str, chinese: bool, *, change: bool = False) -> str:
-    """What the user reads when their words during a task were lost."""
-    if change:
-        if chinese:
-            return f"指令未能确认。{paused_task_instruction(True)}（{reason}）"
-        else:
-            return f"The instruction could not be confirmed. {paused_task_instruction(False)} ({reason})"
-    else:
-        pass
+def unheard_sentence(chinese: bool) -> str:
+    """Why a step that sends, deletes or pays waits after words that got no verdict."""
     if chinese:
-        return f"未听清，任务已暂停。请重新说一遍，或说“停”。（{reason}）"
+        return "刚才有人说话，我没能确定是不是对我说的，所以这一步还没有执行。"
     else:
-        return f"Not heard, so the task waits. Say it again, or say stop. ({reason})"
+        return "Someone spoke just now and I could not tell whether it was meant for me, so this step has not been done yet. "
+
+
+def paused_sentence(reason: str, chinese: bool) -> str:
+    """What the user reads when a change to the running task failed."""
+    if chinese:
+        return f"指令未能确认。{paused_task_instruction(True)}（{reason}）"
+    else:
+        return f"The instruction could not be confirmed. {paused_task_instruction(False)} ({reason})"
 
 
 def refusal(error: httpx.HTTPStatusError) -> str:

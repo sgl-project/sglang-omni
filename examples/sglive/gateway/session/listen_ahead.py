@@ -26,6 +26,7 @@ from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
 from gateway.session import phrases
+from gateway.session.phrases import norm
 from gateway.session.speech import MIC_RATE
 from playwright.async_api import Error as PlaywrightError
 
@@ -69,7 +70,7 @@ VERIFY_PROMPT = (
 # focused control, whether the control submits a form (any method), whether the focus takes typed text, and the text of
 # the row around the control, which tells one unlabelled checkbox from the next.
 PAGE_JS = (
-    "([x,y,point])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
+    "([x,y,point,option])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
     f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
     "const c=e&&(e.closest('button,a,input,select,textarea,label,[role=button]')||e);"
     "const p=c&&c.tagName==='LABEL'&&c.control||e&&e.closest('button,input')||c;"
@@ -77,15 +78,15 @@ PAGE_JS = (
     "const a=document.activeElement;const typing=!!a&&(a.isContentEditable||a.matches('textarea,input')&&"
     "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
     "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
+    # Note (Shichang Liao): a space can continue the option itself, as in New York or 150 000.
+    "const longer=[];if(option&&c?.matches('select'))for(const item of c.options){"
+    r"const label=item.label.trim().replace(/\s+/g,' ').toLowerCase();"
+    "if(label.startsWith(option+' '))longer.push(label)}"
     "const row=r?(r.innerText||'').slice(0,200):'';"
     "const field=c&&c.matches('textarea,input')&&['text','search','email','tel','url','textarea'].includes(c.type)"
     "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
+    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field,longer}}"
 )
-
-
-def norm(text: str) -> str:
-    return re.sub(r"[\W_]+", "", text).lower()
 
 
 def literal(text: str) -> str:
@@ -189,11 +190,9 @@ class ListenAhead:
         self.pending_partial = None
         gateway = self.gateway
         if phrases.is_stop(text):
+            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so nothing is drafted from it; the
+            # final transcript decides between stop and correction, as without listen ahead.
             self.reset()
-            # Note (Jiaxin Deng): "等等" opens corrections too ("等等，改搜 vLLM"), so a partial only holds the task;
-            # the final transcript decides between stop and correction, as without listen ahead.
-            if gateway.executor:
-                gateway.executor.may_act.clear()
             return
         if self.partial_text is not None and norm(self.partial_text) == norm(text):
             return
@@ -355,7 +354,7 @@ class ListenAhead:
         ok, why = await self.verify(draft, text)
         if ok:
             checker = self.gateway.make_executor(True, no_events, never)
-            why = await self.recheck(checker, draft)
+            why = await self.recheck(checker, draft, text)
             ok = not why
         await self.gateway.broadcast(
             {
@@ -438,9 +437,12 @@ class ListenAhead:
 
     async def read_page(self, executor: Executor, action: dict) -> dict:
         point = [*executor.pixel(action), True] if "x" in action else [0, 0, False]
-        return await executor.page.evaluate(PAGE_JS, point)
+        option = literal(action.get("option", ""))
+        return await executor.page.evaluate(PAGE_JS, [*point, option])
 
-    async def live_check(self, executor: Executor, action: dict, draft: Draft) -> str:
+    async def live_check(
+        self, executor: Executor, action: dict, draft: Draft, final_text: str = ""
+    ) -> str:
         """Why the draft must not run on the page as it is now, or "" when it may."""
         if action["action"] == "type" and re.search(r"[\r\n]", action["text"]):
             return "typed text presses Enter"
@@ -453,6 +455,8 @@ class ListenAhead:
             state = await self.read_page(executor, action)
         except PlaywrightError:
             return "page changed"
+        if any(label in final_text for label in state["longer"]):
+            return "selection changed"
         if state["url"] != draft.url:
             return "page changed"
         if (
@@ -469,12 +473,12 @@ class ListenAhead:
             return "focus changed"
         return ""
 
-    async def recheck(self, executor: Executor, draft: Draft) -> str:
+    async def recheck(self, executor: Executor, draft: Draft, text: str) -> str:
         """Read-only: the screen looks as it did when drafted, and the live page still allows the draft."""
         shot = await executor.screenshot()
         if not looks_same(ScreenSample(shot), ScreenSample(draft.shot)):
             return "screen changed"
-        return await self.live_check(executor, dict(draft.action), draft)
+        return await self.live_check(executor, dict(draft.action), draft, literal(text))
 
     def current(self, executor: Executor, draft: Draft) -> bool:
         return (

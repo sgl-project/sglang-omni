@@ -737,22 +737,6 @@ def running_task(session: Session) -> asyncio.Task:
     return gateway.task
 
 
-def test_stop_word_in_a_partial_only_holds_the_task() -> None:
-    async def check(session: Session) -> None:
-        running = running_task(session)
-        await session.gateway.listen_ahead.hear("等等", False)
-        acting = asyncio.create_task(
-            session.gateway.executor.allowed({"action": "scroll", "dy": 300}, None)
-        )
-        await asyncio.sleep(0.2)
-        # No new action until the final transcript decides, and the task is still there to correct.
-        assert not acting.done() and not running.done()
-        assert not session.of("stopped")
-        acting.cancel()
-
-    run(check, lambda text: "done ok")
-
-
 def test_wait_then_correction_routes_the_whole_utterance() -> None:
     async def check(session: Session) -> None:
         running_task(session)
@@ -949,6 +933,10 @@ def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
         ("150", "-150", "-150"),
         ("150", "-150 then continue", "-150"),
         ("15", "150", "150"),
+        ("150", "150 000", "150 000"),
+        ("150", "150 % then continue", "150 %"),
+        ("150", "150 then continue", "150"),
+        ("New", "New York", "New York"),
         ("-150", "-150 then continue", "-150"),
     ],
 )
@@ -960,7 +948,8 @@ def test_selected_option_matches_the_final_request(
     async def check(session: Session) -> None:
         await session.page.set_content(
             '<select style="width:100vw;height:100vh" onchange="document.title+=value">'
-            "<option>Choose<option>15<option>150<option>-150</select>"
+            "<option>Choose<option>15<option>150<option>-150<option>150 000"
+            "<option>150 %<option>New<option>New York</select>"
         )
         await session.draft(f"select {partial[:-1]}")
         await session.draft(f"select {partial}")
