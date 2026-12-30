@@ -1,9 +1,4 @@
-"""Online token ingress for the streaming MTP controller.
-
-`LLaDA3LiveTalker.synthesize_units` keeps the delivery's sampling, external
-RoPE, acoustic loop and KV reindex. This module supplies its blocking,
-cancellable token iterator in place of the full-text iterator.
-"""
+"""The Talker's text input as tokens arrive: a blocking, cancellable iterator of acoustic text segments."""
 
 import codecs
 import queue

@@ -1,7 +1,6 @@
 """Audio-only subset of the LLaDA-Live modeling module."""
 
 import math
-from collections.abc import Callable
 
 import numpy as np
 import torch
@@ -104,7 +103,7 @@ class LLaDA3LiveAudioAttention(nn.Module):
         key_states = key_states.transpose(0, 1).unsqueeze(0)
         value_states = value_states.transpose(0, 1).unsqueeze(0)
 
-        attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
+        attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation,  # noqa: leading-underscore, the attribute transformers reads
             eager_attention_forward,
         )
@@ -166,7 +165,7 @@ class LLaDA3LiveAudioEncoderLayer(GradientCheckpointingLayer):
 
     def forward(
         self, hidden_states: torch.Tensor, cu_seqlens: torch.Tensor, **kwargs
-    ) -> tuple:
+    ) -> tuple[torch.Tensor]:
         residual = hidden_states
         hidden_states = self.self_attn_layer_norm(hidden_states)
         hidden_states = self.self_attn(

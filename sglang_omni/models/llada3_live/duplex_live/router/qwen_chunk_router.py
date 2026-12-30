@@ -49,7 +49,7 @@ class QwenTextChunk:
     the Talker may continue generating codec frames after text has ended.
     """
 
-    ids: tuple
+    ids: tuple[int, ...]
     text_length: int
     valid_length: int
     is_final: bool

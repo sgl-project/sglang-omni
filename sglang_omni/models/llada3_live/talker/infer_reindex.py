@@ -1,28 +1,13 @@
-#!/usr/bin/env python3
-"""
-方案 2（双通道 <seg_text_eos> / <codec_seg_eos> + KV Reindex）中英统一流式推理脚本，支持 SGLang 和 PyTorch。
-
-核心特性：
-1. **80ms 逐帧即时返回（`synthesize_stream`）**：
-   - 默认 `enable_retry=False`（不做整块攒完后回滚重试），每跑完 1 步 `acoustic` 立刻 `yield` 1 帧 80ms PCM（1920 samples @ 24kHz），首包时间取决于设备和后端。
-   - 仅在离线批量模式显式开启 `enable_retry=True` 时，才启用块级快照回滚重试（`synthesize`）。
-2. **中英统一，按 `language / language_id` 区分**：
-   - 中文（`zh / Chinese / 2055`）：`target_chars=100` 句界分块；
-   - 英文（`en / English / 2050`）：`target_chars=320 / max_chars=480` 句/段/子句分块，并增加“展开词数加权上限（数字/大写缩写防单块过密）”，避免 `long_en_210 / long_en_176` 这类高密度表格/缩写块过长。
-3. **内置流式安全兜底（零首包代价）**：
-   - 配方 C 参数：`temperature=0.70, top_k=30, top_p=0.90, repetition_penalty=1.05, sliding_seen=128`；
-   - 修复版 Dec-7 `benchmark_v4` runtime（`LLADA_LIVE_TTS_CARRY_TRAILING_SPACE=1` + `PAD=4`）+ 自动 `patch_external_rope`（FP32 RoPE）；
-   - `text_done=True` 后若连续输出静音超过 `silence_early_stop_frames`（默认 38 帧 ≈ 3.0s，RMS < 0.003），自动强制切块/收尾，防止像 `long_en_210` 那样卡静音撞上限。
-"""
+"""Streaming Talker synthesis for Chinese and English: segmented text with a rolling KV window, one 80 ms frame per step."""
 
 from __future__ import annotations
 
 import re
 import time
 from collections import deque
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
 
 import numpy as np
 import torch
@@ -37,14 +22,11 @@ from sglang_omni.models.llada3_live.talker.text_normalization import (
     strip_emoji as _strip_emoji,
 )
 
-# =============================================================================
-# 1. 路径与固定 Token ID 常量
-# =============================================================================
-
-
-SEG_TEXT_EOS_ID = 151690  # 文本侧非末块结束符 <seg_text_eos>
+SEG_TEXT_EOS_ID = (
+    151690  # <seg_text_eos>, ends the text of a segment that is not the last
+)
 CODEC_SEG_EOS_ID = (
-    2158  # 声学侧非末块结束符 <codec_seg_eos>（最终结束符 codec_eos = 2150）
+    2158  # <codec_seg_eos>, ends the audio of a segment that is not the last
 )
 
 CODEC_LANGUAGE_ID_MAP = {
@@ -69,11 +51,6 @@ LANGUAGE_ALIASES = {
 }
 
 
-# =============================================================================
-# 2. 语种配置与推理超参
-# =============================================================================
-
-
 @dataclass
 class LanguageProfile:
     canonical_lang: str
@@ -81,14 +58,10 @@ class LanguageProfile:
     codec_language_id: int
     target_chars: int
     max_chars: int
-    max_weighted_units: int  # 展开加权词/字上限（防止原始数字/缩写表塞进单块过载）
+    max_weighted_units: int  # weighted spoken units a segment may hold
     max_frames: int
     chunk_max_frames_min: int
     chunk_max_frames_mult: float
-    retry_min_units: int
-    retry_min_fpu: float
-    retry_max_fpu: float
-    retry_target_fpu: float
 
 
 LANG_PROFILES: dict[str, LanguageProfile] = {
@@ -102,10 +75,6 @@ LANG_PROFILES: dict[str, LanguageProfile] = {
         max_frames=18000,
         chunk_max_frames_min=200,
         chunk_max_frames_mult=6.5,
-        retry_min_units=15,
-        retry_min_fpu=1.35,
-        retry_max_fpu=6.5,
-        retry_target_fpu=2.6,
     ),
     "english": LanguageProfile(
         canonical_lang="english",
@@ -113,59 +82,49 @@ LANG_PROFILES: dict[str, LanguageProfile] = {
         codec_language_id=2050,
         target_chars=320,
         max_chars=480,
-        max_weighted_units=75,  # 数字/小数/全大写缩写按 3x 折算，防止 1118.48/%Chg/MMLU 密集块超长
+        max_weighted_units=75,
         max_frames=22000,
         chunk_max_frames_min=250,
         chunk_max_frames_mult=14.0,
-        retry_min_units=12,
-        retry_min_fpu=2.2,
-        retry_max_fpu=11.0,
-        retry_target_fpu=4.5,
     ),
 }
 
 
 @dataclass
 class ReindexConfig:
-    """方案 2（s2_chunk_reindex + 配方 C）流式推理参数。"""
+    """Streaming synthesis settings: segment alignment, sampling and the KV windows kept across segments."""
 
-    # === 流式与文本对齐 ===
-    pad_after: int = 4  # 每块第 4 个 text token 后插 1 个 tts_pad
-    carry_trailing_space: bool = True  # 英文尾空格顺延
-    whole_chunk_tok: bool = True  # 每块整块 tokenize（不词中硬切）
+    pad_after: int = 4  # one tts_pad after the fourth text token of a segment
+    carry_trailing_space: bool = (
+        True  # an English fragment's trailing space moves to the next one
+    )
+    whole_chunk_tok: bool = True  # a segment is tokenized whole
 
-    # === 采样参数（Recipe C） ===
     temperature: float = 0.70
     top_k: int = 30
     top_p: float = 0.90
     repetition_penalty: float = 1.05
-    sliding_seen: int = 128  # 滑动重复惩罚窗口（128 帧 ≈ 10.2s）
+    sliding_seen: int = 128  # frames the repetition penalty looks back over
 
-    # === 跨块 Reindex KV 缓存窗口 ===
     do_reindex: bool = True
     reindex_stride: int = (
         0  # Optional intra-segment high-water mark above anchor + recent.
     )
-    anchor_frames: int = 64  # 永久保留 prefix + 首块前 64 帧音色/注意力锚点
-    keep_recent_frames: int = 256  # Talker KV 保留最近 256 帧（~20s）
-    mtp_keep_recent_frames: int = 32  # MTP KV 保留 prefix + 最近 32 帧
+    anchor_frames: int = (
+        64  # the prefix and these first frames stay as the voice anchor
+    )
+    keep_recent_frames: int = 256  # recent frames the Talker KV keeps
+    mtp_keep_recent_frames: int = 32  # recent frames the MTP KV keeps after its prefix
 
-    # === 零首包延迟的在线静音早停与跨块容错推进（替代块后回滚） ===
     silence_early_stop_frames: int = (
-        38  # text_done 后连续 >=38 帧（3.04s）静音即强制切块/收尾（0=禁用）
+        38  # silent frames after the text ends that close the segment; 0 disables
     )
     silence_rms_threshold: float = 0.003
     advance_on_chunk_limit: bool = (
-        True  # 非末块触及帧上限时强制 Reindex 切入下一块，不丢弃/污染后续段落
+        True  # a segment at its frame limit moves on to the next one
     )
 
-    # === 离线块级回滚重试（默认关闭！开启后必须缓冲整块才能判定重试，会抬高 TTFA） ===
-    enable_retry: bool = False
-    max_retries: int = 2
-
-    pin_first_frames: int = (
-        4  # 仅 pin 前 4 帧（4 个固定 shape），后续动态长帧仍走有界 LRU
-    )
+    pin_first_frames: int = 4  # first frames whose shapes get a captured graph
 
     # Streaming text normalization
     enable_tn: bool = True
@@ -174,17 +133,12 @@ class ReindexConfig:
     tn_commit_mode: str = "closed_span"
     tn_ambiguity_policy: str = "wait"
 
-    # === 可选覆盖 ===
-    target_chars_override: Optional[int] = None
-    max_chars_override: Optional[int] = None
-    max_frames_override: Optional[int] = None
+    target_chars_override: int | None = None
+    max_chars_override: int | None = None
+    max_frames_override: int | None = None
 
 
-# =============================================================================
-# 2.5 零挂起流式 TN 模块（Zero-Hold：不缓存包、不拖慢播报，仅对上下文明确且完整的数字做 TN）
-# =============================================================================
-
-_TN_IMPORT_ERROR: Optional[Exception] = None
+_TN_IMPORT_ERROR: Exception | None = None
 _SHARED_WETEXT_ZH = None
 
 try:
@@ -226,27 +180,18 @@ _HAS_DIGIT_RE = re.compile(r"\d")
 _ENDS_WITH_NUM_RE = re.compile(r"\d[\d,.:：~～/\s-]*$")
 _LEADING_NUM_CONT_RE = re.compile(r"^[\d,.:：~～/-]*\d(?:[\d,.:：~～/-]*\d)?")
 
-# 本包数字后的明确单位 / 量词 / 时间 / 计数词
 _POST_UNIT_RE = re.compile(
     r"\d\s*(?:万亿|千万|百万|十万|亿元|万元|美元|欧元|日元|英镑|港币|人民币|小时|分钟|公里|千米|厘米|毫米|微米|纳米|平方米|立方米|平方公里|公顷|公斤|千克|毫克|微克|毫升|摄氏度|华氏度|百分点|个月|周年|年代|世纪|年前|年后|"
     r"[年月日号点分秒时天周岁元块角毛万亿千百倍成折个件条次名人家居起宗套台辆座栋间米斤克吨升寸尺丈亩度步层楼届期章节页集话位种类项款支只头匹棵株朵片张幅本册卷份双对副组批队班排连营团师军舰架艘列班趟回遍番场局轮盘碗杯瓶盒袋箱包桶罐盆颗粒滴口段截句字词篇首曲帧赫瓦伏安欧])"
 )
 
-# 上文明确引导词（只读历史窗口，不挂起任何包）
 _LEFT_CTX_RE = re.compile(
     r"(?:公元前|公元|零下|负|第|共|共计|约|大约|将近|高达|低至|达到|达|超过|突破|突破了|增长|下降|上涨|下跌|降至|升至|增至|减至|售价|价格|价格在|价值|花费|花了|耗时|用时|身高|体重|面积|体积|长度|宽度|高度|距离|气温|温度|余额为|为|是|有|在|于|比分为|比分是|以|拨打|电话|电话号码是|热线|邮编|编码|编号|展位号|时间|日期)[：:\s]*$"
 )
 
 
 class StreamingTextNormalizer:
-    """
-    面向 LLaDA-Live 5-token 实时推流的【零挂起】流式 TN 模块（pending 永远为空，0 额外播报延迟）：
-      1. 本包无数字 -> 不管，原样透传；
-      2. 本包有数字，且包内存在明确后置单位 OR 上文有明确引导信息 -> 仅对包内【非跨包截断】的完整片段做 WeText TN；
-      3. 若数字正好落在包尾（可能被 5-token 截断）或承接上一包末尾截断的半截数字 -> 直接跳过 TN，
-         将完整原数字原样透传给已具备数字读音能力的 Talker（避免出现 “39九元”、“80零零步” 等半截损坏）；
-      4. 本包有数字，但既无上文明确信息也无本包后置单位 -> 直接跳过，原样透传。
-    """
+    """Zero-hold text normalization for five-token packets: a number is normalized only when the packet holds it whole and its unit or its lead-in is known; a number a packet boundary may cut passes through as written."""
 
     def __init__(
         self,
@@ -281,9 +226,9 @@ class StreamingTextNormalizer:
         delta: str,
         *,
         final: bool = False,
-        now: Optional[float] = None,
-    ) -> tuple[str, str, list[dict]]:
-        """零挂起消费单个增量包，立刻返回 (本包输出文本, "", 提交记录)。"""
+        now: float | None = None,
+    ) -> tuple[str, str, list[dict[str, object]]]:
+        """Normalize one packet without holding any of it; returns (packet text, "", commit records)."""
         if not self.enabled or not delta:
             return (delta or ""), "", []
         else:
@@ -295,7 +240,6 @@ class StreamingTextNormalizer:
         else:
             pass
 
-        # 规则 1：本包无数字 -> 不管，原样直出
         if not _HAS_DIGIT_RE.search(pkt):
             self.left_hist = (self.left_hist + pkt)[-16:]
             self.prev_ended_num = False
@@ -303,16 +247,13 @@ class StreamingTextNormalizer:
         else:
             pass
 
-        # 将本包拆成 [可能承接上包截断的开头数字段] + [中间完整可TN段] + [可能被本包尾部截断的末尾数字段]
         lead_raw = ""
         mid = pkt
         tail_raw = ""
 
-        # 防半截数字污染：若上一包以未TN数字/连接符结尾，且本包以数字续接开头，则跳过开头半截数字
         if self.prev_ended_num:
             m_lead = _LEADING_NUM_CONT_RE.match(mid)
             if m_lead:
-                # 保留紧随开头数字后的单位/标点之前的部分原样透传
                 lead_raw = mid[: m_lead.end()]
                 mid = mid[m_lead.end() :]
             else:
@@ -320,7 +261,6 @@ class StreamingTextNormalizer:
         else:
             pass
 
-        # 包尾以数字或开放连接符结尾（仅非 final 时）-> 尾部数字不 TN，原样透传
         ends_num = False
         if not final:
             m_tail = _ENDS_WITH_NUM_RE.search(mid)
@@ -355,7 +295,9 @@ class StreamingTextNormalizer:
         self.prev_ended_num = ends_num
         return emitted, "", [{"raw": pkt, "tts": emitted, "action": action}]
 
-    def flush(self, *, now: Optional[float] = None) -> tuple[str, str, list[dict]]:
+    def flush(
+        self, *, now: float | None = None
+    ) -> tuple[str, str, list[dict[str, object]]]:
         self.prev_ended_num = False
         return "", "", []
 
@@ -364,10 +306,10 @@ class StreamingTextNormalizer:
         packets: Iterable[str],
         *,
         packet_interval_s: float = 0.08,
-    ) -> tuple[str, list[dict]]:
-        """逐包零挂起消费增量字符串流，返回 (最终拼接文本, 逐包轨迹)。"""
+    ) -> tuple[str, list[dict[str, object]]]:
+        """Normalize a stream of text packets; returns the joined text and the per-packet trace."""
         out_parts: list[str] = []
-        trace: list[dict] = []
+        trace: list[dict[str, object]] = []
         pkt_list = list(packets)
         now = 0.0
         for idx, pkt in enumerate(pkt_list):
@@ -427,20 +369,13 @@ def resolve_language(language: str | int | None, text: str = "") -> LanguageProf
     )
 
 
-# =============================================================================
-# 3. 语种分块器（含高密度数字/缩写折算限长）
-# =============================================================================
-
-
 def estimate_en_weighted_words(s: str) -> int:
-    """估算英文实际口语词数：普通词计 1，数字/小数/百分比/全大写缩写按展开后实际读法折算。"""
+    """Estimate spoken English words: a plain word counts 1, a number or an all-caps abbreviation counts 3."""
     total = 0
     for tok in re.findall(r"[+-]?\d+(?:[.,:/-]\d+)*%?|%|[A-Za-z][A-Za-z0-9'-]*", s):
         if re.search(r"\d", tok) or tok == "%":
-            # 例：38266.88 / -1.99 / 2024-08 实际读作 3-6 个英文词
             total += max(3, min(6, len(re.findall(r"\d", tok))))
         elif len(tok) >= 2 and tok.isupper():
-            # 例：MMLU / CMMLU / YTD / AIME 逐字母或展开读较长
             total += max(2, min(4, len(tok) // 2 + 1))
         else:
             total += 1
@@ -593,7 +528,6 @@ def split_en_chunks(
             out.append(cur)
         else:
             pass
-        # 二次兜底：若单个子句仍超长/超密，按空格切词（绝不词中截断）
         final: list[str] = []
         for piece in out:
             if (
@@ -673,11 +607,6 @@ def count_spoken_units(text: str, canonical_lang: str) -> int:
     return max(1, cjk + en * 2)
 
 
-# =============================================================================
-# 4. RoPE Delta 重索引 & 双通道采样
-# =============================================================================
-
-
 def rotate_delta(key: torch.Tensor, delta: torch.Tensor, layout: str) -> torch.Tensor:
     dim = key.shape[-1]
     freq = 1.0 / (
@@ -723,7 +652,7 @@ def compact_kv(cache, indices, delta, layout, skip=0):
 
 def sample_codec0_with_seg(
     logits: torch.Tensor,
-    seen_mask: Optional[torch.Tensor],
+    seen_mask: torch.Tensor | None,
     *,
     allow_eos: bool,
     allow_seg_eos: bool,
@@ -775,11 +704,6 @@ def sample_codec0_with_seg(
     return idx.gather(-1, pick).reshape(1, 1)
 
 
-# =============================================================================
-# 5. 中英统一方案 2 真流式 MTP 推理引擎
-# =============================================================================
-
-
 class LLaDA3LiveTalker:
     """
     Streaming MTP synthesis from an HF Talker snapshot.
@@ -788,7 +712,7 @@ class LLaDA3LiveTalker:
     def __init__(
         self,
         model_dir: str | Path,
-        config: Optional[ReindexConfig] = None,
+        config: ReindexConfig | None = None,
         *,
         backend="torch",
         device="cpu",
@@ -890,15 +814,10 @@ class LLaDA3LiveTalker:
         speaker: str = "llada_female",
         instruct: str = "",
         seed: int = 43,
-        config: Optional[ReindexConfig] = None,
-        stats_out: Optional[dict] = None,
+        config: ReindexConfig | None = None,
+        stats_out: dict[str, object] | None = None,
     ) -> Iterator[np.ndarray]:
-        """
-        真流式逐帧生成器：每解码 1 帧立刻 `yield` 1920 采样点（80ms @ 24kHz float32 PCM）。
-        - 不做块级缓冲回滚，首包延迟包含前缀准备及首步 Talker 和 Acoustic 计算；
-        - 多块切换时原地执行 <1ms KV Reindex，声学状态 `cstate` 连续不重置；
-        - 若传入 `stats_out={}`，迭代完成后会自动写入 `ttfa_ms / duration_seconds / eos / seg_eos_hits` 等统计信息。
-        """
+        """Yield one 80 ms frame (1920 float32 samples at 24 kHz) per decoded step; stats_out receives the run statistics."""
         cfg = config or self.config
         lang = resolve_language(language, text)
         t0 = time.perf_counter()
@@ -1143,7 +1062,6 @@ class LLaDA3LiveTalker:
                 else:
                     pass
 
-                # 即时吐出当前 80ms 帧（1920 samples @ 24kHz），零块级缓冲！
                 yield frame_pcm
 
                 tcache = tnew
@@ -1181,7 +1099,6 @@ class LLaDA3LiveTalker:
                 else:
                     pass
 
-                # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
                 if cfg.silence_early_stop_frames > 0 and text_done:
                     rms = float(np.sqrt(np.mean(frame_pcm * frame_pcm)))
                     if rms < cfg.silence_rms_threshold:
@@ -1282,7 +1199,6 @@ class LLaDA3LiveTalker:
                 forced_chunk_advances=forced_chunk_advances,
                 tn_enabled=cfg.enable_tn,
                 tn_applied=tn_applied,
-                retries=0,
                 wall_s=round(time.perf_counter() - t0, 2),
             )
         else:
@@ -1296,10 +1212,10 @@ class LLaDA3LiveTalker:
         speaker: str = "llada_female",
         instruct: str = "",
         seed: int = 43,
-        config: Optional[ReindexConfig] = None,
-        stats_out: Optional[dict] = None,
+        config: ReindexConfig | None = None,
+        stats_out: dict[str, object] | None = None,
     ) -> Iterator[np.ndarray]:
-        """Online form of `synthesize_stream`: `chunks` yields acoustic text segments as their tokens arrive."""
+        """Online form of synthesize_stream: chunks yields acoustic text segments as their tokens arrive."""
         cfg = config or self.config
         lang = resolve_language(language, "")
         t0 = time.perf_counter()
@@ -1503,7 +1419,6 @@ class LLaDA3LiveTalker:
                 else:
                     pass
 
-                # 即时吐出当前 80ms 帧（1920 samples @ 24kHz），零块级缓冲！
                 yield frame_pcm
 
                 tcache = tnew
@@ -1541,7 +1456,6 @@ class LLaDA3LiveTalker:
                 else:
                     pass
 
-                # 在线防静音卡死兜底（text_done 后连续 >=3s 静音即主动切块/收尾）
                 if cfg.silence_early_stop_frames > 0 and text_done:
                     rms = float(np.sqrt(np.mean(frame_pcm * frame_pcm)))
                     if rms < cfg.silence_rms_threshold:
@@ -1642,7 +1556,6 @@ class LLaDA3LiveTalker:
                 forced_chunk_advances=forced_chunk_advances,
                 tn_enabled=cfg.enable_tn,
                 tn_applied=tn_applied,
-                retries=0,
                 wall_s=round(time.perf_counter() - t0, 2),
             )
         else:
@@ -1656,32 +1569,20 @@ class LLaDA3LiveTalker:
         speaker: str = "llada_female",
         instruct: str = "",
         seed: int = 43,
-        config: Optional[ReindexConfig] = None,
-    ) -> tuple[np.ndarray, dict]:
-        """
-        整句合成便捷接口：
-        - 当 `cfg.enable_retry=False`（默认）时，直接消费 `synthesize_stream`（零块缓冲，记录真实 `ttfa_ms`）；
-        - 当显式设 `cfg.enable_retry=True` 时，走离线块级快照回滚重试模式。
-        """
-        cfg = config or self.config
-        if not cfg.enable_retry:
-            meta: dict = {}
-            frames = list(
-                self.synthesize_stream(
-                    text,
-                    language=language,
-                    speaker=speaker,
-                    instruct=instruct,
-                    seed=seed,
-                    config=cfg,
-                    stats_out=meta,
-                )
+        config: ReindexConfig | None = None,
+    ) -> tuple[np.ndarray, dict[str, object]]:
+        """Synthesize a whole text and return its audio with the run statistics."""
+        meta: dict[str, object] = {}
+        frames = list(
+            self.synthesize_stream(
+                text,
+                language=language,
+                speaker=speaker,
+                instruct=instruct,
+                seed=seed,
+                config=config or self.config,
+                stats_out=meta,
             )
-            audio = (
-                np.concatenate(frames) if frames else np.zeros(1920, dtype=np.float32)
-            )
-            return audio, meta
-        else:
-            pass
-
-        raise ValueError("Offline retry is unavailable in the streaming server")
+        )
+        audio = np.concatenate(frames) if frames else np.zeros(1920, dtype=np.float32)
+        return audio, meta
