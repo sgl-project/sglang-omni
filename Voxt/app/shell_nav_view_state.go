@@ -71,7 +71,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	state := navViewState{
 		Current:          input.Current,
 		Settings:         navPageViewState{Path: settingsPath, Title: pageTitleFor(translator, settingsPath), Keys: "⌘,"},
-		SettingsSelected: input.SettingsOpen || input.Current == settingsPath,
+		SettingsSelected: input.SettingsOpen,
 		NoticesCount:     input.Notices,
 		RailChosen:       input.Appearance.Rail || input.Appearance.RailChosen,
 		Rail:             input.Appearance.Rail,
