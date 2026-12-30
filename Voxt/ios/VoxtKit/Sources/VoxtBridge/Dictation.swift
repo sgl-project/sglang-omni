@@ -203,6 +203,57 @@ public struct PreferredAudioInput: Codable, Equatable, Sendable {
     }
 }
 
+/// Strategy A: context-scoped microphone preferences keyed by the sorted set of connected
+/// external input IDs (e.g. overriding `Tesla Model 3` -> `iPhone Microphone` without
+/// locking out `AirPods Pro` when the user leaves the car).
+public struct AudioInputRoutePreferences: Codable, Equatable, Sendable {
+    public static let maxEntries = 32
+    public var overrides: [String: PreferredAudioInput]
+    public var order: [String]
+
+    public init(overrides: [String: PreferredAudioInput] = [:], order: [String] = []) {
+        self.overrides = overrides
+        self.order = order
+    }
+
+    public static func contextKey(for inputs: [AudioInputOption]) -> String? {
+        let externals = inputs
+            .filter { !$0.isBuiltIn }
+            .map { $0.id.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !externals.isEmpty else { return nil }
+        return Set(externals).sorted().joined(separator: "|")
+    }
+
+    public func resolve(for inputs: [AudioInputOption]) -> PreferredAudioInput? {
+        guard let key = Self.contextKey(for: inputs),
+              let pref = overrides[key],
+              let uid = pref.uid else {
+            return nil
+        }
+        guard inputs.contains(where: { $0.id == uid || (pref.isBuiltIn && $0.isBuiltIn) }) else {
+            return nil
+        }
+        return pref
+    }
+
+    public mutating func set(_ pref: PreferredAudioInput?, for inputs: [AudioInputOption]) {
+        guard let key = Self.contextKey(for: inputs) else { return }
+        if let pref, pref.uid != nil {
+            overrides[key] = pref
+            order.removeAll(where: { $0 == key })
+            order.append(key)
+            while order.count > Self.maxEntries {
+                let evicted = order.removeFirst()
+                overrides.removeValue(forKey: evicted)
+            }
+        } else {
+            overrides.removeValue(forKey: key)
+            order.removeAll(where: { $0 == key })
+        }
+    }
+}
+
 /// Formats active microphone route labels into a compact icon + short name for the
 /// recording status indicator across both Keyboard and Voice screens.
 public enum AudioInputDisplay {
@@ -1422,6 +1473,7 @@ public final class DictationChannel: @unchecked Sendable {
     private let experimentalMicURL: URL
     private let uiLabURL: URL
     private let preferredAudioInputURL: URL
+    private let audioInputPreferencesURL: URL
     private let diagEnabledURL: URL
     private let keyboardDiagURL: URL
     /// Shared SQLite3 WAL diagnostics database used by both Main App and Keyboard Extension.
@@ -1460,6 +1512,7 @@ public final class DictationChannel: @unchecked Sendable {
         experimentalMicURL = directory.appendingPathComponent("experimental_mic.json")
         uiLabURL = directory.appendingPathComponent("ui_lab.json")
         preferredAudioInputURL = directory.appendingPathComponent("preferred_audio_input.json")
+        audioInputPreferencesURL = directory.appendingPathComponent("audio_input_preferences.json")
         diagEnabledURL = directory.appendingPathComponent("diag_enabled.json")
         keyboardDiagURL = directory.appendingPathComponent("keyboard_diag.json")
         diagnosticsDatabaseURL = directory.appendingPathComponent("diagnostics.sqlite")
@@ -1622,6 +1675,38 @@ public final class DictationChannel: @unchecked Sendable {
     /// Reads the persisted explicit preferred microphone input, or `nil` when Automatic.
     public func preferredAudioInput() -> PreferredAudioInput? {
         read(PreferredAudioInput.self, from: preferredAudioInputURL)
+    }
+
+    /// Reads Strategy A per-external-device microphone overrides.
+    public func audioInputPreferences() -> AudioInputRoutePreferences {
+        read(AudioInputRoutePreferences.self, from: audioInputPreferencesURL) ?? AudioInputRoutePreferences()
+    }
+
+    /// Saves or clears a microphone override strictly for the current external-device context.
+    /// When no external device is connected, only clears the legacy global file if `nil`.
+    public func setPreferredAudioInput(_ pref: PreferredAudioInput?, for availableInputs: [AudioInputOption]) throws {
+        var prefs = audioInputPreferences()
+        prefs.set(pref, for: availableInputs)
+        if prefs.overrides.isEmpty {
+            if FileManager.default.fileExists(atPath: audioInputPreferencesURL.path) {
+                try FileManager.default.removeItem(at: audioInputPreferencesURL)
+            }
+        } else {
+            try write(prefs, to: audioInputPreferencesURL)
+        }
+        // Clear legacy global override whenever Strategy A writes an explicit context entry
+        // so leaving Tesla to connect AirPods never falls back to a stale global lock.
+        if FileManager.default.fileExists(atPath: preferredAudioInputURL.path) {
+            try? FileManager.default.removeItem(at: preferredAudioInputURL)
+        }
+        post(.state)
+    }
+
+    /// Resolves the effective microphone preference for `availableInputs`.
+    /// Returns `nil` (Automatic) when no external device is connected or when the current
+    /// external-device context has no saved override.
+    public func resolvedPreferredAudioInput(for availableInputs: [AudioInputOption]) -> PreferredAudioInput? {
+        audioInputPreferences().resolve(for: availableInputs)
     }
 
     /// Stores the non-secret Developer Option config for optional experimental

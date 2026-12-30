@@ -205,6 +205,16 @@ final class SampleConverter {
         guard frames > 0, format.sampleRate > 0, format.channelCount > 0 else {
             return false
         }
+        // Fast path: 16 kHz mono non-interleaved Float32 needs zero resampling and avoids
+        // AVAudioConverter's 4096-frame single-pass cap on large callbacks.
+        if format.commonFormat == .pcmFormatFloat32,
+           format.channelCount == 1,
+           !format.isInterleaved,
+           abs(format.sampleRate - targetFormat.sampleRate) < 1.0,
+           let channel = buffer.floatChannelData?[0] {
+            body(UnsafeBufferPointer(start: channel, count: Int(frames)))
+            return true
+        }
         if inputFormat != format || converter == nil {
             guard let next = AVAudioConverter(from: format, to: targetFormat) else {
                 return false
@@ -219,23 +229,31 @@ final class SampleConverter {
             outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: capacity)
         }
         guard let out = outputBuffer else { return false }
-        out.frameLength = 0
         var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed {
-                status.pointee = .noDataNow
-                return nil
+        var producedAny = false
+        // Drain converter in case a single pass caps output at an internal chunk size.
+        for _ in 0..<8 {
+            out.frameLength = 0
+            var error: NSError?
+            let status = converter.convert(to: out, error: &error) { _, inputStatus in
+                if fed {
+                    inputStatus.pointee = .noDataNow
+                    return nil
+                }
+                fed = true
+                inputStatus.pointee = .haveData
+                return buffer
             }
-            fed = true
-            status.pointee = .haveData
-            return buffer
+            guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else {
+                break
+            }
+            producedAny = true
+            body(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
+            if status != .haveData {
+                break
+            }
         }
-        guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else {
-            return false
-        }
-        body(UnsafeBufferPointer(start: channel, count: Int(out.frameLength)))
-        return true
+        return producedAny
     }
 }
 

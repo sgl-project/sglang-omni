@@ -1031,7 +1031,35 @@ final class WebKitAudioCapture: NSObject {
             activeDevs = postInputs.map(d => d.label || d.deviceId || '?').slice(0, 6).join(',');
             const initTrack = nextStream.getAudioTracks && nextStream.getAudioTracks()[0];
             const initLabel = (initTrack && initTrack.label) ? String(initTrack.label) : '';
-            if (!preferBuiltIn && isBuiltInMicLabel(initLabel)) {
+            if (mode === 'builtin' && !isBuiltInMicLabel(initLabel)) {
+              const builtIn = postInputs.find(d => d.deviceId && isBuiltInMicLabel(d.label)) || null;
+              if (builtIn && builtIn.deviceId) {
+                try {
+                  const forced = await navigator.mediaDevices.getUserMedia({
+                    audio: Object.assign({}, baseAudioConstraints, { deviceId: { exact: builtIn.deviceId } }),
+                    video: false
+                  });
+                  try { nextStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                  nextStream = forced;
+                } catch (_) {
+                  // Keep the original working stream if WebKit rejects switching routes.
+                }
+              }
+            } else if (mode === 'external') {
+              const desired = pickPreferredMic(postInputs, 'external', preferredLabel);
+              if (desired && desired.deviceId && String(desired.label || '').trim().toLowerCase() !== initLabel.trim().toLowerCase()) {
+                try {
+                  const forced = await navigator.mediaDevices.getUserMedia({
+                    audio: Object.assign({}, baseAudioConstraints, { deviceId: { exact: desired.deviceId } }),
+                    video: false
+                  });
+                  try { nextStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+                  nextStream = forced;
+                } catch (_) {
+                  // Keep the original working stream if WebKit rejects switching routes.
+                }
+              }
+            } else if (mode === 'auto' && !preferBuiltIn && isBuiltInMicLabel(initLabel)) {
               const ext = pickExternalMic(postInputs);
               if (ext && ext.deviceId) {
                 try {
@@ -1103,18 +1131,30 @@ final class WebKitAudioCapture: NSObject {
             audio: audioConstraints,
             video: false
           });
-          // Swap audio graph atomically while keeping isRecording=true and totalSamples intact.
+          // Flush any pending buffered audio BEFORE disconnecting or recreating AudioContext
+          // on a hardware sample-rate change (e.g. 16 kHz Bluetooth HFP -> 48 kHz built-in mic)
+          // so totalSamples and pitch stay continuous across the route swap.
           const oldStream = stream;
           const oldSource = source;
           const oldProcessor = processor;
-          if (!ctx || ctx.state !== 'running' || ctxInterrupted) {
+          const nextTrack = nextStream.getAudioTracks && nextStream.getAudioTracks()[0];
+          const nextTrackSettings = (nextTrack && nextTrack.getSettings) ? (nextTrack.getSettings() || {}) : {};
+          const nextTrackRate = nextTrackSettings.sampleRate || 0;
+          const rateChanged = Boolean(nextTrackRate > 0 && ctx && ctx.sampleRate > 0 && nextTrackRate !== ctx.sampleRate);
+          if (pendingSamples > 0 && rateChanged) {
+            const chunkB64 = int16ToBase64(pendingStream, pendingSamples);
+            pendingStream = [];
+            pendingSamples = 0;
+            post({ type: 'chunk', pcmBase64: chunkB64 });
+          }
+          try { if (oldSource) oldSource.disconnect(); } catch (_) {}
+          try { if (oldProcessor) { oldProcessor.onaudioprocess = null; oldProcessor.disconnect(); } } catch (_) {}
+          if (!ctx || ctx.state !== 'running' || ctxInterrupted || rateChanged) {
             makeFreshAudioContext();
             if (ctx.state !== 'running') {
               await ctx.resume().catch(() => {});
             }
           }
-          try { if (oldSource) oldSource.disconnect(); } catch (_) {}
-          try { if (oldProcessor) { oldProcessor.onaudioprocess = null; oldProcessor.disconnect(); } } catch (_) {}
           attachAudioGraph(nextStream);
           try { if (oldStream) oldStream.getTracks().forEach(t => t.stop()); } catch (_) {}
           post({

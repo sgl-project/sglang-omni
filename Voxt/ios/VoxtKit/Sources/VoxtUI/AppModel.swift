@@ -677,11 +677,15 @@ public final class AppModel: ObservableObject {
             }
         }
         keyboard.onHistoryChange = session.onHistoryChange
-        session.onPreferredAudioInputChanged = { [weak channel] pref in
-            try? channel?.setPreferredAudioInput(pref)
+        session.resolvePreferredAudioInput = { [weak channel] inputs in
+            channel?.resolvedPreferredAudioInput(for: inputs)
+        }
+        keyboard.resolvePreferredAudioInput = session.resolvePreferredAudioInput
+        session.onPreferredAudioInputChanged = { [weak channel] pref, inputs in
+            try? channel?.setPreferredAudioInput(pref, for: inputs)
         }
         keyboard.onPreferredAudioInputChanged = session.onPreferredAudioInputChanged
-        if let savedInput = channel?.preferredAudioInput(), let uid = savedInput.uid {
+        if let savedInput = channel?.resolvedPreferredAudioInput(for: recorder.availableAudioInputs), let uid = savedInput.uid {
             Task { [weak recorder] in
                 _ = try? await recorder?.switchInput(to: uid)
             }

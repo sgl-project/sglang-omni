@@ -102,9 +102,15 @@ public final class DictationHost: ObservableObject {
         session.$state.sink { [weak self] in self?.sessionChanged($0) }.store(in: &watching)
         session.$level.sink { [weak self] in self?.levelChanged($0) }.store(in: &watching)
         session.$liveTranscript.sink { [weak self] in self?.partialChanged($0) }.store(in: &watching)
-        session.$activeInputDevice.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
-        session.$availableInputs.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
-        session.$preferredInputID.sink { [weak self] _ in self?.audioInputsChanged() }.store(in: &watching)
+        session.$activeInputDevice.sink { [weak self] device in
+            self?.audioInputsChanged(device: .some(device), inputs: self?.session.availableInputs, preferredID: nil)
+        }.store(in: &watching)
+        session.$availableInputs.sink { [weak self] inputs in
+            self?.audioInputsChanged(device: nil, inputs: inputs, preferredID: nil)
+        }.store(in: &watching)
+        session.$preferredInputID.sink { [weak self] prefID in
+            self?.audioInputsChanged(device: nil, inputs: nil, preferredID: .some(prefID))
+        }.store(in: &watching)
         publish()
     }
 
@@ -402,14 +408,33 @@ public final class DictationHost: ObservableObject {
         publish()
     }
 
-    private func audioInputsChanged() {
-        state.availableInputs = session.availableInputs
-        state.preferredInputID = session.preferredInputID
+    private func audioInputsChanged(
+        device: String?? = nil,
+        inputs: [AudioInputOption]? = nil,
+        preferredID: String?? = nil
+    ) {
+        if let inputs {
+            state.availableInputs = inputs
+        } else {
+            state.availableInputs = session.availableInputs
+        }
+        if let preferredID {
+            state.preferredInputID = preferredID
+        } else {
+            state.preferredInputID = session.preferredInputID
+        }
         if state.phase == .recording {
-            state.inputDevice = session.activeInputDevice
+            if let device {
+                state.inputDevice = device
+            } else {
+                state.inputDevice = session.activeInputDevice
+            }
         }
         if active {
-            publish()
+            publish(
+                overrideInputs: state.availableInputs,
+                overridePreferredID: .some(state.preferredInputID)
+            )
         }
     }
 
@@ -618,10 +643,17 @@ public final class DictationHost: ObservableObject {
         }
     }
 
-    private func publish() {
+    private func publish(
+        overrideInputs: [AudioInputOption]? = nil,
+        overridePreferredID: String?? = nil
+    ) {
         state.mainAppRecording = explicitMainAppRecording ?? isExternalRecordingActive()
-        state.availableInputs = session.availableInputs
-        state.preferredInputID = session.preferredInputID
+        state.availableInputs = overrideInputs ?? session.availableInputs
+        if let overridePreferredID {
+            state.preferredInputID = overridePreferredID
+        } else {
+            state.preferredInputID = session.preferredInputID
+        }
         state.compileNeededModel = compileNeededModelProvider()
         state.idleTimeoutMinutes = Int(max(0, idleTimeout.components.seconds) / 60)
         state.aliveUntil = active ? Date().addingTimeInterval(beatLife) : .distantPast

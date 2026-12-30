@@ -382,7 +382,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         let pref = option.map {
             PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
         }
-        try? channel?.setPreferredAudioInput(pref)
+        try? channel?.setPreferredAudioInput(pref, for: capture.availableAudioInputs())
         let wasCapturing = capture.isCapturing
         capture.switchInput(to: option) { [weak self] result in
             guard let self else {
@@ -521,7 +521,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
         }
 
-        capture.preferredInput = channel?.preferredAudioInput()
+        capture.preferredInput = channel?.resolvedPreferredAudioInput(for: capture.availableAudioInputs())
         streamHighPass.reset()
         liveNoiseMonitor.reset()
         let bat = Self.currentBatterySample()

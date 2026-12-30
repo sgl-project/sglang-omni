@@ -2029,7 +2029,7 @@ public final class KeyboardModel: ObservableObject {
         if availableInputs != nextInputs {
             availableInputs = nextInputs
         }
-        let persisted = channel?.preferredAudioInput()?.uid
+        let persisted = channel?.resolvedPreferredAudioInput(for: nextInputs)?.uid
         let nextPref = persisted ?? state?.preferredInputID
         if preferredInputID != nextPref {
             preferredInputID = nextPref
@@ -2043,7 +2043,7 @@ public final class KeyboardModel: ObservableObject {
         let pref = option.map {
             PreferredAudioInput(uid: $0.id, name: $0.name, isBuiltIn: $0.isBuiltIn)
         }
-        try? channel?.setPreferredAudioInput(pref)
+        try? channel?.setPreferredAudioInput(pref, for: availableInputs)
         if preferredInputID != option?.id {
             preferredInputID = option?.id
         }

@@ -131,7 +131,7 @@ echo "=== [2/9] Go unit & regression tests (all iOS-linked Go packages) ==="
 (cd "$VOXT_DIR" && go test -count=1 ./internal/asr/... ./internal/providers/... ./internal/llm/... ./internal/codexauth/... ./internal/meeting/... ./internal/compose/... ./internal/dsp/... ./internal/textfmt/... ./ios/voxtcore/...)
 
 echo "=== [3/9] Python diagnostics & harness unit tests ==="
-(cd "$REPO_DIR" && python3 -m unittest Voxt/ios/scripts/test_compare_diag_zips.py)
+(cd "$REPO_DIR" && python3 -m unittest Voxt/ios/scripts/test_compare_diag_zips.py Voxt/ios/scripts/test_webkit_audio_capture_js.py)
 
 echo "=== [4/9] DSP Apple Speech E2E eval gate (FP=0/22, code-switch 9/9, 5-min endurance) ==="
 if [[ "$(uname -s)" == "Darwin" ]]; then

@@ -400,7 +400,8 @@ public final class VoiceSession: ObservableObject {
     @Published public private(set) var activeInputDevice: String?
     @Published public private(set) var availableInputs: [AudioInputOption] = []
     @Published public private(set) var preferredInputID: String?
-    public var onPreferredAudioInputChanged: ((PreferredAudioInput?) -> Void)?
+    public var resolvePreferredAudioInput: (([AudioInputOption]) -> PreferredAudioInput?)?
+    public var onPreferredAudioInputChanged: ((PreferredAudioInput?, [AudioInputOption]) -> Void)?
     private var telemetryStartBatteryPct: Int?
     private var telemetryStartBatteryCharging: Bool = false
     private var telemetryStartResidentMB: Double?
@@ -692,6 +693,17 @@ public final class VoiceSession: ObservableObject {
                     if self.activeInputDevice != deviceName {
                         self.activeInputDevice = deviceName
                     }
+                    return
+                }
+                // Strategy A: reconcile per-external-device preference when idle so leaving
+                // Tesla for AirPods automatically returns to Automatic (nil), and returning
+                // to Tesla automatically re-applies the saved iPhone Microphone override.
+                if let resolver = self.resolvePreferredAudioInput {
+                    let desired = resolver(inputs)?.uid
+                    if desired != self.preferredInputID {
+                        self.preferredInputID = desired
+                        _ = try? await self.env.recorder.switchInput(to: desired)
+                    }
                 }
             }
         }
@@ -729,7 +741,7 @@ public final class VoiceSession: ObservableObject {
                     isBuiltIn: matched?.isBuiltIn ?? (targetUID == "__builtin__")
                 )
             }
-            onPreferredAudioInputChanged?(pref)
+            onPreferredAudioInputChanged?(pref, availableInputs)
             env.diagnostics.record(.session, "session.input.switched", fields: [
                 "uid": normalized ?? "auto",
                 "name": switchedName ?? "none",
