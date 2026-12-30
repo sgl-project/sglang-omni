@@ -66,6 +66,8 @@ func validOption(r Item) bool {
 		return slices.Contains(settings.Themes, s)
 	case "color":
 		return hexColor.MatchString(s)
+	case "cardMaterial":
+		return slices.Contains([]string{settings.CardMaterialOpaque, settings.CardMaterialFrosted}, s)
 	case "position":
 		return s == "bottom" || s == "top"
 	case "model":

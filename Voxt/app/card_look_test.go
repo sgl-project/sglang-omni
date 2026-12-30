@@ -71,44 +71,48 @@ func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha flo
 // TestSessionCardsShareOneFaceLook drives every session card through its real
 // view and compares the painted face with the one shared overlay material.
 func TestSessionCardsShareOneFaceLook(t *testing.T) {
-	for _, look := range cardLooks {
-		for _, reduced := range []bool{false, true} {
-			name := fmt.Sprintf("%s/reduce-transparency=%v", look.name, reduced)
-			t.Run(name, func(t *testing.T) {
-				a, _, _ := newTestApp(t)
-				look.set(a)
-				alpha := look.alpha()
-				if reduced {
-					alpha = 1
-				}
-				for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+	for _, material := range []string{settings.CardMaterialFrosted, settings.CardMaterialOpaque} {
+		for _, look := range cardLooks {
+			for _, reduced := range []bool{false, true} {
+				name := fmt.Sprintf("%s/%s/reduce-transparency=%v", material, look.name, reduced)
+				t.Run(name, func(t *testing.T) {
 					a, _, _ := newTestApp(t)
 					look.set(a)
-					snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
-						Result: "A finished answer with enough text to paint a complete result card."})
-					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
-					setCardLookPreferences(tt, reduced)
-					frames(tt)
-					assertCardLookPixel(t, tt.Image(), look, alpha, string(kind))
-				}
+					a.prefs.Appearance.CardMaterial = material
+					alpha := look.alpha()
+					if material == settings.CardMaterialOpaque || reduced {
+						alpha = 1
+					}
+					for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+						a, _, _ := newTestApp(t)
+						look.set(a)
+						a.prefs.Appearance.CardMaterial = material
+						snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
+							Result: "A finished answer with enough text to paint a complete result card."})
+						tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+						setCardLookPreferences(tt, reduced)
+						frames(tt)
+						assertCardLookPixel(t, tt.Image(), look, alpha, string(kind))
+					}
 
-				a.box = rewriteBox{open: true, shown: true, session: "look-box"}
-				snap(a, session.Snapshot{ID: "look-box", Kind: store.KindRewrite, State: session.Recording,
-					Selection: "the selected text"})
-				box := hudTester(a.boxView, boxWinW, boxWinH)
-				setCardLookPreferences(box, reduced)
-				frames(box)
-				assertCardLookPixel(t, box.Image(), look, alpha, "rewrite")
+					a.box = rewriteBox{open: true, shown: true, session: "look-box"}
+					snap(a, session.Snapshot{ID: "look-box", Kind: store.KindRewrite, State: session.Recording,
+						Selection: "the selected text"})
+					box := hudTester(a.boxView, boxWinW, boxWinH)
+					setCardLookPreferences(box, reduced)
+					frames(box)
+					assertCardLookPixel(t, box.Image(), look, alpha, "rewrite")
 
-				state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
-					Card: &taskViewState{ID: "look-task", Title: "Task result", Give: "A finished task answer."}}
-				panel := hudTester(func(c *ui.Context) {
-					taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
-				}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
-				setCardLookPreferences(panel, reduced)
-				frames(panel)
-				assertCardLookPixel(t, panel.Image(), look, alpha, "vocode")
-			})
+					state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
+						Card: &taskViewState{ID: "look-task", Title: "Task result", Give: "A finished task answer."}}
+					panel := hudTester(func(c *ui.Context) {
+						taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
+					}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
+					setCardLookPreferences(panel, reduced)
+					frames(panel)
+					assertCardLookPixel(t, panel.Image(), look, alpha, "vocode")
+				})
+			}
 		}
 	}
 }
@@ -209,50 +213,53 @@ func TestCardLookShots(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, look := range cardLooks {
-		a, _, _ := newTestApp(t)
-		look.set(a)
-		save := func(name string, tt *ui.Tester) {
-			t.Helper()
-			frames(tt)
-			path := filepath.Join(out, name+"-"+look.name+".png")
-			f, err := os.Create(path)
-			if err != nil {
-				t.Fatal(err)
+		for _, material := range []string{settings.CardMaterialFrosted, settings.CardMaterialOpaque} {
+			a, _, _ := newTestApp(t)
+			look.set(a)
+			a.prefs.Appearance.CardMaterial = material
+			save := func(name string, tt *ui.Tester) {
+				t.Helper()
+				frames(tt)
+				path := filepath.Join(out, name+"-"+look.name+"-"+material+".png")
+				f, err := os.Create(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := png.Encode(f, tt.Image()); err != nil {
+					t.Fatal(err)
+				}
 			}
-			defer f.Close()
-			if err := png.Encode(f, tt.Image()); err != nil {
-				t.Fatal(err)
+			for _, st := range []struct {
+				name string
+				s    session.Snapshot
+			}{
+				{"transcribe", session.Snapshot{ID: "shot-transcribe", Kind: store.KindTranscribe, State: session.Done, Card: true, Result: "The transcript result card."}},
+				{"translate", session.Snapshot{ID: "shot-translate", Kind: store.KindTranslate, State: session.Done, Card: true, Result: "The translation result card."}},
+			} {
+				snap(a, st.s)
+				save(st.name, hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad))
 			}
-		}
-		for _, st := range []struct {
-			name string
-			s    session.Snapshot
-		}{
-			{"transcribe", session.Snapshot{ID: "shot-transcribe", Kind: store.KindTranscribe, State: session.Done, Card: true, Result: "The transcript result card."}},
-			{"translate", session.Snapshot{ID: "shot-translate", Kind: store.KindTranslate, State: session.Done, Card: true, Result: "The translation result card."}},
-		} {
-			snap(a, st.s)
-			save(st.name, hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad))
-		}
 
-		a.box = rewriteBox{open: true, shown: true}
-		snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording})
-		save("rewrite-empty", hudTester(a.boxView, boxWinW, boxWinH))
-		a.box.session = "shot-empty"
-		snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording, Selection: "the selected text"})
-		save("rewrite-selection", hudTester(a.boxView, boxWinW, boxWinH))
-		a.box.thumbs = []*ui.Bitmap{shotBitmap(t)}
-		a.box.images = [][]byte{{1}}
-		save("rewrite-image", hudTester(a.boxView, boxWinW, boxWinH))
-		a.box = rewriteBox{open: true, shown: true}
-		snap(a, session.Snapshot{ID: "shot-long", Kind: store.KindRewrite, State: session.Done, Card: true,
-			Result: "First paragraph of a long rewrite answer.\n\nSecond paragraph with enough words to make the answer scroll rather than shrink into an unreadable card."})
-		save("rewrite-long", hudTester(a.boxView, boxWinW, boxWinH))
+			a.box = rewriteBox{open: true, shown: true}
+			snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording})
+			save("rewrite-empty", hudTester(a.boxView, boxWinW, boxWinH))
+			a.box.session = "shot-empty"
+			snap(a, session.Snapshot{ID: "shot-empty", Kind: store.KindRewrite, State: session.Recording, Selection: "the selected text"})
+			save("rewrite-selection", hudTester(a.boxView, boxWinW, boxWinH))
+			a.box.thumbs = []*ui.Bitmap{shotBitmap(t)}
+			a.box.images = [][]byte{{1}}
+			save("rewrite-image", hudTester(a.boxView, boxWinW, boxWinH))
+			a.box = rewriteBox{open: true, shown: true}
+			snap(a, session.Snapshot{ID: "shot-long", Kind: store.KindRewrite, State: session.Done, Card: true,
+				Result: "First paragraph of a long rewrite answer.\n\nSecond paragraph with enough words to make the answer scroll rather than shrink into an unreadable card."})
+			save("rewrite-long", hudTester(a.boxView, boxWinW, boxWinH))
 
-		state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
-			Card: &taskViewState{ID: "shot-task", Title: "Task result", Give: "A finished task answer."}}
-		save("vocode", hudTester(func(c *ui.Context) {
-			taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
-		}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad))
+			state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
+				Card: &taskViewState{ID: "shot-task", Title: "Task result", Give: "A finished task answer."}}
+			save("vocode", hudTester(func(c *ui.Context) {
+				taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
+			}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad))
+		}
 	}
 }

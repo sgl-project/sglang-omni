@@ -42,6 +42,7 @@ type overlayState struct {
 		resize       cardResize
 		long         longResults // which results are long (session_overlay_long.go)
 		style        mygo.VibrancyStyle
+		material     mygo.Vibrancy
 		passThrough  bool
 		reveal       bool
 		fade         int
@@ -154,6 +155,8 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 	opts := sessionOverlayWindowOptions(scaledCardFrame(frame, a.prefs.Appearance.Scale), hudContent(scaledSessionOverlayContent(
 		func() float64 { return a.prefs.Appearance.Scale }, drawnThen(content, a.syncOverlayMaterial)))) // it follows a card's face on its way to its size
 	opts.Panel = panel
+	opts.Vibrancy = sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	a.ov.material = opts.Vibrancy
 	win := mygo.NewWindow(opts)
 	win.OnMove(func() { a.post(a.overlayDragged) })
 	return win
@@ -304,7 +307,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model := a.ov.layout
 	model.Width, model.Height = a.ov.w, a.ov.h
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
-	model.Alpha = layout.FaceAlpha(a.prefs.Overlay.Opacity)
+	model.Alpha = sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity)
 	model.Palette = a.prefs.Appearance.Palette
 	model.CardTint = a.prefs.Appearance.CardTint
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
@@ -397,6 +400,11 @@ func (a *app) revealOverlay() {
 func (a *app) syncOverlayMaterial() {
 	if a.ov.win == nil {
 		return
+	}
+	material := sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	if material != a.ov.material {
+		a.ov.win.SetVibrancy(material)
+		a.ov.material = material
 	}
 	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
 	if a.ov.mode != ovNotice {

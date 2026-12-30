@@ -29,7 +29,7 @@
       {
         "id": "appearance",
         "title": "外观",
-        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill card material opaque frosted"
       },
       {
         "id": "audio",
@@ -130,6 +130,7 @@
         "靠左"
       ],
       "palette": "#b25280",
+      "card_material": "frosted",
       "font": "Charter, Songti SC"
     },
     "appearance": {
@@ -258,7 +259,16 @@
         }
       ],
       "palette": "#b25280",
-      "default_palette": "#0d9384"
+      "default_palette": "#0d9384",
+      "card_material": 0,
+      "card_material_options": [
+        "毛玻璃",
+        "不透明"
+      ],
+      "card_material_values": [
+        "frosted",
+        "opaque"
+      ]
     }
   }
 }

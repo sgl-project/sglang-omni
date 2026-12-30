@@ -116,6 +116,7 @@ type rewriteBox struct {
 	winShown bool
 	panel    bool // win is a panel, over another app's full screen (boxPanel)
 	style    mygo.VibrancyStyle
+	material mygo.Vibrancy
 	ui       rewriteBoxLocalUI
 	resize   cardResize // a resize from the card's edges in progress
 	fitH     int        // the face's height its content asks for; 0 until it is drawn
@@ -215,6 +216,7 @@ type boxWindow interface {
 	Focus()
 	Hide()
 	Destroy()
+	SetVibrancy(mygo.Vibrancy)
 	SetVibrancyStyle(mygo.VibrancyStyle)
 	SetOpacity(float64)
 	SetIgnoreMouseEvents(bool)

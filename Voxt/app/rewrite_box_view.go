@@ -84,7 +84,9 @@ func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions
 			}
 		})(context)
 	})
-	options.Vibrancy = mygo.VibrancyHUD
+	if options.Vibrancy == mygo.VibrancyNone {
+		options.Vibrancy = mygo.VibrancyHUD
+	}
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front
 	options.DisableClose = true
 	window := newBoxNativeWindow(options)

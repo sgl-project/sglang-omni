@@ -167,7 +167,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 			})
 		}()
 	}
-	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale {
+	if old.Overlay != new.Overlay || old.Appearance.Scale != new.Appearance.Scale || old.Appearance.CardMaterial != new.Appearance.CardMaterial {
 		a.overlayStyleChanged()
 	}
 	if old.Appearance.Palette != new.Appearance.Palette || old.Appearance.CardTint != new.Appearance.CardTint {
@@ -203,7 +203,7 @@ func (a *app) loadSettingsForm() {
 	f.menuBar, f.closeToTray, f.openAtLogin = general.MenuBar, general.CloseToTray, general.OpenAtLogin
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
-	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.theme, f.cardMaterial, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.CardMaterial, appearance.Scale, appearance.Font, appearance.ReduceMotion
 	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText

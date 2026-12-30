@@ -80,7 +80,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
-		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
+		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
 		scale: a.prefs.Appearance.Scale,
 	}
 	state.FaceWidth, state.FaceHeight = a.boxFace()
@@ -172,6 +172,11 @@ func (a *app) syncBoxMaterial() {
 	if a.box.win == nil {
 		return
 	}
+	material := sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	if material != a.box.material {
+		a.box.win.SetVibrancy(material)
+		a.box.material = material
+	}
 	w, h := a.boxFace()
 	style := a.box.ui.face.material(floatingVibrancyStyle(faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), a.prefs.Overlay.Dark), w, h)
 	if style != a.box.style {
@@ -244,6 +249,8 @@ func (a *app) newBoxWin(panel bool) boxWindow {
 	scaled := scaledCardFrame(mygo.Rectangle{Width: boxWinW, Height: boxWinH}, a.prefs.Appearance.Scale)
 	options.Width, options.Height = scaled.Width, scaled.Height
 	options.Panel = panel
+	options.Vibrancy = sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	a.box.material = options.Vibrancy
 	last := &boxLast{}
 	a.box.last = last
 	actions := a.boxActions()

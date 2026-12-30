@@ -35,6 +35,7 @@ type meetingOverlayState struct {
 	// meetOvStrip: the window is set up for the captions (no material);
 	// meetOvThrough: clicks go through it; meetOvFollows: the pointer is looked for.
 	meetOvStrip, meetOvThrough, meetOvFollows bool
+	meetOvMaterial                            mygo.Vibrancy
 	// meetTranslated is whether Meeting's lines were translated when the
 	// card last left that mode, or as chosen since; nil: not known.
 	meetTranslated *bool
@@ -94,7 +95,7 @@ func (a *app) rebuildMeetingOverlay() {
 
 func (a *app) meetingOverlayStyle() meetingOverlayFaceStyle {
 	return meetingOverlayFaceStyle{
-		alpha:   layout.FaceAlpha(a.prefs.Overlay.Opacity),
+		alpha:   sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity),
 		palette: a.prefs.Appearance.Palette,
 		font:    settings.ResolveFont(a.prefs.Appearance.Font),
 		dark:    a.prefs.Overlay.Dark,
@@ -131,7 +132,8 @@ func (a *app) syncMeetingOverlay() {
 			a.meetingOverlayStyle,
 		)
 		opts := cardWindowOptions("Voxt meeting", model.Width, model.Height, content)
-		opts.Vibrancy = mygo.VibrancyHUD
+		opts.Vibrancy = sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+		a.meetOvMaterial = opts.Vibrancy
 		a.meetOvWin = mygo.NewWindow(opts)
 		a.meetOvWin.SetMovable(true)
 		a.meetOvUI.pointer = a.meetingPointerOn
@@ -169,12 +171,13 @@ func (a *app) syncMeetingOverlay() {
 	} else {
 		top += float64(model.MenuH)
 	}
-	if strip != a.meetOvStrip {
+	material := sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	if strip { // what is behind the captions can be read through them
+		material = mygo.VibrancyNone
+	}
+	if strip != a.meetOvStrip || material != a.meetOvMaterial {
 		a.meetOvStrip = strip
-		material := mygo.VibrancyHUD
-		if strip { // what is behind the captions can be read through them
-			material = mygo.VibrancyNone
-		}
+		a.meetOvMaterial = material
 		a.meetOvWin.SetVibrancy(material)
 	}
 	radius := min(float64(model.Radius), float64(model.FaceH)/2)
@@ -414,5 +417,6 @@ func (a *app) destroyMeetingOverlay() {
 		a.meetOvWin.Destroy()
 		a.meetOvWin = nil
 		a.meetOvShown, a.meetOvStrip, a.meetOvThrough = false, false, false
+		a.meetOvMaterial = mygo.VibrancyNone
 	}
 }

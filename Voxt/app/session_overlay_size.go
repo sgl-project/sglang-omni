@@ -34,7 +34,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Measure:  a.measure,
 		WorkArea: a.ov.area,
 		Overlay: sessionOverlayLayoutStyle{
-			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
+			Position: overlay.Position, Opacity: overlay.Opacity, Opaque: a.prefs.Appearance.CardMaterial == settings.CardMaterialOpaque, Radius: overlay.Radius, Margin: overlay.Margin,
 			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
