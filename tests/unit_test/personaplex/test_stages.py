@@ -35,6 +35,7 @@ from sglang_omni.models.personaplex.prompts import (
 )
 from sglang_omni.models.personaplex.session_hooks import PERSONAPLEX_REPLY
 from sglang_omni.models.personaplex.timeline import REFERENCE_CACHE_POSITIONS
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing import resource_connector
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.request import OmniRequest
@@ -317,11 +318,36 @@ def test_realtime_session_stages_hold_max_sessions_calls_and_run_codecs_serially
     assert loaded_modes == ["encode", "decode"]
 
 
-def test_a_call_follows_the_realtime_stages_and_streams_nothing(monkeypatch):
-    monkeypatch.setattr(personaplex_config.current_platform, "is_cpu", lambda: False)
+@pytest.mark.parametrize("is_xpu", [False, True])
+def test_a_call_follows_the_realtime_stages_and_streams_nothing(
+    monkeypatch: pytest.MonkeyPatch, is_xpu: bool
+) -> None:
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
     config = PersonaPlexSessionPipelineConfig(model_path="personaplex")
-    assert config.session_route() == ["preprocessing", "mimi_encode", "lm", "code2wav"]
-    assert config.session_graph() is None
+    graph = config.session_graph()
+    encode = config.stage_named("mimi_encode")
+    encode_arguments = resolve_stage_factory_args(encode, config)
+    if is_xpu:
+        assert graph is not None
+        assert {name: node.stages for name, node in graph.nodes.items()} == {
+            "listen": ("preprocessing", "mimi_encode"),
+            "speak": ("lm", "code2wav"),
+        }
+        assert graph.publish == {"speak": (PERSONAPLEX_REPLY,)}
+        assert encode.terminal
+        assert encode.process == config.stage_named("lm").process
+        assert encode_arguments["emits_caller_frames"] is True
+    else:
+        assert graph is None
+        assert config.session_route() == [
+            "preprocessing",
+            "mimi_encode",
+            "lm",
+            "code2wav",
+        ]
+        assert encode.process == "pipeline"
+        assert "emits_caller_frames" not in encode_arguments
     assert not any(stage.stream_to for stage in config.stages)
 
 
@@ -371,7 +397,7 @@ def test_every_realtime_stage_holds_max_sessions_calls(monkeypatch):
         sampling=PersonaPlexSessionSampling(audio_temperature=0.5, audio_top_k=7),
     )
     for name in ["preprocessing", "mimi_encode", "code2wav"]:
-        assert config.stage_factory_kwargs(name) == {"max_open_sessions": 3}
+        assert config.stage_factory_kwargs(name)["max_open_sessions"] == 3
     assert config.stage_factory_kwargs("lm") == {
         "audio_temperature": 0.5,
         "audio_top_k": 7,

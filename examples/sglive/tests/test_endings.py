@@ -9,12 +9,14 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from gateway.bar.state import Bar
-from gateway.executor.executor import ActionPermission
+from gateway.executor.checks import Unanswered
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.requests import LOG_PREFIX
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
 from gateway.session.gateway import Gateway
 from patching import patch_all
+from playwright.async_api import Error as PlaywrightError
 from test_executor_dialogue import line_executor
 from test_lost_reply import reply, run_task, sse
 
@@ -109,8 +111,14 @@ def make_gateway(task: str, irreversible: list[dict]) -> Gateway:
 
 
 async def end(gateway: Gateway, actions: list[dict], reason: str) -> dict:
-    for action in actions:
-        event = {"type": "action", "action": action, "model_ms": 1, "prompt_tokens": 0}
+    for step, action in enumerate(actions):
+        event = {
+            "type": "action",
+            "action": action,
+            "model_ms": 1,
+            "prompt_tokens": 0,
+            "step": step,
+        }
         await gateway.on_executor_event({**event, "status": "succeeded"})
     await gateway.on_executor_event(
         {"type": "done", "status": "stuck", "reason": reason, "answer": "Stuck: 'x'"}
@@ -146,6 +154,42 @@ def test_the_end_says_where_why_and_what_to_do_in_the_language_of_the_request(
     assert view.notice.endswith(advice_chinese if chinese else advice)
 
 
+def test_a_step_that_is_refused_three_times_ends_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The user read that the screen did not change, although the click had never been made."""
+    agent, prompts, _ = line_executor(monkeypatch, ["click 5 5 Save"] * 5)
+    agent.may_act.set()
+    agent.execute.side_effect = PlaywrightError("Control is covered by a menu")
+    assert asyncio.run(agent.run("Save this file")) is None
+    done = agent.emit.await_args.args[0]
+    assert (done["status"], done["reason"]) == ("stuck", "step_failed")
+    assert done["answer"].endswith("failed three times: Control is covered by a menu")
+    assert len(prompts) == 3 and "Control is covered by a menu" in prompts[-1]
+
+
+def test_a_no_effect_feedback_before_the_end_is_ignored() -> None:
+    async def run() -> dict:
+        gateway = make_gateway("保存这份文件", [])
+        await gateway.on_executor_event(
+            {
+                "type": "action",
+                "action": CLICK,
+                "status": "succeeded",
+                "step": 0,
+                "model_ms": 1,
+                "prompt_tokens": 0,
+            }
+        )
+        await gateway.on_executor_event(
+            {"type": "action_feedback", "status": "no_effect", "action_id": 1}
+        )
+        return await end(gateway, [], "no_command")
+
+    answer = asyncio.run(run())["answer"]
+    assert "执行 1 步" in answer and "（失败）" not in answer
+
+
 def test_the_end_warns_about_a_send_that_asked_for_no_confirmation() -> None:
     async def run(task: str, actions: list[dict]) -> str:
         return (await end(make_gateway(task, actions), actions, "no_command"))["answer"]
@@ -172,7 +216,7 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
     async def run() -> dict:
         gateway = make_gateway("保存这份文件", [])
         gateway.chinese = bar_is_chinese
-        gateway.task_steps = [CLICK]
+        gateway.task_steps = [{"action": CLICK, "status": "succeeded", "step": 0}]
 
         async def fail(*args, **kwargs) -> None:
             gateway.task, gateway.pending = asyncio.current_task(), None
@@ -190,3 +234,85 @@ def test_an_error_of_a_task_also_says_where_it_stopped(
 
     message = asyncio.run(run())["message"]
     assert message.startswith("执行 1 步后停止，最后一步：点击 Save。模型响应超时")
+
+
+@pytest.mark.parametrize(
+    ("client", "unanswered"), [(False, False), (False, True), (True, True)]
+)
+def test_fast_action_error_reports_the_attempt_without_repeating_typed_text(
+    monkeypatch: pytest.MonkeyPatch, client: bool, unanswered: bool
+) -> None:
+    """A fast action was shown in the bar but missing from the final error."""
+    monkeypatch.setattr(
+        routing, "settings", SimpleNamespace(supervised=True, native_client=True)
+    )
+    monkeypatch.setattr(routing, "DESKTOP", True)
+    monkeypatch.setattr(routing, "MACOS", not client)
+    monkeypatch.setattr(routing, "CLIENT", client)
+    monkeypatch.setattr(routing, "SPECULATE", False)
+    monkeypatch.setattr(Executor, "allowed", AsyncMock(return_value=True))
+
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.broadcast = AsyncMock()
+        gateway.tabs = Mock(describe=AsyncMock(return_value="Desktop"))
+        page = gateway.tabs.page
+        if client:
+            words = "按回车"
+            action = {"action": "press_key", "key": "Enter"}
+            page.act = AsyncMock(return_value={"result": "unsure"})
+        else:
+            words = "Type private text"
+            action = {"action": "type_text", "text": "private text"}
+            page.page_ready = AsyncMock(return_value=False)
+            failure = Unanswered if unanswered else RuntimeError
+            page.act = AsyncMock(side_effect=failure("private text"))
+        monkeypatch.setattr(routing, "route_request", AsyncMock(return_value=action))
+        try:
+            gateway.start_text(words, 0)
+            await gateway.pending
+        finally:
+            await gateway.http.aclose()
+        page.act.assert_awaited_once()
+        events = [call.args[0] for call in gateway.broadcast.await_args_list]
+        (attempt,) = [event for event in events if event["type"] == "action"]
+        (error,) = [event for event in events if event["type"] == "error"]
+        assert attempt["action"] == action and error["terminal"]
+        assert attempt["status"] == ("uncertain" if unanswered else "failed")
+        assert gateway.summary()["model_ms"] is None
+        assert gateway.summary()["speech_end_to_first_action_ms"] is None
+        if client:
+            assert error["message"].startswith(
+                "执行 1 步后停止，最后一步：按下 Enter。"
+            )
+            assert "操作可能已完成" in error["message"]
+        else:
+            assert "private text" not in error["message"]
+            if unanswered:
+                assert error["message"].startswith(
+                    "Stopped after 1 step, the last one: type. The app did not answer"
+                )
+            else:
+                assert error["message"].startswith(
+                    "Stopped after 1 step, the last one: type (failed)."
+                )
+
+    asyncio.run(run())
+
+
+def test_a_cannot_ending_keeps_the_model_reason() -> None:
+    async def run() -> dict:
+        gateway = make_gateway("保存这份文件", [])
+        await gateway.on_executor_event(
+            {
+                "type": "done",
+                "status": "failed",
+                "reason": "cannot",
+                "answer": "找不到按钮",
+            }
+        )
+        await gateway.http.aclose()
+        return gateway.broadcast.await_args.args[0]
+
+    answer = asyncio.run(run())["answer"]
+    assert "找不到按钮" in answer

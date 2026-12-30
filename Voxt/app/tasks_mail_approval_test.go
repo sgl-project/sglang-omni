@@ -14,7 +14,7 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 	item := r.begin("send my test message")
 	run := (*r.runs)[0]
 	run.did = nil
-	ask := harness.Ask{ID: "login", SignIn: "app.example.org", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://app.example.org/"}`}}
+	ask := harness.Ask{ID: "login", Op: "sign_in", Stage: "ask", Origin: "https://app.example.org", Step: harness.Step{Tool: "voxt_browser", Input: `{"action":"sign_in","url":"https://app.example.org/"}`}}
 	show := func() {
 		r.change(item, func(s *harness.Snapshot) { s.State, s.Asks = harness.Asking, []harness.Ask{ask} })
 		if !r.view().Open || r.a.panel.keyed {
@@ -26,13 +26,16 @@ func TestTaskMailPanelApprovals(t *testing.T) {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "Sign in")
-	ask.ID, ask.SignedIn = "resume", true
+	ask.ID, ask.Stage, ask.Origin = "resume", "done", "https://login.example.com"
 	show()
+	if !r.has("Sign in to login.example.com") || r.has("Sign in to app.example.org") || !strings.Contains(strings.Join(r.tt.Texts(), "\n"), "https://login.example.com") {
+		t.Fatal("the card hides where the window is", r.tt.Texts())
+	}
 	if r.has("The page still asks to sign in. Finish it in the Chrome window, then try again.") {
 		t.Fatal(r.tt.Texts())
 	}
 	click(t, r.tt, "I’ve signed in")
-	ask.ID, ask.SignInAgain = "again", true
+	ask.ID, ask.Stage = "again", "again"
 	show()
 	if !r.has("The page still asks to sign in. Finish it in the Chrome window, then try again.") {
 		t.Fatal(r.tt.Texts())

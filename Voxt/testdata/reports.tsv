@@ -86,6 +86,7 @@ report	fix	symptom	level	check
 #4799	#4800	With sessions on, the Rewrite shortcut in another app than the open card's follows up the card instead of starting a new session there	L	TestRewriteShortcutWhileTheCardShows
 #4801	#4800	The answer card only cycles four fixed sizes; its edges and corners cannot resize it	L	TestCardResizesFromItsEdges
 #4798	#4800	The answer card's c and r keys swallow typing in other apps while the card is open	L	TestAnswerCardKeysOnlyUnderThePointer
+#4151	#4813	The answer card's text already on screen cannot be selected or copied while the rest of the answer is still paced in	L	TestCardRevealedTextSelectable
 #4573	#4573	Muting a chat call before the detection hold elapses restarts the wait on every unmute	L	TestChatHoldSurvivesMute
 #4573	#4573	Transcribe shows a Meetings hint while the meeting confirmation card already asks the same decision	L	TestTranscribeSaysNothingOfMeetings
 #4573	#4573	The detected-meeting card has no direct action to persistently stop detection	L	TestMeetingDetectOff
@@ -161,4 +162,16 @@ report	fix	symptom	level	check
 #6607	#6610	Voice Translate opens the recording preview without reserving its first line	L	TestRecordingPreviewGeometrySequence
 #6615	#6619	Rewrite attaches clipboard, selection, or window images automatically instead of only composer paste or drop	L	TestShortcutsDoNotAttachAutomaticImages
 #6640	#6641	The LLM settings list this Mac's servers before online services instead of the selected online-first order	L	TestLLMServicesOnlineBeforeThisMac
+#6691	#6722	System audio captured at a Bluetooth HFP output runs at one third of the wall-clock duration and produces no system transcript segments	M	testCaptureUsesAggregateNominalRate
+#6691	#6722	System audio loses its output timeline when a Bluetooth output changes nominal sample rate during a recording	M	testCaptureKeepsFramingAcrossAggregateRateChanges
 #6685	#6685	Rewrite with live lines off and no saved recording width grows from 440 to 560 while a long answer arrives	L	TestRewriteBoxKeepsItsWidthWhileALongAnswerArrives
+#6048	#6815	On Windows a shortcut on Ctrl+C or Ctrl+V is saved without a warning, and copy and paste stop in every app while Voxt runs	L	TestCheckWindowsRefusesCopyAndPaste
+#6048	#6815	On Windows the shortcut check warns about macOS shortcuts and lets Windows shortcuts such as Alt+Tab or Alt+F4 through	L	TestSystemShortcutsByPlatform
+#6048	#6815	Windows lists Vocode, and installing it ends with "DeepSeek Harness does not run on this Mac."	L	TestVocodeHiddenWhereTasksCannotRun
+#6048	#6815	Windows shows macOS words such as Keychain, the menu bar, the Dock, this Mac and Show in Finder	L	TestWindowsTextsHaveWindowsWords
+#6048	#6815	Translate on Windows ignores a selection in WPS Writer and starts recording over it	M	TestWPSWriterSelectionLive
+#6048	#6815	On Windows a Ctrl+C saved before the fix still takes copy from every app after the update	L	TestBuildLeavesWindowsEditingKeys
+#6107	#6114	Google Gemini preset exposes only budget thinking instead of thinking effort for Gemini 3.x and 4 models	L	TestGeminiThinkingEffort
+#6107	#6114	Google Gemini settings dialog and thinking menu do not offer per-model effort levels	L	TestGeminiGenerationDialogAndMenu
+#5406	#6726	Choosing a non-default built-in microphone while macOS default input is Bluetooth stalls on noCallback and falls back to silent Bluetooth audio	M	testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth
+#6985	#6986	Setup and Settings keep showing Accessibility as allowed after macOS revokes access while the helper still reports it as trusted	L	TestPermissionsAccessibilityRevoked

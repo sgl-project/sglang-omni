@@ -23,6 +23,7 @@ package hotkey
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -413,9 +414,15 @@ type Plan struct {
 // (Transcribe, Translate, Rewrite, PasteLast, Note, Sessions), and
 // Features.Cancel into the plan's cancel shortcut (a
 // tap, judged only while active). Hotkeys that do not parse are left out
-// (Check reports them), and so are Refused ones (a key alone); so is a
-// later duplicate of the same keys and behaviour.
+// (Check reports them), and so are Refused ones (a key alone) and, on
+// Windows, its editing shortcuts (leftToSystem); so is a later duplicate
+// of the same keys and behaviour.
 func Build(f settings.Features, enabled []string) Plan {
+	return buildOn(runtime.GOOS, f, enabled)
+}
+
+// buildOn is Build on goos.
+func buildOn(goos string, f settings.Features, enabled []string) Plan {
 	var p Plan
 	type seen struct {
 		c Chord
@@ -424,7 +431,7 @@ func Build(f settings.Features, enabled []string) Plan {
 	var taken []seen
 	add := func(id string, h settings.Hotkey, behavior string) {
 		c, err := Parse(h.Keys)
-		if err != nil || Refused(c) {
+		if err != nil || Refused(c) || leftToSystem(goos, c) {
 			return
 		}
 		for _, s := range taken {

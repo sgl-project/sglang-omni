@@ -63,5 +63,6 @@
   "Typed where you are": "输入到光标处",
   "Sound to words": "把声音变成文字",
   "Nothing is sent to the LLM while this is off: no rules, no dictionary. Your words are typed as heard.": "关闭后不会向 LLM 发送任何内容，包括规则和词典，按听到的内容输入",
-  "Lab step\u0004Polish": "整理"
+  "Lab step\u0004Polish": "整理",
+  "A language model on this PC, or a clean-up that sends a picture, always waits until you stop.": "使用本机语言模型或需要发送图片时，会等录音结束再整理"
 }

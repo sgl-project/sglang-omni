@@ -36,6 +36,7 @@ from sglang_omni.models.personaplex.engine_builder import (
     PersonaPlexSessionEngineBuilder,
 )
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import capture_mimi_encoders
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
@@ -61,6 +62,7 @@ from sglang_omni.models.personaplex.session_hooks import (
 )
 from sglang_omni.models.personaplex.timeline import no_codes
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import reference_path_cache_key
 from sglang_omni.preprocessing.transcription import (
     police_request_audio,
@@ -74,6 +76,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache, value_size_bytes
 from sglang_omni.utils.audio import load_audio
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+from sglang_omni.utils.cpu import shorten_scheduler_slice
 from sglang_omni.utils.device import resolve_concrete_device
 
 # note (jli2786): Client-selected voice paths can otherwise grow the cache without bound.
@@ -210,6 +213,7 @@ def create_session_preprocessing_executor(
     max_open_sessions: int,
     voice_prompt_cache_bytes: int = VOICE_PROMPT_CACHE_MAX_BYTES,
 ) -> SessionScheduler:
+    prepare_session_process()
     model_dir = Path(resolve_model_path(model_path))
     prepare_prompt = prompt_preparer(
         model_dir,
@@ -219,6 +223,14 @@ def create_session_preprocessing_executor(
     return SessionScheduler(
         PreprocessingHooks(prepare_prompt), max_open_sessions=max_open_sessions
     )
+
+
+def prepare_session_process() -> None:
+    """Keep the stage's device waits short when other work shares its CPUs."""
+    if current_platform.is_xpu():
+        shorten_scheduler_slice()
+    else:
+        pass
 
 
 def load_codec(
@@ -271,14 +283,22 @@ def create_session_mimi_encode_executor(
     max_open_sessions: int,
     max_concurrency: int = 1,
     overlaps_units: bool = False,
+    emits_caller_frames: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
     """Each session encodes on its own streaming state; max_concurrency sessions'
     units encode at once."""
+    prepare_session_process()
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device, overlaps_units=overlaps_units),
+        MimiEncodeHooks(
+            codec,
+            device,
+            capture_mimi_encoders(codec, num_sessions=max_open_sessions),
+            overlaps_units=overlaps_units,
+            emits_caller_frames=emits_caller_frames,
+        ),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )
@@ -331,6 +351,7 @@ def create_session_lm_executor(
     server_args_overrides: dict[str, object] | None = None,
     **overrides: object,
 ) -> OmniScheduler[SGLangARRequestData]:
+    prepare_session_process()
     server_args_overrides = {**overrides, **(server_args_overrides or {})}
     builder = PersonaPlexSessionEngineBuilder(
         tokenizer=load_text_tokenizer(resolve_model_path(model_path)),
@@ -423,6 +444,7 @@ def create_session_code2wav_executor(
     """Every open session holds a decode slot, and one step decodes every ready
     session whose unit has as many frames, with device graphs for units of up to
     max_graph_frames frames (0 turns the graphs off)."""
+    prepare_session_process()
     codec, _ = load_codec(model_path, device=device, gpu_id=gpu_id, mode="decode")
     decode_slots = MimiDecodeSlots(
         codec,

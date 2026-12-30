@@ -266,6 +266,13 @@ INNERMOST_JS = (
     "([x,y])=>{const find=root=>x===undefined?root.activeElement:root.elementFromPoint(x,y);let e=find(document);"
     "for(let h;e?.shadowRoot&&(h=find(e.shadowRoot))&&h!==e;)e=h;return e}"
 )
+# Translate a viewport point into an iframe's inner viewport, accounting for scale, border, and CSS padding.
+FRAME_POINT_JS = (
+    "(frame,[x,y])=>{const rect=frame.getBoundingClientRect(),style=getComputedStyle(frame);"
+    "if(!rect.width||!rect.height||!frame.offsetWidth||!frame.offsetHeight)return null;"
+    "return [(x-rect.left)*frame.offsetWidth/rect.width-frame.clientLeft-(parseFloat(style.paddingLeft)||0),"
+    "(y-rect.top)*frame.offsetHeight/rect.height-frame.clientTop-(parseFloat(style.paddingTop)||0)]}"
+)
 # Note (Jiaxin Deng): a text field is never read as a label: its value is what the user typed (a password, a query).
 BUTTONS = "button,a,input[type=submit],input[type=button],input[type=image],input[type=reset],[role=button]"
 # Note (shichangs): Clicking a label activates its control, but clicking a link inside the label does not.
@@ -333,18 +340,29 @@ PAGE_LINES_JS = (
     "+(c.getAttribute('aria-label')||[...(c.labels||[])].map(l=>l.innerText).join(' ')"
     f"||{ROW_TEXT}||c.innerText))].map(l=>l.replace(/\\s+/g,' ').trim()).filter(Boolean)"
 )
+# Inputs and controls that take a click or press rather than typed text.
+NON_TEXT_CONTROLS = (
+    "button,select,"
+    "input[type=button],input[type=submit],input[type=reset],"
+    "input[type=checkbox],input[type=radio],input[type=range],"
+    "input[type=color],input[type=file],input[type=image]"
+)
 # The kind of control that a click gave the focus to, and where a slider stands, as numbers only: a page must not write into the prompt.
 CLICKED_CONTROL_JS = (
-    "point=>{const e=document.activeElement,hit=document.elementFromPoint(...point);if(!e?.contains(hit))return null;"
+    "point=>{let root=document,e=document.activeElement,hit=document.elementFromPoint(...point);const roots=[];"
+    "while(e&&e===hit&&e.shadowRoot){const next=e.shadowRoot.activeElement,over=e.shadowRoot.elementFromPoint(...point);"
+    "if(!next||!over)break;root=e.shadowRoot;roots.push(root);e=next;hit=over}"
+    "if(!e?.contains(hit))return null;"
     "const slider=(now,low,high)=>['slider',`${+now} (${+(low||0)} to ${+(high||100)})`];"
     "if(e.matches('input[type=range]'))return slider(e.value,e.min,e.max);"
     "if(e.matches('[role=slider][aria-valuenow]'))return slider(e.ariaValueNow,e.ariaValueMin,e.ariaValueMax);"
-    "if(e.matches('textarea,input:not([type=button],[type=submit],[type=checkbox],[type=radio])'))return ['field',''];"
+    f"if(e.matches('input,textarea')&&!e.matches('{NON_TEXT_CONTROLS}')&&!e.readOnly)return ['field',''];"
     "if(e.isContentEditable&&hit.isContentEditable&&document.hasFocus()&&e.hasAttribute('contenteditable')&&"
     "getComputedStyle(hit).webkitUserModify!=='read-only'&&"
     "hit.checkVisibility({opacityProperty:true,visibilityProperty:true})&&"
     f"!hit.closest('{CONTROLS},summary,[role=link],[role=slider],[aria-readonly=true i],[aria-disabled=true i]')){{"
-    "const caret=document.caretPositionFromPoint?.(...point),selection=getSelection();"
+    "const caret=roots.length?document.caretPositionFromPoint?.(...point,{shadowRoots:roots}):document.caretPositionFromPoint?.(...point);"
+    "const selection=root.getSelection?.()||getSelection();"
     "if(caret&&selection?.isCollapsed&&e.contains(caret.offsetNode)&&"
     "selection.focusNode===caret.offsetNode&&selection.focusOffset===caret.offset)return ['editor','']}"
     "return null}"
@@ -376,6 +394,12 @@ ON_AREA_JS = (
 OPEN_SELECT_JS = (
     "e=>{for(let root=e?.getRootNode()||document;root;root=root.host?.getRootNode()){"
     "const field=root.querySelector('select:is(:open)');if(field||root===document)return field}}"
+)
+ANY_OPEN_SELECT_JS = (
+    "()=>{const find=root=>{const found=root.querySelector('select:is(:open)');"
+    "if(found)return found;for(const element of root.querySelectorAll('*')){"
+    "if(element.shadowRoot){const nested=find(element.shadowRoot);if(nested)return nested}}"
+    "return null};return find(document)}"
 )
 # The document and where all such areas under a point are. The page may have moved if the first one is not among them later.
 # Note (Jiaxin Deng): whiteboards change the address and add a layer with each stroke, so neither means that the page moved.
@@ -417,11 +441,26 @@ PRESS_TARGET_JS = (
     f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
-# The email addresses in the text fields next to a button: those in the smallest part of the page that has the button and a field.
+# Whether the field is an input that the page says searches: of a search kind, or in a form that names GET as its method.
+# Not next to a longer text in the same form or search region, and not when anything names another method.
+# Note (Jiaxin Deng): a form that names no method is not one of them. Chat boxes are such forms, and "等等，不对。" in
+# doubt went out with Enter in 5 of 6 of them.
+ENTER_SEARCHES_JS = (
+    f"e=>{{if(!e.matches('{TEXT_INPUTS}')||e.matches('{SUBMITS}'))return false;"
+    "const form=e.form,region=e.closest('[role=search]');"
+    "if([form,region].some(r=>r?.querySelector('textarea,[contenteditable]:not([contenteditable=false])')))return false;"
+    "const said=(node,name)=>(node.getAttribute(name)||'').toLowerCase(),other=v=>v&&v!=='get';"
+    f"if(form&&(other(said(form,'method'))||[...form.getRootNode().querySelectorAll('{SUBMITS}')]"
+    ".some(b=>b.form===form&&other(said(b,'formmethod')))))return false;"
+    "return !!form&&said(form,'method')==='get'||e.type==='search'||e.matches('[role=searchbox]')||!!region}"
+)
 ADDRESSES_JS = (
-    f"e=>{{const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
-    "let n=e;while(n&&!n.querySelector(s))n=n.parentElement;"
-    "return [...n?.querySelectorAll(s)||[]].filter(f=>f.checkVisibility())"
+    f"e=>{{{ANCESTOR_JS}{BUTTON_LABEL_JS}const s='{TEXT_INPUTS}:not([type=submit]):not([type=password])';"
+    f"const control=buttonLabel(e)?.control||up(e,'{BUTTONS},input,textarea,select');"
+    "const form=control?.form;let fields;"
+    "if(form)fields=[...Reflect.get(HTMLFormElement.prototype,'elements',form)].filter(f=>f.matches(s));"
+    "else{let n=e;while(n&&!n.querySelector(s))n=n.parentElement;fields=[...n?.querySelectorAll(s)||[]]}"
+    "return fields.filter(f=>f.checkVisibility())"
     '.flatMap(f=>f.value.match(/[^\\s,;<>"]+@[^\\s,;<>"]+/g)||[])}'
 )
 
@@ -446,16 +485,42 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   function locate(text) {
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     const nodes = [];
+    const shown = new WeakMap();
+    const hiddenInDetails = (el) => {
+      for (let d = el.closest("details:not([open])"); d; d = d.parentElement?.closest("details:not([open])")) {
+        const sum = d.querySelector(":scope > summary");
+        if (!sum || !sum.contains(el)) return true;
+      }
+      return false;
+    };
+    const isVisible = (el) => {
+      if (!el) return false;
+      let ok = shown.get(el);
+      if (ok !== undefined) return ok;
+      if (hiddenInDetails(el)) ok = false;
+      else {
+        let box = el;
+        while (box && getComputedStyle(box).display === "contents") box = box.parentElement;
+        ok =
+          !!box &&
+          (box === el
+            ? el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            : getComputedStyle(el).visibility === "visible" && box.checkVisibility({ opacityProperty: true }));
+      }
+      shown.set(el, ok);
+      return ok;
+    };
     let str = "";
     let previousBlock;
     for (let n; (n = walker.nextNode());) {
       if (n.nodeType === Node.ELEMENT_NODE) {
-        if (n.tagName === "BR") previousBlock = null;
+        if (n.tagName === "BR" && isVisible(n)) previousBlock = null;
         continue;
       }
-      if (!n.data || n.parentElement.closest("script,style,noscript,[hidden],template")) continue;
+      const el = n.parentElement;
+      if (!n.data || !isVisible(el)) continue;
       // Preserve words split by inline formatting, but not words across paragraphs.
-      let block = n.parentElement;
+      let block = el;
       while (block !== document.body && ["inline", "contents"].includes(getComputedStyle(block).display))
         block = block.parentElement;
       if (nodes.length && block !== previousBlock) str += " ";
@@ -477,7 +542,6 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
       const a = nodes[index];
       while (nodes[index + 1]?.start < end) index++;
       const b = nodes[index];
-      if (!a.n.parentElement.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
       const range = new Range();
       range.setStart(a.n, i - a.start);
       range.setEnd(b.n, end - b.start);
@@ -488,7 +552,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
   }
 
   function lines(range) {
-    const result = [];
+    let result = [];
     for (const r of range.getClientRects()) {
       if (!r.width || !r.height) continue;
       const prev = result.at(-1);
@@ -502,6 +566,23 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
         prev.right = Math.max(prev.right, r.right);
         prev.h = Math.max(prev.h, r.height);
       } else result.push({ left: r.left, right: r.right, y: r.top + r.height / 2, h: r.height });
+    }
+    // Range rectangles include text scrolled out of an overflow container.
+    const common = range.commonAncestorContainer;
+    let parent = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
+    for (; parent && parent !== document.body && result.length; parent = parent.parentElement) {
+      const { overflowX, overflowY, display } = getComputedStyle(parent);
+      if (display === "inline" || display === "contents") continue;
+      if (overflowX === "visible" && overflowY === "visible") continue;
+      const box = parent.getBoundingClientRect();
+      if (overflowY !== "visible") result = result.filter((r) => r.y >= box.top && r.y <= box.bottom);
+      if (overflowX !== "visible") {
+        for (const row of result) {
+          row.left = Math.max(row.left, box.left);
+          row.right = Math.min(row.right, box.right);
+        }
+        result = result.filter((r) => r.left < r.right);
+      }
     }
     return result;
   }
@@ -527,6 +608,7 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
     observer.observe(document.body);
     // Reflow can move a range without resizing the body. The overlay lives outside it.
     mutations = new MutationObserver(schedule);
+    mutations.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
     mutations.observe(document.body, {
       subtree: true,
       childList: true,
@@ -542,6 +624,8 @@ ANNOTATE_JS = r"""({ kind, text, note }) => {
 
   function render() {
     frame = 0;
+    // Range coordinates already include the page's CSS zoom.
+    host.style.setProperty("zoom", 1 / document.documentElement.currentCSSZoom, "important");
     const content = document.createDocumentFragment();
     const width = document.documentElement.clientWidth;
     const height = innerHeight;

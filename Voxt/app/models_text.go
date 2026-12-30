@@ -85,7 +85,7 @@ func modelFamilyTextFor(translator *i18n.Translator, m models.Model, status mode
 	switch {
 	case (m.Borrowed || status.OnDisk) && !status.Installed:
 		if len(status.Users) == 0 {
-			return translator.T("Already on this Mac")
+			return i18n.PlatformFor(translator, "Already on this Mac", "Already on this PC")
 		}
 		return translator.T("Installed by %s", uitext.NamesFor(translator, status.Users))
 	case status.Installed && len(status.Users) > 0:

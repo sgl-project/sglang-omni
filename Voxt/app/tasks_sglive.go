@@ -157,6 +157,9 @@ type sgliveRun struct {
 }
 
 func (r *sgliveRun) Start()                               {}
+func (r *sgliveRun) Holds() bool                          { return false } // the gateway asks for each step
+func (r *sgliveRun) Revoke()                              {}
+func (r *sgliveRun) AllowMore(string) error               { return harness.ErrNoAsk } // never offered
 func (r *sgliveRun) InUse() bool                          { return false }
 func (r *sgliveRun) Services() ([]harness.Service, error) { return nil, nil }
 func (r *sgliveRun) StopService(harness.Service) error    { return nil }
