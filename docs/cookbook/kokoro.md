@@ -38,6 +38,8 @@ ffplay -f s16le -ar 24000 -ch_layout mono speech.pcm
 
 Separate spoken lines with a newline to receive the first line while later lines are still being synthesized. Kokoro also divides long passages at phoneme boundaries. A short, single line typically yields one audio block. The worker processes one request at a time and checks for cancellation between blocks.
 
+The server checks each non-empty line before it starts streaming. Each line needs text in the selected voice's language or digits. Blank lines are ignored. For example, send an English announcement and its Mandarin translation in separate requests with the corresponding voices.
+
 ## Check the output
 
 With a local checkpoint containing `af_heart` and `zf_xiaobei`, compare the streamed English and Mandarin audio against the Python package on CPU. The test fixes the vocoder noise for each comparison.

@@ -21,16 +21,21 @@ class KokoroSpeechRequestValidator(SpeechRequestValidator):
     ) -> SpeechRequestUpdates:
         updates = super().prepare_generation_updates(request)
         if request.voice.strip().casefold().startswith("z"):
-            pronounceable = r"[\u4e00-\u9fff0-9]"
+            pronounceable = r"[\u4e00-\u9fff0-9\uff10-\uff19]"
             language = "Mandarin"
             max_digits = MANDARIN_INTEGER_DIGITS
         else:
-            pronounceable = r"[A-Za-z0-9]"
+            pronounceable = r"[A-Za-z0-9\uff10-\uff19]"
             language = "English"
             max_digits = ENGLISH_INTEGER_DIGITS
-        if not re.search(pronounceable, request.input):
+        if any(
+            not re.search(pronounceable, line)
+            for line in request.input.splitlines()
+            if line.strip()
+        ):
             raise bad_request(
-                f"This voice requires {language} text or digits", param="input"
+                f"Each non-empty line needs {language} text or digits for this voice",
+                param="input",
             )
         elif any(
             len(number) > max_digits

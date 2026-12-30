@@ -93,6 +93,29 @@ def test_mandarin_voice_requires_mandarin_text(
         validator.parse_request({"input": "Hello", "voice": "zf_xiaobei"})
 
 
+@pytest.mark.parametrize(
+    ("voice", "line", "unsupported"),
+    [
+        ("af_heart", "Hello", "\u7b49\u7b49\uff0c\u6539\u641c\u6545\u5bab\u3002"),
+        ("zf_xiaobei", "\u4f60\u597d", "Hello"),
+    ],
+)
+def test_every_spoken_line_must_match_the_voice(
+    validator: KokoroSpeechRequestValidator,
+    voice: str,
+    line: str,
+    unsupported: str,
+) -> None:
+    with pytest.raises(SpeechAPIError) as error:
+        validator.parse_request(
+            {"input": f"{line}\n{unsupported}", "voice": voice, "stream": True}
+        )
+    assert error.value.status_code == 400
+    assert error.value.param == "input"
+    text = f"{line}\r\n  \n\uff11\uff12\uff13"
+    assert validator.parse_request({"input": text, "voice": voice}).input == text
+
+
 @pytest.mark.parametrize(("voice", "limit"), [("af_heart", 306), ("zf_xiaobei", 16)])
 def test_numbers_exceeding_the_frontend_limit_are_rejected(
     validator: KokoroSpeechRequestValidator, voice: str, limit: int
