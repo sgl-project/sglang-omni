@@ -38,6 +38,7 @@ from sglang_omni.scheduling.shared_cache_gdn import (
     GDNStateCache,
     GDNStateDict,
     merge_gdn_block_states,
+    run_shared_cache_gdn_step,
 )
 
 # ---------------------------------------------------------------------------
@@ -402,6 +403,11 @@ class _SharedCacheStepPlan:
     static_out_pad: Optional[torch.Tensor] = None
     static_lse_pad: Optional[torch.Tensor] = None
 
+    # Optional per-request GDN layout: (tok_start, tok_end, context_blocks, write_to_block)
+    gdn_requests: Tuple[
+        Tuple[int, int, Tuple[SharedCacheBlock, ...], SharedCacheBlock], ...
+    ] = ()
+
 
 @dataclass
 class _PrefillGraphBucket:
@@ -451,10 +457,14 @@ def _get_kv_buffers(kv_pool: Any, layer_id: int) -> Tuple[torch.Tensor, torch.Te
     """Return flat ``[num_total_slots, num_kv_heads, head_dim]`` K/V cache views.
 
     Works seamlessly for both ``page_size == 1`` (``[S, 1, Hkv, D]``) and
-    ``page_size > 1`` (``[P, page_size, Hkv, D]``).
+    ``page_size > 1`` (``[P, page_size, Hkv, D]``), as well as SGLang hybrid
+    KV pools exposing ``get_kv_buffer(layer_id)``.
     """
-    k = kv_pool.k_buffer[layer_id]
-    v = kv_pool.v_buffer[layer_id]
+    if hasattr(kv_pool, "get_kv_buffer"):
+        k, v = kv_pool.get_kv_buffer(layer_id)
+    else:
+        k = kv_pool.k_buffer[layer_id]
+        v = kv_pool.v_buffer[layer_id]
     if k.ndim == 4:
         p, ps, h, d = k.shape
         k = k.view(p * ps, h, d)
@@ -507,16 +517,42 @@ class SharedCacheScheduler:
             self.tp_rank = int(getattr(model_runner, "tp_rank", 0) or 0)
             self.tp_group = getattr(model_runner, "tp_group", None)
 
-        k0, _ = _get_kv_buffers(self.kv_pool, 0)
+        self.full_attn_layer_ids: List[int] = []
+        self.has_linear_attn: bool = False
+        first_attn_mod: Any = None
+        for idx, layer in enumerate(self.model.model.layers):
+            if hasattr(layer, "self_attn"):
+                mod = layer.self_attn
+                lid = int(mod.attn.layer_id) if hasattr(mod, "attn") and hasattr(mod.attn, "layer_id") else idx
+                self.full_attn_layer_ids.append(lid)
+                if first_attn_mod is None:
+                    first_attn_mod = mod
+            elif hasattr(layer, "self_attention"):
+                lid = int(layer.attn.layer_id) if hasattr(layer, "attn") and hasattr(layer.attn, "layer_id") else idx
+                self.full_attn_layer_ids.append(lid)
+                if first_attn_mod is None:
+                    first_attn_mod = layer
+            if hasattr(layer, "linear_attn"):
+                self.has_linear_attn = True
+
+        if not self.full_attn_layer_ids:
+            raise ValueError("Model contains no supported full-attention layers")
+
+        k0, _ = _get_kv_buffers(self.kv_pool, self.full_attn_layer_ids[0])
         self.num_kv_heads = int(k0.shape[1])
         self.head_dim = int(k0.shape[2])
         self.kv_dtype = k0.dtype
 
-        attn0 = self.model.model.layers[0].self_attn
+        attn0 = first_attn_mod
         self.num_heads = int(attn0.num_heads)
         self.scaling = float(attn0.scaling)
         self.is_neox_style = bool(getattr(attn0.rotary_emb, "is_neox_style", True))
-        self.rotary_dim = int(getattr(attn0.rotary_emb, "rotary_dim", self.head_dim))
+        rotary_dim_attr = getattr(attn0.rotary_emb, "rotary_dim", None)
+        if rotary_dim_attr is not None:
+            self.rotary_dim = int(rotary_dim_attr)
+        else:
+            partial_factor = float(getattr(attn0, "partial_rotary_factor", 1.0))
+            self.rotary_dim = int(self.head_dim * partial_factor)
         self.cos_sin_cache = attn0.rotary_emb.cos_sin_cache
 
         self.future_factory: Callable[[], Any] = SimpleFuture
@@ -605,7 +641,7 @@ class SharedCacheScheduler:
         shifts = torch.full((n_right,), n_left, dtype=torch.int32, device=self.device)
 
         with torch.inference_mode():
-            for layer_id in range(len(self.model.model.layers)):
+            for layer_id in self.full_attn_layer_ids:
                 k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
                 if n_left > 0:
                     k_buf[left_dst] = k_buf[left_src]
@@ -660,7 +696,7 @@ class SharedCacheScheduler:
         shifts = torch.full((n_right,), n_left, dtype=torch.int32, device=self.device)
 
         with torch.inference_mode():
-            for layer_id in range(len(self.model.model.layers)):
+            for layer_id in self.full_attn_layer_ids:
                 k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
                 if n_left > 0:
                     k_shifted = apply_rope_offset(
@@ -805,208 +841,333 @@ class SharedCacheScheduler:
         return torch.cat(gather_list, dim=-1)
 
     # ------------------------------------------------------------------
-    # Scoped Qwen3MoeAttention hook
+    # Shared-cache full attention helper & scoped layer hooks
     # ------------------------------------------------------------------
+
+    def _run_shared_cache_full_attn(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        *,
+        layer_id: int,
+        cos_sin_cache: torch.Tensor,
+        scaling: float,
+        num_heads: int,
+        head_dim: int,
+        plan: _SharedCacheStepPlan,
+    ) -> torch.Tensor:
+        k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
+
+        # 1. Rotate K to block-relative positions & write ALL new KV FIRST
+        k_rot = apply_rope_offset(
+            k,
+            plan.key_rope_pos,
+            cos_sin_cache,
+            is_neox_style=self.is_neox_style,
+            rotary_dim=self.rotary_dim,
+        )
+        k_buf[plan.out_cache_loc] = k_rot.to(k_buf.dtype)
+        v_buf[plan.out_cache_loc] = v.to(v_buf.dtype)
+
+        if plan.use_causal_self:
+            # Prefill mode: O(S) causal self-attention + optional non-causal context
+            q_self_rot = apply_rope_offset(
+                q,
+                plan.self_q_rope_pos,
+                cos_sin_cache,
+                is_neox_style=self.is_neox_style,
+                rotary_dim=self.rotary_dim,
+            )
+            self_out, self_lse = causal_prefill_self_lse(
+                q_self_rot,
+                k_buf,
+                v_buf,
+                plan.self_req_slots,
+                plan.self_req_slot_offsets,
+                plan.self_q_req_id,
+                plan.self_q_causal_len,
+                sm_scale=scaling,
+            )
+            if plan.sub_q_row.numel() == 0:
+                return self_out
+            q_ctx = q[plan.sub_q_row]
+            q_ctx_rot = apply_rope_offset(
+                q_ctx,
+                plan.sub_q_rope_pos,
+                cos_sin_cache,
+                is_neox_style=self.is_neox_style,
+                rotary_dim=self.rotary_dim,
+            )
+            ctx_out, ctx_lse = segment_attn_lse(
+                q_ctx_rot,
+                k_buf,
+                v_buf,
+                plan.slots,
+                plan.slot_offsets,
+                plan.slot_lens,
+                sm_scale=scaling,
+            )
+            total_pad = plan.num_q_tokens * plan.max_segments
+            out_pad = torch.zeros(
+                (total_pad, num_heads, head_dim),
+                dtype=self_out.dtype,
+                device=self_out.device,
+            )
+            lse_pad = torch.full(
+                (total_pad, num_heads),
+                float("-inf"),
+                dtype=torch.float32,
+                device=self_lse.device,
+            )
+            out_pad[plan.sub_pad_slot] = ctx_out
+            lse_pad[plan.sub_pad_slot] = ctx_lse
+            out_pad[plan.self_pad_slot] = self_out
+            lse_pad[plan.self_pad_slot] = self_lse
+            return merge_attn_states(
+                out_pad.view(plan.num_q_tokens, plan.max_segments, num_heads, head_dim),
+                lse_pad.view(plan.num_q_tokens, plan.max_segments, num_heads),
+            )
+
+        # Decode mode: fused single-kernel Q-RoPE + multi-seg attn + LSE merge
+        # (fused kernel assumes full-dim NeoX RoPE; partial RoPE uses apply_rope_offset).
+        if (
+            plan.static_out_pad is not None
+            and self.is_neox_style
+            and self.rotary_dim == head_dim
+        ):
+            return fused_multi_seg_decode(
+                q,
+                cos_sin_cache,
+                k_buf,
+                v_buf,
+                plan.slots,
+                plan.sub_q_rope_pos,
+                plan.slot_offsets,
+                plan.slot_lens,
+                max_segments=plan.max_segments,
+                sm_scale=scaling,
+                is_neox_style=self.is_neox_style,
+            )
+
+        q_sub = q[plan.sub_q_row]
+        q_sub_rot = apply_rope_offset(
+            q_sub,
+            plan.sub_q_rope_pos,
+            cos_sin_cache,
+            is_neox_style=self.is_neox_style,
+            rotary_dim=self.rotary_dim,
+        )
+        seg_out, seg_lse = segment_attn_lse(
+            q_sub_rot,
+            k_buf,
+            v_buf,
+            plan.slots,
+            plan.slot_offsets,
+            plan.slot_lens,
+            sm_scale=scaling,
+        )
+        if plan.max_segments == 1:
+            return seg_out
+        total_pad = plan.num_q_tokens * plan.max_segments
+        out_pad = torch.zeros(
+            (total_pad, num_heads, head_dim),
+            dtype=seg_out.dtype,
+            device=seg_out.device,
+        )
+        lse_pad = torch.full(
+            (total_pad, num_heads),
+            float("-inf"),
+            dtype=torch.float32,
+            device=seg_lse.device,
+        )
+        out_pad[plan.sub_pad_slot] = seg_out
+        lse_pad[plan.sub_pad_slot] = seg_lse
+        return merge_attn_states(
+            out_pad.view(plan.num_q_tokens, plan.max_segments, num_heads, head_dim),
+            lse_pad.view(plan.num_q_tokens, plan.max_segments, num_heads),
+        )
 
     @contextlib.contextmanager
     def _hook_qwen3_moe_attention(self, plan: _SharedCacheStepPlan):
-        saved = []
-        layers = self.model.model.layers
+        """Temporarily hook Qwen3Moe / Qwen3.5 / Qwen4 attention & GDN layers."""
+        saved_attrs: List[Tuple[Any, str, Any]] = []
+        scheduler = self
 
-        for layer in layers:
-            attn = layer.self_attn
-            orig_prepare = attn.forward_prepare
-            orig_core = attn.forward_core
-            saved.append((attn, orig_prepare, orig_core))
+        for layer_idx, layer in enumerate(self.model.model.layers):
+            if hasattr(layer, "self_attn"):
+                attn = layer.self_attn
+                saved_attrs.append((attn, "forward_prepare", attn.forward_prepare))
+                saved_attrs.append((attn, "forward_core", attn.forward_core))
 
-            def _make_prepare(mod):
-                def _prepare(self_mod, positions, hidden_states, forward_batch):
-                    if hidden_states.shape[0] == 0:
-                        return hidden_states, forward_batch, None
-                    qkv, _ = mod.qkv_proj(hidden_states)
-                    q, k, v = qkv.split([mod.q_size, mod.kv_size, mod.kv_size], dim=-1)
-                    q = q.view(-1, mod.num_heads, mod.head_dim)
-                    k = k.view(-1, mod.num_kv_heads, mod.head_dim)
-                    v = v.view(-1, mod.num_kv_heads, mod.head_dim)
-                    # Q/K RMSNorm ONLY — skip fused absolute-position RoPE!
-                    q = _apply_rmsnorm(q, mod.q_norm.weight, mod.q_norm.variance_epsilon)
-                    k = _apply_rmsnorm(k, mod.k_norm.weight, mod.k_norm.variance_epsilon)
-                    return None, forward_batch, (q, k, v, forward_batch, None)
+                def _make_prepare(mod):
+                    def _prepare(self_mod, positions, hidden_states, forward_batch):
+                        if hidden_states.shape[0] == 0:
+                            return hidden_states, forward_batch, None
+                        qkv, _ = mod.qkv_proj(hidden_states)
+                        q, k, v = qkv.split([mod.q_size, mod.kv_size, mod.kv_size], dim=-1)
+                        q = q.view(-1, mod.num_heads, mod.head_dim)
+                        k = k.view(-1, mod.num_kv_heads, mod.head_dim)
+                        v = v.view(-1, mod.num_kv_heads, mod.head_dim)
+                        # Q/K RMSNorm ONLY — skip fused absolute-position RoPE!
+                        q = _apply_rmsnorm(q, mod.q_norm.weight, mod.q_norm.variance_epsilon)
+                        k = _apply_rmsnorm(k, mod.k_norm.weight, mod.k_norm.variance_epsilon)
+                        return None, forward_batch, (q, k, v, forward_batch, None)
 
-                return types.MethodType(_prepare, mod)
+                    return types.MethodType(_prepare, mod)
 
-            def _make_core(mod):
-                def _core(self_mod, intermediate_state):
-                    hidden_states, _, inner_state = intermediate_state
-                    if inner_state is None:
-                        return hidden_states
-                    q, k, v, _, _ = inner_state
-                    layer_id = mod.attn.layer_id
-                    k_buf, v_buf = _get_kv_buffers(self.kv_pool, layer_id)
-
-                    # 1. Rotate K to block-relative positions & write ALL new KV FIRST
-                    k_rot = apply_rope_offset(
-                        k,
-                        plan.key_rope_pos,
-                        mod.rotary_emb.cos_sin_cache,
-                        is_neox_style=self.is_neox_style,
-                    )
-                    k_buf[plan.out_cache_loc] = k_rot.to(k_buf.dtype)
-                    v_buf[plan.out_cache_loc] = v.to(v_buf.dtype)
-
-                    if plan.use_causal_self:
-                        # Prefill mode: O(S) causal self-attention + optional non-causal context
-                        q_self_rot = apply_rope_offset(
+                def _make_core(mod):
+                    def _core(self_mod, intermediate_state):
+                        hidden_states, _, inner_state = intermediate_state
+                        if inner_state is None:
+                            return hidden_states
+                        q, k, v, _, _ = inner_state
+                        merged = scheduler._run_shared_cache_full_attn(
                             q,
-                            plan.self_q_rope_pos,
-                            mod.rotary_emb.cos_sin_cache,
-                            is_neox_style=self.is_neox_style,
+                            k,
+                            v,
+                            layer_id=int(mod.attn.layer_id),
+                            cos_sin_cache=mod.rotary_emb.cos_sin_cache,
+                            scaling=float(mod.scaling),
+                            num_heads=int(mod.num_heads),
+                            head_dim=int(mod.head_dim),
+                            plan=plan,
                         )
-                        self_out, self_lse = causal_prefill_self_lse(
-                            q_self_rot,
-                            k_buf,
-                            v_buf,
-                            plan.self_req_slots,
-                            plan.self_req_slot_offsets,
-                            plan.self_q_req_id,
-                            plan.self_q_causal_len,
-                            sm_scale=float(mod.scaling),
+                        attn_output = merged.reshape(plan.num_q_tokens, mod.q_size)
+                        output, _ = mod.o_proj(attn_output)
+                        return output
+
+                    return types.MethodType(_core, mod)
+
+                attn.forward_prepare = _make_prepare(attn)
+                attn.forward_core = _make_core(attn)
+
+            elif hasattr(layer, "self_attention"):
+                saved_attrs.append((layer, "self_attention", layer.self_attention))
+                default_lid = layer_idx
+
+                def _make_qwen4_self_attn(mod, fallback_lid: int):
+                    def _self_attn(self_mod, positions, hidden_states, forward_batch):
+                        if hidden_states.shape[0] == 0:
+                            return hidden_states
+                        qkv, _ = mod.qkv_proj(hidden_states)
+                        if getattr(mod, "attn_output_gate", False):
+                            q_and_gate, k, v = qkv.split(
+                                [mod.q_size * 2, mod.kv_size, mod.kv_size], dim=-1
+                            )
+                            q, gate = q_and_gate.view(
+                                -1, mod.num_heads, 2 * mod.head_dim
+                            ).chunk(2, dim=-1)
+                            gate = gate.reshape(-1, mod.q_size)
+                        else:
+                            q, k, v = qkv.split(
+                                [mod.q_size, mod.kv_size, mod.kv_size], dim=-1
+                            )
+                            q = q.view(-1, mod.num_heads, mod.head_dim)
+                            gate = None
+                        k = k.view(-1, mod.num_kv_heads, mod.head_dim)
+                        v = v.view(-1, mod.num_kv_heads, mod.head_dim)
+                        if hasattr(mod, "q_norm"):
+                            q = mod.q_norm(q)
+                        if hasattr(mod, "k_norm"):
+                            k = mod.k_norm(k)
+                        lid = (
+                            int(mod.attn.layer_id)
+                            if hasattr(mod, "attn") and hasattr(mod.attn, "layer_id")
+                            else fallback_lid
                         )
-                        if plan.sub_q_row.numel() == 0:
-                            merged = self_out
-                        else:
-                            q_ctx = q[plan.sub_q_row]
-                            q_ctx_rot = apply_rope_offset(
-                                q_ctx,
-                                plan.sub_q_rope_pos,
-                                mod.rotary_emb.cos_sin_cache,
-                                is_neox_style=self.is_neox_style,
-                            )
-                            ctx_out, ctx_lse = segment_attn_lse(
-                                q_ctx_rot,
-                                k_buf,
-                                v_buf,
-                                plan.slots,
-                                plan.slot_offsets,
-                                plan.slot_lens,
-                                sm_scale=float(mod.scaling),
-                            )
-                            total_pad = plan.num_q_tokens * plan.max_segments
-                            out_pad = torch.zeros(
-                                (total_pad, mod.num_heads, mod.head_dim),
-                                dtype=self_out.dtype,
-                                device=self_out.device,
-                            )
-                            lse_pad = torch.full(
-                                (total_pad, mod.num_heads),
-                                float("-inf"),
-                                dtype=torch.float32,
-                                device=self_lse.device,
-                            )
-                            out_pad[plan.sub_pad_slot] = ctx_out
-                            lse_pad[plan.sub_pad_slot] = ctx_lse
-                            out_pad[plan.self_pad_slot] = self_out
-                            lse_pad[plan.self_pad_slot] = self_lse
-                            merged = merge_attn_states(
-                                out_pad.view(
-                                    plan.num_q_tokens,
-                                    plan.max_segments,
-                                    mod.num_heads,
-                                    mod.head_dim,
-                                ),
-                                lse_pad.view(
-                                    plan.num_q_tokens, plan.max_segments, mod.num_heads
-                                ),
-                            )
-                    else:
-                        # Decode mode: fused single-kernel Q-RoPE + multi-seg attn + LSE merge
-                        if (
-                            plan.static_out_pad is not None
-                            and self.is_neox_style
-                        ):
-                            merged = fused_multi_seg_decode(
-                                q,
-                                mod.rotary_emb.cos_sin_cache,
-                                k_buf,
-                                v_buf,
-                                plan.slots,
-                                plan.sub_q_rope_pos,
-                                plan.slot_offsets,
-                                plan.slot_lens,
-                                max_segments=plan.max_segments,
-                                sm_scale=float(mod.scaling),
-                                is_neox_style=self.is_neox_style,
-                            )
-                        else:
-                            q_sub = q[plan.sub_q_row]
-                            q_sub_rot = apply_rope_offset(
-                                q_sub,
-                                plan.sub_q_rope_pos,
-                                mod.rotary_emb.cos_sin_cache,
-                                is_neox_style=self.is_neox_style,
-                            )
-                            seg_out, seg_lse = segment_attn_lse(
-                                q_sub_rot,
-                                k_buf,
-                                v_buf,
-                                plan.slots,
-                                plan.slot_offsets,
-                                plan.slot_lens,
-                                sm_scale=float(mod.scaling),
-                            )
-                            if plan.max_segments == 1:
-                                merged = seg_out
-                            else:
-                                total_pad = plan.num_q_tokens * plan.max_segments
-                                out_pad = torch.zeros(
-                                    (total_pad, mod.num_heads, mod.head_dim),
-                                    dtype=seg_out.dtype,
-                                    device=seg_out.device,
-                                )
-                                lse_pad = torch.full(
-                                    (total_pad, mod.num_heads),
-                                    float("-inf"),
-                                    dtype=torch.float32,
-                                    device=seg_lse.device,
-                                )
-                                out_pad[plan.sub_pad_slot] = seg_out
-                                lse_pad[plan.sub_pad_slot] = seg_lse
-                                merged = merge_attn_states(
-                                    out_pad.view(
-                                        plan.num_q_tokens,
-                                        plan.max_segments,
-                                        mod.num_heads,
-                                        mod.head_dim,
-                                    ),
-                                    lse_pad.view(
-                                        plan.num_q_tokens, plan.max_segments, mod.num_heads
-                                    ),
-                                )
+                        merged = scheduler._run_shared_cache_full_attn(
+                            q,
+                            k,
+                            v,
+                            layer_id=lid,
+                            cos_sin_cache=mod.rotary_emb.cos_sin_cache,
+                            scaling=float(mod.scaling),
+                            num_heads=int(mod.num_heads),
+                            head_dim=int(mod.head_dim),
+                            plan=plan,
+                        )
+                        attn_output = merged.reshape(plan.num_q_tokens, mod.q_size)
+                        if gate is not None:
+                            attn_output = attn_output * torch.sigmoid(gate)
+                        output, _ = mod.o_proj(attn_output)
+                        return output
 
-                    attn_output = merged.reshape(plan.num_q_tokens, mod.q_size)
-                    output, _ = mod.o_proj(attn_output)
-                    return output
+                    return types.MethodType(_self_attn, mod)
 
-                return types.MethodType(_core, mod)
+                layer.self_attention = _make_qwen4_self_attn(layer, default_lid)
 
-            attn.forward_prepare = _make_prepare(attn)
-            attn.forward_core = _make_core(attn)
+            if hasattr(layer, "linear_attn") and hasattr(layer.linear_attn, "attn"):
+                gdn_attn = layer.linear_attn.attn
+                saved_attrs.append((gdn_attn, "forward", gdn_attn.forward))
+                default_lid = layer_idx
+
+                def _make_gdn_forward(mod, fallback_lid: int):
+                    def _gdn_fwd(self_mod, forward_batch, mixed_qkv, a, b):
+                        lid = int(getattr(mod, "layer_id", fallback_lid))
+                        return run_shared_cache_gdn_step(
+                            mixed_qkv,
+                            a,
+                            b,
+                            conv_weights=mod.conv_weights,
+                            conv_bias=getattr(mod, "bias", None),
+                            activation=getattr(mod, "activation", "silu"),
+                            a_log=mod.A_log,
+                            dt_bias=mod.dt_bias,
+                            num_k_heads=int(mod.num_k_heads),
+                            num_v_heads=int(mod.num_v_heads),
+                            head_k_dim=int(mod.head_k_dim),
+                            head_v_dim=int(mod.head_v_dim),
+                            layer_id=lid,
+                            gdn_requests=plan.gdn_requests,
+                        )
+
+                    return types.MethodType(_gdn_fwd, mod)
+
+                gdn_attn.forward = _make_gdn_forward(gdn_attn, default_lid)
 
         try:
             yield
         finally:
-            for attn, orig_prepare, orig_core in saved:
-                attn.forward_prepare = orig_prepare
-                attn.forward_core = orig_core
+            for obj, attr_name, orig_val in saved_attrs:
+                setattr(obj, attr_name, orig_val)
 
     def _make_forward_batch(
         self, input_ids: torch.Tensor, positions: torch.Tensor, out_cache_loc: torch.Tensor, n_tokens: int
     ):
-        from sglang.srt.model_executor.forward_batch_info import ForwardBatch
-        from sglang.srt.model_executor.forward_mode import ForwardMode
+        if self.device.type != "cpu":
+            try:
+                from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+                from sglang.srt.model_executor.forward_mode import ForwardMode
 
-        return ForwardBatch(
-            forward_mode=ForwardMode.EXTEND,
+                return ForwardBatch(
+                    forward_mode=ForwardMode.EXTEND,
+                    batch_size=n_tokens,
+                    input_ids=input_ids,
+                    req_pool_indices=torch.zeros((n_tokens,), dtype=torch.int64, device=self.device),
+                    seq_lens=torch.ones((n_tokens,), dtype=torch.int64, device=self.device),
+                    out_cache_loc=out_cache_loc,
+                    seq_lens_sum=n_tokens,
+                    global_num_tokens_cpu=[n_tokens],
+                    global_num_tokens_for_logprob_cpu=[n_tokens],
+                    is_extend_in_batch=True,
+                    seq_lens_cpu=torch.ones((n_tokens,), dtype=torch.int64),
+                    positions=positions,
+                    num_token_non_padded=torch.tensor([n_tokens], dtype=torch.int32, device=self.device),
+                )
+            except ImportError:
+                pass
+        return types.SimpleNamespace(
+            forward_mode=types.SimpleNamespace(
+                is_idle=lambda: False,
+                is_decode=lambda: False,
+                is_extend=lambda: True,
+                is_target_verify=lambda: False,
+                is_extend_or_draft_extend_or_mixed=lambda: True,
+            ),
+            logical_forward_mode=types.SimpleNamespace(
+                is_extend_without_speculative=lambda: True,
+            ),
             batch_size=n_tokens,
             input_ids=input_ids,
             req_pool_indices=torch.zeros((n_tokens,), dtype=torch.int64, device=self.device),
@@ -1314,6 +1475,9 @@ class SharedCacheScheduler:
             self_pad_slot: List[int] = []
 
             last_indices: List[int] = []
+            gdn_requests: List[
+                Tuple[int, int, Tuple[SharedCacheBlock, ...], SharedCacheBlock]
+            ] = []
             max_segments = max(1 + len(req.context.non_empty_blocks()) for req in reqs)
             row_offset = 0
 
@@ -1339,6 +1503,9 @@ class SharedCacheScheduler:
 
                 ctx_blocks = req.context.non_empty_blocks()
                 ctx_total = sum(b.num_tokens for b in ctx_blocks)
+                gdn_requests.append(
+                    (row_offset, row_offset + s_len, tuple(ctx_blocks), req.write_to)
+                )
 
                 for t in range(s_len):
                     q_row = row_offset + t
@@ -1388,6 +1555,7 @@ class SharedCacheScheduler:
                     self_q_rope_pos, dtype=torch.int32, device=self.device
                 ),
                 self_pad_slot=torch.tensor(self_pad_slot, dtype=torch.long, device=self.device),
+                gdn_requests=tuple(gdn_requests),
             )
             flat_ids = torch.cat(all_input_ids, dim=0)
             flat_embeds = torch.cat(all_embeds, dim=0) if has_embeds else None
@@ -1481,8 +1649,16 @@ class SharedCacheScheduler:
                     slot_lens.append(1)
                     all_slots.append(out_blk.slots[-1])
 
+            gdn_requests = tuple(
+                (i, i + 1, tuple(req.context.cache_view.non_empty_blocks()), req.context.output_block)
+                for i, req in enumerate(reqs)
+            )
             n_w = len(reqs)
-            bucket = self._find_decode_graph(n_w, max_segments, len(all_slots))
+            bucket = (
+                None
+                if self.has_linear_attn
+                else self._find_decode_graph(n_w, max_segments, len(all_slots))
+            )
             if bucket is not None:
                 # Vectorized host staging -> bulk H2D copy (zero scalar NPU writes!)
                 m = bucket.max_segments
@@ -1541,6 +1717,7 @@ class SharedCacheScheduler:
                     num_q_tokens=n_w,
                     max_segments=max_segments,
                     last_indices=torch.arange(n_w, dtype=torch.long, device=self.device),
+                    gdn_requests=gdn_requests,
                 )
                 logits = self._run_model_forward(
                     torch.tensor(input_ids_list, dtype=torch.int64), plan

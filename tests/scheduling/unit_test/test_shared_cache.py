@@ -32,6 +32,11 @@ from sglang_omni.scheduling.shared_cache_stage import SharedCacheStageRunner
 
 
 def _get_test_device() -> torch.device:
+    import os
+
+    override = os.environ.get("SHARED_CACHE_TEST_DEVICE", "").strip()
+    if override:
+        return torch.device(override)
     if hasattr(torch, "npu") and torch.npu.is_available():
         return torch.device("npu:0")
     if torch.cuda.is_available():
@@ -510,6 +515,7 @@ def test_append_block_and_self_duplication():
     v_buf = torch.zeros((64, 1, 2, 8), dtype=torch.float32)
     sched.kv_pool = SimpleNamespace(k_buffer=[k_buf], v_buffer=[v_buf])
     sched.model = SimpleNamespace(model=SimpleNamespace(layers=[None]))
+    sched.full_attn_layer_ids = [0]
 
     blk = sched.create_block()
     s0 = sched._alloc_pages(3)
@@ -708,3 +714,360 @@ def test_http_app_endpoints_optional():
     assert resp.status_code == 200
     assert resp.json()["outputs"][0]["output_ids"] == [1, 2]
     assert fastapi is not None
+
+
+# ---------------------------------------------------------------------------
+# Hybrid Qwen3.5 / Qwen4 (GDN linear_attention + gated partial-RoPE full_attn)
+# ---------------------------------------------------------------------------
+
+
+class _FakeRMSNorm(torch.nn.Module):
+    def __init__(self, dim: int, eps: float = 1e-6) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.ones(dim))
+        self.variance_epsilon = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        xf = x.to(torch.float32)
+        y = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.variance_epsilon)
+        return (y * self.weight.to(torch.float32)).to(x.dtype)
+
+
+class _FakeHybridLinearPool:
+    """Minimal hybrid KV pool exposing ``get_kv_buffer(layer_id)`` only for full-attn layers."""
+
+    def __init__(self, full_layer_ids, num_slots: int, num_kv_heads: int, head_dim: int) -> None:
+        self._k = {
+            lid: torch.zeros((num_slots, num_kv_heads, head_dim), dtype=torch.float32)
+            for lid in full_layer_ids
+        }
+        self._v = {
+            lid: torch.zeros((num_slots, num_kv_heads, head_dim), dtype=torch.float32)
+            for lid in full_layer_ids
+        }
+
+    def get_kv_buffer(self, layer_id: int):
+        return self._k[layer_id], self._v[layer_id]
+
+
+class _FakeHybridAllocator:
+    def __init__(self, num_slots: int) -> None:
+        self.page_size = 1
+        self._free = list(range(num_slots))
+
+    def alloc(self, n: int):
+        if len(self._free) < n:
+            return None
+        out = self._free[:n]
+        self._free = self._free[n:]
+        return torch.tensor(out, dtype=torch.int64)
+
+    def free(self, slots) -> None:
+        self._free.extend(int(x) for x in slots.tolist())
+
+    def available_size(self) -> int:
+        return len(self._free)
+
+
+def _build_cos_sin_cache(max_pos: int, rotary_dim: int, base: float = 10000.0) -> torch.Tensor:
+    inv_freq = 1.0 / (base ** (torch.arange(0, rotary_dim, 2, dtype=torch.float32) / rotary_dim))
+    pos = torch.arange(max_pos, dtype=torch.float32)
+    freqs = torch.einsum("i,j->ij", pos, inv_freq)
+    return torch.cat([torch.cos(freqs), torch.sin(freqs)], dim=-1)
+
+
+class _FakeGDNAttn(torch.nn.Module):
+    def __init__(self, layer_id, num_k_heads, num_v_heads, head_k_dim, head_v_dim, conv_weights, a_log, dt_bias):
+        super().__init__()
+        self.layer_id = layer_id
+        self.num_k_heads = num_k_heads
+        self.num_v_heads = num_v_heads
+        self.head_k_dim = head_k_dim
+        self.head_v_dim = head_v_dim
+        self.conv_weights = conv_weights
+        self.bias = None
+        self.activation = "silu"
+        self.A_log = a_log
+        self.dt_bias = dt_bias
+
+    def forward(self, forward_batch, mixed_qkv, a, b):
+        raise RuntimeError("Should be hooked by SharedCacheScheduler")
+
+
+class _FakeHybridGDNLayer(torch.nn.Module):
+    def __init__(self, hidden_size: int, layer_id: int = 0) -> None:
+        super().__init__()
+        num_k_heads, num_v_heads, head_k_dim, head_v_dim, conv_k = 2, 4, 8, 8, 4
+        key_dim = num_k_heads * head_k_dim
+        val_dim = num_v_heads * head_v_dim
+        conv_dim = 2 * key_dim + val_dim
+
+        self.in_norm = _FakeRMSNorm(hidden_size)
+        self.qkv_proj = torch.nn.Linear(hidden_size, conv_dim, bias=False)
+        self.a_proj = torch.nn.Linear(hidden_size, num_v_heads, bias=False)
+        self.b_proj = torch.nn.Linear(hidden_size, num_v_heads, bias=False)
+        self.conv_weights = torch.nn.Parameter(torch.randn(conv_dim, conv_k) * 0.1)
+        self.A_log = torch.nn.Parameter(torch.full((num_v_heads,), -0.5))
+        self.dt_bias = torch.nn.Parameter(torch.zeros(num_v_heads))
+        self.out_proj = torch.nn.Linear(val_dim, hidden_size, bias=False)
+
+        self.linear_attn = torch.nn.Module()
+        self.linear_attn.attn = _FakeGDNAttn(
+            layer_id=layer_id,
+            num_k_heads=num_k_heads,
+            num_v_heads=num_v_heads,
+            head_k_dim=head_k_dim,
+            head_v_dim=head_v_dim,
+            conv_weights=self.conv_weights,
+            a_log=self.A_log,
+            dt_bias=self.dt_bias,
+        )
+
+    def forward(self, hidden_states, forward_batch):
+        x = self.in_norm(hidden_states)
+        mixed_qkv = self.qkv_proj(x)
+        a = self.a_proj(x)
+        b = self.b_proj(x)
+        core = self.linear_attn.attn(forward_batch, mixed_qkv=mixed_qkv, a=a, b=b)
+        return hidden_states + self.out_proj(core.reshape(hidden_states.shape[0], -1))
+
+    def forward_ref(self, hidden_states):
+        import torch.nn.functional as F
+
+        x = self.in_norm(hidden_states)
+        mixed_qkv = self.qkv_proj(x)
+        a = self.a_proj(x)
+        b = self.b_proj(x)
+        t_len = mixed_qkv.shape[0]
+        att = self.linear_attn.attn
+        conv_dim, conv_k = att.conv_weights.shape
+        x_t = mixed_qkv.transpose(0, 1)
+        padded = F.pad(x_t, (conv_k - 1, 0))
+        conv_out = F.conv1d(padded.unsqueeze(0), att.conv_weights.unsqueeze(1), groups=conv_dim).squeeze(0)
+        conv_out = F.silu(conv_out).transpose(0, 1)
+        key_dim = att.num_k_heads * att.head_k_dim
+        val_dim = att.num_v_heads * att.head_v_dim
+        q_raw, k_raw, v_raw = conv_out.split([key_dim, key_dim, val_dim], dim=-1)
+        q = F.normalize(q_raw.view(t_len, att.num_k_heads, att.head_k_dim), p=2, dim=-1, eps=1e-6) * (
+            att.head_k_dim ** -0.5
+        )
+        k = F.normalize(k_raw.view(t_len, att.num_k_heads, att.head_k_dim), p=2, dim=-1, eps=1e-6)
+        v = v_raw.view(t_len, att.num_v_heads, att.head_v_dim)
+        rep = att.num_v_heads // att.num_k_heads
+        q = q.repeat_interleave(rep, dim=1)
+        k = k.repeat_interleave(rep, dim=1)
+        beta = torch.sigmoid(b)
+        decay = torch.exp(-torch.exp(att.A_log).unsqueeze(0) * F.softplus(a + att.dt_bias.unsqueeze(0)))
+        state = torch.zeros((1, att.num_v_heads, att.head_v_dim, att.head_k_dim))
+        outs = []
+        for t in range(t_len):
+            kf = k[t : t + 1]
+            vf = v[t : t + 1]
+            bf = beta[t : t + 1].unsqueeze(-1).unsqueeze(-1)
+            df = decay[t : t + 1].unsqueeze(-1).unsqueeze(-1)
+            eye = torch.eye(att.head_k_dim).view(1, 1, att.head_k_dim, att.head_k_dim)
+            state = df * torch.matmul(state, eye - bf * (kf.unsqueeze(-1) * kf.unsqueeze(-2))) + bf * (
+                vf.unsqueeze(-1) * kf.unsqueeze(-2)
+            )
+            outs.append(torch.matmul(state, q[t : t + 1].unsqueeze(-1)).squeeze(-1))
+        core = torch.cat(outs, dim=0)
+        return hidden_states + self.out_proj(core.reshape(t_len, -1))
+
+
+class _FakeTupleLinear(torch.nn.Linear):
+    def forward(self, x):
+        return super().forward(x), None
+
+
+class _FakeHybridFullAttnLayer(torch.nn.Module):
+    def __init__(self, hidden_size: int, layer_id: int = 1) -> None:
+        super().__init__()
+        self.num_heads = 2
+        self.num_kv_heads = 2
+        self.head_dim = 16
+        self.partial_rotary_factor = 0.25
+        self.rotary_dim = 4
+        self.q_size = self.num_heads * self.head_dim
+        self.kv_size = self.num_kv_heads * self.head_dim
+        self.scaling = self.head_dim ** -0.5
+        self.attn_output_gate = True
+
+        self.in_norm = _FakeRMSNorm(hidden_size)
+        self.qkv_proj = _FakeTupleLinear(hidden_size, self.q_size * 2 + self.kv_size * 2, bias=False)
+        self.q_norm = _FakeRMSNorm(self.head_dim)
+        self.k_norm = _FakeRMSNorm(self.head_dim)
+        self.o_proj = _FakeTupleLinear(self.q_size, hidden_size, bias=False)
+
+        self.attn = torch.nn.Module()
+        self.attn.layer_id = layer_id
+        self.rotary_emb = torch.nn.Module()
+        self.rotary_emb.is_neox_style = True
+        self.rotary_emb.rotary_dim = self.rotary_dim
+        self.rotary_emb.cos_sin_cache = _build_cos_sin_cache(128, self.rotary_dim)
+
+    def self_attention(self, positions, hidden_states, forward_batch):
+        raise RuntimeError("Should be hooked by SharedCacheScheduler")
+
+    def forward(self, hidden_states, forward_batch):
+        x = self.in_norm(hidden_states)
+        out = self.self_attention(forward_batch.positions, x, forward_batch)
+        return hidden_states + out
+
+    def forward_ref(self, hidden_states):
+        import math
+
+        x = self.in_norm(hidden_states)
+        t_len = x.shape[0]
+        qkv, _ = self.qkv_proj(x)
+        q_and_gate, k, v = qkv.split([self.q_size * 2, self.kv_size, self.kv_size], dim=-1)
+        q, gate = q_and_gate.view(t_len, self.num_heads, 2 * self.head_dim).chunk(2, dim=-1)
+        gate = gate.reshape(t_len, self.q_size)
+        k = k.view(t_len, self.num_kv_heads, self.head_dim)
+        v = v.view(t_len, self.num_kv_heads, self.head_dim)
+        q = self.q_norm(q)
+        k = self.k_norm(k)
+        pos = torch.arange(t_len, dtype=torch.int32)
+        q = apply_rope_offset_torch(q, pos, self.rotary_emb.cos_sin_cache, is_neox_style=True, rotary_dim=self.rotary_dim)
+        k = apply_rope_offset_torch(k, pos, self.rotary_emb.cos_sin_cache, is_neox_style=True, rotary_dim=self.rotary_dim)
+        scores = torch.einsum("qhd,khd->hqk", q, k) * self.scaling
+        mask = torch.triu(torch.full((t_len, t_len), float("-inf")), diagonal=1)
+        probs = torch.softmax(scores + mask, dim=-1)
+        out = torch.einsum("hqk,khd->qhd", probs, v).reshape(t_len, self.q_size)
+        out = out * torch.sigmoid(gate)
+        proj, _ = self.o_proj(out)
+        assert math.isfinite(float(proj.detach().abs().max()))
+        return hidden_states + proj
+
+
+class _FakeHybridInnerModel(torch.nn.Module):
+    def __init__(self, vocab_size: int = 64, hidden_size: int = 32) -> None:
+        super().__init__()
+        self.embed_tokens = torch.nn.Embedding(vocab_size, hidden_size)
+        self.layers = torch.nn.ModuleList(
+            [_FakeHybridGDNLayer(hidden_size, layer_id=0), _FakeHybridFullAttnLayer(hidden_size, layer_id=1)]
+        )
+        self.norm = _FakeRMSNorm(hidden_size)
+
+    def forward(self, input_ids, positions, forward_batch):
+        h = self.embed_tokens(input_ids)
+        for layer in self.layers:
+            h = layer(h, forward_batch)
+        return self.norm(h)
+
+
+class _FakeHybridQwen4Model(torch.nn.Module):
+    def __init__(self, vocab_size: int = 64, hidden_size: int = 32) -> None:
+        super().__init__()
+        self.model = _FakeHybridInnerModel(vocab_size, hidden_size)
+        self.lm_head = torch.nn.Linear(hidden_size, vocab_size, bias=False)
+
+    def forward_ref(self, token_ids):
+        ids = torch.as_tensor(token_ids, dtype=torch.int64)
+        h = self.model.embed_tokens(ids)
+        for layer in self.model.layers:
+            h = layer.forward_ref(h)
+        h = self.model.norm(h)
+        return self.lm_head(h[-1])
+
+
+def _make_hybrid_qwen4_scheduler(seed: int = 7, num_slots: int = 256):
+    torch.manual_seed(seed)
+    model = _FakeHybridQwen4Model()
+    runner = MagicMock()
+    runner.device = torch.device("cpu")
+    runner.model = model
+    runner.token_to_kv_pool = _FakeHybridLinearPool([1], num_slots, num_kv_heads=2, head_dim=16)
+    runner.token_to_kv_pool_allocator = _FakeHybridAllocator(num_slots)
+    runner.req_to_token_pool = None
+    runner.tp_size = 1
+    runner.tp_rank = 0
+    runner.tp_group = None
+    sched = SharedCacheScheduler(runner)
+    return sched, model
+
+
+def test_hybrid_qwen4_prefill_and_decode_matches_reference():
+    sched, model = _make_hybrid_qwen4_scheduler(seed=11)
+    assert sched.has_linear_attn is True
+    assert sched.full_attn_layer_ids == [1]
+    assert sched.rotary_dim == 4
+
+    prompt = [1, 5, 9, 12, 3]
+    blk = sched.create_block()
+    pf_fut = sched.submit_prefill(prompt, write_to=blk, return_logits=True)
+    assert sched.tick() == "prefill"
+    pf_logits = pf_fut.result()
+    ref_pf = model.forward_ref(prompt)
+    assert torch.allclose(pf_logits, ref_pf, atol=1e-4, rtol=1e-4)
+
+    seq = list(prompt)
+    ctx = SharedCacheContext(cache_view=[blk], output_block=blk)
+    next_tok = int(pf_logits.argmax().item())
+    for _ in range(3):
+        seq.append(next_tok)
+        dfut = sched.submit_decode(ctx, next_tok, return_logits=True)
+        assert sched.tick() == "decode"
+        tok_out, d_logits = dfut.result()
+        ref_d = model.forward_ref(seq)
+        assert torch.allclose(d_logits, ref_d, atol=1e-4, rtol=1e-4)
+        assert tok_out == int(ref_d.argmax().item())
+        next_tok = tok_out
+
+
+def test_hybrid_qwen4_shared_prefix_multi_agent_decode():
+    sched, model = _make_hybrid_qwen4_scheduler(seed=23)
+    prefix = [2, 4, 6, 8]
+    p_blk = sched.create_block()
+    pf = sched.submit_prefill(prefix, write_to=p_blk, return_logits=True)
+    sched.tick()
+    assert torch.allclose(pf.result(), model.forward_ref(prefix), atol=1e-4, rtol=1e-4)
+
+    b_a = sched.create_block()
+    b_b = sched.create_block()
+    ctx_a = SharedCacheContext(cache_view=[p_blk, b_a], output_block=b_a)
+    ctx_b = SharedCacheContext(cache_view=[p_blk, b_b], output_block=b_b)
+    wg = SharedCacheWorkerGroup([ctx_a, ctx_b])
+    assert wg.num_workers == 2
+
+    toks_a = [10, 11, 12]
+    toks_b = [20, 21, 22]
+    seq_a = list(prefix)
+    seq_b = list(prefix)
+    for ta, tb in zip(toks_a, toks_b):
+        seq_a.append(ta)
+        seq_b.append(tb)
+        fut_a = sched.submit_decode(ctx_a, ta, return_logits=True)
+        fut_b = sched.submit_decode(ctx_b, tb, return_logits=True)
+        assert sched.tick() == "decode"
+        assert torch.allclose(fut_a.result()[1], model.forward_ref(seq_a), atol=1e-4, rtol=1e-4)
+        assert torch.allclose(fut_b.result()[1], model.forward_ref(seq_b), atol=1e-4, rtol=1e-4)
+
+
+def test_hybrid_qwen4_merge_and_append_blocks():
+    sched, model = _make_hybrid_qwen4_scheduler(seed=37)
+    t1 = [1, 3, 5]
+    t2 = [7, 9, 11]
+    b1 = sched.create_block()
+    b2 = sched.create_block()
+
+    sched.submit_prefill(t1, write_to=b1)
+    sched.tick()
+    sched.submit_prefill(t2, write_to=b2, cache_view=[b1])
+    sched.tick()
+
+    merged = sched.merge_blocks(b1, b2)
+    b1_appended = sched.create_block()
+    sched.submit_prefill(t1, write_to=b1_appended)
+    sched.tick()
+    sched.append_block(b1_appended, b2)
+
+    ref_logits = model.forward_ref(t1 + t2 + [15])
+    out_m = sched.create_block()
+    out_a = sched.create_block()
+    fut_m = sched.submit_decode(SharedCacheContext(cache_view=[merged, out_m], output_block=out_m), 15, return_logits=True)
+    sched.tick()
+    fut_a = sched.submit_decode(SharedCacheContext(cache_view=[b1_appended, out_a], output_block=out_a), 15, return_logits=True)
+    sched.tick()
+
+    assert torch.allclose(fut_m.result()[1], ref_logits, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(fut_a.result()[1], ref_logits, atol=1e-4, rtol=1e-4)

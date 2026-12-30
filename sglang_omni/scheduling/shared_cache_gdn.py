@@ -16,9 +16,10 @@ Each block stores, per linear-attention layer ``i``:
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import torch
+import torch.nn.functional as F
 
 
 class GDNStateCache:
@@ -177,3 +178,164 @@ def update_rolling_conv_state(
     if t >= k:
         return new_cols[:, -k:].contiguous()
     return torch.cat([conv_state[:, t:], new_cols], dim=-1).contiguous()
+
+
+def run_shared_cache_gdn_step(
+    mixed_qkv: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    conv_weights: torch.Tensor,
+    conv_bias: Optional[torch.Tensor],
+    activation: Optional[str],
+    a_log: torch.Tensor,
+    dt_bias: torch.Tensor,
+    num_k_heads: int,
+    num_v_heads: int,
+    head_k_dim: int,
+    head_v_dim: int,
+    layer_id: int,
+    gdn_requests: Sequence[Tuple[int, int, Sequence[Any], Any]],
+) -> torch.Tensor:
+    """Execute one shared-cache GDN step across one or more requests.
+
+    Each entry in ``gdn_requests`` is
+    ``(tok_start, tok_end, context_blocks, write_to_block)``.
+
+    For every request, the incoming recurrent state ``S`` is folded from
+    ``context_blocks``' per-block affine summaries ``(A_hat, B_hat)`` (plus any
+    prior tokens already in ``write_to_block`` when chunk-prefilling or decoding
+    into a block not already in ``context_blocks``), the causal depthwise conv
+    runs against the block's rolling conv tail, and both
+    ``write_to_block.linear_affine[layer_id]`` and
+    ``write_to_block.linear_conv_state[layer_id]`` are updated in place.
+    """
+    device = mixed_qkv.device
+    orig_dtype = mixed_qkv.dtype
+    conv_dim = int(conv_weights.shape[0])
+    conv_kernel = int(conv_weights.shape[1])
+    key_dim = num_k_heads * head_k_dim
+    value_dim = num_v_heads * head_v_dim
+    w_f = conv_weights.to(device=device, dtype=torch.float32).unsqueeze(1)
+    bias_f = (
+        conv_bias.to(device=device, dtype=torch.float32)
+        if conv_bias is not None
+        else None
+    )
+    a_log_f = a_log.to(device=device, dtype=torch.float32)
+    dt_bias_f = dt_bias.to(device=device, dtype=torch.float32)
+    outputs = []
+
+    for start, end, context_blocks, write_to in gdn_requests:
+        t_req = end - start
+        if t_req <= 0:
+            continue
+
+        # 1. Fold incoming recurrent state S from context_blocks
+        #    (and write_to's prior tokens if write_to is not already in context_blocks).
+        write_in_ctx = any(blk is write_to for blk in context_blocks)
+        chain = [
+            (blk.linear_affine[layer_id][0].to(device), blk.linear_affine[layer_id][1].to(device))
+            for blk in context_blocks
+            if layer_id in blk.linear_affine
+        ]
+        if not write_in_ctx and layer_id in write_to.linear_affine:
+            wa, wb = write_to.linear_affine[layer_id]
+            chain.append((wa.to(device), wb.to(device)))
+
+        if chain:
+            state = fold_gdn_affine_chain(chain)
+        else:
+            state = torch.zeros(
+                (1, num_v_heads, head_v_dim, head_k_dim),
+                dtype=torch.float32,
+                device=device,
+            )
+
+        # 2. Pick incoming rolling causal-conv tail.
+        #    If write_to already has tokens (chunked prefill or ongoing decode block),
+        #    its own conv state is the most recent tail; otherwise inherit from
+        #    the last block in context_blocks that has conv state.
+        conv_src: Optional[torch.Tensor] = None
+        if write_to.linear_conv_state.get(layer_id) is not None and (
+            write_in_ctx or write_to.num_tokens > t_req
+        ):
+            conv_src = write_to.linear_conv_state[layer_id]
+        else:
+            for blk in reversed(context_blocks):
+                c = blk.linear_conv_state.get(layer_id)
+                if c is not None:
+                    conv_src = c
+                    break
+        if conv_src is None:
+            conv_state = torch.zeros(
+                (conv_dim, conv_kernel), dtype=torch.float32, device=device
+            )
+        else:
+            conv_state = conv_src.to(device=device, dtype=torch.float32)
+
+        # 3. Causal depthwise 1D convolution.
+        x_req = mixed_qkv[start:end].to(torch.float32).transpose(0, 1)  # [conv_dim, t_req]
+        if conv_kernel > 1:
+            conv_in = torch.cat([conv_state[:, -(conv_kernel - 1) :], x_req], dim=-1)
+        else:
+            conv_in = x_req
+        conv_out = F.conv1d(
+            conv_in.unsqueeze(0), w_f, bias=bias_f, groups=conv_dim
+        ).squeeze(0)  # [conv_dim, t_req]
+        write_to.linear_conv_state[layer_id] = update_rolling_conv_state(
+            conv_state, x_req
+        ).to(orig_dtype)
+        if activation == "silu":
+            conv_out = F.silu(conv_out)
+        conv_out = conv_out.transpose(0, 1)  # [t_req, conv_dim]
+
+        # 4. Split Q/K/V, L2-normalize Q and K, apply GQA repeat.
+        q_raw, k_raw, v_raw = conv_out.split([key_dim, key_dim, value_dim], dim=-1)
+        q = F.normalize(
+            q_raw.view(t_req, num_k_heads, head_k_dim), p=2, dim=-1, eps=1e-6
+        ) * (head_k_dim ** -0.5)
+        k = F.normalize(
+            k_raw.view(t_req, num_k_heads, head_k_dim), p=2, dim=-1, eps=1e-6
+        )
+        v = v_raw.view(t_req, num_v_heads, head_v_dim)
+        if num_v_heads != num_k_heads:
+            rep = num_v_heads // num_k_heads
+            q = q.repeat_interleave(rep, dim=1)
+            k = k.repeat_interleave(rep, dim=1)
+
+        # 5. Gates & delta-rule recurrence; accumulate per-block affine summary.
+        beta = torch.sigmoid(b[start:end].to(torch.float32))  # [t_req, num_v_heads]
+        g = -torch.exp(a_log_f).unsqueeze(0) * F.softplus(
+            a[start:end].to(torch.float32) + dt_bias_f.unsqueeze(0)
+        )
+        decay = torch.exp(g)  # [t_req, num_v_heads]
+
+        blk_affine: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
+        if layer_id in write_to.linear_affine:
+            wa, wb = write_to.linear_affine[layer_id]
+            blk_affine = (wa.to(device), wb.to(device))
+
+        req_outs = []
+        for t in range(t_req):
+            a_step, b_step = gdn_step_affine(
+                k[t : t + 1], v[t : t + 1], beta[t : t + 1], decay[t : t + 1]
+            )
+            state = torch.matmul(state, a_step) + b_step
+            out_t = torch.matmul(state, q[t : t + 1].unsqueeze(-1)).squeeze(-1)
+            req_outs.append(out_t)
+            blk_affine = (
+                (a_step, b_step)
+                if blk_affine is None
+                else compose_gdn_affine(blk_affine, (a_step, b_step))
+            )
+
+        if blk_affine is not None:
+            write_to.linear_affine[layer_id] = blk_affine
+        outputs.append(torch.cat(req_outs, dim=0))
+
+    if not outputs:
+        return torch.empty(
+            (0, num_v_heads, head_v_dim), dtype=orig_dtype, device=device
+        )
+    return torch.cat(outputs, dim=0).to(orig_dtype)
