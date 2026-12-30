@@ -9,17 +9,24 @@ import Testing
             let headers: [String: String]
             let body: Data
             let contentType: String
+            let error: (any Error & Sendable)?
 
             init(
                 status: Int,
                 headers: [String: String] = [:],
                 body: String,
-                contentType: String = "application/json"
+                contentType: String = "application/json",
+                error: (any Error & Sendable)? = nil
             ) {
                 self.status = status
                 self.headers = headers
                 self.body = Data(body.utf8)
                 self.contentType = contentType
+                self.error = error
+            }
+
+            static func fail(_ error: any Error & Sendable) -> Step {
+                Step(status: 0, body: "", error: error)
             }
         }
 
@@ -52,6 +59,10 @@ import Testing
                 return (Self.steps[idx], urlStr)
             }
             _ = urlString
+            if let err = step.error {
+                client?.urlProtocol(self, didFailWithError: err)
+                return
+            }
             var headers = step.headers
             if headers["Content-Type"] == nil {
                 headers["Content-Type"] = step.contentType
@@ -269,5 +280,63 @@ import Testing
         let backoff2 = TransientHTTPRetry.delayNanoseconds(attempt: 2, retryAfterHeader: nil, jitterValue: 0.0)
         #expect(backoff1 == 450_000_000)
         #expect(backoff2 == 900_000_000)
+    }
+
+    @Test func retriesRemoteCannotConnectToHostOnStreamingAndSucceeds() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.cannotConnectToHost)),
+            .init(
+                status: 200,
+                body: "data: {\"choices\":[{\"delta\":{\"content\":\"Recovered.\"}}]}\n\ndata: [DONE]\n\n",
+                contentType: "text/event-stream"
+            ),
+        ])
+        let executor = UniversalLLMExecutor(retrySleep: { _ in })
+        let result = try await executor.execute(
+            plan: makePlan(endpoint: "https://stub.invalid/v1/chat/completions", streamRequired: true),
+            secret: "sk-test",
+            system: "clean",
+            user: "hello",
+            session: makeStubSession()
+        )
+        #expect(result == "Recovered.")
+        #expect(StubURLProtocol.stats().count == 2)
+    }
+
+    @Test func retriesRemoteNetworkConnectionLostOnNonStreamingAndSucceeds() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.networkConnectionLost)),
+            .init(
+                status: 200,
+                body: #"{"choices":[{"message":{"content":"Recovered non-stream."}}]}"#
+            ),
+        ])
+        let executor = UniversalLLMExecutor(retrySleep: { _ in })
+        let result = try await executor.execute(
+            plan: makePlan(endpoint: "https://stub.invalid/v1/chat/completions", streamRequired: false),
+            secret: "sk-test",
+            system: "clean",
+            user: "hello",
+            session: makeStubSession()
+        )
+        #expect(result == "Recovered non-stream.")
+        #expect(StubURLProtocol.stats().count == 2)
+    }
+
+    @Test func doesNotRetryLoopbackCannotConnectToHost() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.cannotConnectToHost)),
+        ])
+        let executor = UniversalLLMExecutor(retrySleep: { _ in })
+        await #expect(throws: Error.self) {
+            _ = try await executor.execute(
+                plan: makePlan(endpoint: "http://127.0.0.1:11434/v1/chat/completions", streamRequired: false),
+                secret: "sk-test",
+                system: "clean",
+                user: "hello",
+                session: makeStubSession()
+            )
+        }
+        #expect(StubURLProtocol.stats().count == 1)
     }
 }

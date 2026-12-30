@@ -58,6 +58,52 @@ public enum TransientHTTPRetry {
         let delaySeconds = base + base * jitterFraction * j
         return UInt64((delaySeconds * 1_000_000_000).rounded())
     }
+
+    public static func isLoopbackHost(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        return host == "localhost"
+            || host == "127.0.0.1"
+            || host == "::1"
+            || host == "[::1]"
+            || host == "0.0.0.0"
+            || host.hasPrefix("127.")
+            || host.hasSuffix(".local")
+    }
+
+    public static func isRetryableTransportError(_ error: Error, url: URL) -> Bool {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .networkConnectionLost,
+                 .timedOut,
+                 .dnsLookupFailed,
+                 .cannotFindHost,
+                 .secureConnectionFailed,
+                 .notConnectedToInternet:
+                return true
+            case .cannotConnectToHost:
+                return !isLoopbackHost(url)
+            default:
+                return false
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSPOSIXErrorDomain {
+            switch Int32(nsErr.code) {
+            case ECONNRESET, ETIMEDOUT:
+                return true
+            case ECONNREFUSED:
+                return !isLoopbackHost(url)
+            default:
+                break
+            }
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isRetryableTransportError(underlying, url: url)
+        }
+        return false
+    }
 }
 
 private struct HTTPStatusWithRetryAfter: Error {
@@ -737,6 +783,32 @@ public struct UniversalLLMExecutor: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if !emittedAnyDelta.get(),
+               transientAttempt < Self.maxTransientRetries,
+               TransientHTTPRetry.isRetryableTransportError(error, url: url),
+               let delayNs = TransientHTTPRetry.delayNanoseconds(
+                   attempt: transientAttempt + 1,
+                   retryAfterHeader: nil
+               ) {
+                try await retrySleep(delayNs)
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt + 1
+                )
+            }
             if useStream && !plan.streamRequired && !emittedAnyDelta.get() {
                 // Seamless fallback to standard non-streaming POST if a proxy/network drops SSE.
                 let fallbackBody = buildRequestBody(

@@ -97,7 +97,7 @@ import Testing
         /// A press, then the tap that finishes for feature, once the app recorded.
         func dictate(_ start: Int, _ feature: DictationFeature) async throws {
             try command(start, .start)
-            await waitUntil { session.state == .recording }
+            await waitUntil(seconds: 2) { session.state == .recording }
             try command(start + 1, .stop, feature)
             await session.settled()
         }
@@ -270,7 +270,7 @@ import Testing
         #expect(s.state.phase == .ready && s.state.isAlive(at: Date()))
 
         try s.command(1, .start)
-        await waitUntil { s.session.state == .recording }
+        await waitUntil(seconds: 2) { s.session.state == .recording }
         #expect(s.state.phase == .recording)
         try s.command(2, .stop, .translate)
         await s.session.settled()

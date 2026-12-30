@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// A finished recording: 16 kHz mono samples, written as a WAV file for
@@ -59,12 +60,9 @@ public enum WAV {
             storeU8(0x64, at: 36); storeU8(0x61, at: 37); storeU8(0x74, at: 38); storeU8(0x61, at: 39)
             storeU32(UInt32(dataBytes), at: 40)
 
-            let scale = Float(Int16.max)
             samples.withUnsafeBufferPointer { src in
-                for i in 0..<src.count {
-                    let sample = Int16((max(-1, min(1, src[i])) * scale).rounded()).littleEndian
-                    raw.storeBytes(of: sample, toByteOffset: 44 &+ (i &* 2), as: Int16.self)
-                }
+                guard let base = src.baseAddress, let dstBase = raw.baseAddress else { return }
+                writePCM16(src: base, count: src.count, into: dstBase.advanced(by: 44))
             }
         }
         return out
@@ -76,12 +74,46 @@ public enum WAV {
         guard !samples.isEmpty else { return Data() }
         var out = Data(count: samples.count * 2)
         out.withUnsafeMutableBytes { raw in
-            guard let dst = raw.bindMemory(to: Int16.self).baseAddress else { return }
-            for (i, sample) in samples.enumerated() {
-                dst[i] = pcm16(sample)
+            guard let dstBase = raw.baseAddress else { return }
+            samples.withUnsafeBufferPointer { src in
+                guard let base = src.baseAddress else { return }
+                writePCM16(src: base, count: src.count, into: dstBase)
             }
         }
         return out
+    }
+
+    /// Vectorized chunked float-to-PCM16 encoder (`64 KB` float + `32 KB` Int16 scratch buffers
+    /// keep peak memory tiny for the iOS Keyboard Extension while accelerating 60s encode via vDSP).
+    private static func writePCM16(src: UnsafePointer<Float>, count: Int, into dst: UnsafeMutableRawPointer) {
+        guard count > 0 else { return }
+        let chunkSize = 16_384
+        var low: Float = -1.0
+        var high: Float = 1.0
+        var scale: Float = Float(Int16.max)
+        var scratchFloat = [Float](repeating: 0, count: min(chunkSize, count))
+        var scratchInt16 = [Int16](repeating: 0, count: min(chunkSize, count))
+
+        scratchFloat.withUnsafeMutableBufferPointer { fBuf in
+            scratchInt16.withUnsafeMutableBufferPointer { iBuf in
+                guard let fPtr = fBuf.baseAddress, let iPtr = iBuf.baseAddress else { return }
+                var offset = 0
+                while offset < count {
+                    let n = min(chunkSize, count - offset)
+                    let vn = vDSP_Length(n)
+                    vDSP_vclip(src.advanced(by: offset), 1, &low, &high, fPtr, 1, vn)
+                    vDSP_vsmul(fPtr, 1, &scale, fPtr, 1, vn)
+                    vDSP_vfixr16(fPtr, 1, iPtr, 1, vn)
+                    #if _endian(big)
+                    for k in 0..<n {
+                        iPtr[k] = iPtr[k].littleEndian
+                    }
+                    #endif
+                    dst.advanced(by: offset &* 2).copyMemory(from: iPtr, byteCount: n &* 2)
+                    offset += n
+                }
+            }
+        }
     }
 
     /// Decodes raw little-endian 16-bit mono PCM back to normalized float samples (-1...1).
