@@ -220,21 +220,82 @@ def test_batch_isolates_remote_audio_failures(
 
 
 @pytest.mark.usefixtures("connector")
-@pytest.mark.parametrize("error", [RuntimeError("decoder unavailable"), MemoryError()])
+@pytest.mark.parametrize(
+    "kind", ["removed", "uri", "directory", "not-directory", "missing"]
+)
+def test_batch_isolates_missing_audio_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    path = tmp_path / "clip with spaces.wav"
+    if kind == "removed":
+        path.write_bytes(recording(1))
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "not-directory":
+        path.touch()
+        path = path / "child.wav"
+    else:
+        pass
+    source = path.as_uri() if kind == "uri" else str(path)
+    missing = StagePayload("bad", OmniRequest({"audio_path": source}, {}), None)
+
+    def decode(filename: str, **kwargs: object) -> None:
+        assert filename == str(path)
+        if kind == "removed":
+            path.unlink()
+        elif kind == "missing":
+            raise FileNotFoundError(str(path))
+        else:
+            pass
+        raise RuntimeError("failed to open audio")
+
+    monkeypatch.setattr(audio, "load_with_torchaudio", decode)
+    scheduler, calls = make_scheduler(monkeypatch, tmp_path)
+    first, error, last = scheduler.batch_fn(
+        [request("first", recording(1)), missing, request("last", recording(2))]
+    )
+    assert (first.request_id, last.request_id) == ("first", "last")
+    assert len(calls) == 1 and len(calls[0]) == 2
+    assert isinstance(error, ValueError) and generation_error_status_code(error) == 400
+    assert str(tmp_path) not in str(error)
+
+
+@pytest.mark.usefixtures("connector")
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("decoder unavailable"),
+        PermissionError(),
+        MemoryError(),
+        torch.OutOfMemoryError(),
+    ],
+)
 def test_batch_propagates_decoder_failures(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local: bool, error: Exception
 ) -> None:
     def fail(*args: object, **kwargs: object) -> None:
         raise error
 
-    url = "https://audio.example/clip"
-    remote = StagePayload("remote", OmniRequest({"url": url}, {}), None)
-    response = httpx.Response(200, request=httpx.Request("GET", url), content=b"data")
-    monkeypatch.setattr(audio.httpx, "get", lambda *args, **kwargs: response)
+    if local:
+        path = tmp_path / "audio.wav"
+        if not isinstance(error, torch.OutOfMemoryError):
+            path.write_bytes(recording(1))
+        else:
+            pass
+        inputs = {"audio_path": str(path)}
+    else:
+        url = "https://audio.example/clip"
+        inputs = {"url": url}
+        response = httpx.Response(
+            200, request=httpx.Request("GET", url), content=b"data"
+        )
+        monkeypatch.setattr(audio.httpx, "get", lambda *args, **kwargs: response)
+    failed = StagePayload("failed", OmniRequest(inputs, {}), None)
     monkeypatch.setattr(audio, "load_with_torchaudio", fail)
     scheduler, calls = make_scheduler(monkeypatch, tmp_path)
     with pytest.raises(type(error)) as caught:
-        scheduler.batch_fn([remote, request("good", recording(1))])
+        scheduler.batch_fn([failed, request("good", recording(1))])
     assert caught.value is error
     assert not calls
 

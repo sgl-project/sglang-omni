@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from stat import S_ISDIR
+from urllib.parse import unquote, urlparse
 
 import httpx
 import torch
@@ -27,6 +29,7 @@ from sglang_omni.proto import StagePayload
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.audio import (
     decode_audio,
+    has_operational_decoder_cause,
     resample_audio,
     resample_kernel_elements,
 )
@@ -37,18 +40,48 @@ SAMPLE_RATE = 16000
 MAX_RESAMPLE_KERNEL_ELEMENTS = 1 << 20
 
 
+def unavailable_local_file(source: object) -> bool:
+    if not isinstance(source, str) or source.startswith(
+        ("data:", "http://", "https://")
+    ):
+        return False
+    elif source.startswith("file://"):
+        source = unquote(urlparse(source).path)
+    else:
+        pass
+    try:
+        return S_ISDIR(Path(source).stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+
+
 def decode_clip(payload: StagePayload) -> torch.Tensor:
     source = resolve_audio_source(payload)
+    checked = None
     try:
-        audio, sample_rate = decode_audio(
-            police_request_audio(source), source_name="SenseVoiceSmall"
-        )
+        checked = police_request_audio(source)
+        audio, sample_rate = decode_audio(checked, source_name="SenseVoiceSmall")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         # note (Haoyang Ping): Both the connector and HTTP client can include a signed URL in their errors.
         if isinstance(source, str) and source.startswith(("http://", "https://")):
             raise ValueError("could not load remote audio") from None
         else:
             raise
+    except (
+        RuntimeError,
+        FileNotFoundError,
+        NotADirectoryError,
+        IsADirectoryError,
+    ) as exc:
+        # note (Haoyang Ping): TorchCodec reports missing files as RuntimeError. Check the policy-approved path only after decoding fails.
+        if (
+            isinstance(exc, torch.OutOfMemoryError)
+            or has_operational_decoder_cause(exc)
+            or not unavailable_local_file(checked)
+        ):
+            raise
+        else:
+            raise ValueError("expected an existing local audio file") from None
     # note (Haoyang Ping): Bound the filter bank before allocating it. Even a short 16001 Hz clip would need 256 million coefficients.
     if (
         sample_rate <= 0
