@@ -75,6 +75,12 @@ READ_NUMBER = (
     "field=>field.isConnected&&field.ownerDocument.hasFocus()&&field.getRootNode().activeElement===field"
     "&&field.matches('input[type=number]:read-write')?[field.value,field.ownerDocument.getSelection().toString()]:null"
 )
+HOLDS_CODE = """(field, code) => {
+    const root = field.getRootNode();
+    const boxes = [...(field.form || root).querySelectorAll('input[type=number]')];
+    const values = boxes.slice(boxes.indexOf(field)).map(box => box.value);
+    return boxes.length > 1 && values.some((_, i) => values.slice(0, i + 1).join('') === code);
+}"""
 
 # Playwright knows these names only in this case, and the model writes them in lower case too.
 BROWSER_KEYS: dict[str, str] = {
@@ -1210,7 +1216,15 @@ class BrowserActions:
             after = await self.answered(number.evaluate(READ_NUMBER))
             self.check_typing(page, generation)
             actual = Decimal(after[0]) if after and after[0] else None
-            if actual is None or (actual != expected and actual not in amounts):
+            if after is None and text.isdecimal():
+                # Note (Jiaxin Deng): the boxes of a one-time code pass the focus on after each digit.
+                is_entered = await self.answered(number.evaluate(HOLDS_CODE, text))
+                self.check_typing(page, generation)
+            else:
+                is_entered = actual is not None and (
+                    actual == expected or actual in amounts
+                )
+            if not is_entered:
                 raise PlaywrightError(
                     "Could not verify the amount after typing. Check the field before continuing."
                 )
