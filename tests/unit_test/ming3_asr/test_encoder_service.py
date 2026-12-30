@@ -73,6 +73,45 @@ def test_pre_lm_encode_matches_separate_mels() -> None:
         service.encode([short_mel])
 
 
+@pytest.mark.parametrize("max_batch_size", [1, 2])
+def test_timed_out_mel_does_not_delay_the_next_request(max_batch_size: int) -> None:
+    """The worker encoded a queued mel after its caller timed out."""
+    encoder = tiny_encoder()
+    first, expired, last = boundary_mels(encoder, [7, 8, 9])
+    service = Ming3ASRPreLMEncoderService(
+        encoder, max_batch_size=max_batch_size, max_batch_wait_ms=0
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    encoded: list[int] = []
+    original = service.encode_batch
+
+    def encode(requests: list[list[torch.Tensor]]) -> EncodedMelBatch:
+        encoded.extend(mel.shape[0] for request in requests for mel in request)
+        entered.set()
+        assert release.wait(timeout=5)
+        return original(requests)
+
+    service.encode_batch = encode
+    try:
+        running = service.submit([first])
+        assert entered.wait(timeout=5)
+        service.ENCODE_TIMEOUT_S = 0
+        with pytest.raises(TimeoutError):
+            service.encode([expired])
+        pending = service.submit([last])
+        release.set()
+        running.result(timeout=5)
+        result = pending.result(timeout=5)
+        assert service.can_clear_cache()
+    finally:
+        release.set()
+        service.close()
+    assert encoded == [7, 9]
+    with torch.inference_mode():
+        torch.testing.assert_close(result, encoder([last]), rtol=1e-5, atol=1e-5)
+
+
 def test_idle_encoder_releases_completed_request() -> None:
     """The idle encoder kept the last mel and embedding alive until another request arrived."""
     encoder = tiny_encoder()

@@ -87,7 +87,12 @@ class Ming3ASRPreLMEncoderService(
             self.queue.put(QueueEntry(item=mels, future=future))
 
     def encode(self, mels: MelBatch) -> torch.Tensor:
-        return self.submit(mels).result(timeout=self.ENCODE_TIMEOUT_S)
+        future = self.submit(mels)
+        try:
+            return future.result(timeout=self.ENCODE_TIMEOUT_S)
+        except TimeoutError:
+            future.cancel()
+            raise
 
     def drain_batch(
         self,
@@ -116,12 +121,22 @@ class Ming3ASRPreLMEncoderService(
             else:
                 pass
             batch.append(queued)
-        return batch, shutdown
+        # note (shichangs): A caller can time out while the batch is filling.
+        active = []
+        for entry in batch:
+            if entry.future.cancelled():
+                self.mark_entry_settled(entry)
+            else:
+                active.append(entry)
+        return active, shutdown
 
     def next_batch(
         self,
     ) -> tuple[list[QueueEntry[MelBatch, torch.Tensor]], bool]:
-        return self.drain_batch()
+        batch, shutdown = self.drain_batch()
+        while not batch and not shutdown:
+            batch, shutdown = self.drain_batch()
+        return batch, shutdown
 
     @contextlib.contextmanager
     def batch_context(self) -> Iterator[None]:
