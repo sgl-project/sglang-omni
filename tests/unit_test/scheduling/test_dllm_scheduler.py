@@ -429,7 +429,9 @@ def test_unschedulable_single_request_does_not_block_the_queue() -> None:
     """A single request too large for an empty pool used to block all later requests."""
     # note (shichangs): The adder needs more than the prompt, one mask block, generation reserve and one page.
     scheduler = make_chunked_scheduler(193)
-    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=256, token_id_vocab_size=256, is_encoder_decoder=False
+    )
     oversized, fitting = scheduler.waiting_queue
     fitting.sampling_params.max_new_tokens -= 1
     scheduler.outbox = queue.Queue()
@@ -485,7 +487,9 @@ def test_dllm_releases_finished_step_before_idle(
 ) -> None:
     """The idle scheduler kept the finished request and its input and output tensors alive."""
     scheduler = chunked_scheduler
-    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=256, token_id_vocab_size=256, is_encoder_decoder=False
+    )
     scheduler.waiting_queue.pop()
     request = weakref.ref(scheduler.waiting_queue[0])
     tensors: list[weakref.ReferenceType[torch.Tensor]] = []
