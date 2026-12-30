@@ -1071,6 +1071,13 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == "error"
         ]
 
+    def final_captions(self) -> list[dict]:
+        return [
+            event
+            for call in self.gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+
     async def test_button_stop_keeps_only_finished_speech(self) -> None:
         """Stop lost a complete sentence if ASR finished before silence but routing was slow."""
         gateway = self.gateway
@@ -1102,15 +1109,23 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                         await gateway.on_mic(bytes(4096))
                 if case == "discard":
                     await gateway.discard_speech(is_recognizing_discarded=True)
+                elif case == "early":
+                    self.assertEqual(self.final_captions()[-1]["text"], "Read this.")
+                else:
+                    pass
                 await gateway.stop("button")
                 await gateway.stop("button")
-        finals = [
-            event
+        finals = self.final_captions()
+        self.assertEqual(
+            [e["text"] for e in finals], ["Discard", "Read this.", "Next."]
+        )
+        withdrawn = [
+            call.args[0]["discarded_caption_id"]
             for call in gateway.broadcast.await_args_list
-            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+            if "discarded_caption_id" in call.args[0]
         ]
-        self.assertEqual([e["text"] for e in finals], ["Read this.", "Next."])
-        self.assertNotEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertEqual(withdrawn, [finals[0]["caption_id"]])
+        self.assertEqual(len({e["caption_id"] for e in finals}), 3)
 
     async def test_stop_mid_continuation_keeps_completed_words(self) -> None:
         """Stopping a continuation lost the finished words when ASR beat the endpoint."""
@@ -1139,11 +1154,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                     await gateway.stop("button")
                     await gateway.stop("button")
             await gateway.stop("bar")
-        finals = [
-            event
-            for call in gateway.broadcast.await_args_list
-            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
-        ]
+        finals = self.final_captions()
         self.assertEqual(transcribe.await_count, 6)
         self.assertEqual([event["text"] for event in finals], [first, joined, "Next."])
         self.assertEqual(finals[0]["caption_id"], finals[1]["caption_id"])
@@ -1184,6 +1195,49 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids), 3)
         self.assertEqual(ids[0], ids[1])
         self.assertNotEqual(ids[1], ids[2])
+
+    async def test_lost_verdict_withdraws_only_its_caption(self) -> None:
+        """Words the running task could not judge left a permanent line after silence."""
+        gateway = self.gateway
+        gateway.task_words = ["Read the page."]
+        gateway.task = asyncio.create_task(self.resume.wait())
+        self.addCleanup(gateway.task.cancel)
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(gateway, "transcribe", return_value="Read the title."),
+            patch.object(
+                routing, "judge_for_task", side_effect=httpx.ReadTimeout("late")
+            ),
+        ):
+            await self.start_partial_utterance()
+            for _ in range(3):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, 2)
+        self.assertFalse(gateway.task.done())
+        [caption] = self.final_captions()
+        gateway.broadcast.assert_any_await(
+            {
+                "type": "ignored",
+                "reason": "not_heard",
+                "text": "",
+                "discarded_caption_id": caption["caption_id"],
+            }
+        )
+
+    async def test_resumed_speech_cannot_finish_the_previous_partial(self) -> None:
+        """Stopping before the new recognition finished kept the words from a short pause."""
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(self.gateway, "start_connecting"),
+            patch.object(self.gateway, "transcribe", return_value="Read the"),
+        ):
+            await self.start_partial_utterance()
+            await asyncio.wait_for(self.started.wait(), 2)
+            for chunk in [array("h", [2000] * 2048).tobytes()] + [bytes(4096)] * 5:
+                await self.gateway.on_mic(chunk)
+            await self.gateway.stop("button")
+        self.assertFalse(self.final_captions())
 
     async def test_resuming_speech_discards_a_partial_transcription_error(self) -> None:
         transcribe = AsyncMock(side_effect=[httpx.ReadTimeout("early ASR"), "换行"])

@@ -399,7 +399,7 @@ const ttsSources = new Set();
 let activeSpeechId = 0, stoppedSpeechId = 0;
 let mic = null, micRequest = 0, micOpening = false, pendingSpeech = false, dictating = false, ended = false;
 // Dictation can end before Stop arrives. Track what is shown independently of pendingSpeech.
-let speechPreview = null;
+let heardSpeech = null;
 let dictationId = 0, pendingDictation = null;
 let taskActive = false, taskRoute = "", pendingAction = null, requestedAt = 0, taskFrom = 0;
 let pendingQuestionId = null, lastQuestionId = 0, subtitleTimer = null, subtitleRevision = 0, subtitlesBlocked = false;
@@ -490,7 +490,10 @@ function log(text, cls) {
 function caption(text, cls, id) {
   if (id != null) {
     const previous = [...$("captions").children].find(line => line.captionId === id);
-    if (previous) return showText(previous, text);
+    if (previous) {
+      previous.beforeRevision = previous.shownText;
+      return showText(previous, text);
+    }
   }
   const line = document.createElement("div");
   line.captionId = id;
@@ -622,7 +625,7 @@ function startTask(e) {
   const route = taskRoute;
   const title = () => e.text || (route === "dictation" ? texts.dictation : texts.screenTask);
   if (e.text || route === "dictation") {
-    speechPreview = null;
+    heardSpeech = null;
     showText($("heard"), title);
   }
   showText($("task"), title);
@@ -1002,21 +1005,27 @@ ws.onmessage = (message) => {
   if (e.type === "speech_started") {
     pendingDictation = null;
     pendingSpeech = true;
-    speechPreview = "";
+    heardSpeech = e;
     showText($("heard"), () => "…");
     showText($("voiceState"), listeningLabel);
   }
+  if (e.discarded_caption_id != null) {
+    const line = [...$("captions").children].find(row => row.captionId === e.discarded_caption_id);
+    if (line?.beforeRevision) showText(line, line.beforeRevision);
+    else line?.remove();
+    if (heardSpeech?.caption_id !== e.discarded_caption_id) return;
+  }
   const discarded = (e.type === "speech_stopped" && e.discarded) ||
-    (e.type === "ignored" && e.reason === "no_speech") ||
+    (e.type === "ignored" && ["no_speech", "not_heard", "other_voice"].includes(e.reason)) ||
     (e.type === "stopped" && (e.reason === "button" || e.reason === "bar") && !e.new_speech);
-  if (discarded && speechPreview !== null) {
-    speechPreview = null;
+  if (e.discarded_caption_id != null || (discarded && (heardSpeech?.type === "speech_started" || heardSpeech?.partial))) {
+    heardSpeech = null;
     showText($("heard"), () => "—");
-  } else if (e.type === "speech_stopped" && pendingSpeech && speechPreview === "") {
+  } else if (e.type === "speech_stopped" && pendingSpeech && !heardSpeech?.text) {
     showText($("voiceState"), () => texts.phases.recognizing);
   }
   if (e.type === "user_text") {
-    speechPreview = e.partial ? e.text : null;
+    heardSpeech = e;
     showText($("heard"), () => e.text || "—");
     // A dictation action can finish after the next sentence starts. End recognition on the final transcript.
     if (!e.partial && taskActive && taskRoute === "dictation" && pendingQuestionId === null) {

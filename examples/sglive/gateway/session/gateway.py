@@ -599,10 +599,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             blocked
             and event["type"] == "user_text"
             and isinstance(words := event.get("text"), str)
-            and (
-                is_stop(words)
-                or (self.pending_caption and self.pending_caption[1] is event)
-            )
+            and is_stop(words)
         ):
             return
         else:
@@ -869,7 +866,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
-        caption = self.finished_caption() if reason in ("button", "bar") else None
         if reason == "superseded":
             pending = None
         else:
@@ -946,9 +942,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        if caption is not None:
-            await self.broadcast(caption)
-        elif typed_stop is not None:
+        if typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
                 {"type": "user_text", "text": typed_stop, "partial": False}

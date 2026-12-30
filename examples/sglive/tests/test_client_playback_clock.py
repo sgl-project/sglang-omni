@@ -1631,13 +1631,19 @@ emit({type: "front_text", text: "…"});
 say("往上，改成往下。", 1, true);
 const first = rows();
 say("往上，改成往下。", 1);
+emit({type: "speech_started"});
+say("下一句", 2, true);
+emit({type: "ignored", reason: "not_heard", discarded_caption_id: 1});
+const restored = [rows(), getElement("heard").textContent];
+say("往上，改成往下。", 1);
 say("往上，改成往下。", 2);
 say("往上。");
-console.log(JSON.stringify([first, rows()]));
+console.log(JSON.stringify([first, restored, rows()]));
 """
             ),
             [
                 ["你：往上。", "…"],
+                [["你：往上。", "…"], "下一句"],
                 ["你：往上，改成往下。", "…", "你：往上，改成往下。", "你：往上。"],
             ],
         )

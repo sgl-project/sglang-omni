@@ -158,7 +158,6 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
-    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -887,9 +886,7 @@ class Routing:
                     self.doubt(heard)
                 else:
                     pass
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "not_heard"}
-                )
+                await self.broadcast(self.ignored_speech("not_heard"))
                 return
             elif self.pending is asyncio.current_task():
                 self.cancel_held_change()
@@ -960,7 +957,6 @@ class Routing:
                 voice.cancel()
             else:
                 pass
-            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -1322,14 +1318,15 @@ class Routing:
             event["caption_id"] = self.routed.caption
         return event
 
-    def clear_pending_caption(self) -> None:
-        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
-            self.pending_caption = None
-
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            self.clear_pending_caption()
-            await self.broadcast(self.transcript(text, False))
+            event = self.transcript(text, False)
+            if self.routed is None or self.routed.transcript != event:
+                await self.broadcast(event)
+            else:
+                pass
+        else:
+            pass
 
     async def route_utterance(
         self,
@@ -1365,8 +1362,16 @@ class Routing:
         )
         transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
-            if partial and not DESKTOP and self.pending is asyncio.current_task():
-                self.pending_caption = self.pending, self.transcript(text, False)
+            if (
+                not DESKTOP
+                and not from_text
+                and not stopping
+                and self.routed
+                and self.routed.job is asyncio.current_task()
+            ):
+                self.routed.transcript = transcript
+            else:
+                pass
             await self.broadcast(transcript)
         else:
             pass

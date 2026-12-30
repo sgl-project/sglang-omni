@@ -131,6 +131,7 @@ class Heard:
     caption: int | None
     # The part before it, when a long speech was cut between the two: these words go on from those.
     before: Heard | None
+    transcript: dict | None = None
     audio: bytes = b""
     since: float = 0.0
     # When its first sound came, by time.monotonic().
@@ -255,18 +256,6 @@ class Speech:
         else:
             pass
 
-    def finished_caption(self) -> dict | None:
-        """The transcript still waiting for routing, if its own speech reached silence."""
-        if (
-            self.utterance_final is not None
-            and self.utterance_final.is_set()
-            and self.pending_caption
-            and self.pending_caption[0] is self.pending
-        ):
-            return self.pending_caption[1]
-        else:
-            return None
-
     def cut_off_audio(self) -> bytes:
         """The audio of a request that new sound cuts off before it became a task: the speech that begins leads with it."""
         # Note (Jiaxin Deng): new sound used to drop an utterance still being transcribed or routed, so a sentence
@@ -357,6 +346,7 @@ class Speech:
             )
         )
         heard.job, heard.is_talk, heard.is_lost = self.pending, False, False
+        heard.transcript = None
         self.routed = heard
         asyncio.get_running_loop().call_later(
             HEARD_JOB_LIMIT_S, self.give_up, self.pending
@@ -811,6 +801,20 @@ class Speech:
             else:
                 held_audio.clear()
 
+    def ignored_speech(self, reason: str) -> dict:
+        event: dict = {"type": "ignored", "text": "", "reason": reason}
+        part = self.routed
+        if (
+            part
+            and part.job is self.pending
+            and part.transcript
+            and not part.transcript["partial"]
+        ):
+            event["discarded_caption_id"] = part.caption
+        else:
+            pass
+        return event
+
     async def discard_speech(self, is_recognizing_discarded: bool) -> None:
         """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
         had_speech = bool(self.speech)
@@ -837,14 +841,15 @@ class Speech:
         is_spoken = is_recognizing_discarded and self.pending_text is None
         if self.pending and (is_partial or is_spoken):
             # A submitted task goes on running.
+            ignored = self.ignored_speech("no_speech") if is_spoken else None
             task, self.pending = self.pending, None
             self.utterance_final = None
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            if is_spoken:
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "no_speech"}
-                )
+            if ignored is not None:
+                await self.broadcast(ignored)
+            else:
+                pass
         self.hear_next()
         self.release()
         if had_speech:
@@ -962,13 +967,11 @@ class Speech:
                 self.is_tts_interrupted_by_voice = False
                 # Note (Jiaxin Deng): during a screen task the router judges the words, and only its verdict may hold
                 # the task. Elsewhere nothing judges them against a task, so there the sound still holds it.
-                previous_caption = None
                 if is_judged:
                     lead = b""
                     self.note_input()
                 else:
                     lead = self.cut_off_audio()
-                    previous_caption = self.finished_caption() if lead else None
                     self.hold(source=None if self.hooks.hears_user else "speech")
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
@@ -1039,15 +1042,6 @@ class Speech:
             else:
                 pass
             utterance = self.speech
-            if starting and previous_caption is not None:
-                # The next transcript can revise this row, but its speech might be stopped halfway.
-                await self.broadcast(previous_caption)
-                if self.speech is not utterance or not utterance:
-                    return
-                else:
-                    pass
-            else:
-                pass
             if (
                 TTS_BARGE_IN
                 and self.tts is not None
@@ -1135,12 +1129,28 @@ class Speech:
                 pass
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
+                part = self.hearing
                 self.end_part(
                     self.last_speech_end,
                     needs_local_asr and spoken_s >= 0.1 and not self.hooks.hears_user,
                 )
                 self.hooks.on_speech_end()
                 self.release()
+                # Only silence ends the sentence. A cut for judging speech during a task does not.
+                if (
+                    part.job is self.pending
+                    and part.text
+                    and part.transcript
+                    and part.transcript["partial"]
+                ):
+                    part.transcript = {
+                        **part.transcript,
+                        "partial": False,
+                        "caption_id": part.caption,
+                    }
+                    await self.broadcast(part.transcript)
+                else:
+                    pass
                 await self.broadcast(
                     {
                         "type": "speech_stopped",
