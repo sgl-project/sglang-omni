@@ -81,7 +81,19 @@ func (a *app) meetingMTDReady() bool {
 	return a.prefs.Features.Meeting.Speakers && a.meetingDiarizerAvailable()
 }
 
-func (a *app) openMeetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingMTDReady() {
+		return nil, nil
+	}
+	return a.meetingFinalDiarizer(ctx)
+}
+
+// meetingFinalDiarizer serves the final pass, whose caller decides whether
+// speakers are wanted: a recorded meeting checks its setting, an import does not.
+func (a *app) meetingFinalDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingDiarizerAvailable() {
+		return nil, nil
+	}
 	p, opened, err := a.local.ASR(ctx, models.ASRMoss)
 	if err != nil {
 		return nil, err
@@ -94,22 +106,6 @@ func (a *app) openMeetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 		return nil, fmt.Errorf("meeting: %s has no speaker diarization support", models.ASRMoss)
 	}
 	return d, nil
-}
-
-func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
-	if !a.meetingMTDReady() {
-		return nil, nil
-	}
-	return a.openMeetingDiarizer(ctx)
-}
-
-// meetingFinalDiarizer serves the final pass, whose caller decides whether
-// speakers are wanted: a recorded meeting checks its setting, an import does not.
-func (a *app) meetingFinalDiarizer(ctx context.Context) (asr.Diarizer, error) {
-	if !a.meetingDiarizerAvailable() {
-		return nil, nil
-	}
-	return a.openMeetingDiarizer(ctx)
 }
 
 // meetingAutomaticASR is the speech models a meeting on Automatic may

@@ -15,7 +15,6 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -109,17 +108,14 @@ func (m *Manager) Import(ctx context.Context, req ImportRequest, onProgress func
 	pcm = nil // the final pass reads the WAV itself; do not retain a second copy
 	mt.EndedAt = mt.CreatedAt.Add(duration)
 	mt.DurationMS = duration.Milliseconds()
-	mt.Status = store.MeetingFinishing
 	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
 		return cleanup(err)
 	}
 
-	// A live speaker setting belongs to recorded meetings. An import has only
-	// one mixed track and explicitly asked for speakers, so its final pass
-	// requires MTD even when that live setting is off. NoFinalPass is likewise
-	// the recorded-meeting shortcut, not a way to skip an import's only pass.
-	importCfg := m.importSettings(m.cfg)
-	if err := m.reprocess(ctx, id, importCfg, true, onProgress); err != nil {
+	// NoFinalPass is a recorded-meeting shortcut, not a way to skip an
+	// import's only pass; FinalizePass labels ModeImport speakers regardless
+	// of the live speaker setting. reprocess applies this for ModeImport.
+	if err := m.reprocess(ctx, id, true, onProgress); err != nil {
 		markErr := m.markImportInterrupted(ctx, id)
 		return id, errors.Join(err, markErr)
 	}
@@ -149,17 +145,6 @@ func (m *Manager) Import(ctx context.Context, req ImportRequest, onProgress func
 		m.compressLater(current)
 	}
 	return id, err
-}
-
-func (m *Manager) importSettings(cfg Config) Config {
-	settingsFn := cfg.Settings
-	cfg.Settings = func() (out settings.Meeting) {
-		out = settingsFn()
-		out.Speakers = true
-		out.NoFinalPass = false
-		return out
-	}
-	return cfg
 }
 
 func (m *Manager) markImportInterrupted(ctx context.Context, id string) error {

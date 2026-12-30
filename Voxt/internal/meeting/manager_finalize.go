@@ -21,20 +21,12 @@ func (m *Manager) releaseFinalPass(id string) {
 
 // Reprocess reruns the final transcription pass unless it is already running.
 func (m *Manager) Reprocess(ctx context.Context, id string) error {
-	return m.reprocess(ctx, id, m.cfg, false, nil)
+	return m.reprocess(ctx, id, false, nil)
 }
 
 // reprocess is Reprocess with an import's extra progress callback. keepAudio
 // delays ordinary retention until the import's correction and summary finish.
-func (m *Manager) reprocess(ctx context.Context, id string, cfg Config, keepAudio bool, extraProgress func(float64)) error {
-	if keepAudio {
-		privacy := cfg.Privacy
-		cfg.Privacy = func() (out settings.Privacy) {
-			out = privacy()
-			out.KeepAudio = true
-			return out
-		}
-	}
+func (m *Manager) reprocess(ctx context.Context, id string, keepAudio bool, extraProgress func(float64)) error {
 	m.mu.Lock()
 	if _, running := m.finalizing[id]; running {
 		m.mu.Unlock()
@@ -45,9 +37,18 @@ func (m *Manager) reprocess(ctx context.Context, id string, cfg Config, keepAudi
 		return ErrBusy
 	}
 	m.finalizing[id] = finalPass{since: m.cfg.Now()}
+	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)
 
+	if keepAudio {
+		privacy := cfg.Privacy
+		cfg.Privacy = func() (out settings.Privacy) {
+			out = privacy()
+			out.KeepAudio = true
+			return out
+		}
+	}
 	mt, _, err := cfg.Store.Meeting(ctx, id)
 	if err != nil {
 		return err
@@ -62,7 +63,12 @@ func (m *Manager) reprocess(ctx context.Context, id string, cfg Config, keepAudi
 	}
 	retry := mt.Status != store.MeetingDone
 	if mt.Mode == store.MeetingModeImport {
-		cfg = m.importSettings(cfg)
+		settingsFn := cfg.Settings
+		cfg.Settings = func() (out settings.Meeting) {
+			out = settingsFn()
+			out.NoFinalPass = false
+			return out
+		}
 	}
 	if retry { // the lines its failed pass had from the recording
 		cfg.livePieces = m.piecesFor(id)
