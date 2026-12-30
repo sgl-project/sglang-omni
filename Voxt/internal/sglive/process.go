@@ -124,6 +124,10 @@ func (r *Run) SetMic(on bool) { r.send(map[string]bool{"mic": on}) }
 // SetHold keeps all sound from SGLive while Voxt records for itself.
 func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 
+// SetRawMic makes the microphone open without echo cancellation, which macOS
+// applies to the whole device: it makes what Voxt records at that time quiet.
+func (r *Run) SetRawMic(on bool) { r.send(map[string]bool{"raw_mic": on}) }
+
 // StopTask stops what SGLive does, as Esc does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
 
