@@ -761,8 +761,9 @@ class MingTTSSGLangModel(nn.Module):
         prefix: str = "",
     ) -> None:
         super().__init__()
-        # Note(yzxiao): Ming-TTS requires a platform joint-RoPE implementation;
-        # this release provides CUDA. Resolve it before constructing the model.
+        # Resolve the required joint-RoPE kernel before constructing the model.
+        # CPU skips the platform hook because Qwen3-Omni's vision encoder reads it
+        # too and would silently switch to rounded BF16 coefficients.
         if current_platform.is_cpu():
             rope_kernel = rotate_query_key_on_cpu
         else:
