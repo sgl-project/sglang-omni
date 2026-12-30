@@ -82,8 +82,8 @@ func (a *app) openMeetings() {
 		ASR: func(ctx context.Context, src meeting.Source) (meeting.TrackASR, error) {
 			return a.meetingTrackASR(ctx, src)
 		},
-		Diarizer:      a.meetingDiarizer,
-		DiarizerReady: a.meetingMTDReady,
+		Diarizer:      a.meetingFinalDiarizer,
+		DiarizerReady: a.meetingDiarizerAvailable,
 		VoiceModel:    a.voiceModel.Load,
 		VAD:           a.meetingVAD(),
 		Compress:      macx.EncodeAAC,

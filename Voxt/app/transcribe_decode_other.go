@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,20 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
+
+// decodeAudioToWAV writes the same PCM as decodeAudio to wavPath. Only macOS
+// has afconvert; this platform's WAV-only fallback is retained for tests and
+// for importing an already converted recording.
+func decodeAudioToWAV(ctx context.Context, path, wavPath string) error {
+	pcm, err := decodeAudio(path)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.WriteFile(wavPath, asr.WAV(pcm, asr.SampleRate), 0o644)
+}
 
 // decodeAudio is the file's sound as Voxt's PCM (16-bit, mono, 16 kHz).
 // Without macOS's afconvert only WAV files are read; compressed audio

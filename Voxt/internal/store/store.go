@@ -299,6 +299,7 @@ const (
 	MeetingModeMeeting   MeetingMode = "meeting"
 	MeetingModeSubtitles MeetingMode = "subtitles"
 	MeetingModeRecording MeetingMode = "recording"
+	MeetingModeImport    MeetingMode = "import"
 )
 
 // SegmentSource is which audio track produced a segment.

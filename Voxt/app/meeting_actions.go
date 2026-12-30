@@ -13,6 +13,7 @@ type meetingsActions interface {
 	keyActions
 	navigate(path string)
 	startMeeting()
+	meetingImport()
 	requestMeetingFinish()
 	keepMeetingRecording()
 	loadMeetings()

@@ -332,7 +332,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	if state.NoSpeakers = !meetingOthersSpoke(input.Segments); !state.NoSpeakers {
 		state.Voices = meetingVoices(translator, input.Segments, names)
 	}
-	state.SpeakerHelp = stored.Status == store.MeetingDone && stored.Mode == store.MeetingModeMeeting &&
+	state.SpeakerHelp = stored.Status == store.MeetingDone && (stored.Mode == store.MeetingModeMeeting || stored.Mode == store.MeetingModeImport) &&
 		!input.MTDInstalled && len(state.Voices) == 0 && !(state.NoSpeakers && len(input.Segments) > 0)
 	return state
 }
@@ -484,6 +484,8 @@ func meetingSnippet(translator *i18n.Translator, stored store.Meeting) string {
 		return translator.T("System audio only")
 	case store.MeetingModeRecording:
 		return translator.T("Microphone only")
+	case store.MeetingModeImport:
+		return translator.T("Imported recording")
 	default:
 		return translator.T("Microphone and system audio")
 	}

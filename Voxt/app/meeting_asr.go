@@ -50,14 +50,12 @@ func (a *app) meetingMTDInstalled() bool {
 	return false
 }
 
-// meetingMTDReady says whether meetingDiarizer would give MOSS, without
-// loading it: speaker labels on (settings.Meeting.Speakers), installed,
-// and the meeting's language one MTD knows; never on the Neural Engine
-// (meeting_ane.go). Off by default: with MTD the system track waits for the
-// meeting to end, so the summary came about a minute later, and
-// recognition made more errors.
-func (a *app) meetingMTDReady() bool {
-	if a.meetingANE() != nil || !a.prefs.Features.Meeting.Speakers || !a.meetingMTDInstalled() {
+// meetingDiarizerAvailable says whether MOSS can run for this recording:
+// installed, the meeting's language one MTD knows, and not on the Neural
+// Engine (meeting_ane.go). The meeting's live speaker-label setting is
+// deliberately not part of this: an import has its own speaker-labelled pass.
+func (a *app) meetingDiarizerAvailable() bool {
+	if a.meetingANE() != nil || !a.meetingMTDInstalled() {
 		return false
 	}
 	// MTD knows only zh and en: a meeting in another language keeps the
@@ -76,10 +74,14 @@ func (a *app) meetingMTDReady() bool {
 	return true
 }
 
-func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
-	if !a.meetingMTDReady() {
-		return nil, nil
-	}
+// meetingMTDReady says whether a recorded meeting's final pass would give
+// MOSS. Speaker labels are off by default for recordings; imports use
+// meetingDiarizerAvailable instead and always request their speaker pass.
+func (a *app) meetingMTDReady() bool {
+	return a.prefs.Features.Meeting.Speakers && a.meetingDiarizerAvailable()
+}
+
+func (a *app) openMeetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 	p, opened, err := a.local.ASR(ctx, models.ASRMoss)
 	if err != nil {
 		return nil, err
@@ -92,6 +94,22 @@ func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
 		return nil, fmt.Errorf("meeting: %s has no speaker diarization support", models.ASRMoss)
 	}
 	return d, nil
+}
+
+func (a *app) meetingDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingMTDReady() {
+		return nil, nil
+	}
+	return a.openMeetingDiarizer(ctx)
+}
+
+// meetingFinalDiarizer serves the final pass, whose caller decides whether
+// speakers are wanted: a recorded meeting checks its setting, an import does not.
+func (a *app) meetingFinalDiarizer(ctx context.Context) (asr.Diarizer, error) {
+	if !a.meetingDiarizerAvailable() {
+		return nil, nil
+	}
+	return a.openMeetingDiarizer(ctx)
 }
 
 // meetingAutomaticASR is the speech models a meeting on Automatic may

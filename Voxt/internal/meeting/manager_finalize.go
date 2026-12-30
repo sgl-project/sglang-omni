@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -20,6 +21,20 @@ func (m *Manager) releaseFinalPass(id string) {
 
 // Reprocess reruns the final transcription pass unless it is already running.
 func (m *Manager) Reprocess(ctx context.Context, id string) error {
+	return m.reprocess(ctx, id, m.cfg, false, nil)
+}
+
+// reprocess is Reprocess with an import's extra progress callback. keepAudio
+// delays ordinary retention until the import's correction and summary finish.
+func (m *Manager) reprocess(ctx context.Context, id string, cfg Config, keepAudio bool, extraProgress func(float64)) error {
+	if keepAudio {
+		privacy := cfg.Privacy
+		cfg.Privacy = func() (out settings.Privacy) {
+			out = privacy()
+			out.KeepAudio = true
+			return out
+		}
+	}
 	m.mu.Lock()
 	if _, running := m.finalizing[id]; running {
 		m.mu.Unlock()
@@ -30,7 +45,6 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		return ErrBusy
 	}
 	m.finalizing[id] = finalPass{since: m.cfg.Now()}
-	cfg := m.cfg
 	m.mu.Unlock()
 	defer m.releaseFinalPass(id)
 
@@ -47,6 +61,9 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 		return ErrNoRecording // its transcript stays as it is
 	}
 	retry := mt.Status != store.MeetingDone
+	if mt.Mode == store.MeetingModeImport {
+		cfg = m.importSettings(cfg)
+	}
 	if retry { // the lines its failed pass had from the recording
 		cfg.livePieces = m.piecesFor(id)
 	}
@@ -65,7 +82,15 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	s := m.snap
 	m.mu.Unlock()
 	m.notify(s) // an earlier meeting's page shows the pass too (Finishing)
-	err = FinalizePass(ctx, cfg, mt, m.finalizeProgress(id))
+	progress := m.finalizeProgress(id)
+	if extraProgress != nil {
+		finalProgress := progress
+		progress = func(p float64) {
+			finalProgress(p)
+			extraProgress(p)
+		}
+	}
+	err = FinalizePass(ctx, cfg, mt, progress)
 	m.mu.Lock()
 	current = m.id == id
 	if current && err != nil {
@@ -84,7 +109,9 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	if retry {
 		m.dropLivePieces(id)
 	}
-	m.compressLater(mt)
+	if !keepAudio {
+		m.compressLater(mt)
+	}
 	return nil
 }
 
@@ -241,9 +268,11 @@ func (m *Manager) Summarizing(id string) (since time.Time, ok bool) {
 
 // correctAndSummarize corrects the transcript, then summarizes it; a
 // correction that fails leaves the summary to the recognised text.
-func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
+func (m *Manager) correctAndSummarize(ctx context.Context, id string) error {
 	began := time.Now()
+	var first error
 	if err := m.CorrectTranscript(ctx, id); err != nil {
+		first = err
 		m.warn("correct: " + err.Error())
 	}
 	corrected := time.Since(began)
@@ -254,6 +283,7 @@ func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
 		live.cancel()
 	}
 	if err != nil {
+		first = errors.Join(first, err)
 		m.warn("summary: " + err.Error())
 	}
 	if m.cfg.Log != nil {
@@ -266,6 +296,7 @@ func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
 	if m.cfg.Updated != nil {
 		m.cfg.Updated(id)
 	}
+	return first
 }
 
 func (m *Manager) warn(msg string) {

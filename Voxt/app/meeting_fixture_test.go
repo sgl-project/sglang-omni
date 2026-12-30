@@ -356,6 +356,7 @@ func checkMeetingFixtureValues(t *testing.T, locale string, fixtures map[string]
 		if page := fixture.Page; page != nil {
 			for _, item := range page.Items {
 				if item.Meeting != nil {
+					modes[item.Meeting.ModeCode] = true // an imported recording only exists as a stored page
 					statuses[item.Meeting.StatusCode] = true
 					storeModes[item.Meeting.ModeCode] = true
 				}

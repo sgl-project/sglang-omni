@@ -23,6 +23,7 @@ const (
 	ModeSubtitles Mode = "subtitles" // system audio only, as before captions; no longer offered
 	ModeCaptions  Mode = "captions"  // the caption band: microphone and system audio
 	ModeRecording Mode = "recording"
+	ModeImport    Mode = "import" // one imported, speaker-labelled recording
 )
 
 // Source is a recording track within a meeting.
