@@ -24,12 +24,23 @@ class QueueFullError(RuntimeError):
 
     @classmethod
     def from_message(cls, message: str | None) -> Exception:
-        if cls.matches(message):
+        if StreamBacklogFullError.matches(message):
+            return StreamBacklogFullError()
+        elif cls.matches(message):
             # Keep the explanation a capacity error adds after MESSAGE.
             return cls(message)
         else:
             pass
         return RuntimeError(message or "Unknown error")
+
+
+class StreamBacklogFullError(QueueFullError):
+    """An admitted stream was ended because its reader left too much unread, so running it again does not help."""
+
+    MESSAGE = f"{QueueFullError.MESSAGE} The stream was ended because too much of its output was unread."
+
+    def __init__(self) -> None:
+        super().__init__(self.MESSAGE)
 
 
 class AdminDroppedRequestError(RuntimeError):

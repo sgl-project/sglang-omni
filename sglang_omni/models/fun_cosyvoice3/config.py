@@ -99,6 +99,9 @@ class FunCosyVoice3PipelineConfig(PipelineConfig):
     # one reference clip for speaker conditioning.
     required_speech_reference_count: ClassVar[int | None] = 1
     speech_reference_text_excludes_instructions: ClassVar[bool] = True
+    speech_request_validator_factory: ClassVar[str | None] = (
+        f"{_PKG}.speech_text.FunCosyVoice3SpeechRequestValidator"
+    )
 
     stage_config_types: ClassVar[dict[str, type[StageConfig]]] = {
         "tts_engine": EngineStageConfig,

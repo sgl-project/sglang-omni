@@ -300,6 +300,14 @@ curl -X POST http://localhost:8000/v1/audio/speech \
   --output output.pcm
 ```
 
+### Long Text
+
+In one generation the model often stops or skips words when the text takes more than about 30 seconds to say. The server therefore cuts a longer `input` into pieces of up to about 25 seconds, speaks them one after another with the same reference, and returns one result. It cuts at the end of a sentence, or at a comma, line break or space if a single sentence is too long. This applies to buffered, streaming, batch and WebSocket requests. Text that contains control tokens such as `<|endofprompt|>` is not cut.
+
+For a text in pieces, `max_new_tokens` and `seed` apply to each piece, the token usage is the sum over the pieces, and the finish reason is `length` if any piece reached its limit. If the engine sets `max_queued_requests` and the queue is full, a new request is refused as before, but a later piece of a text that has begun waits for a place.
+
+The native MLX server does not cut the text.
+
 ## Generation Parameters
 
 | Parameter | Default | Notes |

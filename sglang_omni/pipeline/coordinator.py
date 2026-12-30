@@ -12,7 +12,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import AsyncIterator, TypedDict, TypeVar
 
-from sglang_omni.admission import AdminDroppedRequestError, QueueFullError
+from sglang_omni.admission import (
+    AdminDroppedRequestError,
+    QueueFullError,
+    StreamBacklogFullError,
+)
 from sglang_omni.config.topology import LogicalProcess, LogicalProcessPlan
 from sglang_omni.pipeline.control_plane import CoordinatorControlPlane
 from sglang_omni.pipeline.replicas import (
@@ -1716,7 +1720,7 @@ class Coordinator(SessionGraphRunner):
                 request_id=failed_request_id,
                 from_stage="coordinator",
                 success=False,
-                error=QueueFullError.MESSAGE,
+                error=StreamBacklogFullError.MESSAGE,
             )
             # note (Haoling Pu): handle_completion ignores a still-owned FAILED request.
             failed_request = self.requests.get(failed_request_id)

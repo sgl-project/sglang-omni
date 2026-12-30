@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
@@ -82,6 +82,21 @@ class UsageInfo:
     engine_time_s: float | None = None
     speech_input_tokens: int | None = None
     speech_output_tokens: int | None = None
+
+    @classmethod
+    def combined(cls, usages: list[UsageInfo | None]) -> UsageInfo | None:
+        """The usage of several generations that make up one result; a count no generation reports stays None."""
+        reported_usages = [asdict(usage) for usage in usages if usage is not None]
+        if not reported_usages:
+            return None
+        else:
+            pass
+        totals: dict[str, int | float | None] = {}
+        for name in reported_usages[0]:
+            counts = [usage[name] for usage in reported_usages]
+            reported_counts = [count for count in counts if count is not None]
+            totals[name] = sum(reported_counts) if reported_counts else None
+        return cls(**totals)
 
     @classmethod
     def from_dict(cls, data: Mapping[str, object] | None) -> "UsageInfo | None":
@@ -174,6 +189,8 @@ class GenerateRequest:
     model: str | None = None
 
     prompt: str | dict[str, object] | None = None
+    # The same prompt in parts to generate one after another and return as one speech result; None generates prompt.
+    prompt_parts: list[str | dict[str, object]] | None = None
     prompt_token_ids: list[int] | None = None
     messages: list[Message] | None = None
 
@@ -197,6 +214,7 @@ class GenerateRequest:
         return {
             "model": self.model,
             "prompt": self.prompt,
+            "prompt_parts": self.prompt_parts,
             "prompt_token_ids": self.prompt_token_ids,
             "messages": [m.to_dict() for m in self.messages] if self.messages else None,
             "sampling": self.sampling.to_dict(),

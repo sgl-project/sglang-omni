@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import uuid
-from collections.abc import Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, replace
 from typing import AsyncIterator, Callable, TypedDict
@@ -13,12 +14,14 @@ from typing import AsyncIterator, Callable, TypedDict
 import msgspec
 import numpy as np
 
+from sglang_omni.admission import QueueFullError, StreamBacklogFullError
 from sglang_omni.client.audio import (
     DEFAULT_SAMPLE_RATE,
     FORMAT_MIME_TYPES,
     audio_output_sample_rate_error,
     audio_to_base64,
     encode_audio,
+    select_audio_delta,
     to_numpy,
 )
 from sglang_omni.client.types import (
@@ -52,7 +55,13 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.scheduling.types import (
+    SpecTokensDetailsDict,
+    chunked_spec_tokens_details,
+)
+
+# A full queue refuses a request at once, so a later speech part asks again at this interval.
+ADMISSION_RETRY_INTERVAL_S = 0.02
 
 
 class EncodeAudioOptions(TypedDict, total=False):
@@ -212,6 +221,14 @@ class Client:
         request_id: str | None = None,
     ) -> AsyncIterator[GenerateChunk]:
         req_id = request_id or str(uuid.uuid4())
+        if request.prompt_parts is not None:
+            combined_stream = self.generate_prompt_parts(request, req_id)
+            async with aclosing(combined_stream):
+                async for chunk in combined_stream:
+                    yield chunk
+            return
+        else:
+            pass
         omni_request = self.build_omni_request(request)
         if request.stream:
             coordinator_stream = self.coordinator.stream(req_id, omni_request)
@@ -227,6 +244,101 @@ class Client:
 
         result = await self.coordinator.submit(req_id, omni_request)
         yield self.result_builder(req_id, result)
+
+    async def generate_prompt_parts(
+        self, request: GenerateRequest, request_id: str
+    ) -> AsyncGenerator[GenerateChunk, None]:
+        """Generate the prompt parts in turn: the audio of each as it arrives, then one final chunk for them all."""
+        assert request.prompt_parts
+        final_chunks: list[GenerateChunk] = []
+        for part_index, prompt in enumerate(request.prompt_parts):
+            part_stream = self.generate_prompt_part(
+                replace(request, prompt=prompt, prompt_parts=None),
+                f"{request_id}-{part_index}",
+                should_wait_for_admission=part_index > 0,
+            )
+            emitted_samples = 0
+            async with aclosing(part_stream):
+                async for chunk in part_stream:
+                    is_final = chunk.finish_reason is not None
+                    audio_data = chunk.audio_data
+                    if request.stream and audio_data is not None:
+                        # note (xinlij): a final waveform can repeat what this part already streamed, and the reader counts samples across all parts.
+                        has_streamed_audio = emitted_samples > 0
+                        unsent_audio, emitted_samples = select_audio_delta(
+                            audio_data,
+                            emitted_samples=emitted_samples,
+                            is_terminal=is_final,
+                        )
+                        if is_final and has_streamed_audio:
+                            audio_data = unsent_audio
+                        else:
+                            pass
+                    else:
+                        pass
+                    if is_final:
+                        final_chunks.append(chunk)
+                    else:
+                        pass
+                    if audio_data is not None:
+                        yield GenerateChunk(
+                            request_id=request_id,
+                            modality=chunk.modality,
+                            audio_data=audio_data,
+                            sample_rate=chunk.sample_rate,
+                        )
+                    else:
+                        pass
+        # note (xinlij): a part cut at its token limit misses words, which the normal end of the last part would hide.
+        reported_chunk = next(
+            (
+                chunk
+                for chunk in final_chunks
+                if chunk.reported_finish_reason == "length"
+            ),
+            final_chunks[-1],
+        )
+        yield replace(
+            reported_chunk,
+            request_id=request_id,
+            audio_data=None,
+            usage=UsageInfo.combined([chunk.usage for chunk in final_chunks]),
+            spec_tokens_details=chunked_spec_tokens_details(
+                [chunk.spec_tokens_details for chunk in final_chunks]
+            ),
+        )
+
+    async def generate_prompt_part(
+        self,
+        request: GenerateRequest,
+        part_request_id: str,
+        *,
+        should_wait_for_admission: bool,
+    ) -> AsyncGenerator[GenerateChunk, None]:
+        """Generate one part, aborting it if the caller leaves; a full queue refuses the first part but only delays a later one."""
+        for attempt_index in itertools.count():
+            attempt_request_id = f"{part_request_id}-{attempt_index}"
+            attempt_stream = self.generate(request, request_id=attempt_request_id)
+            has_started = False
+            try:
+                async for chunk in attempt_stream:
+                    has_started = True
+                    yield chunk
+                return
+            except StreamBacklogFullError:
+                # note (xinlij): this part was admitted, so waiting for room would run it again and again.
+                raise
+            except QueueFullError:
+                # note (xinlij): a later stage can refuse a part whose audio already began, which must not be spoken twice.
+                if has_started or not should_wait_for_admission:
+                    raise
+                else:
+                    pass
+            finally:
+                # note (xinlij): the caller aborts by the whole request's id, which no part runs under.
+                await attempt_stream.aclose()
+                await self.coordinator.abort(attempt_request_id)
+            await asyncio.sleep(ADMISSION_RETRY_INTERVAL_S)
 
     # ------------------------------------------------------------------
     # High-level: non-streaming completion
