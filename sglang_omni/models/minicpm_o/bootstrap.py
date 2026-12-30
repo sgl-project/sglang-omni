@@ -20,8 +20,10 @@ from sglang_omni.models.minicpm_o.components.sglang_thinker import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.generation_batch_policy import (
+    CudaGraphBackend,
     get_decode_cuda_graph_bs,
     get_decode_cuda_graph_max_bs,
+    get_prefill_cuda_graph_backend,
 )
 from sglang_omni.speculative.seeded_dspark import SeededDSparkWorker
 
@@ -59,10 +61,6 @@ def create_talker_scheduler(
     from sglang_omni.scheduling.bootstrap import (
         create_sglang_infrastructure,
         init_sglang_cuda_graphs,
-    )
-    from sglang_omni.scheduling.generation_batch_policy import (
-        CudaGraphBackend,
-        get_prefill_cuda_graph_backend,
     )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from sglang_omni.scheduling.sglang_backend.output_processor import (
@@ -278,6 +276,10 @@ def create_thinker_scheduler(
             model_arch_override="MiniCPMO",
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
+            enable_prefill_input_embeds=(
+                get_prefill_cuda_graph_backend(server_args)
+                == CudaGraphBackend.BREAKABLE
+            ),
             supports_speculative_decoding=True,
             speculative_worker_class=(
                 SeededDSparkWorker if speculative_algorithm.is_dspark() else None
