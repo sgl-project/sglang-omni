@@ -240,3 +240,45 @@ def test_fill_once_holds_quietly_instead_of_a_lead_in_already_heard() -> None:
     # The session has heard that lead-in: the reply waits for the thought and says the answer.
     assert result.fillers == []
     assert texts == ["So the answer is 391."]
+
+
+def test_a_second_split_waits_until_the_call_has_closed_its_response() -> None:
+    order: list[str] = []
+
+    async def run():
+        brain = FakeBrain(["</think>"], lambda said, complete: ("", True))
+
+        async def nothing(*args) -> None:
+            pass
+
+        async def split() -> None:
+            # Closing a response takes a moment: its speech plays out first.
+            order.append("closing")
+            await asyncio.sleep(0.1)
+            order.append("closed")
+
+        released = asyncio.Event()
+        released.set()
+        reply = Reply(
+            brain=brain,
+            conversation=Conversation(instructions="", thinker_instructions=""),
+            voice=Voice(brain, "chelsie", "en", nothing),
+            options=ReplyOptions(),
+            start=nothing,
+            released=released,
+            text=nothing,
+            split=split,
+        )
+        reply.call_sent()
+        # The session closes the response for the call, and the speaker, with a clause just written, asks for the same.
+        closing = asyncio.create_task(reply.split_after_calls())
+        await asyncio.sleep(0.02)
+        await reply.split_after_calls()
+        order.append("speaker goes on")
+        await closing
+        return reply
+
+    reply = asyncio.run(run())
+    # The speaker says its clause only in the new response: never while the old one is still closing.
+    assert order == ["closing", "closed", "speaker goes on"]
+    assert reply.is_after_split

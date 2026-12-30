@@ -425,6 +425,8 @@ class Reply:
         # Calls the client has been sent (call_sent), and those whose response has been closed (split_after_calls)
         self.calls_sent = 0
         self.calls_split = 0
+        # The session closes a call's response from its own task while the reply's loop goes on: one at a time
+        self.split_lock = asyncio.Lock()
 
     @property
     def fillers(self) -> list[str]:
@@ -668,17 +670,19 @@ class Reply:
 
     async def split_after_calls(self) -> None:
         """A call closes the response that made it: what is said after it goes in a new response, however soon its result came back."""
-        if self.calls_sent > self.calls_split:
-            self.calls_split = self.calls_sent
-            if self.split is not None:
-                await self.voice.drain()
-                await self.split()
-                self.result.is_started = False
-                self.is_after_split = True
+        # note (BKtensor): the lock makes a second caller wait until the response is closed. Without it the speaker, finishing a clause while a call closes the response, sent the clause's audio under the new response before that response had started (found by WilsonZheng0327).
+        async with self.split_lock:
+            if self.calls_sent > self.calls_split:
+                self.calls_split = self.calls_sent
+                if self.split is not None:
+                    await self.voice.drain()
+                    await self.split()
+                    self.result.is_started = False
+                    self.is_after_split = True
+                else:
+                    pass
             else:
                 pass
-        else:
-            pass
 
     @property
     def speaker_conversation(self) -> Conversation:
