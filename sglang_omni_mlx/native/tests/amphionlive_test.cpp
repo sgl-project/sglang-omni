@@ -2,24 +2,29 @@
 // Checkpoint-free unit tests + optional PerceptionEngine self-test for
 // AmphionLive native MLX runtime.
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "amphionlive/amphionlive_config.h"
 #include "amphionlive/amphionlive_heads.h"
-#include "amphionlive/amphionlive_kernels.h"
 #include "amphionlive/amphionlive_perception.h"
 #include "amphionlive/amphionlive_session.h"
 #include "common/audio.h"
 #include "common/gpu_turn_gate.h"
 #include "common/realtime_duplex.h"
-#include "mlx/backend/metal/metal.h"
 #include "mlx/mlx.h"
 #include "qwen3_tts/qwen3_tts_model.h"
+#include "qwen3_tts/qwen3_tts_stream.h"
 
 namespace {
 
@@ -155,6 +160,10 @@ void TestSystemPromptLanguageWithInstructions() {
              {"properties", {{"text", {{"type", "string"}}}}},
              {"required", nlohmann::ordered_json::array({"text"})}}}}})}};
 
+  cfg.delegation_prompts_v5_1 = {{"en", "English contract prompt."},
+                                 {"zh", "你是一个语音智能体。"}};
+  cfg.chinese_system_prompts = {
+      {"English QA prompt.", "你是一名乐于助人的语音助手。"}};
   const std::string zh_prompt = amphionlive::RenderSystemPromptText(
       cfg, "delegation", "zh", "Vocabulary: SGLang, vLLM.");
   Expect(zh_prompt.find("你是一个语音智能体") != std::string::npos,
@@ -183,11 +192,14 @@ void TestSystemPromptLanguageWithInstructions() {
   Expect(zh_qa.find("<tools>") == std::string::npos,
          "qa prompt must omit tool schema block");
 
-  cfg.delegation_prompts_v5_1["zh"] = "自定义中文委派提示词。";
-  const std::string zh_override =
-      amphionlive::RenderSystemPromptText(cfg, "delegation", "zh", "");
-  Expect(zh_override.find("自定义中文委派提示词。") != std::string::npos,
-         "zh delegation prompt must prefer checkpoint v5.1 override");
+  cfg.chinese_system_prompts.clear();
+  bool has_thrown = false;
+  try {
+    amphionlive::RenderSystemPromptText(cfg, "qa", "zh", "");
+  } catch (const std::invalid_argument &) {
+    has_thrown = true;
+  }
+  Expect(has_thrown, "a bundle without Chinese prompts must refuse zh");
 
   std::cout << "[PASS] TestSystemPromptLanguageWithInstructions\n";
 }
@@ -250,13 +262,57 @@ void TestGpuTurnGateSafety() {
   std::cout << "[PASS] TestGpuTurnGateSafety\n";
 }
 
-void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
-                                const std::filesystem::path &encoder_dir) {
+void TestGpuTurnGateHandsOver() {
+  using Clock = std::chrono::steady_clock;
+  omni_common::GpuTurnGate gate;
+  std::atomic<bool> cancel{false};
+  std::atomic<int> slice_count{0};
+  const auto run_slice = [&] {
+    return gate.RunBackgroundSlice(5.0, cancel, [&] { ++slice_count; });
+  };
+
+  // A long foreground step lets a waiting slice in when it yields.
+  {
+    omni_common::GpuTurnGate::ForegroundGuard guard(&gate);
+    gate.YieldForeground();
+    Expect(slice_count == 0, "yielding with no slice waiting runs none");
+    std::thread background(run_slice);
+    const auto give_up = Clock::now() + std::chrono::seconds(5);
+    while (slice_count == 0 && Clock::now() < give_up) {
+      gate.YieldForeground();
+    }
+    Expect(slice_count == 1, "a yielding foreground must let a slice run");
+    background.join();
+  }
+
+  // A cancelled slice stops waiting for the foreground.
+  {
+    omni_common::GpuTurnGate::ForegroundGuard guard(&gate);
+    std::atomic<bool> has_run{true};
+    std::thread background([&] { has_run = run_slice(); });
+    cancel = true;
+    gate.NotifyCancel();
+    background.join();
+    Expect(!has_run && slice_count == 1, "a cancelled slice must not run");
+    cancel = false;
+  }
+
+  // A slice too long for every gap still runs in the end.
+  {
+    omni_common::GpuTurnGate::ForegroundGuard guard(
+        &gate, Clock::now() + std::chrono::minutes(1));
+  }
+  Expect(gate.RunBackgroundSlice(1e6, cancel, [&] { ++slice_count; }) &&
+             slice_count == 2,
+         "a slice longer than any gap must not wait forever");
+  std::cout << "[PASS] TestGpuTurnGateHandsOver\n";
+}
+
+void TestDuplexHeadsStepByStep(const std::filesystem::path &model_dir,
+                               const std::filesystem::path &encoder_dir) {
   namespace mx = mlx::core;
   const auto cfg = amphionlive::AmphionLiveConfig::Load(model_dir, encoder_dir);
-  amphionlive::RuntimeOptions opts;
-  opts.heads_bits = 0;
-  amphionlive::DuplexHeads heads(cfg, opts, mx::bfloat16);
+  amphionlive::DuplexHeads heads(cfg, mx::bfloat16);
 
   const int H = cfg.backbone.hidden_size;
   const int D = cfg.encoder_dim;
@@ -302,13 +358,12 @@ void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
                        mx::concatenate(all_user, 1), batch_closed, batch_cache);
   mx::eval(batch_fused);
 
-  // Incremental O(1) path
+  // One frame at a time
   auto fuse_cache = heads.NewFusionCache();
   auto yield_cache = heads.NewYieldCache();
   mx::eval(heads.FuseCached(sys_emb, sys_zero, sys_open, fuse_cache));
 
   float max_fuse_err = 0.0f;
-  std::vector<float> bf16_yield_out;
   for (int t = 0; t < 50; ++t) {
     const mx::array cf = mx::array({closed_steps[t]}, {1, 1}, mx::bool_);
     const mx::array f =
@@ -322,269 +377,13 @@ void TestDuplexHeadsCacheParity(const std::filesystem::path &model_dir,
         mx::astype(ref_t, mx::float32), mx::astype(f, mx::float32))));
     mx::eval(fe);
     max_fuse_err = std::max(max_fuse_err, fe.item<float>());
-    bf16_yield_out.push_back(yl.item<float>());
   }
-  std::cout << "[HEADS PARITY] 50 frames incremental vs batch max_fuse_err="
+  std::cout << "[HEADS] 50 frames incremental vs batch max_fuse_err="
             << max_fuse_err << "\n";
   Expect(max_fuse_err < 0.08f, "incremental cached fusion drift vs batch");
-
-  // Q8 cached parity vs BF16
-  amphionlive::RuntimeOptions q8_opts;
-  q8_opts.heads_bits = 8;
-  amphionlive::DuplexHeads heads_q8(cfg, q8_opts, mx::bfloat16);
-  auto fc_q8 = heads_q8.NewFusionCache();
-  auto yc_q8 = heads_q8.NewYieldCache();
-  mx::eval(heads_q8.FuseCached(sys_emb, sys_zero, sys_open, fc_q8));
-  float q8_max_yield_err = 0.0f;
-  for (int t = 0; t < 50; ++t) {
-    const mx::array cf = mx::array({closed_steps[t]}, {1, 1}, mx::bool_);
-    const mx::array f =
-        heads_q8.FuseCached(text_steps[t], user_steps[t], cf, fc_q8);
-    const mx::array yl = heads_q8.ReadoutYieldLogitCached(
-        hid_steps[t], enc_steps[t], yc_q8, !closed_steps[t], "either");
-    mx::eval({f, yl});
-    q8_max_yield_err = std::max(q8_max_yield_err,
-                                std::abs(bf16_yield_out[t] - yl.item<float>()));
-  }
-  std::cout << "[HEADS PARITY] Q8 vs BF16 max_yield_err=" << q8_max_yield_err
-            << "\n";
-  Expect(q8_max_yield_err < 0.5f, "Q8 yield logit drift vs BF16");
 }
 
-void TestFusedMetalKernelsParity() {
-  namespace mx = mlx::core;
-  mx::random::seed(7);
-
-  auto max_err = [](const mx::array &a, const mx::array &b) -> float {
-    const mx::array d = mx::max(mx::abs(
-        mx::subtract(mx::astype(a, mx::float32), mx::astype(b, mx::float32))));
-    mx::eval(d);
-    return d.item<float>();
-  };
-
-  // 1. FusedAddRmsNormT1 (H=4096, bf16 + fp32 pre-added weight)
-  {
-    const mx::array x =
-        mx::astype(mx::random::normal({1, 1, 4096}), mx::bfloat16);
-    const mx::array y =
-        mx::astype(mx::random::normal({1, 1, 4096}), mx::bfloat16);
-    const mx::array w = mx::add(mx::random::normal({4096}), mx::array(1.0f));
-    const mx::array ref_res = mx::add(x, y);
-    const mx::array ref_norm = mx::astype(
-        mx::fast::rms_norm(mx::astype(ref_res, mx::float32), w, 1e-6f),
-        mx::bfloat16);
-    const auto got = amphionlive::FusedAddRmsNormT1(x, y, w, 1e-6f);
-    const float e1 = max_err(ref_res, got.residual);
-    const float e2 = max_err(ref_norm, got.normed);
-    std::cout << "[KERNEL] FusedAddRmsNormT1 res_err=" << e1
-              << " norm_err=" << e2 << "\n";
-    Expect(e1 < 1e-4f && e2 < 0.02f, "FusedAddRmsNormT1 parity failed");
-  }
-
-  // 2. FusedSwigluSplit (I=12288)
-  {
-    const mx::array gu =
-        mx::astype(mx::random::normal({1, 1, 24576}), mx::bfloat16);
-    const mx::array ref =
-        omni_common::Swiglu(mx::slice(gu, {0, 0, 0}, {1, 1, 12288}),
-                            mx::slice(gu, {0, 0, 12288}, {1, 1, 24576}));
-    const mx::array got = amphionlive::FusedSwigluSplit(gu);
-    const float e = max_err(ref, got);
-    std::cout << "[KERNEL] FusedSwigluSplit max_err=" << e << "\n";
-    Expect(e < 0.05f, "FusedSwigluSplit parity failed");
-  }
-
-  // 3. FusedGdnPreStepT1 (n_k=16, n_v=32, head_dim=128)
-  {
-    const int n_k = 16, n_v = 32, hd = 128;
-    const int conv_dim = (2 * n_k + n_v) * hd; // 8192
-    const int val_dim = n_v * hd;              // 4096
-    const mx::array all = mx::astype(
-        mx::random::normal({1, 1, conv_dim + val_dim + 2 * n_v}), mx::bfloat16);
-    const mx::array prev =
-        mx::astype(mx::random::normal({1, 3, conv_dim}), mx::bfloat16);
-    const mx::array cw =
-        mx::astype(mx::random::normal({conv_dim, 4, 1}), mx::bfloat16);
-    const mx::array alog = mx::random::normal({n_v});
-    const mx::array dtb = mx::astype(mx::random::normal({n_v}), mx::bfloat16);
-
-    // Reference
-    const mx::array qkv = mx::slice(all, {0, 0, 0}, {1, 1, conv_dim});
-    const mx::array b_in = mx::slice(all, {0, 0, conv_dim + val_dim},
-                                     {1, 1, conv_dim + val_dim + n_v});
-    const mx::array a_in = mx::slice(all, {0, 0, conv_dim + val_dim + n_v},
-                                     {1, 1, conv_dim + val_dim + 2 * n_v});
-    const mx::array cin = mx::concatenate({prev, qkv}, 1);
-    const mx::array ref_next = mx::slice(cin, {0, 1, 0}, {1, 4, conv_dim});
-    const mx::array conv_out =
-        omni_common::Silu(mx::conv1d(cin, cw, 1, 0, 1, conv_dim));
-    const double inv_s = std::pow(hd, -0.5);
-    const float l2_eps = static_cast<float>(1e-6 * inv_s * inv_s);
-    const mx::array ref_q = mx::multiply(
-        omni_common::Scalar(inv_s * inv_s, mx::bfloat16),
-        mx::fast::rms_norm(
-            mx::reshape(mx::slice(conv_out, {0, 0, 0}, {1, 1, n_k * hd}),
-                        {1, 1, n_k, hd}),
-            std::nullopt, l2_eps));
-    const mx::array ref_k = mx::multiply(
-        omni_common::Scalar(inv_s, mx::bfloat16),
-        mx::fast::rms_norm(mx::reshape(mx::slice(conv_out, {0, 0, n_k * hd},
-                                                 {1, 1, 2 * n_k * hd}),
-                                       {1, 1, n_k, hd}),
-                           std::nullopt, l2_eps));
-    const mx::array ref_v =
-        mx::reshape(mx::slice(conv_out, {0, 0, 2 * n_k * hd}, {1, 1, conv_dim}),
-                    {1, 1, n_v, hd});
-    const mx::array ref_beta = mx::sigmoid(b_in);
-    const mx::array shifted =
-        mx::add(mx::astype(a_in, mx::float32), mx::astype(dtb, mx::float32));
-    const mx::array ref_decay = mx::exp(
-        mx::multiply(mx::negative(mx::exp(mx::astype(alog, mx::float32))),
-                     mx::logaddexp(shifted, mx::array(0.0f, mx::float32))));
-
-    const auto got =
-        amphionlive::FusedGdnPreStepT1(all, prev, cw, alog, dtb, n_k, n_v, hd);
-    const float eq = max_err(ref_q, got.q);
-    const float ek = max_err(ref_k, got.k);
-    const float ev = max_err(ref_v, got.v);
-    const float ec = max_err(ref_next, got.next_conv);
-    const float ed = max_err(ref_decay, got.decay);
-    const float eb = max_err(ref_beta, got.beta);
-    std::cout << "[KERNEL] FusedGdnPreStepT1 q=" << eq << " k=" << ek
-              << " v=" << ev << " conv=" << ec << " decay=" << ed
-              << " beta=" << eb << "\n";
-    Expect(eq < 0.02f && ek < 0.02f && ev < 0.05f && ec < 1e-5f && ed < 1e-4f &&
-               eb < 0.01f,
-           "FusedGdnPreStepT1 parity failed");
-  }
-
-  // 4. FusedGdnPostRmsSwigluT1 (n_v=32, head_dim=128)
-  {
-    const int conv_dim = 8192, n_v = 32, hd = 128;
-    const mx::array gdu =
-        mx::astype(mx::random::normal({1, 1, n_v, hd}), mx::bfloat16);
-    const mx::array all =
-        mx::astype(mx::random::normal({1, 1, conv_dim + n_v * hd + 2 * n_v}),
-                   mx::bfloat16);
-    const mx::array nw = mx::astype(mx::random::normal({hd}), mx::bfloat16);
-    const mx::array z = mx::reshape(
-        mx::slice(all, {0, 0, conv_dim}, {1, 1, conv_dim + n_v * hd}),
-        {1, 1, n_v, hd});
-    const mx::array normed = mx::fast::rms_norm(gdu, nw, 1e-6f);
-    const mx::array zg = mx::astype(z, mx::float32);
-    const mx::array ref =
-        mx::reshape(mx::astype(mx::multiply(mx::multiply(zg, mx::sigmoid(zg)),
-                                            mx::astype(normed, mx::float32)),
-                               mx::bfloat16),
-                    {1, 1, n_v * hd});
-    const mx::array got = amphionlive::FusedGdnPostRmsSwigluT1(
-        gdu, all, nw, conv_dim, n_v, hd, 1e-6f);
-    const float e = max_err(ref, got);
-    std::cout << "[KERNEL] FusedGdnPostRmsSwigluT1 max_err=" << e << "\n";
-    Expect(e < 0.1f, "FusedGdnPostRmsSwigluT1 parity failed");
-  }
-
-  // 5. FusedAttnPrepT1 + FusedAttnOutputGateT1 (9B shape: H=16, KV=4, D=256,
-  // rot=64, gated)
-  {
-    const int H = 16, KV = 4, D = 256, rot = 64, off = 137;
-    const float theta = 10000000.0f;
-    const mx::array qkv = mx::astype(
-        mx::random::normal({1, 1, H * 2 * D + 2 * KV * D}), mx::bfloat16);
-    const mx::array qw = mx::random::normal({D});
-    const mx::array kw = mx::random::normal({D});
-    const mx::array q_raw = mx::reshape(
-        mx::slice(qkv, {0, 0, 0}, {1, 1, H * 2 * D}), {1, 1, H, 2 * D});
-    const mx::array k_raw = mx::reshape(
-        mx::slice(qkv, {0, 0, H * 2 * D}, {1, 1, H * 2 * D + KV * D}),
-        {1, 1, KV, D});
-    const mx::array v_raw =
-        mx::transpose(mx::reshape(mx::slice(qkv, {0, 0, H * 2 * D + KV * D},
-                                            {1, 1, H * 2 * D + 2 * KV * D}),
-                                  {1, 1, KV, D}),
-                      {0, 2, 1, 3});
-    const mx::array ref_gate = mx::reshape(
-        mx::slice(q_raw, {0, 0, 0, D}, {1, 1, H, 2 * D}), {1, 1, H * D});
-    const mx::array qn =
-        mx::astype(mx::fast::rms_norm(
-                       mx::astype(mx::slice(q_raw, {0, 0, 0, 0}, {1, 1, H, D}),
-                                  mx::float32),
-                       mx::add(qw, mx::array(1.0f)), 1e-6f),
-                   mx::bfloat16);
-    const mx::array kn =
-        mx::astype(mx::fast::rms_norm(mx::astype(k_raw, mx::float32),
-                                      mx::add(kw, mx::array(1.0f)), 1e-6f),
-                   mx::bfloat16);
-    const mx::array ref_q = mx::fast::rope(mx::transpose(qn, {0, 2, 1, 3}), rot,
-                                           false, theta, 1.0f, off);
-    const mx::array ref_k = mx::fast::rope(mx::transpose(kn, {0, 2, 1, 3}), rot,
-                                           false, theta, 1.0f, off);
-
-    const auto got = amphionlive::FusedAttnPrepT1(
-        qkv, qw, kw, H, KV, D, rot, theta, off, 1e-6f, true, true);
-    const float eq = max_err(ref_q, got.q);
-    const float ek = max_err(ref_k, got.k);
-    const float ev = max_err(v_raw, got.v);
-    const float eg = max_err(ref_gate, got.gate);
-    std::cout << "[KERNEL] FusedAttnPrepT1(9B) q=" << eq << " k=" << ek
-              << " v=" << ev << " gate=" << eg << "\n";
-    Expect(eq < 0.05f && ek < 0.05f && ev < 1e-5f && eg < 1e-5f,
-           "FusedAttnPrepT1 parity failed");
-
-    const mx::array att =
-        mx::astype(mx::random::normal({1, H, 1, D}), mx::bfloat16);
-    const mx::array ref_out = mx::multiply(
-        mx::reshape(mx::transpose(att, {0, 2, 1, 3}), {1, 1, H * D}),
-        mx::sigmoid(ref_gate));
-    const mx::array got_out = amphionlive::FusedAttnOutputGateT1(att, got.gate);
-    const float eo = max_err(ref_out, got_out);
-    std::cout << "[KERNEL] FusedAttnOutputGateT1 max_err=" << eo << "\n";
-    Expect(eo < 0.02f, "FusedAttnOutputGateT1 parity failed");
-  }
-
-  // 6. FusedQ4LmHeadArgmax (4-bit g=64 bf16 parity + bias/mask!)
-  {
-    const int N = 4096, K = 4096;
-    const mx::array x =
-        mx::multiply(mx::astype(mx::random::normal({1, 1, K}), mx::bfloat16),
-                     mx::array(0.05f, mx::bfloat16));
-    const mx::array wf =
-        mx::multiply(mx::astype(mx::random::normal({N, K}), mx::bfloat16),
-                     mx::array(0.05f, mx::bfloat16));
-    const auto q = mx::quantize(wf, 64, 4);
-    const mx::array ref =
-        mx::quantized_matmul(x, q[0], q[1], q[2], true, 64, 4);
-
-    // Argmax without bias
-    const mx::array x1 = mx::reshape(x, {1, K});
-    const mx::array ref_flat = mx::reshape(mx::astype(ref, mx::float32), {N});
-    const mx::array ref_idx = mx::argmax(ref_flat, -1);
-    const mx::array got_idx =
-        amphionlive::FusedQ4LmHeadArgmax(x1, q[0], q[1], q[2], -1, 0.0f);
-    mx::eval({ref_idx, got_idx});
-    const int ri = ref_idx.item<int>();
-    const int gi = got_idx.item<int>();
-    std::cout << "[KERNEL] FusedQ4LmHeadArgmax ref=" << ri << " got=" << gi
-              << "\n";
-    Expect(ri == gi, "FusedQ4LmHeadArgmax argmax mismatch");
-
-    // Mask out top index with -inf -> must match 2nd-best!
-    const mx::array idx_arr({ri}, {1}, mx::int32);
-    const mx::array masked = mx::put_along_axis(
-        ref_flat, idx_arr,
-        mx::array({-std::numeric_limits<float>::infinity()}, {1}, mx::float32),
-        0);
-    const mx::array ref_idx2 = mx::argmax(masked, -1);
-    const mx::array got_idx2 = amphionlive::FusedQ4LmHeadArgmax(
-        x1, q[0], q[1], q[2], ri, -std::numeric_limits<float>::infinity());
-    mx::eval({ref_idx2, got_idx2});
-    Expect(ref_idx2.item<int>() == got_idx2.item<int>(),
-           "FusedQ4LmHeadArgmax -inf mask mismatch");
-  }
-  std::cout << "[PASS] TestFusedMetalKernelsParity\n";
-}
-
-void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
+void TestQwen3TtsStreamed(const std::filesystem::path &tts_dir) {
   namespace mx = mlx::core;
   qwen3_tts::Qwen3TtsModel model(tts_dir);
   std::atomic<bool> cancel{false};
@@ -601,27 +400,23 @@ void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
   model.Generate(batch_prompt, sc, 40, cancel,
                  [&](const mx::array &c) { batch_codes.push_back(c); });
 
-  const auto stream_prompt =
-      model.BuildStreamingPrompt("serena", "english", "");
-  const auto prefix = model.PrepareStreamingPrefix(stream_prompt);
+  const auto voice = model.PrepareVoice("serena", "english");
   const std::vector<std::string> deltas = {"The", " capital", " of", " France",
                                            " is", " Paris",   "."};
   std::vector<int> ids;
   for (const auto &d : deltas) {
-    const auto d_ids = model.EncodeTextDelta(d);
+    const auto d_ids = model.EncodeText(d);
     ids.insert(ids.end(), d_ids.begin(), d_ids.end());
   }
   size_t pos = 0;
   std::vector<mx::array> stream_codes;
   model.GenerateStreaming(
-      stream_prompt, sc, 40, cancel,
-      [&]() -> qwen3_tts::StreamingTextToken {
-        if (pos < ids.size()) {
-          return {qwen3_tts::StreamingTextToken::Kind::kToken, ids[pos++]};
-        }
-        return {qwen3_tts::StreamingTextToken::Kind::kEndOfText, 0};
+      voice, sc, 40, cancel,
+      [&] {
+        return pos < ids.size() ? std::optional(ids[pos++]) : std::nullopt;
       },
-      [&](const mx::array &c) { stream_codes.push_back(c); }, nullptr, &prefix);
+      [&](const mx::array &c) { stream_codes.push_back(c); },
+      [](const std::function<void()> &slice) { slice(); });
 
   Expect(!batch_codes.empty() && !stream_codes.empty(),
          "GenerateStreaming produced no frames");
@@ -667,7 +462,60 @@ void TestQwen3TtsStreamingParity(const std::filesystem::path &tts_dir) {
   std::cout << "[VOCODER STATEFUL] frames=" << batch_codes.size()
             << " SNR=" << snr_db << " dB\n";
   Expect(snr_db > 45.0, "Stateful SpeechDecoder::DecodeStep SNR too low");
-  std::cout << "[PASS] TestQwen3TtsStreamingParity\n";
+  std::cout << "[PASS] TestQwen3TtsStreamed\n";
+}
+
+// What a session's client hears of its replies.
+void TestStreamingTtsSession(const std::filesystem::path &tts_dir) {
+  const qwen3_tts::StreamingTtsEngine engine({.model_dir = tts_dir});
+  omni_common::GpuTurnGate gate;
+  std::mutex mutex;
+  std::condition_variable changed;
+  std::map<int, size_t> pcm_bytes;
+  std::map<int, qwen3_tts::SpeechEnd> ends;
+  std::vector<std::pair<bool, int>> speaking;
+  qwen3_tts::StreamingTtsSession session(
+      engine, engine.Voice("", "en"),
+      [&](const qwen3_tts::SpeechChunk &chunk) {
+        std::lock_guard<std::mutex> lock(mutex);
+        pcm_bytes[chunk.reply_id] += chunk.pcm16.size();
+        if (chunk.end.has_value()) {
+          ends[chunk.reply_id] = *chunk.end;
+        } else {
+        }
+        changed.notify_all();
+      },
+      [&](bool is_speaking, int reply_id) {
+        std::lock_guard<std::mutex> lock(mutex);
+        speaking.emplace_back(is_speaking, reply_id);
+      },
+      &gate);
+
+  session.StartReply(1);
+  for (const char *delta : {"The", " capital", " of", " France", " is"}) {
+    session.PushText(1, delta);
+  }
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    Expect(changed.wait_for(lock, std::chrono::seconds(30),
+                            [&] { return pcm_bytes[1] > 0; }),
+           "speech must start before the reply's text has ended");
+  }
+  session.Interrupt();
+  session.PushText(1, " Paris.");
+  session.StartReply(2);
+  session.PushText(2, "Hello there.");
+  session.FinishReply(2);
+  session.WaitIdle();
+  Expect(!ends.contains(1), "an interrupted reply has no last chunk");
+  Expect(ends.contains(2) && ends[2] == qwen3_tts::SpeechEnd::kCompleted &&
+             pcm_bytes[2] > 0,
+         "the reply after an interrupted one must be spoken in full");
+  Expect(speaking ==
+             std::vector<std::pair<bool, int>>{
+                 {true, 1}, {false, 1}, {true, 2}, {false, 2}},
+         "every reply must stop speaking, interrupted or not");
+  std::cout << "[PASS] TestStreamingTtsSession\n";
 }
 
 } // namespace
@@ -676,11 +524,7 @@ int main(int argc, char **argv) {
   TestToolCallXmlParser();
   TestSystemPromptLanguageWithInstructions();
   TestGpuTurnGateSafety();
-  if (mlx::core::metal::is_available()) {
-    TestFusedMetalKernelsParity();
-  } else {
-    std::cout << "[SKIP] TestFusedMetalKernelsParity (Metal unavailable)\n";
-  }
+  TestGpuTurnGateHandsOver();
 
   std::filesystem::path model_dir;
   std::filesystem::path encoder_dir;
@@ -696,10 +540,11 @@ int main(int argc, char **argv) {
     }
   }
   if (!model_dir.empty() && !encoder_dir.empty()) {
-    TestDuplexHeadsCacheParity(model_dir, encoder_dir);
+    TestDuplexHeadsStepByStep(model_dir, encoder_dir);
   }
   if (!talker_dir.empty()) {
-    TestQwen3TtsStreamingParity(talker_dir);
+    TestQwen3TtsStreamed(talker_dir);
+    TestStreamingTtsSession(talker_dir);
   }
 
   if (g_failures > 0) {
