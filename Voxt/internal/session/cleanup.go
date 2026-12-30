@@ -400,7 +400,7 @@ func joinRedo(redo, tail string) string {
 	if redo = snippet.Unmark(redo); redo == "" {
 		return rest
 	}
-	return redo + compose.Space(redo, rest, len(rest) < len(tail)) + rest
+	return redo + compose.Space(redo, rest, tail[:len(tail)-len(rest)]) + rest
 }
 
 // cleanUpOutput runs the language model over text, one request per part.

@@ -119,8 +119,7 @@ func buildParts(in Input, growing bool) ([]Part, error) {
 
 // JoinParts joins the answers of parts, in order (fewer answers than
 // parts: those so far). Empty answers are skipped. Between two answers
-// goes the input's line or paragraph break, else a line break when one
-// of them has lines of its own, else a space or nothing (Space).
+// goes Space, or a line break when one of them has lines of its own.
 func JoinParts(parts []Part, answers []string) string {
 	var b strings.Builder
 	prev, after := "", ""
@@ -130,14 +129,11 @@ func JoinParts(parts []Part, answers []string) string {
 			continue
 		}
 		if prev != "" {
-			switch {
-			case strings.Contains(after, "\n\n"):
-				b.WriteString("\n\n")
-			case strings.Contains(after, "\n") || strings.Contains(prev, "\n") || strings.Contains(a, "\n"):
-				b.WriteString("\n")
-			default:
-				b.WriteString(Space(prev, a, strings.ContainsFunc(after, unicode.IsSpace)))
+			space := Space(prev, a, after)
+			if !strings.Contains(space, "\n") && (strings.Contains(prev, "\n") || strings.Contains(a, "\n")) {
+				space = "\n"
 			}
+			b.WriteString(space)
 		}
 		b.WriteString(a)
 		prev = a
@@ -148,15 +144,21 @@ func JoinParts(parts []Part, answers []string) string {
 	return b.String()
 }
 
-// Space is what goes between two cleaned texts on one line: a space after
+// Space is what goes between two cleaned texts that have the white space sep
+// between them in the input: its line or paragraph break, else a space after
 // Latin script, nothing next to Chinese or Japanese, and between others a
-// space where the input has one (spaced). A closing quote, an ellipsis or a
-// dash is in the script of the text before it, and so are ー and ・.
-func Space(prev, next string, spaced bool) string {
+// space where the input has one. A closing quote, an ellipsis or a dash is in
+// the script of the text before it, and so are ー and ・.
+func Space(prev, next, sep string) string {
 	last, _ := utf8.DecodeLastRuneInString(prev)
 	said, _ := utf8.DecodeLastRuneInString(strings.TrimRight(prev, "”’…—ー・"))
 	first, _ := utf8.DecodeRuneInString(next)
-	if last < utf8.RuneSelf || spaced && !fullWidth(said) && !fullWidth(first) {
+	switch {
+	case strings.Contains(sep, "\n\n"):
+		return "\n\n"
+	case strings.Contains(sep, "\n"):
+		return "\n"
+	case last < utf8.RuneSelf || sep != "" && !fullWidth(said) && !fullWidth(first):
 		return " "
 	}
 	return ""

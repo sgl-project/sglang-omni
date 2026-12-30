@@ -195,6 +195,7 @@ func TestJoinParts(t *testing.T) {
 		{[]string{"हम घर गए।", "然后回家。"}, "हम घर गए।然后回家。"},
 		{[]string{"新しいサーバー", "API も新しい"}, "新しいサーバーAPI も新しい"},
 		{[]string{"- a\n- b", "Then."}, "- a\n- b\nThen."},
+		{[]string{"", "", "- a\n- b", "Then."}, "- a\n- b\n\nThen."},
 		{[]string{" 开会。 "}, "开会。"},
 		{nil, ""},
 	} {

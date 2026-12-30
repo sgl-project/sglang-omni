@@ -60,6 +60,10 @@ func TestLivePolishRedoKeepsTheSpace(t *testing.T) {
 		{"我们周二见。", "我们周二见。", "然后回家。"},
 		{"เราพบกัน…", "เราพบกัน…", " แล้วกลับบ้าน"},
 		{"เราพบกัน…", "เราพบกัน…", "แล้วกลับบ้าน"},
+		{"We met on Tuesday.", "We met on Tuesday.", "\nThen we left."},
+		{"We met on Tuesday.", "We met on Tuesday.", "\n\nThen we left."},
+		{"我们周二见。", "我们周二见。", "\n然后回家。"},
+		{"我们周二见。", "我们周二见。", "\n\n然后回家。"},
 	} {
 		model := &fakeLLM{text: c.cleaned}
 		r := newEarlyUnitRun(t, model, nil)
