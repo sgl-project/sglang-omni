@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -35,6 +36,24 @@ func TestSettingsPreviews(t *testing.T) {
 	frames(tt)
 	if same(before.Pix, tt.Image().Pix) {
 		t.Error("the opacity does not show in the preview")
+	}
+}
+
+// The recording preview used to lose its stop button and text at the right edge.
+func TestRecordingBarPreviewFits(t *testing.T) {
+	form := overlayForm{liveText: true, liveLayout: 1, opacity: 1, margin: 48, radius: 20}
+	state := settingsOverlayViewState{Dark: true, Palette: "#ffc21a"}
+	tt := ui.NewTester(func(c *ui.Context) {
+		overlayPreview(c, &state, &form)
+	}, 493, barPreviewH)
+	for _, width := range []int{493, 380, 700} {
+		tt.SetSize(width, barPreviewH)
+		frames(tt)
+		view, _ := form.preview(&state)
+		r, ok := tt.Find(view.Pill.LiveText)
+		if !ok || r.X < 20 || r.X+r.W > float32(width)-16 {
+			t.Errorf("preview text at width %d: %+v", width, r)
+		}
 	}
 }
 

@@ -5,13 +5,13 @@ package main
 // and the sidebar. A change shows at once.
 
 import (
-	"math"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 const (
@@ -32,33 +32,46 @@ func previewWall(e ui.Element, dark bool) ui.Element {
 }
 
 // overlayPreview is the recording bar's face, drawn by the bar's own code
-// at its own size.
+// at its own size when it fits.
 func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overlayForm) {
 	t := c.Theme()
 	view, style := form.preview(state)
+	box := ui.Column(c.Key("ov-preview")).Height(barPreviewH).Shrink(0).Radius(px(t, radiusCard)).Border(hairline, tok(t).Ink(.08)).Clip().Label(i18n.T("Preview of the recording bar"))
+	const inset = 16
+	// Use the bar's resize path so live text wraps at the preview width.
+	width := box.LayoutBounds().W
+	available := layout.LinesW
+	if width == 0 {
+		c.Invalidate() // Measure again after the first layout.
+	} else {
+		available = min(available, max(layout.PillW, int(width)-2*inset))
+		view.Pill.Frame.W = available
+	}
 	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, Measure: func(key ovSized) (ovMeasured, bool) {
 		w, h := measureText(c, key)
 		return ovMeasured{w, h}, true
 	}})
+	overlay.Width = min(overlay.Width, available)
 	w, h := float32(overlay.Width), float32(overlay.Height)
 	least, most := overlayMargins[0], overlayMargins[len(overlayMargins)-1]
 	off := barPreviewNear + (barPreviewFar-barPreviewNear)*float32(min(max((style.Margin-least)/(most-least), 0), 1))
-	box := ui.Column(c.Key("ov-preview")).Height(barPreviewH).Shrink(0).Radius(px(t, radiusCard)).Border(hairline, tok(t).Ink(.08)).Clip().Label(i18n.T("Preview of the recording bar"))
 	previewWall(box, t.Dark).Children(func() {
 		// Lines of a document, to see how much shows through.
 		ui.Column(c).Absolute().Fill().Padding(16, 40).Gap(13).Children(func() {
 			for i, width := range []float32{.82, .94, .7, .9, .55, .86, .64} {
-				ui.Box(c.Key(i)).Height(8).Width(float32(math.Round(float64(560 * width)))).Radius(4).Background(tok(t).Ink(.16)).Shrink(0)
+				ui.Box(c.Key(i)).Height(8).WidthPercent(100 * width).Radius(4).Background(tok(t).Ink(.16)).Shrink(0)
 			}
 		})
 		y := barPreviewH - h - off
 		if overlay.Top {
 			y = off
 		}
-		row := ui.Row(c.Key("place")).Absolute().Left(0).Right(0).Height(h).Justify(ui.Center)
-		row.Top(row.Animate("y", y, previewMove)).Children(func() {
+		row := ui.Row(c.Key("place")).Absolute().Left(inset).Right(inset).Height(h).Justify(ui.Center)
+		// A newly wrapped line can make the previous position too low.
+		y = min(row.Animate("y", y, previewMove), barPreviewH-h-barPreviewNear)
+		row.Top(y).Children(func() {
 			c.SetTheme(sessionCardTheme(state.Palette, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
-			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
+			ui.Box(c.Key("bar")).FillWidth().MaxWidth(w).Height(h).PassThrough().Children(func() {
 				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)
 				sessionFace(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove), overlay.Height, &view).Children(func() {
