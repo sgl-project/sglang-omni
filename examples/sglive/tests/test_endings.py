@@ -12,6 +12,7 @@ from gateway.bar.state import Bar
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.requests import LOG_PREFIX
+from gateway.remote import TakenOver
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
 from gateway.session.gateway import Gateway
@@ -324,6 +325,7 @@ def test_a_cannot_ending_keeps_the_model_reason() -> None:
     [
         ("Lamp, $90, is the highest on pages 1 and 2.", "Lamp, $90, is the"),
         ("key F7", ""),
+        ("Lamp is the highest.\nclick 100 200 Next", ""),
         ("", ""),
         (httpx.ReadTimeout("slow"), ""),
         ("stop", None),
@@ -362,6 +364,17 @@ def test_a_task_out_of_steps_tells_what_it_found(
         assert [event["status"] for event in done] == ["stuck"]
         assert done[0]["partial_result"].startswith(partial)
         assert bool(done[0]["partial_result"]) == bool(partial)
+
+
+def test_a_user_who_takes_over_at_the_limit_gets_no_partial_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    agent, _, _ = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "CLIENT", True)
+    agent.may_act.set()
+    page = Mock(look=AsyncMock(side_effect=TakenOver("the user moved")))
+    monkeypatch.setattr(Executor, "page", page)
+    assert asyncio.run(agent.partial_result(None, "Find the price", [])) is None
 
 
 @pytest.mark.parametrize("task", ["找最贵的商品", "Find the highest price"])

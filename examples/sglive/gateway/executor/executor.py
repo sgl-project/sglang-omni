@@ -439,18 +439,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
 
     async def partial_result(
         self, client: httpx.AsyncClient, task: str, history: list[str]
-    ) -> str:
-        """What the model can tell once the steps are used up."""
+    ) -> str | None:
+        """What the model can tell once the steps are used up; None if the user ended the task."""
         result = ""
         try:
             async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
                 await asyncio.sleep(browser.SETTLE_S)
                 if CLIENT:
-                    shot = (await self.page.look()).image
+                    look = await self.look_at_client()
+                    if look is None:
+                        return None
+                    shot = look.image
                 else:
                     shot = await self.screenshot()
                 self.remind_before_leaving = False
-                text = await self.step_text(task, history)
+                text = await self.step_text(task, history, controls=())
                 if self.chinese:
                     text += "\nReply in Chinese."
                 reply = self.deltas(client, data_url(shot), text, OUT_OF_STEPS)
@@ -469,7 +472,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             )
             return ""
         result = after_thinking(ActionText().feed(result)).strip()
-        if self.has_refused or self.cut_off or is_command(result):
+        has_command = any(is_command(line) for line in result.splitlines())
+        if self.has_refused or self.cut_off or has_command:
             return ""
         else:
             return result
@@ -3054,7 +3058,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             partial = ""
             if STYLE == "line" and not self.stopped.is_set():
                 partial = await self.partial_result(client, task, history)
-            if self.stopped.is_set():
+            if self.stopped.is_set() or partial is None:
                 return None
         await self.emit(
             {
