@@ -12,6 +12,7 @@ import (
 
 func parseChatCompletions(raw []byte) (asr.Result, error) {
 	var v struct {
+		Usage   json.RawMessage `json:"usage"`
 		Choices []struct {
 			Message struct {
 				Content json.RawMessage `json:"content"`
@@ -29,7 +30,7 @@ func parseChatCompletions(raw []byte) (asr.Result, error) {
 	content := v.Choices[0].Message.Content
 	var text string
 	if json.Unmarshal(content, &text) == nil {
-		return asr.Result{Text: strings.TrimSpace(text)}, nil
+		return asr.Result{Usage: parseSpeechUsage(v.Usage), Text: strings.TrimSpace(text)}, nil
 	}
 	var parts []struct {
 		Text string `json:"text"`
@@ -39,7 +40,7 @@ func parseChatCompletions(raw []byte) (asr.Result, error) {
 		for _, p := range parts {
 			b.WriteString(p.Text)
 		}
-		return asr.Result{Text: strings.TrimSpace(b.String())}, nil
+		return asr.Result{Usage: parseSpeechUsage(v.Usage), Text: strings.TrimSpace(b.String())}, nil
 	}
 	return asr.Result{}, nil
 }
@@ -60,9 +61,10 @@ func parseWithMode(raw []byte, keepDiarize bool) (asr.Result, error) {
 		return res, nil
 	}
 	var v struct {
-		Text     *string `json:"text"`
-		Language string  `json:"language"`
-		Duration float64 `json:"duration"`
+		Usage    json.RawMessage `json:"usage"`
+		Text     *string         `json:"text"`
+		Language string          `json:"language"`
+		Duration float64         `json:"duration"`
 		Segments []struct {
 			Start   float64 `json:"start"`
 			End     float64 `json:"end"`
@@ -114,6 +116,7 @@ func parseWithMode(raw []byte, keepDiarize bool) (asr.Result, error) {
 		}
 	}
 	return asr.Result{
+		Usage:    parseSpeechUsage(v.Usage),
 		Text:     strings.TrimSpace(text),
 		Lang:     v.Language,
 		Duration: time.Duration(v.Duration * float64(time.Second)),
@@ -214,4 +217,30 @@ func isDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+// A provider-specific usage object must never invalidate a transcript.
+func parseSpeechUsage(raw json.RawMessage) asr.Usage {
+	var u struct {
+		asr.Usage
+		Cost       json.RawMessage `json:"cost"`
+		Prompt     int             `json:"prompt_tokens"`
+		Completion int             `json:"completion_tokens"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &u) != nil {
+		return asr.Usage{}
+	}
+	// Chat Completions uses prompt/completion rather than input/output.
+	if u.Input == 0 {
+		u.Input = u.Prompt
+	}
+	if u.Output == 0 {
+		u.Output = u.Completion
+	}
+	// Non-numeric charges may be credit counts. Keep the token details.
+	var usd *float64
+	if json.Unmarshal(u.Cost, &usd) == nil && usd != nil && *usd >= 0 && *usd < 1e6 {
+		u.ReportedUSD = usd
+	}
+	return u.Usage
 }

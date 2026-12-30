@@ -169,6 +169,7 @@ const Bars = 16
 // Snapshot is a session as the UI sees it: a copy, published at each
 // change (Config.OnChange) with an increasing Rev.
 type Snapshot struct {
+	Usage
 	Rev  uint64
 	ID   string
 	Kind Kind

@@ -93,8 +93,23 @@ type SpeakerSegment struct {
 	Final      bool
 }
 
+// Usage is the optional charge and input breakdown returned by a transcription API.
+type Usage struct {
+	// Parts preserves per-upload charges when a long recording is split.
+	Parts        []Usage  `json:"-"`
+	Seconds      float64  `json:"seconds,omitempty"`
+	Input        int      `json:"input_tokens,omitempty"`
+	ReportedUSD  *float64 `json:"cost,omitempty"`
+	InputDetails struct {
+		Audio int `json:"audio_tokens"`
+		Text  int `json:"text_tokens"`
+	} `json:"input_token_details"`
+	Output int `json:"output_tokens"`
+}
+
 // Result is a finished transcription.
 type Result struct {
+	Usage    Usage
 	Text     string
 	Lang     string        // as the speech model reported it, "" when it did not
 	Duration time.Duration // of the audio, when the speech model reported it

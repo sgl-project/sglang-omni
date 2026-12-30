@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -67,9 +68,11 @@ func (a *app) loadActivity() {
 			// entry is written before its end is published, but a count
 			// that read that day before then did not see it.
 			for _, r := range act.pending {
-				if !seen[r.id] {
-					act.log.Add(r.at, r.result)
+				if seen[r.id] {
+					// History counted the text, but has no usage information.
+					r.result.CostOnly = true
 				}
+				act.log.Add(r.at, r.result)
 			}
 			act.pending = nil
 			act.gen++
@@ -116,14 +119,43 @@ func readActivity(ctx context.Context, docs store.Documents, history store.Histo
 
 // recordActivity counts a finished result on today's square.
 func (a *app) recordActivity(s session.Snapshot) {
-	if s.Try || s.State != session.Done || strings.TrimSpace(s.Result) == "" || !a.prefs.Privacy.KeepHistory {
+	if s.Try || (s.State != session.Done && s.State != session.Failed) || !a.prefs.Privacy.KeepHistory {
 		return
 	}
-	act := &a.act
+	costOnly := s.State == session.Failed || strings.TrimSpace(s.Result) == ""
+	if costOnly && !s.Usage.HasUsage() {
+		return
+	}
 	// Its day is its start's, as its History entry's (CreatedAt).
-	result := activityResult{id: s.ID, at: cmp.Or(s.StartedAt, time.Now()), result: activity.Result{
+	audio := s.Timings.Sent
+	if audio <= 0 {
+		audio = s.Timings.Audio
+	}
+	a.addActivity(activityResult{id: s.ID, at: cmp.Or(s.StartedAt, time.Now()), result: activity.Result{
+		Cost: activityCost(s.Usage, audio), CostOnly: costOnly,
 		Chars: countChars(s.Result), Spoken: countChars(s.Raw), Audio: s.Timings.Audio,
-	}}
+	}})
+}
+
+func activityCost(u session.Usage, audio time.Duration) activity.Cost {
+	speech := providers.SpeechCost(u.SpeechSetup, audio, u.SpeechUsage)
+	speechDelta := speech.Value - speech.Spend
+	return activity.Cost{
+		Tracked: true, SpeechMicros: speech.Spend, Micros: speech.Spend + u.LanguageMicros,
+		SpeechValueDelta: speechDelta, ValueDeltaMicros: u.ValueDeltaMicros + speechDelta,
+		MissingValue: u.MissingValue || !speech.ValueKnown, MissingRate: u.MissingRate || !speech.Known,
+	}
+}
+
+func (a *app) recordExtraUsage(at time.Time, usage session.Usage) {
+	if !a.prefs.Privacy.KeepHistory {
+		return
+	}
+	a.addActivity(activityResult{at: at, result: activity.Result{CostOnly: true, Cost: activityCost(usage, 0)}})
+}
+
+func (a *app) addActivity(result activityResult) {
+	act := &a.act
 	if !act.loaded {
 		act.pending = append(act.pending, result)
 		a.loadActivity()

@@ -437,6 +437,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 		}
 		m.rev++
 		r.own.Rev = m.rev
+		r.finishUsage(&r.own)
 		s := r.own.clone()
 		m.bg = slices.DeleteFunc(m.bg, func(b *run) bool { return b == r })
 		queued := r.publishEnd(m.backgroundPub, s, kept)
@@ -457,6 +458,7 @@ func (m *Manager) end(r *run, st State, fn func(*Snapshot), kept func(Snapshot))
 	}
 	m.rev++
 	m.snap.Rev = m.rev
+	r.finishUsage(&m.snap)
 	s := m.snap.clone()
 	queued := r.publishEnd(m.foregroundPub, s, kept)
 	m.mu.Unlock()

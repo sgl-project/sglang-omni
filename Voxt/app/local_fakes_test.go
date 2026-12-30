@@ -90,11 +90,12 @@ func withChat(s *fakeLocal, chat *fakeChat) *fakeLocal {
 // status), streamed in pieces when the request streams, and keeps the
 // requests.
 type fakeChat struct {
-	mu     sync.Mutex
-	text   string
-	texts  []string
-	status int
-	delay  time.Duration
+	reportedUSD *float64
+	mu          sync.Mutex
+	text        string
+	texts       []string
+	status      int
+	delay       time.Duration
 	// stall: after the text, the stream stays open until the request's end.
 	stall bool
 	// chunkDelay: between streamed pieces, instead of 5 ms; above
@@ -163,7 +164,7 @@ func (f *fakeChat) Chat(ctx context.Context, req llm.Request) (llm.Response, err
 		}
 	}
 	return llm.Response{Text: text, FinishReason: llm.FinishStop, Model: fakeLLMModel.ID,
-		Usage: llm.Usage{PromptTokens: 120, CompletionTokens: 6, TotalTokens: 126}}, nil
+		Usage: llm.Usage{ReportedUSD: f.reportedUSD, PromptTokens: 120, CompletionTokens: 6, TotalTokens: 126}}, nil
 }
 
 // requestBody is req as the tests read it: an OpenAI chat request.

@@ -71,9 +71,9 @@ type prefillingBackend struct {
 	calls int
 }
 
-func (b *prefillingBackend) Prefill(context.Context, Request) error {
+func (b *prefillingBackend) Prefill(context.Context, Request) (Response, error) {
 	b.calls++
-	return nil
+	return Response{}, nil
 }
 
 func TestClientPrefillCapabilityReflectsBackend(t *testing.T) {
@@ -81,7 +81,7 @@ func TestClientPrefillCapabilityReflectsBackend(t *testing.T) {
 	if remote.CanPrefill() {
 		t.Fatal("remote wrapper advertises a no-op Prefill as real capability")
 	}
-	if err := remote.Prefill(context.Background(), Request{}); err != nil {
+	if _, err := remote.Prefill(context.Background(), Request{}); err != nil {
 		t.Fatalf("no-op Prefill returned %v", err)
 	}
 
@@ -90,7 +90,7 @@ func TestClientPrefillCapabilityReflectsBackend(t *testing.T) {
 	if !client.CanPrefill() {
 		t.Fatal("backend Prefiller capability was lost through the client")
 	}
-	if err := client.Prefill(context.Background(), Request{}); err != nil || local.calls != 1 {
+	if _, err := client.Prefill(context.Background(), Request{}); err != nil || local.calls != 1 {
 		t.Fatalf("Prefill error %v, calls %d", err, local.calls)
 	}
 }
@@ -357,6 +357,17 @@ func TestRetryPrivateStreamCancellationDuringBackoff(t *testing.T) {
 }
 
 func TestEmptyAnswer(t *testing.T) {
+	usd := .002
+	filtered := step{resp: Response{Provider: "openrouter", Model: "openai/gpt-6-luna", Usage: Usage{ReportedUSD: &usd}},
+		err: newErr(CodeFiltered, "provider", "openrouter")}
+	client := &Client{Backend: &fakeBackend{steps: []step{filtered}}}
+	resp, err := client.Chat(context.Background(), Request{Messages: msgs("x")})
+	if Code(err) != CodeFiltered || resp.Model != filtered.resp.Model || resp.Usage.ReportedUSD == nil || *resp.Usage.ReportedUSD != usd {
+		t.Fatalf("filtered charge: %+v, %v", resp, err)
+	}
+	if after := resp.Usage.Add(Usage{}); after.ReportedUSD == nil || *after.ReportedUSD != usd {
+		t.Fatal("an unmetered retry lost the charge from the first response")
+	}
 	c := &Client{Backend: &fakeBackend{steps: []step{text("<think>only this</think>")}}}
 	if _, err := c.Chat(context.Background(), Request{Messages: msgs("x")}); Code(err) != CodeEmpty {
 		t.Fatalf("err %v", err)

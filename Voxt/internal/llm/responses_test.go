@@ -42,7 +42,7 @@ func rsObject(status string, output []any, usage, details, failure any) map[stri
 }
 
 var rsUsed = map[string]any{
-	"input_tokens": 11, "input_tokens_details": map[string]any{"cached_tokens": 4},
+	"cost": 0.0009, "input_tokens": 11, "input_tokens_details": map[string]any{"cached_tokens": 4, "cache_write_tokens": 3},
 	"output_tokens": 7, "output_tokens_details": map[string]any{"reasoning_tokens": 2}, "total_tokens": 18,
 }
 
@@ -102,7 +102,7 @@ func rsIncomplete(reason string) func(*rsStream, []any) {
 
 func rsFailed(code, message string) func(*rsStream, []any) {
 	return func(s *rsStream, _ []any) {
-		s.emit("response.failed", map[string]any{"response": rsObject("failed", nil, nil, nil, map[string]any{"code": code, "message": message})})
+		s.emit("response.failed", map[string]any{"response": rsObject("failed", nil, rsUsed, nil, map[string]any{"code": code, "message": message})})
 	}
 }
 
@@ -290,7 +290,7 @@ func TestResponsesStream(t *testing.T) {
 	if resp.Text != "Hello" || strings.Join(deltas, "|") != "Hel|lo" || resp.FinishReason != FinishStop || resp.Model != "gpt-reported" || resp.Provider != "openai" {
 		t.Fatalf("resp %+v deltas %q", resp, deltas)
 	}
-	if u := resp.Usage; u.PromptTokens != 11 || u.CompletionTokens != 7 || u.TotalTokens != 18 || u.CachedTokens != 4 || u.Estimated {
+	if u := resp.Usage; u.PromptTokens != 11 || u.CompletionTokens != 7 || u.TotalTokens != 18 || u.CachedTokens != 4 || u.CacheWriteTokens != 3 || u.ReportedUSD == nil || *u.ReportedUSD != .0009 || u.Estimated {
 		t.Errorf("usage %+v", u)
 	}
 	if b := f.requests()[0].Body; b["stream"] != true || b["stream_options"] != nil {
@@ -379,7 +379,10 @@ func TestResponsesStreamFailures(t *testing.T) {
 		"error server code": {rsErrorEvent("server_error", "oops"), CodeServer, true},
 	} {
 		f := newFakeServer(t, rsEvents(tc.end, "par"))
-		_, err := rsChat(t, f, Request{Messages: msgs("hi"), OnDelta: rsNoop})
+		resp, err := rsChat(t, f, Request{Messages: msgs("hi"), OnDelta: rsNoop})
+		if name == "failed server" && (resp.Usage.TotalTokens != 18 || resp.Text != "") {
+			t.Fatalf("failed stream usage: %+v", resp)
+		}
 		e, _ := err.(*Error)
 		if e == nil || e.Code != tc.code || e.Retryable != tc.retryable {
 			t.Errorf("%s: %v (retryable %v)", name, err, e != nil && e.Retryable)

@@ -23,6 +23,7 @@ func (r *run) timedChat(ctx context.Context, client LLM, req llm.Request) (llm.R
 		}
 	}
 	resp, err := client.Chat(ctx, req)
+	r.recordChatCost(resp, err)
 	ttft := "-"
 	if n := first.Load(); n > 0 {
 		ttft = time.Duration(n).Round(time.Millisecond).String()

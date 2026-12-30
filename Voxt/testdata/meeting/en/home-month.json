@@ -43,6 +43,179 @@
       }
     ],
     "activity": {
+      "costs": {
+        "spend": {
+          "label": "Estimated spend",
+          "days": [
+            {
+              "tick": "12/4"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/11"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/18"
+            },
+            {},
+            {
+              "detail": "Dec 20, 2025 · $0.0230\nSpeech recognition $0.0172\nLanguage models $0.0057",
+              "speech": 0.5985401,
+              "language": 0.19916579
+            },
+            {},
+            {
+              "detail": "Dec 22, 2025 · $0.0088\nSpeech recognition $0.0045\nLanguage models $0.0043",
+              "speech": 0.15641293,
+              "language": 0.15015641
+            },
+            {
+              "detail": "Dec 23, 2025 · $0.0242\nSpeech recognition $0.0156\nLanguage models $0.0086",
+              "speech": 0.5432742,
+              "language": 0.29718456
+            },
+            {
+              "detail": "Dec 24, 2025 · $0.0122\nSpeech recognition $0.0093\nLanguage models $0.0029",
+              "speech": 0.32221064,
+              "language": 0.101147026
+            },
+            {
+              "tick": "12/25",
+              "detail": "Dec 25, 2025 · $0.0275\nSpeech recognition $0.0204\nLanguage models $0.0071",
+              "speech": 0.70907193,
+              "language": 0.24817519
+            },
+            {},
+            {},
+            {
+              "detail": "Dec 28, 2025 · $0.0288\nSpeech recognition $0.0188\nLanguage models $0.0100",
+              "speech": 0.65380603,
+              "language": 0.34619394
+            },
+            {
+              "detail": "Dec 29, 2025 · $0.0168\nSpeech recognition $0.0124\nLanguage models $0.0043",
+              "speech": 0.43274245,
+              "language": 0.15015641
+            },
+            {},
+            {
+              "detail": "Dec 31, 2025 · $0.0201\nSpeech recognition $0.0172\nLanguage models $0.0029",
+              "speech": 0.5985401,
+              "language": 0.101147026
+            },
+            {
+              "detail": "Jan 1, 2026 · $0.0180\nSpeech recognition $0.0109\nLanguage models $0.0071",
+              "speech": 0.37747654,
+              "language": 0.24817519
+            },
+            {
+              "tick": "1/2",
+              "detail": "Jan 2, 2026 · $0.0060\nSpeech recognition $0.0045\nLanguage models $0.0015",
+              "speech": 0.15641293,
+              "language": 0.052137643
+            }
+          ],
+          "peak": "$0.0288",
+          "total": "$0.1853"
+        },
+        "value": {
+          "label": "Estimated API value",
+          "days": [
+            {
+              "tick": "12/4"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/11"
+            },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {
+              "tick": "12/18"
+            },
+            {},
+            {
+              "detail": "Dec 20, 2025 · $0.0262\nSpeech recognition $0.0172\nLanguage models $0.0090",
+              "speech": 0.5369504,
+              "language": 0.28157157
+            },
+            {},
+            {
+              "detail": "Dec 22, 2025 · $0.0187\nSpeech recognition $0.0045\nLanguage models $0.0142",
+              "speech": 0.14031805,
+              "language": 0.44340506
+            },
+            {
+              "detail": "Dec 23, 2025 · $0.0308\nSpeech recognition $0.0156\nLanguage models $0.0152",
+              "speech": 0.48737139,
+              "language": 0.47240412
+            },
+            {
+              "detail": "Dec 24, 2025 · $0.0155\nSpeech recognition $0.0093\nLanguage models $0.0062",
+              "speech": 0.2890552,
+              "language": 0.19363892
+            },
+            {
+              "tick": "12/25",
+              "detail": "Dec 25, 2025 · $0.0275\nSpeech recognition $0.0204\nLanguage models $0.0071",
+              "speech": 0.6361085,
+              "language": 0.22263798
+            },
+            {},
+            {},
+            {
+              "detail": "Dec 28, 2025 · $0.0321\nSpeech recognition $0.0188\nLanguage models $0.0133",
+              "speech": 0.5865295,
+              "language": 0.41347054
+            },
+            {
+              "detail": "Dec 29, 2025 · $0.0168\nSpeech recognition $0.0124\nLanguage models $0.0043",
+              "speech": 0.38821328,
+              "language": 0.13470533
+            },
+            {},
+            {
+              "detail": "Dec 31, 2025 · $0.0267\nSpeech recognition $0.0172\nLanguage models $0.0095",
+              "speech": 0.5369504,
+              "language": 0.29653883
+            },
+            {
+              "detail": "Jan 1, 2026 · $0.0213\nSpeech recognition $0.0109\nLanguage models $0.0104",
+              "speech": 0.33863422,
+              "language": 0.3255379
+            },
+            {
+              "tick": "1/2",
+              "detail": "Jan 2, 2026 · $0.0060\nSpeech recognition $0.0045\nLanguage models $0.0015",
+              "speech": 0.14031805,
+              "language": 0.046772685
+            }
+          ],
+          "peak": "$0.0321",
+          "total": "$0.2216"
+        },
+        "range": "Dec 4, 2025 – Jan 2, 2026"
+      },
       "stats": [
         {
           "value": "222",
@@ -59,6 +232,11 @@
         {
           "value": "—",
           "label": "Latency"
+        },
+        {
+          "is_cost": true,
+          "value": "$0.1853",
+          "label": "Estimated spend"
         }
       ],
       "weekdays": [

@@ -50,7 +50,11 @@ func (r *run) warmPrefill() {
 	}
 	go func() {
 		start := r.now()
-		if err := prefiller.Prefill(prefillContext, request); err != nil {
+		resp, err := prefiller.Prefill(prefillContext, request)
+		if resp.Provider != "" {
+			r.recordChatCost(resp, err)
+		}
+		if err != nil {
 			if prefillContext.Err() == nil {
 				r.logf("info", "warming the language model up: %v", err)
 			}

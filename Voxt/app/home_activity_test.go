@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/activity"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -67,8 +70,9 @@ func TestActivityCountsHistoryThenSessions(t *testing.T) {
 	end("done", session.Snapshot{State: session.Done, Result: "Hello."})
 	end("try", session.Snapshot{State: session.Done, Result: "Hello.", Try: true})
 	end("failed", session.Snapshot{State: session.Failed})
+	end("rejected", session.Snapshot{State: session.Failed, Usage: session.Usage{LanguageMicros: 12000}})
 	end("blank", session.Snapshot{State: session.Done, Result: "  "})
-	if got := a.act.log.Get(now); got.Count != 1 {
+	if got := a.act.log.Get(now); got.Count != 1 || got.Cost.Micros != 12000 {
 		t.Fatalf("today: %+v", got)
 	}
 	untilActivity(t, tt, "the log stored with today", func() bool {
@@ -144,7 +148,7 @@ func TestHomeStatsPeriods(t *testing.T) {
 	now := time.Date(2026, 3, 10, 0, 30, 0, 0, zone)
 	var log activity.Log
 	for _, ago := range []int{-1, 0, 6, 7, 29, 30, 89, 90} {
-		log.Add(now.AddDate(0, 0, -ago), activity.Result{Chars: 120, Spoken: 120, Audio: time.Minute})
+		log.Add(now.AddDate(0, 0, -ago), activity.Result{Chars: 120, Spoken: 120, Audio: time.Minute, Cost: activity.Cost{Tracked: true, Micros: 1000, ValueDeltaMicros: 500}})
 	}
 	for _, tc := range []struct{ period, count, label, menuPeriod string }{
 		{"1d", "120", "1 day", "1d"},
@@ -158,7 +162,16 @@ func TestHomeStatsPeriods(t *testing.T) {
 		{"unknown", "480", "30 days", ""},
 	} {
 		state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{Activity: log, ActivityRead: true, Now: now, StatsRange: tc.period})
+		count, err := strconv.Atoi(tc.count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := int64(count / 120)
+		chart := state.Activity.Costs
 		stats := state.Activity.Stats
+		if chart == nil || chart.Spend.Total != homeCostAmount(n*1000) || chart.Value.Total != homeCostAmount(n*1500) || stats[4].Value != chart.Spend.Total {
+			t.Fatalf("range %s: unexpected costs %+v", tc.period, chart)
+		}
 		if stats[1].Value != tc.count || stats[1].Label != tc.label || stats[1].Period != tc.menuPeriod || stats[0].Value != "120" || stats[2].Value != "120" {
 			t.Errorf("%q: %+v", tc.period, stats)
 		}
@@ -309,11 +322,15 @@ func TestActivityPendingSeenByTheCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.act = homeActivity{loading: true} // the count is on its way
-	a.recordActivity(session.Snapshot{ID: "counted", State: session.Done, Result: "In the history.", StartedAt: now})
-	a.recordActivity(session.Snapshot{ID: "missed", State: session.Done, Result: "Written after the count.", StartedAt: now})
+	a.recordActivity(session.Snapshot{ID: "counted", State: session.Done, Usage: session.Usage{LanguageMicros: 800}, Result: "In the history.", StartedAt: now})
+	a.recordActivity(session.Snapshot{ID: "missed", State: session.Done, Usage: session.Usage{LanguageMicros: 1200}, Result: "Written after the count.", StartedAt: now})
+	a.recordExtraUsage(now, session.Usage{LanguageMicros: 400})
 	a.act.loading = false
 	a.loadActivity()
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
+	if got := a.act.log.Get(now).Cost.Micros; got != 2400 || a.act.log.Cost.Micros != got {
+		t.Fatalf("pending costs: day %d, total %d", got, a.act.log.Cost.Micros)
+	}
 	if got := a.act.log.Get(now).Count; got != 2 {
 		t.Fatalf("today counted %d, want the history's entry once and the missed result", got)
 	}
@@ -328,4 +345,118 @@ func activeDays(log activity.Log) int {
 		}
 	}
 	return n
+}
+
+func TestHomeSessionCosts(t *testing.T) {
+	a := new(app)
+	a.prefs.Privacy.KeepHistory = true
+	a.act.loaded = true
+	now := time.Now()
+	total := func() homeActivityStatViewState {
+		t.Helper()
+		data, err := a.act.log.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, err := activity.Unmarshal(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := buildHomeViewState(i18n.NewTranslator("en"), homeViewStateInput{Activity: log, ActivityRead: true, KeepHistory: true, Now: now})
+		stats := state.Activity.Stats
+		return stats[len(stats)-1]
+	}
+	s := session.Snapshot{State: session.Done, Result: "hello", StartedAt: now, Timings: session.Timings{Audio: time.Minute}}
+	a.recordActivity(s)
+	if got := total(); got.Value != "$0.00" {
+		t.Fatal(got)
+	}
+	s.SpeechSetup = settings.Provider{ID: "openai", Model: "gpt-transcribe"}
+	// A minute was sent after trimming silence from a longer recording.
+	s.Timings.Audio, s.Timings.Sent = 2*time.Minute, time.Minute
+	s.LanguageMicros = 500
+	a.recordActivity(s)
+	s.Timings.Audio, s.Timings.Sent = time.Minute, 0
+	s.SpeechSetup = settings.Provider{ID: "gemini", Model: "gemini-transcribe-live-1"}
+	s.LanguageMicros = 0
+	a.recordActivity(s)
+	if got := total(); !got.IsCost || got.Value != "$0.0114" || got.Label != "Estimated spend" {
+		t.Fatal(got)
+	}
+	s.MissingRate = true
+	s.Timings.Audio = 0
+	a.recordActivity(s)
+	if got := total(); got.Value != "$0.0114" || got.Label != "Estimated spend (partial)" {
+		t.Fatal(got)
+	}
+}
+
+func TestHomeRetryUsage(t *testing.T) {
+	a := new(app)
+	a.act.loaded = true
+	a.prefs.Privacy.KeepHistory = true
+	now := time.Now()
+	yesterday := now.AddDate(0, 0, -1)
+	a.recordActivity(session.Snapshot{State: session.Done, Result: "first", StartedAt: yesterday, Timings: session.Timings{Audio: time.Minute}})
+	before := a.act.log.Get(yesterday)
+	usage := session.Usage{LanguageMicros: 12000, SpeechSetup: settings.Provider{ID: "openai", Model: "gpt-transcribe"}}
+	usage.SpeechUsage.Seconds = 40
+	a.recordExtraUsage(now, usage)
+	a.prefs.Privacy.KeepHistory = false
+	a.recordExtraUsage(now, usage)
+	day := a.act.log.Get(now)
+	if day.Cost.Micros != 15000 || day.Cost.SpeechMicros != 3000 || a.act.log.Cost.Micros != 15000 {
+		t.Fatalf("retry costs %+v", day.Cost)
+	}
+	if day.Count != 0 || day.AudioMS != 0 || day.Chars != 0 || a.act.log.Get(yesterday) != before {
+		t.Fatal("retry changed activity counts")
+	}
+}
+
+func TestHomeDailySpend(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.Local)
+	tr := i18n.NewTranslator("en")
+	log := activity.Log{Cost: activity.Cost{Tracked: true, Micros: 90000}}
+	add := func(back int, cost activity.Cost) {
+		log.Add(now.AddDate(0, 0, -back), activity.Result{Cost: cost})
+	}
+	add(30, activity.Cost{Tracked: true, Micros: 30000})
+	add(0, activity.Cost{Tracked: true})
+	first := activity.DayKey(now.AddDate(0, 0, -29))
+	if homeDailyCosts(tr, log, now, first).Spend.Total != "$0.00" {
+		t.Fatal("old totals and free activity should not draw bars")
+	}
+	add(29, activity.Cost{Tracked: true, Micros: 2000, SpeechMicros: 2000})
+	add(0, activity.Cost{Tracked: true, Micros: 1000, SpeechMicros: 1000, SpeechValueDelta: -1000, ValueDeltaMicros: -1000})
+	add(0, activity.Cost{Tracked: true, Micros: 3000})
+	data, err := log.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := activity.Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	costs := homeDailyCosts(tr, restored, now, first)
+	if costs.Value.Total != "$0.0050" || costs.Value.Days[29].Speech != 0 || costs.Value.Days[29].Language != 1 {
+		t.Fatal("API value must use the speech reference amount")
+	}
+	chart := costs.Spend
+	if len(chart.Days) != 30 || chart.Total != "$0.0060" || chart.Peak != "$0.0040" {
+		t.Fatalf("unexpected 30-day spend: %+v", chart)
+	}
+	if chart.Days[0].Speech != 0.5 || chart.Days[1].Detail != "" || chart.Days[29].Speech != 0.25 || chart.Days[29].Language != 0.75 {
+		t.Fatalf("unexpected daily segments: %+v", chart.Days)
+	}
+	add(5, activity.Cost{Tracked: true, MissingRate: true})
+	if got := homeDailyCosts(i18n.NewTranslator("zh-Hans"), log, now, first).Spend.Label; got != "预计支出（部分）" {
+		t.Fatal(got)
+	}
+	add(0, activity.Cost{Tracked: true, MissingRate: true, MissingValue: true})
+	partial := homeDailyCosts(tr, log, now, first)
+	detail := partial.Spend.Days[29].Detail
+	if !strings.Contains(detail, "Speech recognition $0.0010") || !strings.Contains(detail, "Language models $0.0030") ||
+		!strings.Contains(partial.Value.Days[29].Detail, "Language models $0.0030") {
+		t.Fatalf("partial breakdown: %q", detail)
+	}
 }

@@ -782,3 +782,30 @@ func TestOpenAIEffortFromSent(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenRouterReportedCost(t *testing.T) {
+	reply := oaText("hola")
+	reply["usage"] = map[string]any{"cost": 0.012}
+	empty := map[string]any{"model": "openai/gpt-6-luna", "usage": reply["usage"]}
+	f := newFakeServer(t, jsonReply(200, reply), jsonReply(200, empty))
+	c := &Client{Backend: NewOpenAI(presetAt(t, "openrouter", f.srv.URL), "sk-test", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Model: "test", Messages: msgs("hi")})
+	if err != nil || resp.Usage.ReportedUSD == nil || *resp.Usage.ReportedUSD != .012 {
+		t.Fatalf("usage %+v, err %v", resp.Usage, err)
+	}
+	resp, err = c.Chat(context.Background(), Request{Model: "test", Messages: msgs("hi")})
+	if Code(err) != CodeBadResponse || resp.Model != "openai/gpt-6-luna" || resp.Usage.ReportedUSD == nil || *resp.Usage.ReportedUSD != .012 {
+		t.Fatalf("missing choices: %+v, %v", resp, err)
+	}
+}
+
+func TestDeepSeekCacheUsage(t *testing.T) {
+	reply := oaText("hola")
+	reply["usage"] = map[string]any{"prompt_tokens": 120, "prompt_cache_hit_tokens": 100, "completion_tokens": 5, "cost": map[string]any{"credits": 20}}
+	f := newFakeServer(t, jsonReply(200, reply))
+	c := &Client{Backend: NewOpenAI(presetAt(t, "deepseek", f.srv.URL), "sk-test", f.srv.Client())}
+	resp, err := c.Chat(context.Background(), Request{Model: "deepseek-flash", Messages: msgs("hi")})
+	if err != nil || resp.Usage.CachedTokens != 100 || resp.Usage.TotalTokens != 125 || resp.Usage.ReportedUSD != nil || resp.RequestedModel != "deepseek-flash" {
+		t.Fatalf("response %+v, err %v", resp, err)
+	}
+}

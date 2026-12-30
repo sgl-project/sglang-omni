@@ -367,7 +367,8 @@ func TestSessionUseCounts(t *testing.T) {
 // brings the automatic title back. While a title is typed the cancel
 // shortcut ends the typing, not the card.
 func TestSessionTitleAndRename(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two", "\"Autumn rain haiku.\"\nIt is about rain.", "three"}}
+	usd := .001
+	chat := &fakeChat{reportedUSD: &usd, texts: []string{"one", "two", "\"Autumn rain haiku.\"\nIt is about rain.", "three"}}
 	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 	sessionsOn(a)
 	a.newSession()
@@ -376,6 +377,10 @@ func TestSessionTitleAndRename(t *testing.T) {
 		t.Fatalf("the instruction a title is asked for: %q", got)
 	}
 	a.pump("the model's title", func() bool { return a.slots[1].title == "Autumn rain haiku" })
+	a.pump("activity loaded", func() bool { return a.act.loaded })
+	if got := a.act.log.Cost.Micros; got != 3000 {
+		t.Fatalf("two rewrites and one automatic title: got %d micros", got)
+	}
 	if got := chipLine(a); got != "1 | 2 Autumn rain haiku*" {
 		t.Fatalf("titled: %q", got)
 	}

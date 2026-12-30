@@ -15,6 +15,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -43,6 +44,7 @@ func (a *app) askSessionTitle(id int, text string) {
 	}
 	request := llm.Request{Messages: []llm.Message{{Role: llm.System, Content: sessionTitlePrompt}, {Role: llm.User, Content: "Message to name:\n" + text}}}
 	timeout := sessionTitleTimeout
+	config, started := a.prefs, time.Now()
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
@@ -51,11 +53,16 @@ func (a *app) askSessionTitle(id int, text string) {
 			return
 		}
 		response, err := chat.Chat(ctx, request)
+		usage, metered := session.ChatUsage(config, response, err, started)
 		title := titleOfAnswer(response.Text)
-		if err != nil || title == "" {
-			return
-		}
-		a.post(func() { a.setSessionTitle(id, text, title) })
+		a.post(func() {
+			if metered && config.Privacy.KeepHistory {
+				a.recordExtraUsage(started, usage)
+			}
+			if err == nil && title != "" {
+				a.setSessionTitle(id, text, title)
+			}
+		})
 	})
 }
 

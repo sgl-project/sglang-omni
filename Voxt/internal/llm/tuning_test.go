@@ -49,14 +49,20 @@ func TestOutputPerInput(t *testing.T) {
 func TestWarmUpPrefill(t *testing.T) {
 	req := Request{Model: "m", Messages: []Message{{Role: System, Content: "Clean up the text."}, {Role: User, Content: "<text></text>"}}}
 	for _, on := range []bool{true, false} {
-		f := newFakeServer(t, jsonReply(200, oaText("x")))
+		reply := oaText("x")
+		reply["usage"] = map[string]any{"cost": 0.001, "prompt_tokens": 100, "completion_tokens": 1}
+		f := newFakeServer(t, jsonReply(200, reply))
 		p := presetAt(t, Custom, f.srv.URL)
 		p.Generation.WarmUp = on
 		c := &Client{Backend: NewOpenAI(p, "k", f.srv.Client())}
 		if c.CanPrefill() != on {
 			t.Fatalf("warm-up %t: CanPrefill %t", on, c.CanPrefill())
 		}
-		if err := c.Prefill(context.Background(), req); err != nil {
+		resp, err := c.Prefill(context.Background(), req)
+		if on && (resp.Usage.ReportedUSD == nil || *resp.Usage.ReportedUSD != .001 || resp.Usage.PromptTokens != 100) {
+			t.Fatalf("missing warm-up usage: %+v", resp.Usage)
+		}
+		if err != nil {
 			t.Fatalf("warm-up %t: %v", on, err)
 		}
 		got := f.requests()

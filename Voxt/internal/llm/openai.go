@@ -54,16 +54,27 @@ type oaMessage struct {
 }
 
 type oaUsage struct {
-	PromptTokens     int           `json:"prompt_tokens"`
-	CompletionTokens int           `json:"completion_tokens"`
-	TotalTokens      int           `json:"total_tokens"`
-	PromptDetails    *tokenDetails `json:"prompt_tokens_details"`
+	PromptCacheHitTokens int             `json:"prompt_cache_hit_tokens"`
+	Cost                 json.RawMessage `json:"cost"`
+	PromptTokens         int             `json:"prompt_tokens"`
+	CompletionTokens     int             `json:"completion_tokens"`
+	TotalTokens          int             `json:"total_tokens"`
+	PromptDetails        *tokenDetails   `json:"prompt_tokens_details"`
 }
 
-// note (luojiaxuan): tokenDetails is a usage's breakdown of the prompt: the part read from
-// the service's prompt cache.
+// Both counts are subsets of the total input tokens.
 type tokenDetails struct {
-	CachedTokens int `json:"cached_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens"`
+}
+
+// A provider-specific cost object must not invalidate an otherwise usable answer.
+func reportedUSD(raw json.RawMessage) *float64 {
+	var usd *float64
+	if len(raw) == 0 || json.Unmarshal(raw, &usd) != nil || usd == nil || *usd < 0 || *usd >= 1e6 {
+		return nil
+	}
+	return usd
 }
 
 func (u *oaUsage) usage() Usage {
@@ -74,11 +85,16 @@ func (u *oaUsage) usage() Usage {
 	if t == 0 {
 		t = u.PromptTokens + u.CompletionTokens
 	}
-	cached := 0
+	cached, writes := u.PromptCacheHitTokens, 0
 	if u.PromptDetails != nil {
-		cached = u.PromptDetails.CachedTokens
+		cached = max(cached, u.PromptDetails.CachedTokens)
+		writes = u.PromptDetails.CacheWriteTokens
 	}
-	return Usage{PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens, TotalTokens: t, CachedTokens: cached}
+	return Usage{
+		ReportedUSD: reportedUSD(u.Cost), TotalTokens: t,
+		PromptTokens: u.PromptTokens, CompletionTokens: u.CompletionTokens,
+		CachedTokens: cached, CacheWriteTokens: writes,
+	}
 }
 
 func (o *OpenAI) body(req Request, model string, stream, streamUsage, extra bool) map[string]any {
@@ -279,13 +295,18 @@ relax:
 	} else {
 		out, err = o.readOne(ctx, resp.Body, req.Timeout)
 	}
-	if err != nil {
+	if err != nil && out.Usage == (Usage{}) {
 		return Response{}, err
 	}
 	if out.Model == "" {
 		out.Model = model
 	}
 	out.Provider = o.preset.ID
+	out.RequestedModel = model
+	if err != nil {
+		out.Text = ""
+		return out, err
+	}
 	out.Effort = sentEffort(sent)
 	out.Latency = time.Since(start)
 	out.ImagesDropped = imagesDropped
@@ -407,14 +428,14 @@ func (o *OpenAI) readOne(ctx context.Context, body io.Reader, timeout time.Durat
 		e.Err = err
 		return Response{}, e
 	}
+	out := Response{Model: r.Model, Usage: r.Usage.usage()}
 	if len(r.Error) > 0 && string(r.Error) != "null" {
-		return Response{}, o.chatFailure(r)
+		return out, o.chatFailure(r)
 	}
 	if len(r.Choices) == 0 || r.Choices[0].Message == nil {
-		return Response{}, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no choices")
+		return out, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no choices")
 	}
 	c := r.Choices[0]
-	out := Response{Model: r.Model, Usage: r.Usage.usage()}
 	if c.Message.Content != nil {
 		out.Text = *c.Message.Content
 	}
@@ -469,15 +490,15 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 			perr = e
 			return false
 		}
-		if len(r.Error) > 0 && string(r.Error) != "null" {
-			perr = o.chatFailure(r)
-			return false
-		}
 		if r.Model != "" {
 			out.Model = r.Model
 		}
 		if r.Usage != nil {
 			out.Usage = r.Usage.usage()
+		}
+		if len(r.Error) > 0 && string(r.Error) != "null" {
+			perr = o.chatFailure(r)
+			return false
 		}
 		for _, c := range r.Choices {
 			if multipleChoices && c.Index != 0 {
@@ -497,19 +518,19 @@ func (o *OpenAI) readStream(ctx context.Context, body io.Reader, onDelta func(st
 		return true
 	})
 	if perr != nil {
-		return Response{}, perr
+		return out, perr
 	}
 	if err != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
+		return out, ctxErr(ctx, o.preset.ID, err, timeout)
 	}
 	if ctx.Err() != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
+		return out, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
 	}
 	if !done && out.FinishReason == "" {
 		// The stream ended without [DONE] or a finish reason: truncated.
 		e := newErr(CodeNetwork, "provider", o.preset.ID, "detail", "stream ended early")
 		e.Retryable = true
-		return Response{}, e
+		return out, e
 	}
 	out.Text = text.String()
 	if out.Text == "" && refused {
@@ -564,13 +585,12 @@ func thinks(p Preset, model string, req Request) bool {
 // Prefill sends req for one output token when the service's warm-up is
 // on (Generation.WarmUp): the service reads the prompt into its cache, and
 // a chat starting the same way reads it from there. Off, it sends nothing.
-func (o *OpenAI) Prefill(ctx context.Context, req Request) error {
+func (o *OpenAI) Prefill(ctx context.Context, req Request) (Response, error) {
 	if !o.preset.Generation.WarmUp {
-		return nil
+		return Response{}, nil
 	}
 	req.warmUp, req.OnDelta = true, nil
-	_, err := o.Chat(ctx, req)
-	return err
+	return o.Chat(ctx, req)
 }
 
 // CanPrefill: whether Prefill sends anything (llm.PrefillCapability).

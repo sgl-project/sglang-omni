@@ -68,6 +68,9 @@ type Config struct {
 	// not block (post it to the UI). Snapshots may arrive out of order:
 	// keep the highest Rev.
 	OnChange func(Snapshot)
+	// OnExtraUsage reports history retries and late model responses that
+	// cannot be included in a completed snapshot. It must not block.
+	OnExtraUsage func(time.Time, Usage)
 	// Log writes a line about a session: never its text unless the
 	// settings allow it (Privacy.LogText).
 	Log func(level, msg string)

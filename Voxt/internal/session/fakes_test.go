@@ -323,18 +323,19 @@ func (f *fakeFile) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Res
 // streamed in pieces of chunk runes to OnDelta (0: in one), each after
 // pause; err fails every request, or only request failOn (from 1).
 type fakeLLM struct {
-	text      string
-	texts     []string
-	err       error
-	failOn    int
-	failDelta string
-	hang      bool
-	hangOn    int    // with hang: only the hangOn-th request hangs (0: all)
-	hangDelta string // with hang: the delta streamed before hanging ("Half an ans" when empty)
-	chunk     int
-	pause     time.Duration
-	finish    string // the response's FinishReason
-	drop      bool   // the response reports the images dropped (llm.Response.ImagesDropped)
+	text        string
+	texts       []string
+	err         error
+	failOn      int
+	failDelta   string
+	failedUsage llm.Usage
+	hang        bool
+	hangOn      int    // with hang: only the hangOn-th request hangs (0: all)
+	hangDelta   string // with hang: the delta streamed before hanging ("Half an ans" when empty)
+	chunk       int
+	pause       time.Duration
+	finish      string // the response's FinishReason
+	drop        bool   // the response reports the images dropped (llm.Response.ImagesDropped)
 	// copyExample answers with the earlier assistant message when there is
 	// one, as a model that repeats the prompt's example does.
 	copyExample bool
@@ -388,7 +389,7 @@ func (f *fakeLLM) Chat(ctx context.Context, req llm.Request) (llm.Response, erro
 		if req.OnDelta != nil && failDelta != "" {
 			req.OnDelta(failDelta)
 		}
-		return llm.Response{}, f.err
+		return llm.Response{Usage: f.failedUsage}, f.err
 	}
 	if req.OnDelta == nil && f.pause > 0 {
 		select {

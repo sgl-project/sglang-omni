@@ -84,15 +84,20 @@ func messagesImage(jpeg []byte) map[string]any {
 // msUsage is a Messages API usage: input_tokens counts only the prompt
 // tokens neither read from nor written to the cache.
 type msUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	Cost                     json.RawMessage `json:"cost"`
+	InputTokens              int             `json:"input_tokens"`
+	OutputTokens             int             `json:"output_tokens"`
+	CacheCreationInputTokens int             `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int             `json:"cache_read_input_tokens"`
 }
 
 func (u msUsage) usage() Usage {
 	prompt := u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens
-	return Usage{PromptTokens: prompt, CompletionTokens: u.OutputTokens, TotalTokens: prompt + u.OutputTokens, CachedTokens: u.CacheReadInputTokens}
+	return Usage{
+		ReportedUSD: reportedUSD(u.Cost), TotalTokens: prompt + u.OutputTokens,
+		PromptTokens: prompt, CompletionTokens: u.OutputTokens,
+		CachedTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens,
+	}
 }
 
 type msError struct {
@@ -167,11 +172,15 @@ func (o *OpenAI) readMessage(ctx context.Context, body io.Reader, timeout time.D
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return Response{}, o.badResponse(raw, err)
 	}
+	out := Response{Model: r.Model}
+	if r.Usage != nil {
+		out.Usage = r.Usage.usage()
+	}
 	if r.Error != nil {
-		return Response{}, o.messagesFailure(r.Model, *r.Error)
+		return out, o.messagesFailure(r.Model, *r.Error)
 	}
 	if r.StopReason == nil {
-		return Response{}, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no stop_reason")
+		return out, newErr(CodeBadResponse, "provider", o.preset.ID, "detail", "no stop_reason")
 	}
 	var text strings.Builder
 	for _, block := range r.Content {
@@ -179,10 +188,7 @@ func (o *OpenAI) readMessage(ctx context.Context, body io.Reader, timeout time.D
 			text.WriteString(block.Text)
 		}
 	}
-	out := Response{Model: r.Model, Text: text.String(), FinishReason: normFinish(*r.StopReason)}
-	if r.Usage != nil {
-		out.Usage = r.Usage.usage()
-	}
+	out.Text, out.FinishReason = text.String(), normFinish(*r.StopReason)
 	return out, nil
 }
 
@@ -216,6 +222,9 @@ func (o *OpenAI) readMessagesStream(ctx context.Context, body io.Reader, onDelta
 				out.FinishReason = normFinish(ev.Delta.StopReason)
 			}
 			if u := ev.Usage; u != nil { // the counts so far
+				if len(u.Cost) > 0 {
+					usage.Cost = u.Cost
+				}
 				usage.InputTokens = max(usage.InputTokens, u.InputTokens)
 				usage.OutputTokens = max(usage.OutputTokens, u.OutputTokens)
 				usage.CacheCreationInputTokens = max(usage.CacheCreationInputTokens, u.CacheCreationInputTokens)
@@ -234,20 +243,21 @@ func (o *OpenAI) readMessagesStream(ctx context.Context, body io.Reader, onDelta
 		}
 		return true
 	})
+	out.Usage = usage.usage()
 	if perr != nil {
-		return Response{}, perr
+		return out, perr
 	}
 	if err != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, err, timeout)
+		return out, ctxErr(ctx, o.preset.ID, err, timeout)
 	}
 	if ctx.Err() != nil {
-		return Response{}, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
+		return out, ctxErr(ctx, o.preset.ID, ctx.Err(), timeout)
 	}
 	if !done {
 		e := newErr(CodeNetwork, "provider", o.preset.ID, "detail", "stream ended early")
 		e.Retryable = true
-		return Response{}, e
+		return out, e
 	}
-	out.Text, out.Usage = text.String(), usage.usage()
+	out.Text = text.String()
 	return out, nil
 }

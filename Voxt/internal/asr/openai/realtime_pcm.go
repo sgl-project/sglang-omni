@@ -3,6 +3,8 @@ package openai
 import (
 	"encoding/binary"
 	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 )
 
 func (s *realtimeStream) trackItemLocked(id string) {
@@ -120,4 +122,20 @@ func resamplePCM16(pcm []byte, inRate, outRate int) []byte {
 		binary.LittleEndian.PutUint16(out[i*2:], uint16(int16(val)))
 	}
 	return out
+}
+
+// Keep empty turns alongside metered ones so partial charges stay visible.
+// If none were metered, the caller can price the recording by duration.
+func (s *realtimeStream) transcriptionUsageLocked() asr.Usage {
+	var usage asr.Usage
+	metered := false
+	for _, id := range s.itemOrder {
+		part := s.usageByItem[id]
+		metered = metered || part.InputDetails.Audio > 0 || part.Seconds > 0 || part.ReportedUSD != nil
+		usage.Parts = append(usage.Parts, part)
+	}
+	if !metered {
+		return asr.Usage{}
+	}
+	return usage
 }

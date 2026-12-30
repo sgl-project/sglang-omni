@@ -21,9 +21,9 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// run is one session. Its fields are the session goroutine's, but for
-// ended (Manager.mu) and what is atomic or a channel.
+// run belongs to the session goroutine except ended (Manager.mu), cost, atomics and channels.
 type run struct {
+	cost     sessionCost
 	m        *Manager
 	id       string
 	req      StartRequest

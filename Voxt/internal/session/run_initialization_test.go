@@ -338,7 +338,7 @@ type blockedPrefillLLM struct {
 	calls   atomic.Int32
 }
 
-func (m *blockedPrefillLLM) Prefill(ctx context.Context, _ llm.Request) error {
+func (m *blockedPrefillLLM) Prefill(ctx context.Context, _ llm.Request) (llm.Response, error) {
 	m.calls.Add(1)
 	select {
 	case m.started <- struct{}{}:
@@ -346,9 +346,9 @@ func (m *blockedPrefillLLM) Prefill(ctx context.Context, _ llm.Request) error {
 	}
 	select {
 	case <-m.release:
-		return nil
+		return llm.Response{}, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return llm.Response{}, ctx.Err()
 	}
 }
 

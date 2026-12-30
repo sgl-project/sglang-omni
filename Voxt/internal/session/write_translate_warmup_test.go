@@ -20,12 +20,13 @@ type blockingPrefillLLM struct {
 	calls    atomic.Int32
 }
 
-func (p *blockingPrefillLLM) Prefill(_ context.Context, request llm.Request) error {
+func (p *blockingPrefillLLM) Prefill(_ context.Context, request llm.Request) (llm.Response, error) {
 	p.calls.Add(1)
 	p.started <- request
 	<-p.release
 	p.returned <- struct{}{}
-	return nil
+	usd := .001
+	return llm.Response{Provider: "openrouter", Usage: llm.Usage{ReportedUSD: &usd}}, nil
 }
 
 func (p *blockingPrefillLLM) CanPrefill() bool { return true }
@@ -38,7 +39,9 @@ func TestTranslateAutoTargetWarmupDoesNotBlockRecognition(t *testing.T) {
 		release: release, returned: make(chan struct{}, 1),
 	}
 	provider := &fakeStreamer{final: "おはようございます", openGate: openRelease}
-	h := newHarness(t, provider, model, func(_ *Config, s *settings.Settings) {
+	late := make(chan Usage, 1)
+	h := newHarness(t, provider, model, func(cfg *Config, s *settings.Settings) {
+		cfg.OnExtraUsage = func(_ time.Time, usage Usage) { late <- usage }
 		s.General.MainLanguage, s.Features.Translate.Target = "zh", "ja"
 	})
 	drained := readinessRecording(h.audio, 4)
@@ -86,6 +89,14 @@ func TestTranslateAutoTargetWarmupDoesNotBlockRecognition(t *testing.T) {
 	}
 	releasePrefill()
 	waitInitializationSignal(t, model.returned, "blocked Prefill to return")
+	select {
+	case usage := <-late:
+		if usage.LanguageMicros != 1000 || end.LanguageMicros != 0 {
+			t.Fatalf("late warm-up %d, already published %d", usage.LanguageMicros, end.LanguageMicros)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing late warm-up charge")
+	}
 	if model.calls.Load() != 1 {
 		t.Fatalf("Translate Prefill calls = %d, want one", model.calls.Load())
 	}

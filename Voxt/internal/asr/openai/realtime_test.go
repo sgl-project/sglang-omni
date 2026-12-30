@@ -52,12 +52,12 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 				if appendedCount == 1 {
 					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_1"}`))
 					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.delta","item_id":"item_1","delta":"Hello"}`))
-					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"Hello world."}`))
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"Hello world.","usage":{"input_token_details":{"audio_tokens":80},"output_tokens":4}}`))
 				}
 			case "input_audio_buffer.commit":
 				committed = true
 				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_2"}`))
-				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_2","transcript":"This is fast."}`))
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_2","transcript":"This is fast.","usage":{"input_token_details":{"audio_tokens":110},"output_tokens":5}}`))
 				return
 			}
 		}
@@ -114,6 +114,9 @@ func TestRealtimeTranscriptionStreamsPartialsAndFinishesFast(t *testing.T) {
 			}
 		case asr.EventFinal:
 			gotFinal = ev.Result.Text
+			if parts := ev.Result.Usage.Parts; len(parts) != 2 || parts[0].InputDetails.Audio != 80 || parts[1].Output != 5 {
+				t.Fatalf("final usage %+v", parts)
+			}
 		case asr.EventError:
 			t.Fatalf("unexpected error event: %v", ev.Err)
 		}
@@ -260,7 +263,7 @@ func TestRealtimeFinishDoesNotDropTrailingCommitWhenEarlierTurnCompletes(t *test
 				}
 			case "input_audio_buffer.commit":
 				// Simulate race: item_1 completes BEFORE item_2's committed event arrives!
-				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"First part."}`))
+				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_1","transcript":"First part.","usage":{"cost":0.001}}`))
 				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"input_audio_buffer.committed","item_id":"item_2"}`))
 				_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"item_2","transcript":"Second part."}`))
 				_, _, _ = conn.Read(ctx)
@@ -314,6 +317,10 @@ func TestRealtimeFinishDoesNotDropTrailingCommitWhenEarlierTurnCompletes(t *test
 	for ev := range stream.Events() {
 		if ev.Kind == asr.EventFinal {
 			gotFinal = ev.Result.Text
+			parts := ev.Result.Usage.Parts
+			if len(parts) != 2 || parts[0].ReportedUSD == nil || *parts[0].ReportedUSD != .001 || parts[1].ReportedUSD != nil {
+				t.Fatalf("partial turn charges: %+v", parts)
+			}
 		} else if ev.Kind == asr.EventError {
 			t.Fatalf("unexpected error: %v", ev.Err)
 		}
