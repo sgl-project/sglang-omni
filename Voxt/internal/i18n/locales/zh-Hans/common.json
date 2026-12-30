@@ -547,6 +547,8 @@
   "Resume": "继续下载",
   "Not now": "以后再说",
   "Choose a key": "选一个键",
+  "No shortcut received. Check for conflicts with %s.": "未收到快捷键。如果已经按过，请检查是否与 %s 冲突。",
+  "No shortcut received. Click the shortcut to try again.": "未收到快捷键。点按快捷键可重试。",
   "Type shortcut…": "请按快捷键…",
   "Can’t use that key": "不能用这个键",
   "Click to change": "点按修改",

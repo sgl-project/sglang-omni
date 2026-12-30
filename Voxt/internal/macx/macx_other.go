@@ -23,3 +23,5 @@ func accessibilityFocusedWindowFrame(int) (WindowFrame, bool) { return WindowFra
 func windowServerFocusedWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }
 
 func LargestWindowFrame(int) (WindowFrame, bool) { return WindowFrame{}, false }
+
+func ShortcutFilters() []string { return nil }
