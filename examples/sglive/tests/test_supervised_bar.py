@@ -310,6 +310,31 @@ def test_the_bar_says_in_chinese_why_the_model_failed(
     assert KEY not in gateway.read("errors")
 
 
+def test_reviewed_meeting_request_only_starts_an_idle_native_task(launch) -> None:
+    gateway = launch()
+    gateway.begin()
+    for text in ["  ", "a" * 241, "first\nsecond", "a\x00b", "确认", "Allow once!"]:
+        gateway.send(meeting_command=text)
+    gateway.press("compose")
+    wait_for(lambda: {"event": "typing", "active": True} in gateway.events)
+    gateway.send(meeting_command="do not interrupt typing")
+    gateway.send(mic=False)
+    wait_for(lambda: gateway.mics() == [False])
+    gateway.press("cancel_compose")
+    wait_for(lambda: {"event": "typing", "active": False} in gateway.events)
+    gateway.send(hold=True)
+    gateway.send(meeting_command="打开字幕")
+    wait_for(lambda: "10" in gateway.read("events").split())
+    gateway.send(meeting_command="do not interrupt the task")
+    gateway.send(mic=False)
+    wait_for(lambda: gateway.mics() == [False, False])
+    lines = gateway.read("gateway.log").splitlines()
+    assert [line for line in lines if line.startswith("text ")] == ["text 打开字幕"]
+    assert "task ended" not in lines
+    assert "second" not in gateway.read("errors")
+    assert gateway.read("microphone.pid") == ""
+
+
 def test_a_hold_drops_what_was_said_and_hears_nothing(launch, recognizer) -> None:
     recognizer.may_reply.clear()
     gateway = launch()

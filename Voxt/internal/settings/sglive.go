@@ -12,6 +12,8 @@ const DefaultSGLiveSteps = 50
 // which work the Mac by voice. Tasks have nothing to do with it.
 type SGLive struct {
 	On bool `json:"on,omitempty"`
+	// MeetingVoice exposes the opt-in menu for the current recording.
+	MeetingVoice bool `json:"meetingVoice,omitempty"`
 	// Shortcut opens the bar with the microphone on, and then turns the
 	// microphone on and off. Only a tap; empty keys: off.
 	Shortcut Hotkey `json:"shortcut,omitzero"`

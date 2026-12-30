@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -36,6 +37,12 @@ SESSION_FAILURE = 1
 BAD_INPUT = 2
 STARTUP_FAILURE = 3
 FORCED_EXIT = 4
+MEETING_ANSWER = re.compile(
+    r"(?:(?:确认|确定|是的?|好的|允许(?:一次)?|同意|批准|发送|取消"
+    r"|confirm|allow(?: once)?|approve|ok(?:ay)?|yes(?:,? send it)?|go ahead|send|cancel)"
+    r"[\s，,。.!！?？]*)+",
+    re.IGNORECASE,
+)
 
 
 class StartLine(BaseModel):
@@ -61,13 +68,19 @@ class Command(BaseModel):
     # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
     stop_or_mic: bool | None = None
     stop_keys: str | None = Field(None, max_length=100)
+    meeting_command: str | None = Field(
+        None, min_length=1, max_length=240, pattern=r"^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$"
+    )
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
         if len(self.model_dump(exclude_none=True)) != 1:
             raise ValueError("Give one command")
-        else:
-            return self
+        if self.meeting_command is not None:
+            words = " ".join(self.meeting_command.split()).strip(" .!！。?？,，")
+            if not words or MEETING_ANSWER.fullmatch(words):
+                raise ValueError("Expected a meeting request")
+        return self
 
 
 class TokenGate:
@@ -234,6 +247,10 @@ class SupervisedServer(uvicorn.Server):
         elif command.stop:
             # Past the queue: a stop does not wait for a microphone that opens or a hold that begins.
             self.loop.call_soon_threadsafe(self.gateway.on_input, True)
+        elif command.meeting_command is not None:
+            self.loop.call_soon_threadsafe(
+                self.submit_meeting_command, command.meeting_command
+            )
         elif command.stop_or_mic is not None:
             self.loop.call_soon_threadsafe(self.stop_or_set_mic, command.stop_or_mic)
         elif command.stop_keys is not None:
@@ -242,6 +259,25 @@ class SupervisedServer(uvicorn.Server):
             )
         else:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
+
+    def submit_meeting_command(self, text: str) -> None:
+        """Only the native supervisor can submit a locally reviewed meeting request."""
+        gateway = self.gateway
+        if (
+            not self.is_ready
+            or self.should_exit
+            or self.supervisor.has_ended
+            or not gateway.native_controls_active
+            or gateway.is_working()
+            or gateway.composing
+            or gateway.speech
+            or gateway.input_stop is not None
+            or gateway.pending_change is not None
+            or gateway.held_change is not None
+            or (gateway.offer is not None and time.monotonic() < gateway.offer[1])
+        ):
+            return
+        gateway.submit_bar_text(text.strip())
 
     def stop_or_set_mic(self, on: bool) -> None:
         if not self.gateway.is_working():

@@ -257,6 +257,13 @@ func (a *app) trayItems() []*mygo.MenuItem {
 			item = &mygo.MenuItem{Label: i18n.T("Close SGLive"), Click: act(a.closeSGLive)}
 		}
 		items = append(items, item)
+		if a.canUseMeetingVoice() {
+			items = append(items, &mygo.MenuItem{
+				Label:   i18n.T("System audio control"),
+				ToolTip: i18n.T("Say “SGLive” followed by a request. Review each request on this Mac before sending it."),
+				Type:    mygo.MenuItemCheckbox, Checked: a.meetingVoice != nil, Click: act(a.toggleMeetingVoice),
+			})
+		}
 	}
 	if len(a.recent) > 0 {
 		items = append(items, mygo.Separator(), &mygo.MenuItem{Label: i18n.T("Recent results"), Disabled: true})
@@ -392,3 +399,18 @@ var setDockShown = func(a *app, shown bool) {
 
 // applyDock puts VoxtNew in the Dock or not, as the settings say.
 func (a *app) applyDock() { setDockShown(a, !a.prefs.General.HideDock) }
+
+func meetingCommandDialog(command, speaker string) mygo.MessageOptions {
+	detail := i18n.T("This came from system audio. SGLive may share your screen with the configured model and control this Mac. Busy tasks will not be interrupted.")
+	if meeting.IsNumberedSpeaker(speaker) {
+		detail += "\n" + i18n.T("Estimated speaker %s (identity not verified)", speaker[1:])
+	}
+	detail += "\n" + i18n.T("This request expires 10 seconds after the speaker finishes.")
+	return mygo.MessageOptions{
+		Type: mygo.MessageWarning, Title: "Voxt",
+		Message:       i18n.T("Send this system audio request to SGLive?"),
+		Detail:        detail + "\n\n" + command,
+		Buttons:       []string{i18n.T("Cancel"), i18n.T("Send to SGLive")},
+		DefaultButton: 0, CancelButton: 0,
+	}
+}

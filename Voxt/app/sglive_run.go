@@ -30,6 +30,7 @@ const sgliveStartNoticeHold = 2 * time.Minute
 
 // sgliveBar is the bar's state. Main thread only, except holds and follow.
 type sgliveBar struct {
+	meetingVoiceControl
 	bar struct {
 		view sgliveView
 		// start counts the starts and ends, so that a late word of an
@@ -302,6 +303,7 @@ func (a *app) quitSGLive() {
 // sgliveChanged is called after a change of settings.SGLive, of a key or of the
 // recognizer: a bar that runs with something else closes.
 func (a *app) sgliveChanged() {
+	a.syncMeetingVoiceControl()
 	phase := a.bar.view.Phase
 	if setup, trouble := a.sgliveSetupNow(); (phase == sgliveStarting || phase == sgliveOpen) && a.prefs.Features.SGLive.On && trouble == nil && setup == a.bar.with {
 		return
@@ -362,6 +364,7 @@ func (a *app) clearSGLiveStartNotice() {
 func (a *app) showSGLive(view sgliveView) {
 	if was := a.bar.view; was != view {
 		a.bar.view = view
+		a.syncMeetingVoiceControl()
 		a.buildTrayMenu()
 		a.syncHotkeys() // a card has no keys while the user types in the bar
 		if was.Mic != view.Mic {

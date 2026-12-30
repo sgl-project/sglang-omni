@@ -52,6 +52,11 @@ func (a *app) sgliveEditSaved() {
 	}
 }
 
+func (a *app) setSGLiveMeetingVoice(on bool) {
+	a.updateSGLive(func(s *settings.SGLive) { s.MeetingVoice = on })
+	a.buildTrayMenu()
+}
+
 // setSGLiveOn never opens the bar: only the shortcut or Open does.
 func (a *app) setSGLiveOn(on bool) {
 	if on == a.prefs.Features.SGLive.On || on && !sgliveShipped() {

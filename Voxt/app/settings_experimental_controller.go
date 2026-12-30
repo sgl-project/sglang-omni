@@ -10,6 +10,8 @@ func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 	if a.tasks.sglive {
 		state.SGLive = buildSGLiveSettingsViewState(i18n.CurrentTranslator())
 	}
+	state.MeetingVoiceAvailable = sgliveShipped()
+	state.MeetingVoice = a.prefs.Features.SGLive.MeetingVoice
 	return state
 }
 

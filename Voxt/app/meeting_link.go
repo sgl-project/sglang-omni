@@ -171,6 +171,7 @@ func (a *app) meetingActive() bool {
 func (a *app) meetingChanged(s meeting.Snapshot) {
 	prev := a.meetSnap
 	a.meetSnap = s
+	a.syncMeetingVoiceControl()
 	if s.ID != prev.ID {
 		a.meetAction = nil // another meeting's failure is not this card's
 	}

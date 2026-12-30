@@ -4,6 +4,10 @@ import "github.com/egoist/mygo/ui"
 
 type settingsDemoRouter = ui.Router
 
+func (host *meetingDemoHost) setSGLiveMeetingVoice(on bool) {
+	host.record("setSGLiveMeetingVoice %t", on)
+}
+
 func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 	host.settingsOpen = false
 	host.settingsRouter = ui.NewRouter("/general")
