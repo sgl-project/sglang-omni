@@ -4,8 +4,11 @@
 import base64
 import inspect
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -250,14 +253,9 @@ def test_engine_factory_picks_the_prefill_backend_the_attention_backend_can_capt
     assert prefill.bs == [64, 128]
 
 
-@pytest.mark.parametrize("cache_entries", [0, 16])
-@pytest.mark.parametrize("device", [None, "cpu"])
-def test_preprocessing_cache_bypasses_unseeded_prompts_and_urls(
-    monkeypatch: pytest.MonkeyPatch, cache_entries: int, device: str | None
-) -> None:
-    """Unseeded/remote references must encode afresh; zero entries must bypass both caches."""
-    prompt_encodes: list[int | None] = []
-    speaker_encodes: list[int] = []
+@pytest.fixture
+def speaker_encodes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    encodes: list[int] = []
     monkeypatch.setattr(stages, "resolve_checkpoint", lambda path: path)
     monkeypatch.setattr(
         stages,
@@ -293,7 +291,7 @@ def test_preprocessing_cache_bypasses_unseeded_prompts_and_urls(
             return [SimpleNamespace(name="audio")]
 
         def run(self, outputs: None, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
-            speaker_encodes.append(1)
+            encodes.append(1)
             return [np.ones(192, dtype=np.float32)]
 
     monkeypatch.setattr(
@@ -301,6 +299,42 @@ def test_preprocessing_cache_bypasses_unseeded_prompts_and_urls(
         "InferenceSession",
         lambda *arguments, **keywords: SpeakerSession(),
     )
+    return encodes
+
+
+def test_failed_prompt_skips_queued_speaker_encoding(
+    monkeypatch: pytest.MonkeyPatch, speaker_encodes: list[int]
+) -> None:
+    """A rejected prompt still sent its reference through the speaker encoder."""
+    release_worker = Event()
+    speaker_pool = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(stages, "ThreadPoolExecutor", Mock(return_value=speaker_pool))
+    monkeypatch.setattr(
+        stages, "encode_reference_latents", Mock(side_effect=ValueError("bad prompt"))
+    )
+    scheduler = stages.create_preprocessing_executor("checkpoint")
+    reference = {"data": base64.b64encode(b"audio").decode(), "text": "prompt"}
+    request = OmniRequest(inputs={"text": "speech", "references": [reference]})
+    speaker_pool.submit(release_worker.wait, 10)
+    try:
+        with pytest.raises(ValueError, match="bad prompt"):
+            scheduler.fn(StagePayload("rejected", request, None))
+    finally:
+        release_worker.set()
+        scheduler.stop()
+    assert not speaker_encodes
+
+
+@pytest.mark.parametrize("cache_entries", [0, 16])
+@pytest.mark.parametrize("device", [None, "cpu"])
+def test_preprocessing_cache_bypasses_unseeded_prompts_and_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    speaker_encodes: list[int],
+    cache_entries: int,
+    device: str | None,
+) -> None:
+    """Unseeded/remote references must encode afresh; zero entries must bypass both caches."""
+    prompt_encodes: list[int | None] = []
 
     def encode(
         vae: None,

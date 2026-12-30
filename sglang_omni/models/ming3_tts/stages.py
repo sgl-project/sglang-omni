@@ -476,21 +476,27 @@ def create_preprocessing_executor(
                     ),
                     reference_audio,
                 )
-                seed = payload.request.params.get("seed")
-                if (
-                    not reference_cache_entries
-                    or seed is None
-                    or not isinstance(reference_audio, bytes)
-                ):
-                    prompt = encode_prompt_latents(reference_audio, seed)
-                else:
-                    prompt = latent_service.get_or_encode(
-                        PromptLatentInput(
-                            reference_key=xxhash.xxh3_128_hexdigest(reference_audio),
-                            reference_audio=reference_audio,
-                            seed=seed,
+                try:
+                    seed = payload.request.params.get("seed")
+                    if (
+                        not reference_cache_entries
+                        or seed is None
+                        or not isinstance(reference_audio, bytes)
+                    ):
+                        prompt = encode_prompt_latents(reference_audio, seed)
+                    else:
+                        prompt = latent_service.get_or_encode(
+                            PromptLatentInput(
+                                reference_key=xxhash.xxh3_128_hexdigest(
+                                    reference_audio
+                                ),
+                                reference_audio=reference_audio,
+                                seed=seed,
+                            )
                         )
-                    )
+                except BaseException:
+                    speaker_job.cancel()
+                    raise
                 speaker_embedding = speaker_job.result()
             else:
                 speaker_embedding = (
