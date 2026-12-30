@@ -199,6 +199,10 @@ def show_success(runs: Runs) -> None:
     )
 
 
+def question_cell(value: str | None) -> str:
+    return " ".join(str(value or "").split()).replace("|", "/")[:120]
+
+
 def show_questions(runs: Runs, *, is_clarify: bool) -> None:
     """Summarize clarification questions on clarify runs, or unnecessary questions on standard runs."""
     if is_clarify:
@@ -235,9 +239,8 @@ def show_questions(runs: Runs, *, is_clarify: bool) -> None:
                                     variant,
                                     task_name,
                                     "yes" if row["ok"] else "no",
-                                    " ".join(
-                                        str(one.get("text") or "").split()
-                                    ).replace("|", "/")[:120],
+                                    question_cell(one.get("text")),
+                                    question_cell(one.get("reply")),
                                 ]
                             )
                     else:
@@ -253,7 +256,7 @@ def show_questions(runs: Runs, *, is_clarify: bool) -> None:
             )
         table(["metric", *runs], [[name, *values] for name, values in metrics.items()])
         if logged:
-            table(["variant", "task", "ok", "question"], logged)
+            table(["variant", "task", "ok", "question", "reply"], logged)
         else:
             pass
     else:
@@ -268,9 +271,7 @@ def show_questions(runs: Runs, *, is_clarify: bool) -> None:
                                     variant,
                                     task_name,
                                     "yes" if row["ok"] else "no",
-                                    " ".join(
-                                        str(one.get("text") or "").split()
-                                    ).replace("|", "/")[:120],
+                                    question_cell(one.get("text")),
                                 ]
                             )
                         else:

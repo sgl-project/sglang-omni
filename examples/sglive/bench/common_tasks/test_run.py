@@ -658,8 +658,8 @@ def test_clarify_tasks_answer_first_question_and_log_extra_questions(
     assert "| did not ask | 0/2 (0.0%) |" in clarify_report
     assert "| runs with an extra question | 1/2 (50.0%) |" in clarify_report
     assert move_question in clarify_report
-    assert dim_first in clarify_report
-    assert dim_extra in clarify_report
+    assert f"| {dim_first} | {dim_task.clarification_reply} |" in clarify_report
+    assert f"| {dim_extra} | {NO_MORE} |" in clarify_report
 
     both_flags = subprocess.run(
         [sys.executable, str(HERE / "report.py"), str(out), "--recall", "--clarify"],
