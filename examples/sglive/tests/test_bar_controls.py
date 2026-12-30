@@ -108,12 +108,11 @@ def test_flow_bar_text_follows_the_reading_font_setting(
 ) -> None:
     """The flow bar and the captions resolve one font, including after a switch."""
     monkeypatch.setattr(fonts, "BAR_SCALE", scale)
-    monkeypatch.setattr(bar_macos, "BAR_SCALE", scale)
     control = bar_macos.ControlButton.alloc().initWithFrame_(((0, 0), (200, 28)))
     control.setWantsLayer_(True)
     for name in ("system", "serif", "mono"):
         monkeypatch.setattr(fonts, "FONT_NAME", name)
-        bar_macos.style_button(control, "Thinking", None, 12 * scale)
+        bar_macos.style_button(control, "Thinking", None)
         shown, _ = control.attributedTitle().attribute_atIndex_effectiveRange_(
             bar_macos.AppKit.NSFontAttributeName, 0, None
         )
@@ -267,8 +266,8 @@ def test_muting_discards_only_unfinished_speech_without_canceling_active_task(
             await gateway.receive_mic_state({"active": False, "pending": False})
             assert pending.cancelled() == (not finished)
             assert gateway.pending is (pending if finished else None)
-            assert panel.view().command == "Press Enter"
-            assert panel.view().brief == ("how far" if finished else "Thinking")
+            assert panel.view().preview == ("how far" if finished else "")
+            assert panel.view().brief == "Thinking"
             assert panel.view().phase is bar.Phase.WORKING
             assert not active.done()
             assert not gateway.speech and not gateway.preroll

@@ -106,7 +106,8 @@ class BarView:
     assistant_revision: int = 0
     # What went wrong. It is no reply of the assistant.
     notice: str = ""
-    command: str = ""
+    # What the user is saying, until the router has taken it.
+    preview: str = ""
     box_task: str = ""
     # Grows when a new task takes the box over from an earlier one.
     box_id: int = 0
@@ -1296,15 +1297,13 @@ class Bar:
         else:
             pass
 
-    def brief(self, interruption: str) -> str:
-        """The state in a few fixed words, apart from new words of the user."""
+    def brief(self) -> str:
+        """The state in a few fixed words."""
         chinese = self.chinese
         if self.phase is Phase.CONFIRMING:
             return "等待确认" if chinese else "Waiting for your confirmation"
         elif self.question_id is not None:
             return "等待回复" if chinese else "Waiting for your reply"
-        elif interruption:
-            return interruption
         elif self.is_hearing and not (
             self.phase is Phase.WORKING and self.is_running()
         ):
@@ -1342,19 +1341,11 @@ class Bar:
             voice = one_line(self.heard)
             phase = Phase.WORKING if self.is_thinking() else self.phase
         status = self.pending_status if self.is_thinking() else one_line(self.status)
-        # While a task runs, changing the width of its command would move Stop under the pointer.
-        running = self.is_running()
-        command = self.command if running else self.pending_command or self.command
-        interruption = (
-            one_line(self.pending_command)
-            if running and self.phase is Phase.WORKING and self.question_id is None
-            else ""
-        )
         return BarView(
             voice=voice,
             status=status,
             phase=phase,
-            brief=self.brief(interruption),
+            brief=self.brief(),
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
             assistant_text="\n\n".join(
@@ -1364,9 +1355,13 @@ class Bar:
             question_id=self.question_id,
             assistant_revision=self.assistant_revision,
             notice=self.notice,
-            command="" if self.is_dictating else command,
+            preview=(
+                ""
+                if self.is_dictating or self.phase is Phase.CONFIRMING
+                else self.pending_command
+            ),
             is_box_over=self.is_box_over,
-            box_task="" if self.box_task == command else one_line(self.box_task),
+            box_task=one_line(self.box_task),
             box_id=self.box_id,
             rows=tuple(self.rows.values()),
             interactive=self.connected and self.pointer_lock_id is None,
@@ -1382,7 +1377,7 @@ class Bar:
             stop_keys=self.stop_keys,
             step=(
                 one_line(self.step)
-                if running
+                if self.is_running()
                 and phase is Phase.WORKING
                 and self.question_id is None
                 and not self.is_drawing

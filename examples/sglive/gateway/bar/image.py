@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
+from typing import Protocol
 
 from gateway.bar.colors import COLORS, legible, mix
 from gateway.bar.state import (
@@ -54,8 +55,6 @@ BUTTON_LEFT = CLOSE_LEFT - CIRCLE - 6
 NOT_AT_LINE_START = "，。、；：？！…—）》〉」』】〕”’％,.;:?!)]}%"
 # The cross of the box: the side of what a click reaches, and its middle from the top and the right.
 DISMISS_SIZE, DISMISS_MIDDLE = 32, 28
-# The state above the request: its middle under the top of the capsule, and where the request starts.
-BRIEF_MIDDLE, COMMAND_TOP = 13, 22
 
 
 class Control(Enum):
@@ -214,7 +213,14 @@ def line_end(line: str, following: str) -> int:
     return cut
 
 
-def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list[str]:
+class MeasuringFont(Protocol):
+    size: float
+
+    def getlength(self, text: str) -> float:
+        pass
+
+
+def wrapped_lines(text: str, font: MeasuringFont, width: float) -> list[str]:
     """Wrap measured Unicode text, including CJK and words without spaces."""
     lines = []
     # Note (Jiaxin Deng): measuring at every character took a second for a long reply. None is wider than this.
@@ -261,33 +267,44 @@ def wrapped_lines(text: str, font: ImageFont.FreeTypeFont, width: float) -> list
     return lines
 
 
-def command_line_height(scale: float, fonts: BarFonts) -> int:
+def newest_lines(
+    text: str,
+    font: MeasuringFont,
+    width: float,
+    line_height: float,
+    screen_height: float,
+) -> list[str]:
+    """All lines of what the user is saying, or the last ones that half of the screen has room for."""
+    lines = wrapped_lines(text, font, width)
+    room = int(min(len(lines), screen_height / 2 / line_height))
+    return lines[-max(1, room) :]
+
+
+def preview_line_height(scale: float, fonts: BarFonts) -> int:
     return sum(fonts.body.getmetrics()) + math.ceil(scale)
 
 
-def command_lines(
+def capsule_lines(
     view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
 ) -> list[str]:
-    """The whole request, or as much of it as fits in half of the height there is."""
-    if not view.command:
-        return []
+    """What the user is saying, line by line, or else the state in one line."""
+    width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
+    if not view.preview:
+        return [fit(drawable(view.brief), fonts.body, width)]
     else:
-        width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
-        lines = wrapped_lines(view.command, fonts.body, width)
-    if max_height is not None:
-        room = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
-    else:
-        room = len(lines)
-    if len(lines) > room:
-        return [*lines[: room - 1], fit(lines[room - 1] + "…", fonts.body, width)]
-    else:
-        return lines
+        return newest_lines(
+            view.preview,
+            fonts.body,
+            width,
+            preview_line_height(scale, fonts),
+            max_height if max_height is not None else math.inf,
+        )
 
 
 def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
-    """In points. The first line of the request fits in the usual height."""
+    """In points. The first line fits in the usual height."""
     more_lines = max(0, len(lines) - 1)
-    return BAR_HEIGHT + more_lines * command_line_height(scale, fonts) / scale
+    return BAR_HEIGHT + more_lines * preview_line_height(scale, fonts) / scale
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -426,12 +443,12 @@ def draw_base(
     capsule_left: float = 0,
     capsule_size: tuple[float, float] = (WIDTH, BAR_HEIGHT),
 ) -> Image.Image:
-    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which a long request makes higher than this size."""
-    request = command_lines(view, scale, fonts, max_height) if controls else []
+    """Everything but the wave, which moves. The picture is see-through around the card and the capsule, which a long preview makes higher than this size."""
+    shown = capsule_lines(view, scale, fonts, max_height) if controls else []
     capsule_width = capsule_size[0]
-    bar_height = max(capsule_size[1], capsule_height(request, scale, fonts))
+    bar_height = max(capsule_size[1], capsule_height(shown, scale, fonts))
     if max_height is not None:
-        # What the request adds to the capsule is taken from the box or the card.
+        # What the preview adds to the capsule is taken from the box or the card.
         max_height -= round((bar_height - BAR_HEIGHT) * scale)
     else:
         pass
@@ -460,6 +477,9 @@ def draw_base(
         )
     else:
         hint = "Reply in the browser text box, or speak if the microphone is on."
+    # The capsule has what the user is saying, and before the first word there is nothing to show.
+    is_in_capsule = controls and (view.preview or view.voice == "…")
+    voice = "" if is_in_capsule else view.voice
     line_height = hint_height = 0
     if question:
         lines = wrapped_lines(question, fonts.body, (WIDTH - 28) * scale)
@@ -470,17 +490,12 @@ def draw_base(
         # The label font of Windows has no Chinese.
         hint_font = fonts.body if controls else fonts.label
         hint_height = sum(hint_font.getmetrics())
-        card_height = 2 * padding + len(lines) * line_height + 8 * scale + hint_height
+        around = 2 * padding + 8 * scale + hint_height
+        card_height = around + len(lines) * line_height
         if max_height is not None:
-            card_height = min(
-                card_height, max(0, max_height - (GAP + BAR_HEIGHT) * scale)
-            )
-        visible_lines = max(
-            0,
-            math.floor(
-                (card_height - 2 * padding - 8 * scale - hint_height) / line_height
-            ),
-        )
+            room = max_height - (GAP + BAR_HEIGHT) * scale
+            card_height = min(card_height, max(0, room))
+        visible_lines = max(0, math.floor((card_height - around) / line_height))
         if len(lines) > visible_lines:
             lines = lines[:visible_lines]
             if lines:
@@ -528,7 +543,7 @@ def draw_base(
             width=round(1.4 * unit),
         )
 
-    if question or view.voice or box is not None:
+    if question or voice or box is not None:
         edge = COLORS.edge if box is not None else blend(COLORS.accent, 0.72)
         rounded(0, 0, width, drawn_height, 16, glass, edge)
         if box is not None:
@@ -597,7 +612,7 @@ def draw_base(
             fill=COLORS.secondary,
             anchor="lt",
         )
-    elif view.voice:
+    elif voice:
         pen.text(
             (26 * scale, 18 * scale),
             VOICE_TITLE,
@@ -607,7 +622,7 @@ def draw_base(
         )
         pen.text(
             (14 * scale, (CARD_HEIGHT - 18) * scale),
-            fit(drawable(view.voice), fonts.body, (WIDTH - 28) * scale),
+            fit(drawable(voice), fonts.body, (WIDTH - 28) * scale),
             font=fonts.body,
             fill=COLORS.secondary,
             anchor="lm",
@@ -621,32 +636,14 @@ def draw_base(
     )
     status_width = (status_right - STATUS_LEFT) * scale
     text_left = (capsule_left + STATUS_LEFT) * scale
-    text_top = bar_top * scale + repeated
-    if request:
-        pen.text(
-            (text_left, text_top + BRIEF_MIDDLE * scale),
-            fit(drawable(view.brief), fonts.small, status_width),
-            font=fonts.small,
-            fill=COLORS.secondary,
-            anchor="lm",
-        )
-        for index, line in enumerate(request):
-            line_top = COMMAND_TOP * scale + index * command_line_height(scale, fonts)
-            pen.text(
-                (text_left, text_top + line_top),
-                drawable(line),
-                font=fonts.body,
-                fill=COLORS.text,
-                anchor="la",
-            )
+    if not controls:
+        shown = [fit(drawable(view.status), fonts.body, status_width)]
     else:
+        pass
+    for lines_below, line in zip(reversed(range(len(shown))), shown):
         pen.text(
-            (text_left, middle),
-            fit(
-                drawable(view.brief if controls else view.status),
-                fonts.body,
-                status_width,
-            ),
+            (text_left, middle - lines_below * preview_line_height(scale, fonts)),
+            drawable(line),
             font=fonts.body,
             fill=COLORS.text,
             anchor="lm",

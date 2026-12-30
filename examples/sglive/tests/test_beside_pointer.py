@@ -134,7 +134,7 @@ def test_all_that_the_user_should_read_is_in_one_caption_beside_the_pointer(
     view = session.follow(event)
     assert view.reply_point == (200, 100) and box_content(view) is None
     caption = box_content(reply_view(view))
-    assert (caption.title, caption.text) == ("", text)
+    assert (caption.title, caption.text) == ("整理报告", text)
     assert bool(caption.needs) is (event is QUESTION)
 
 
@@ -348,7 +348,7 @@ def test_a_caption_that_stays_makes_way_for_the_capsule(
     assert clear_of(box, (0, 0, 1000, 900), (200, 600, 700, 44)) == expected
 
 
-def test_the_windows_caption_makes_way_for_a_long_request(
+def test_the_windows_caption_makes_way_for_what_the_user_says(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("tkinter")
@@ -368,7 +368,8 @@ def test_the_windows_caption_makes_way_for_a_long_request(
         near = capsule_top - height - 1
         caption.pull((left + 60, top + 14), (left + 60, top + 14 + near - top))
         assert caption.frame[1] == near
-        show(TASK | {"text": "核对日期和编号，" * 24})
+        words = "核对日期和编号，" * 24
+        show({"type": "user_text", "text": words, "partial": True})
         assert windows.places[-1][1] < near + height
         assert caption.frame[1] + caption.frame[3] == windows.places[-1][1] - 8
 
