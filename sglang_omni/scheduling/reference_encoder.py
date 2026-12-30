@@ -173,6 +173,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
         self.active_uncacheable_encodes: int = 0
         self.pending_batch_encodes: set[concurrent.futures.Future[ArtifactT]] = set()
+        self.batch_queue_closed: bool = False
         self.cache = StageOutputCache(
             max_size=max_items,
             max_bytes=max_bytes,
@@ -243,6 +244,10 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
     ) -> concurrent.futures.Future[ArtifactT]:
         """Queue a reference under the service lock. Its worker may outlive the caller."""
         assert self.batch_queue is not None
+        if self.batch_queue_closed:
+            raise RuntimeError("reference encode service is shutting down")
+        else:
+            pass
         future: concurrent.futures.Future[ArtifactT] = concurrent.futures.Future()
         self.pending_batch_encodes.add(future)
         future.add_done_callback(self.finish_batch_encode)
@@ -320,6 +325,9 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             else:
                 pass
             if stopping:
+                # note (shichangs): A future queued after the final drain would keep the cache busy forever.
+                with self.lock:
+                    self.batch_queue_closed = True
                 self.drain_pending_on_shutdown()
                 return
             else:

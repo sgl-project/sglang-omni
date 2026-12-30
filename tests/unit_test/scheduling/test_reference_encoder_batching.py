@@ -268,6 +268,23 @@ def test_cache_clear_waits_for_batch_after_caller_timeout() -> None:
     assert registry.clear() == (["reference_encodings:1"], [])
 
 
+def test_cache_clear_after_worker_stops_before_enqueue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request submitted to an exited worker kept the cache busy forever."""
+    service = make_service(BatchHook(), timeout_s=0)
+    encode_leader = service.encode_leader
+
+    def close_before_enqueue(reference: str) -> torch.Tensor:
+        service.close()
+        return encode_leader(reference)
+
+    monkeypatch.setattr(service, "encode_leader", close_before_enqueue)
+    with pytest.raises(RuntimeError, match="shutting down"):
+        service.get_or_encode("speaker")
+    assert service.can_clear_cache()
+
+
 def test_uncacheable_batch_failure_raises_and_counts_failed() -> None:
     hook = BatchHook()
     hook.fail_batch = True
