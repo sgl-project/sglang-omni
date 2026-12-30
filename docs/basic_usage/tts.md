@@ -41,6 +41,7 @@ model you are serving.
 | [Audar-TTS-V1 Turbo](https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md) | No | Arabic and English; one 5 to 15 second reference clip and its transcript; launch with `examples/configs/audar_tts_turbo.yaml` |
 | [MiniCPM-o](../cookbook/minicpm_o_4_5.md#text-to-speech) | No | Omni model with a default voice; optional `ref_audio` as a base64 data URI |
 | [AuK](../cookbook/auk.md) | No | Serial, non-streaming engine; `stage_params.auk_engine.gen_seconds` is required for speech |
+| [Chatterbox](../cookbook/chatterbox.md) | No | 23 languages; optional reference clip, otherwise the packaged default voice; `cfg_weight`/`exaggeration`/`min_p` ride in `stage_params` |
 
 Ming-Omni-TTS sets its first and steady chunk cadence through the
 `audio_decode.factory.initial_chunk_patches` and `steady_chunk_patches` server

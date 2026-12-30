@@ -1,0 +1,16 @@
+config_cls: ChatterboxPipelineConfig
+# model_path points at the directory produced by
+# python -m sglang_omni.models.chatterbox.convert --input <chatterbox download> --output <serving checkpoint>
+model_path: /checkpoints/chatterbox-mtl
+
+stages:
+  preprocessing:
+    factory:
+      max_concurrency: 2
+  tts_engine:
+    engine:
+      mem_fraction_static: 0.30
+      max_running_requests: 8
+  vocoder:
+    factory:
+      max_concurrency: 2
