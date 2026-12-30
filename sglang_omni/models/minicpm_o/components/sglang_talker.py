@@ -34,6 +34,10 @@ class MiniCPMOTalkerForCausalLM(nn.Module):
 
     capture_aux_hidden_states: bool = False
     use_device_lengths: bool = False
+    packed_modules_mapping = {
+        "qkv_proj": ["q_proj", "k_proj", "v_proj"],
+        "gate_up_proj": ["gate_proj", "up_proj"],
+    }
 
     def __init__(
         self,

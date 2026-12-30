@@ -15,6 +15,7 @@ from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
+from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.runtime_context import (
     get_parallel,
     get_schedule,
@@ -42,6 +43,16 @@ NON_TEXT_PREFIXES = (
 
 class MiniCPMOThinkerForCausalLM(nn.Module):
     """MiniCPM-o text backbone without the multimodal towers."""
+
+    packed_modules_mapping = dict(Qwen3_5MoeForCausalLM.packed_modules_mapping)
+
+    @staticmethod
+    def get_hf_to_sglang_mapper(config: PretrainedConfig) -> WeightsMapper | None:
+        """Match quantization targets to the same roots as the hybrid weight loader."""
+        if is_qwen3_5_moe_backbone(config):
+            return WeightsMapper(orig_to_new_prefix={"llm.model.": "", "llm.": ""})
+        else:
+            return None
 
     def __init__(
         self,
