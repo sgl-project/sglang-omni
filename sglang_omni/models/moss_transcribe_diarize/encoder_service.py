@@ -82,22 +82,35 @@ class BatchedAudioEncoderService(
     def encode_item(self, item: MultimodalDataItem) -> None:
         """Blocks until item.precomputed_embeddings is attached."""
         feature_lengths = getattr(item, "audio_feature_lengths", None)
-        if feature_lengths is None:
-            future = self.submit(item)
-            future.result(timeout=self.ENCODE_TIMEOUT_S)
-            return
-        else:
-            pass
-        expected_tokens = int(feature_lengths.sum())
-        key = self.cache_key(item)
-        cached = self._lookup_cached_embedding(key, expected_tokens)
-        if cached is not None:
-            self.attach_embedding(item, cached)
-            return
+        if feature_lengths is not None:
+            expected_tokens = int(feature_lengths.sum())
+            key = self.cache_key(item)
+            cached = self._lookup_cached_embedding(key, expected_tokens)
+            if cached is not None:
+                self.attach_embedding(item, cached)
+                return
+            else:
+                pass
         else:
             pass
         future = self.submit(item)
-        future.result(timeout=self.ENCODE_TIMEOUT_S)
+        try:
+            future.result(timeout=self.ENCODE_TIMEOUT_S)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    def dispatch_batch(self, batch: list[QueueEntry[MultimodalDataItem, None]]) -> None:
+        active = []
+        for entry in batch:
+            if entry.future.cancelled():
+                self.mark_entry_settled(entry)
+            else:
+                active.append(entry)
+        if active:
+            super().dispatch_batch(active)
+        else:
+            pass
 
     def lookup_cached_embedding(
         self,

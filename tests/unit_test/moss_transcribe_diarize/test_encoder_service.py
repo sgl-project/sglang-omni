@@ -356,6 +356,49 @@ def test_lookup_cached_embedding_returns_valid_entry() -> None:
     assert torch.equal(result, cached)
 
 
+@pytest.mark.parametrize("max_batch_size", [1, 2])
+def test_timed_out_item_is_not_encoded_or_cached(
+    monkeypatch: pytest.MonkeyPatch, max_batch_size: int
+) -> None:
+    """An abandoned request still ran the encoder and populated the audio cache."""
+    layer = torch.nn.Linear(3, 3)
+    model = SimpleNamespace(
+        whisper_encoder=layer,
+        vq_adaptor=layer,
+        config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=3)),
+        get_audio_feature_uncached=lambda items, forward_batch: torch.cat(
+            [item.feature for item in items]
+        ),
+    )
+    with monkeypatch.context() as paused:
+        paused.setattr(threading.Thread, "start", lambda thread: None)
+        service = BatchedAudioEncoderService(model, max_batch_size=max_batch_size)
+    expired, live = [
+        MultimodalDataItem(
+            modality=Modality.AUDIO,
+            hash=key,
+            feature=torch.full((1, 3), float(key)),
+            model_specific_data={"audio_feature_lengths": torch.tensor([1])},
+        )
+        for key in (1, 2)
+    ]
+    service.ENCODE_TIMEOUT_S = 0
+    with pytest.raises(TimeoutError):
+        service.encode_item(expired)
+    pending = service.submit(live)
+    next_batch = service.next_batch
+    service.next_batch = lambda: ([], True) if service.queue.empty() else next_batch()
+    service.worker()
+
+    assert pending.result(timeout=0) is None
+    assert service.can_clear_cache()
+    assert service.item_count == 1
+    assert expired.precomputed_embeddings is None
+    assert service.cache.get("1") is None
+    assert torch.equal(live.precomputed_embeddings, torch.full((1, 3), 2.0))
+    assert torch.equal(service.cache.get("2"), live.precomputed_embeddings)
+
+
 def test_batch_failure_retries_moss_items_with_failure_isolation() -> None:
     service = object.__new__(BatchedAudioEncoderService)
     service.batch_count = 0
