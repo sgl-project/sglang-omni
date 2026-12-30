@@ -11,7 +11,7 @@ from enum import Enum, auto
 from functools import cached_property
 from math import ceil, floor
 
-from gateway.executor.options import STYLE
+from gateway.executor.options import DESKTOP, STYLE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
@@ -34,6 +34,17 @@ class ScreenSample:
     """Keep the comparison image only while this screenshot is in use."""
 
     data: bytes
+
+    def same_image(self, other: ScreenSample) -> bool:
+        return self.data == other.data
+
+    @cached_property
+    def gray_image(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("L")
+
+    @property
+    def comparison_image(self) -> Image.Image:
+        return Image.open(io.BytesIO(self.data)).convert("RGB")
 
     def next_sample(self, data: bytes) -> ScreenSample:
         return self if self.data == data else ScreenSample(data)
@@ -64,8 +75,31 @@ CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
+# Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
+BUTTON_REACH = (120, 24)
+SEND_REACTION_PIXELS = 150
 # Kimi K3.1 scrolls by 1 to let time pass, such as until the next guest knocks at a call, which was 3 to 4 s away.
 SCROLL_WAIT_S = 10
+
+
+def comparable_previous(
+    previous: ScreenSample | None,
+    current: ScreenSample,
+    previous_controls,
+    current_controls,
+    same_target: bool,
+) -> tuple[ScreenSample | None, bool]:
+    """Keep a changed accessibility listing comparable only for a small screen change."""
+    if previous_controls == current_controls:
+        return previous, False
+    if (
+        previous is not None
+        and same_target
+        and current.data != previous.data
+        and small_change(current, previous)
+    ):
+        return previous, True
+    return None, False
 
 
 def screen_change(a: ScreenSample, b: ScreenSample) -> float:
@@ -79,22 +113,77 @@ def looks_same(a: ScreenSample, b: ScreenSample, limit: float = 0.5) -> bool:
     return screen_change(a, b) < limit
 
 
-def small_change(a: ScreenSample, b: ScreenSample, *, pixels: bool = False) -> str:
-    """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
+def straight_runs(changed: Image.Image, across: bool) -> Image.Image:
+    """The pixels that lie in an unbroken straight run of 32 across or 16 down."""
+    spans = (1, 2, 4, 8, 16) if across else (1, 2, 4, 8)
+    run = changed
+    for combine, sign in ((ImageChops.darker, -1), (ImageChops.lighter, 1)):
+        for span in spans:
+            shift = (sign * span, 0) if across else (0, sign * span)
+            run = combine(run, ImageChops.offset(run, *shift))
+    return run
+
+
+def reacted_to_send(
+    before: ScreenSample, after: ScreenSample, button: tuple[float, float] | None
+) -> bool:
+    """Whether the page changed after a press on Send, other than the button itself.
+
+    The mean of the screen cannot tell: a line that says "Sent" moves it by 0.4, a focus ring that goes away by up to 0.8.
+    """
+    if button is None:
+        return not looks_same(before, after)
     first, second = (
-        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (a, b)
+        Image.open(io.BytesIO(sample.data)).convert("L") for sample in (before, after)
     )
     if first.size != second.size:
-        return ""
+        return True
     changed = ImageChops.difference(first, second).point(
         lambda level: 255 if level >= CHANGED_LEVELS else 0
     )
+    (x, y), (reach_x, reach_y) = map(round, button), BUTTON_REACH
+    changed.paste(0, (x - reach_x, y - reach_y, x + reach_x, y + reach_y))
+    # Note (Jiaxin Deng): a caret or a focus ring that goes away is a thin straight line, which text never has.
+    solid = changed.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(5))
+    lines = ImageChops.lighter(
+        straight_runs(changed, across=True), straight_runs(changed, across=False)
+    )
+    marks = ImageChops.lighter(solid, ImageChops.subtract(changed, lines))
+    return marks.histogram()[255] >= SEND_REACTION_PIXELS
+
+
+def changed_bounds(difference: Image.Image) -> tuple[int, int, int, int] | None:
+    changed = difference.point(lambda level: 255 if level >= CHANGED_LEVELS else 0)
     if changed.histogram()[255] < CHANGED_PIXELS:
+        return None
+    return changed.getbbox()
+
+
+def small_change(
+    a: ScreenSample,
+    b: ScreenSample,
+    *,
+    pixels: bool = False,
+    grayscale_only: bool = False,
+) -> str:
+    """Where a few pixels changed, in the model's coordinate space. A counter's digit moves the thumbnails' mean by only 0.003."""
+    first, second = a.gray_image, b.gray_image
+    if first.size != second.size:
         return ""
-    left, top, right, bottom = changed.getbbox()
+    bounds = changed_bounds(ImageChops.difference(first, second))
+    if bounds is None and not grayscale_only and not a.same_image(b):
+        red, green, blue = ImageChops.difference(
+            a.comparison_image, b.comparison_image
+        ).split()
+        bounds = changed_bounds(
+            ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        )
+    if bounds is None:
+        return ""
+    left, top, right, bottom = bounds
     if pixels:
         return f"{left} {top} to {right} {bottom}"
-    width, height = changed.size
+    width, height = first.size
     return (
         f"{left * 1000 // width} {top * 1000 // height} to "
         f"{right * 1000 // width} {bottom * 1000 // height}"
@@ -105,20 +194,19 @@ def rgb_mean_difference(difference: Image.Image) -> float:
     return sum(ImageStat.Stat(difference).mean) / 3
 
 
+def strong_rgb_change(before: ScreenSample, after: ScreenSample) -> bool:
+    difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
+    return rgb_mean_difference(difference) >= STRONG_RGB_CHANGE
+
+
 def classify_wait_change(
     before: ScreenSample, after: ScreenSample, *, strong_only: bool = False
 ) -> VisualChange:
-    if before.data == after.data:
+    if before.same_image(after):
         return VisualChange.UNCHANGED
-    elif (
-        not looks_same(before, after)
-        or rgb_mean_difference(
-            ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
-        )
-        >= STRONG_RGB_CHANGE
-    ):
+    elif not looks_same(before, after) or strong_rgb_change(before, after):
         return VisualChange.STRONG
-    elif not strong_only and small_change(before, after):
+    elif not strong_only and small_change(before, after, grayscale_only=True):
         return VisualChange.WEAK
     else:
         return VisualChange.UNCHANGED
@@ -129,7 +217,7 @@ def action_visual_effect(
     after: ScreenSample,
     region: NormalizedRegion | None,
 ) -> bool:
-    if before.data == after.data or region is None:
+    if region is None or before.same_image(after):
         return False
     else:
         difference = ImageChops.difference(
@@ -153,7 +241,7 @@ def action_visual_effect(
 
 
 def localized_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     else:
         pass
@@ -228,7 +316,7 @@ def ordinary_settle_ready(
 
 def spatial_visual_change(before: ScreenSample, after: ScreenSample) -> bool:
     """Detect localized structural or chromatic visual progress."""
-    if before.data == after.data:
+    if before.same_image(after):
         return False
     elif localized_visual_change(before, after):
         return True
@@ -299,6 +387,27 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+def left_line(before: bytes, after: bytes, strokes: list) -> bool:
+    """Whether the screen changed where the pen went, and not mostly elsewhere, as when a selection tool drags a shape."""
+    old, new = (Image.open(io.BytesIO(data)).convert("RGB") for data in (before, after))
+    if old.size != new.size:
+        return True
+    else:
+        # A red line on a green board is as bright as the board.
+        red, green, blue = ImageChops.difference(old, new).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        changed = strongest.filter(ImageFilter.MaxFilter(5))
+        right, bottom = new.width - 1, new.height - 1
+        levels = [
+            changed.getpixel((min(int(x), right), min(int(y), bottom)))
+            for stroke in strokes
+            for x, y in stroke
+        ]
+        # Note (Jiaxin Deng): on Excalidraw and tldraw a pen changed 65% of the points or more. A dragged outline changed up
+        # to 21%; a dragged filled shape can change more and is then taken for a line.
+        return sum(level >= 10 for level in levels) >= len(levels) / 4
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -313,6 +422,7 @@ def no_effect(
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
+        and not (DESKTOP and history[-1].startswith("annotate "))
         and looks_same(sample, previous)
     ):
         return ""
@@ -323,7 +433,9 @@ def no_effect(
     elif sample is not previous and (
         area := small_change(sample, previous, pixels=pixels)
     ):
-        if MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
+        if strong_rgb_change(previous, sample):
+            return ""
+        elif MOUSE_HOLD_LINE.match(history[-1].removeprefix("hold ")):
             # Note (Jiaxin Deng): told that it may have had no effect, DeepSeek held a button again that had already worked.
             return (
                 f"SMALL CHANGE: the button was held for the full time and released, and the area from {area} changed. "
@@ -338,7 +450,7 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
@@ -346,6 +458,8 @@ def no_effect(
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
 )
+EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
 CONTROL_NOTES = {
     "field": FIELD_NOTE,
     "slider": "; that is a slider, now at {}",

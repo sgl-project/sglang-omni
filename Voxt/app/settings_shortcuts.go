@@ -53,7 +53,7 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 }
 
 // shortcutRow is a feature's shortcuts and their problems. A click on one opens its editor under the row.
-func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions settingsShortcutsActions) {
+func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions keyActions) {
 	t := c.Theme()
 	first := keys[0]
 	var problems []string
@@ -76,6 +76,17 @@ func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibili
 		for _, key := range keys {
 			keyButton(c, key.Key, actions)
 		}
+	})
+}
+
+// featureShortcutRows is the same row and recorder as Settings → Shortcuts,
+// on a feature's own page.
+func featureShortcutRows(c *ui.Context, state featureShortcutsViewState, actions keyActions) {
+	if len(state.Rows) == 0 {
+		return
+	}
+	settingGroup(c, "", func() {
+		shortcutRow(c, state.Rows, state.HotkeysInstalled, actions)
 	})
 }
 

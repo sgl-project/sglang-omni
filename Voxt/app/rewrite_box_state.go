@@ -80,7 +80,8 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
 		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
-		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark,
+		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
+		scale: a.prefs.Appearance.Scale,
 	}
 	state.FaceWidth, state.FaceHeight = a.boxFace()
 	state.TurnsMax = float32(max(layout.CardLimit(a.box.area.Height)-layout.CardChrome, cardBodyLeast))
@@ -181,9 +182,6 @@ func (a *app) syncBoxMaterial() {
 
 // boxSync shows, hides or refreshes the box's window. Main thread.
 func (a *app) boxSync() {
-	if card := a.boxCardView(); card != nil && card.Long {
-		a.box.wide = true
-	}
 	a.boxShare.store(a.boxTextContent(), a.box.images)
 	a.boxShare.suppressAutomatic(a.box.selectionSuppressed, a.box.automaticImageSuppressed)
 	// Insert pastes the answer: the card is out of the way meanwhile.
@@ -210,9 +208,10 @@ func (a *app) boxSync() {
 		a.box.area = a.overlayArea()
 	}
 	a.boxDragged() // a frame from a stale place would move it back
-	if frame := a.boxFrame(); frame != a.box.frame {
-		a.box.frame = frame
-		a.box.win.SetContentBounds(frame)
+	scale := a.prefs.Appearance.Scale
+	if frame := a.boxFrame(); frame != a.box.frame || scale != a.box.scale {
+		a.box.frame, a.box.scale = frame, scale
+		a.box.win.SetContentBounds(scaledCardFrame(frame, scale))
 	}
 	if !a.box.winShown || a.box.raise {
 		// The shortcut that opens the card or sends from it is a click on
@@ -242,6 +241,8 @@ func (a *app) boxSync() {
 // newBoxWin creates the card's window: an ordinary one, or a panel.
 func (a *app) newBoxWin(panel bool) boxWindow {
 	options := cardWindowOptions(i18n.T("Rewrite"), boxWinW, boxWinH, nil)
+	scaled := scaledCardFrame(mygo.Rectangle{Width: boxWinW, Height: boxWinH}, a.prefs.Appearance.Scale)
+	options.Width, options.Height = scaled.Width, scaled.Height
 	options.Panel = panel
 	last := &boxLast{}
 	a.box.last = last
@@ -274,7 +275,7 @@ func (a *app) boxPanel() {
 	a.box.front = cardFront{floats: true} // a new window starts above every window
 	a.box.focusText = true                // its text box takes the typing
 	a.box.win.SetVibrancyStyle(a.box.style)
-	a.box.win.SetContentBounds(a.box.frame)
+	a.box.win.SetContentBounds(scaledCardFrame(a.box.frame, a.prefs.Appearance.Scale))
 }
 
 // boxConversing says whether the card shows the answer card's content:
@@ -360,7 +361,11 @@ func (a *app) boxFace() (int, int) {
 	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
 		w = a.sessionWidth(a.box.area)
 	}
-	return fitSessionFace(w, a.boxFitHeight(), a.box.area)
+	h := a.boxFitHeight()
+	if a.sharedSessionFace() {
+		h = a.sessionHeight(a.box.area)
+	}
+	return fitSessionFace(w, h, a.box.area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no
@@ -387,13 +392,24 @@ func (a *app) boxFit(h float32) {
 	})
 }
 
-// boxSizeW is the width of Rewrite's card size.
+// boxSizeW is the width of Rewrite's card size. With no size of its own,
+// the recording bar owns the width, as it does for the other answer cards.
 func (a *app) boxSizeW() int {
-	w := layout.CardSizes[a.prefs.Features.CardSize(string(store.KindRewrite))].Width(a.box.area, a.prefs.Overlay.Margin)
-	if a.box.wide {
-		w = min(max(w, layout.CardLongW), layout.CardFillW(a.box.area, a.prefs.Overlay.Margin))
+	kind := string(store.KindRewrite)
+	_, picked := a.prefs.Features.CardSizes[kind]
+	var frame settings.CardFrame
+	if !picked {
+		frame = a.cardFrame(recordingSizeKey)
+		if frame.W == 0 {
+			// A never-dragged preview opens at LinesW with either live-text layout.
+			// Keep that default instead of growing to CardLongW later.
+			frame.W = layout.LinesW
+		}
 	}
-	return w
+	card := sessionCardViewState{
+		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,
+	}
+	return sessionCardConfiguredWidth(&card, a.box.area, a.prefs.Overlay.Margin)
 }
 
 // closeBoxWindow destroys the window (quit).

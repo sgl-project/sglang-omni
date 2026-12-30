@@ -24,6 +24,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
 				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
+				sidebar: append([]sidebarSetting(nil), appearance.Sidebar...),
 			}
 		}
 		if privacy := state.Privacy; privacy != nil {
@@ -92,8 +93,11 @@ func (host *meetingDemoHost) setDock(on bool)    { host.record("setDock %t", on)
 func (host *meetingDemoHost) setOpenAtLogin(on bool)  { host.record("setOpenAtLogin %t", on) }
 func (host *meetingDemoHost) setTheme(theme string)   { host.record("setTheme %s", theme) }
 func (host *meetingDemoHost) setReduceMotion(on bool) { host.record("setReduceMotion %t", on) }
-func (host *meetingDemoHost) setNotesOn(on bool)      { host.record("setNotesOn %t", on) }
-func (host *meetingDemoHost) setMeetingsOn(on bool)   { host.record("setMeetingsOn %t", on) }
+func (host *meetingDemoHost) setSidebarVisible(path string, show bool) {
+	host.record("setSidebarVisible %s %t", path, show)
+}
+func (host *meetingDemoHost) setNotesOn(on bool)    { host.record("setNotesOn %t", on) }
+func (host *meetingDemoHost) setMeetingsOn(on bool) { host.record("setMeetingsOn %t", on) }
 func (host *meetingDemoHost) setFeatureOn(id string, on bool) {
 	host.record("setFeatureOn %s %t", id, on)
 }
@@ -165,7 +169,7 @@ func (host *meetingDemoHost) showTaskBackups(versions bool) {
 }
 func (host *meetingDemoHost) checkTaskComputer(interactive bool) { host.record("checkTaskComputer") }
 func (host *meetingDemoHost) showTaskComputerHelper()            { host.record("showTaskComputerHelper") }
-func (host *meetingDemoHost) setTaskExtension(on bool)           { host.record("setTaskExtension %t", on) }
+func (host *meetingDemoHost) setTaskAccount(chrome bool)         { host.record("setTaskAccount %t", chrome) }
 func (host *meetingDemoHost) setTaskRememberMail(on bool)        { host.record("setTaskRememberMail %t", on) }
 func (host *meetingDemoHost) setTaskComputer(on bool)            { host.record("setTaskComputer %t", on) }
 func (host *meetingDemoHost) setTaskPermission(mode string) {
@@ -253,6 +257,10 @@ func (host *meetingDemoHost) openShortcutPromptLink(_ shortcutPromptServices, li
 }
 func (host *meetingDemoHost) changeShortcutPrompt(path string) {
 	host.record("changeShortcutPrompt %s", path)
+}
+
+func (host *meetingDemoHost) setCardTint(color string) {
+	host.record("setCardTint %s", color)
 }
 
 func (host *meetingDemoHost) setPaletteColor(color string) {

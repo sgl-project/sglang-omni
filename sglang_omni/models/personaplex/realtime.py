@@ -27,6 +27,7 @@ from sglang_omni.serve.realtime.output import (
     TextDelta,
     TextFinished,
 )
+from sglang_omni.serve.realtime.overlapped import OverlappedFramesAdapter
 from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import MS_PER_SECOND, Capabilities
 
@@ -138,8 +139,14 @@ def create_realtime_deployment(
         plugin_output_ports=pipeline_config.plugin_output_ports(),
     )
 
+    adapter_class = (
+        OverlappedFramesAdapter
+        if pipeline_config.overlaps_units()
+        else CoordinatorAdapter
+    )
+
     def create_adapter() -> CoordinatorAdapter:
-        return CoordinatorAdapter(
+        return adapter_class(
             client,
             request_builder=lambda session: build_session_request(
                 pipeline_config, session, moshi=moshi

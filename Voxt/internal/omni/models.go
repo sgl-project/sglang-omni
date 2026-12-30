@@ -24,6 +24,7 @@ const (
 	ASRCohere       = "asr.cohere"        // Cohere Transcribe 03-2026
 	ASRNemotron     = "asr.nemotron"      // Nemotron 3.5 ASR streaming 0.6B 8-bit
 	ASRMoss         = "asr.moss"          // MOSS-Transcribe-Diarize
+	ASRXASR         = "asr.xasr"          // X-ASR Zipformer int8 (pure CPU)
 )
 
 // Server kinds (--model-kind): qwen3_asr_server serves the first two; the
@@ -31,6 +32,7 @@ const (
 const (
 	kindQwen3ASR   = "qwen3_asr"
 	kindSileroVAD  = "silero_vad"
+	kindXASR       = "xasr"
 	kindWhisper    = "whisper"
 	kindParakeet   = "parakeet"
 	kindSenseVoice = "sensevoice"
@@ -67,6 +69,12 @@ type Spec struct {
 // servedByQwen says whether qwen3_asr_server serves kind, so that a
 // runtime without Binary may run it there.
 func servedByQwen(kind string) bool { return kind == kindQwen3ASR || kind == kindSileroVAD }
+
+// servedByCPU reports whether cpu_asr_server serves kind directly.
+func servedByCPU(binaryName, kind string) bool {
+	return (binaryName == "cpu_asr_server" || binaryName == "cpu_asr_server.exe") &&
+		(kind == kindSileroVAD || kind == kindXASR)
+}
 
 // ASRTuning is a speech model's request policy (Voxt's, for Qwen3-ASR).
 type ASRTuning struct {
@@ -296,6 +304,10 @@ var specs = []Spec{
 		}(),
 	},
 	{
+		ID: ASRXASR, Repo: "Qun1023/x-asr-zipformer-int8-onnx", Revision: "fedf94d12b93452d446e15899e335d65aa61bf01",
+		Kind: kindXASR, Binary: "cpu_asr_server", Languages: []string{"zh", "en"}, ASR: batchTuning(60, 0),
+	},
+	{
 		ID: VADSilero, Repo: "mlx-community/silero-vad-v6", Revision: "2ebf4a5e10726a2e78ddd4d70eedfb6f1c33eb06",
 		Kind: kindSileroVAD, Binary: "silero_vad_server",
 		VAD: &VADTuning{Threshold: 0.5, MinSpeech: 250 * time.Millisecond, MinSilence: 100 * time.Millisecond, SpeechPad: 30 * time.Millisecond, Chunk: 512},
@@ -350,8 +362,9 @@ func (s Spec) clone() Spec {
 // launchArgs are the server's flags for the model, after the common ones:
 // Qwen3-ASR's live cadence and cache limit (the other servers refuse flags
 // they lack); cacheLimit: the server knows --cache-limit-mb
-// (Runtime.cacheLimitKnown).
-func (s Spec) launchArgs(cacheLimit bool) []string {
+// (Runtime.cacheLimitKnown); keepResident: it keeps the model's weights
+// in memory while idle (Runtime.keepResident).
+func (s Spec) launchArgs(cacheLimit, keepResident bool) []string {
 	args := []string{"--model-kind", s.Kind}
 	if a := s.ASR; a != nil && s.Kind == kindQwen3ASR {
 		args = append(args,
@@ -360,6 +373,9 @@ func (s Spec) launchArgs(cacheLimit bool) []string {
 			"--max-segment-seconds", ftoa(a.MaxSegment.Seconds()))
 		if cacheLimit && a.CacheMB > 0 {
 			args = append(args, "--cache-limit-mb", itoa(a.CacheMB))
+		}
+		if keepResident {
+			args = append(args, "--keep-weights-resident", "on")
 		}
 	}
 	return args

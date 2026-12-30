@@ -175,6 +175,8 @@ func buildTaskViewState(translator *i18n.Translator, in taskStateInput) taskView
 			task.Note = translator.T("Stopped after 25 replies without usage data. Resume to continue.")
 		case harness.ReasonRepeated:
 			task.Note = translator.T("Stopped after repeated attempts made no progress. Check the last step before continuing.")
+		case harness.ReasonRefused:
+			task.Note = translator.T("Stopped because you refused three steps. Say what to do instead.")
 		}
 	}
 	if s.State == harness.Stopped && s.StoppedProcesses {

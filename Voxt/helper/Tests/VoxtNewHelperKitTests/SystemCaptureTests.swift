@@ -95,6 +95,57 @@ final class SystemCaptureTests: XCTestCase {
         }
     }
 
+    func testCaptureUsesAggregateNominalRate() throws {
+        let tap = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        for rate in [16_000.0, 24_000.0, 44_100.0, 48_000.0] {
+            let format = systemTapFormat(tap, aggregateSampleRate: rate)
+            XCTAssertEqual(format.sampleRate, rate)
+            // The tap advertises 48 kHz, but the aggregate delivers its own
+            // nominal rate. Labelling those buffers 48 kHz captured one third
+            // of a 16 kHz HFP stream. Allow the converter's latency and one frame.
+            let seconds = try captureSeconds([(rate, 1.0)], tap: tap)
+            XCTAssertEqual(seconds, 1.0, accuracy: 0.1,
+                           "a 1 s aggregate stream at \(rate) Hz captured \(seconds) s")
+        }
+    }
+
+    func testCaptureKeepsFramingAcrossAggregateRateChanges() throws {
+        let tap = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let rates = [48_000.0, 16_000.0, 44_100.0, 24_000.0, 48_000.0]
+        // A restart builds a new resampler at the new rate but keeps the same
+        // output framer. Four switches must not shorten or split the recording.
+        let seconds = try captureSeconds(rates.map { ($0, 0.4) }, tap: tap)
+        XCTAssertEqual(seconds, 2.0, accuracy: 0.2)
+    }
+
+    func testCaptureFallsBackToTapRateWhenAggregateRateIsUnavailable() throws {
+        let tap = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        for rate in [nil, 0.0, -16_000.0, Double.nan] {
+            XCTAssertEqual(systemTapFormat(tap, aggregateSampleRate: rate).sampleRate, 48_000)
+        }
+    }
+
+    private func captureSeconds(_ segments: [(rate: Double, seconds: Double)], tap: AVAudioFormat) throws -> Double {
+        let captureRate = 16_000
+        var framer = PCMFramer(sampleRate: captureRate, frameMs: 100, levelHz: 20)
+        for segment in segments {
+            let format = systemTapFormat(tap, aggregateSampleRate: segment.rate)
+            let input = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1))
+            let res = try XCTUnwrap(MonoResampler(inputRate: format.sampleRate, rate: captureRate))
+            let chunk = AVAudioFrameCount(format.sampleRate / 10)
+            for _ in 0 ..< Int(segment.seconds * 10) {
+                let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: input, frameCapacity: chunk))
+                buffer.frameLength = chunk
+                let mono = try XCTUnwrap(MonoResampler.downmix(buffer, into: res.mono))
+                guard let converted = res.convert(mono) else { continue }
+                let samples = UnsafeBufferPointer(start: converted.floatChannelData![0], count: Int(converted.frameLength))
+                _ = framer.push(samples)
+            }
+        }
+        if let last = framer.flush() { _ = last }
+        return Double(framer.samplesSeen) / Double(captureRate)
+    }
+
     func testSelfTestTapsTheHelperAloneAndMuted() {
         let p = systemAudioTestPlan(helperPID: 812)
         XCTAssertEqual(p.pids, [812])
