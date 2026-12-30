@@ -37,7 +37,7 @@ VOICE = os.environ.get("SOPHON_VOICE", "").strip()
 NOTE_PERIOD_S = float(os.environ.get("SOPHON_NOTE_PERIOD_S", "2"))
 # brain: after the user speaks during a task, the executor stays paused until Sophon decides (a tool call) or this many seconds pass.
 DECIDE_S = float(os.environ.get("SOPHON_DECIDE_S", "4"))
-# brain: after stop_task, the reply that made the call is left open this long for another call of the same round ("wait, do X instead" is stop_task and then computer_task); only then is it ended and "stopped" said.
+# brain: after stop_task, "stopped" is said only if this long has passed without another call of the same round ("wait, do X instead" is stop_task and then computer_task), without the user speaking again, and without Sophon having said so itself in the reply that made the call. That reply is never cancelled: the server may still send a call of its round.
 STOP_FOLLOW_S = float(os.environ.get("SOPHON_STOP_FOLLOW_S", "0.5"))
 # The voice's audio reaches the page at most this far ahead of playback, so an interrupted reply leaves little queued.
 AUDIO_LEAD_S = float(os.environ.get("SOPHON_AUDIO_LEAD_S", "0.3"))
@@ -451,9 +451,15 @@ class SophonFront(FrontHooks):
         self.heard_offline = False
         # brain: perf_counter time of Sophon's last call; words said after it are not decided by it.
         self.called_at = 0.0
-        # brain: Sophon's calls so far, and whether the stop in progress is one of them (stop_task).
+        # brain: Sophon's calls so far, how often the user has begun to speak, and the responses in which Sophon said something.
         self.calls = 0
+        self.speech_starts = 0
+        self.spoken_responses: collections.deque[str] = collections.deque(maxlen=16)
+        # The voice's last responses, oldest first: a call closes its response, and what Sophon says with the call comes in the next one.
+        self.responses: collections.deque[str] = collections.deque(maxlen=16)
+        # brain: whether the stop in progress is Sophon's own call (stop_task), and the response that made it.
         self.stop_by_call = False
+        self.stop_call_response: str | None = None
         # Set when the silence after the user's words has ended the utterance.
         self.utterance_closed = asyncio.Event()
         self.utterance_closed.set()
@@ -507,6 +513,10 @@ class SophonFront(FrontHooks):
             return True
         if kind == "response.created":
             self.response_id = (event.get("response") or {}).get("id")
+            if isinstance(self.response_id, str):
+                self.responses.append(self.response_id)
+            else:
+                pass
             self.caption_sources.clear()
         elif kind.startswith("response.output") and (
             (event.get("response_id") or self.response_id)
@@ -554,6 +564,11 @@ class SophonFront(FrontHooks):
             else:
                 pass
             self.voice_log.append((time.perf_counter(), event["delta"]))
+            spoken_in = event.get("response_id") or self.response_id
+            if isinstance(spoken_in, str) and spoken_in not in self.spoken_responses:
+                self.spoken_responses.append(spoken_in)
+            else:
+                pass
             if kind == "response.output_text.delta":
                 await self.gateway.broadcast(
                     {"type": "front_text", "text": event["delta"]}
@@ -592,6 +607,7 @@ class SophonFront(FrontHooks):
     # The microphone (the gateway's VAD).
 
     def on_speech_start(self) -> None:
+        self.speech_starts += 1
         self.decided = False
         self.utterance_ended = False
         self.utterance_closed.clear()
@@ -689,20 +705,34 @@ class SophonFront(FrontHooks):
                 waiter.set_result((STOPPED, False))
             else:
                 pass
-            # What the voice was saying when the task was stopped is not played on, and its reply ends here, so that
-            # what is said about the stop is heard at once.
-            if self.response_id is not None:
-                self.gateway.remember_cancelled_response(self.response_id)
-            else:
+            if self.stop_by_call and self.response_id in self.responses_since(
+                self.stop_call_response
+            ):
+                # Sophon stopped the task itself, and the response open now is the one that made the call or one after it: the reply is neither cancelled nor muted. It says that it stops, and the server may still send a call of its round ("stop, do X instead"), which a cancelled reply would lose.
                 pass
-            self.audio.clear()
-            if self.brain and not self.stop_by_call:
-                await self.send({"type": "response.cancel"})
             else:
-                # front has no reply to end; a stop that Sophon called for ends its reply itself, once no other call of the round follows.
-                pass
+                # What the voice was saying when the task was stopped is not played on, and its reply ends here, so that
+                # what is said about the stop is heard at once.
+                if self.response_id is not None:
+                    self.gateway.remember_cancelled_response(self.response_id)
+                else:
+                    pass
+                self.audio.clear()
+                if self.brain and not self.stop_by_call:
+                    await self.send({"type": "response.cancel"})
+                else:
+                    # front has no reply to end; after its own stop_task Sophon's reply is left to the server.
+                    pass
         else:
             pass
+
+    def responses_since(self, response_id: str | None) -> list[str]:
+        """The response and those the voice opened after it; none if it is not one of the voice's last responses."""
+        responses = list(self.responses)
+        if response_id in responses:
+            return responses[responses.index(response_id) :]
+        else:
+            return []
 
     async def on_task_error(self, message: str) -> None:
         if not self.own_task:
@@ -819,21 +849,39 @@ class SophonFront(FrontHooks):
             return
         if name == "stop_task":
             self.stop_by_call = True
+            self.stop_call_response = (
+                response_id if isinstance(response_id, str) else None
+            )
             try:
                 await gateway.stop("voice", self.last_speech_end)
             finally:
                 self.stop_by_call = False
+                self.stop_call_response = None
             await self.send(tool_result(call_id, "已经停下了。"))
-            # The server sends a round's next call only after this result, and response.cancel would drop it: the reply stays open a moment for it.
-            calls, waited = self.calls, time.perf_counter()
-            while self.calls == calls and time.perf_counter() - waited < STOP_FOLLOW_S:
+            # The server sends a round's next call only after this result, at once or, when the user may not have finished, after the silence that ends the turn. The reply is left to the server: a response.cancel here could lose that call, or stop the reply to what the user says next.
+            calls, speech_starts = self.calls, self.speech_starts
+            waited = time.perf_counter()
+            while (
+                self.calls == calls
+                and self.speech_starts == speech_starts
+                and time.perf_counter() - waited < STOP_FOLLOW_S
+            ):
                 await asyncio.sleep(UTTERANCE_POLL_S)
-            if self.calls == calls:
-                # No other call: the reply that made this one ends here, so that "stopped" is heard at once.
-                await self.send({"type": "response.cancel"})
+            if (
+                self.calls == calls
+                and self.speech_starts == speech_starts
+                and not any(
+                    spoken in self.spoken_responses
+                    for spoken in self.responses_since(
+                        response_id if isinstance(response_id, str) else None
+                    )
+                )
+                and voice_connection is gateway.front
+            ):
+                # No other call, the user is quiet, and Sophon said nothing with the call (in its response or one after it): the stop is confirmed in its place.
                 await self.send(say(SAY_STOPPED[self.task_lang]))
             else:
-                # The round went on to another call, which says what it does.
+                # The round went on to another call, the user speaks again, or Sophon has said that it stops.
                 pass
             return
         elif name == "answer_confirmation":

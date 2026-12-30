@@ -647,6 +647,8 @@ class Reply:
         start = self.clock()
         self.voice.flush()
         while not thought.is_complete and self.clock() - start < self.options.tool_wait:
+            # Also while a call is out: a talker that has failed ends the reply now, not at the tool's timeout.
+            self.voice.check()
             if (
                 not thought.calls
                 and self.voice.ahead() < self.options.lead - TOOL_QUIET_S
@@ -727,6 +729,7 @@ class Reply:
     async def wait_for_thought(self, seconds: float) -> None:
         start = self.clock()
         while not self.thought.is_complete and self.clock() - start < seconds:
+            self.voice.check()
             await asyncio.sleep(0.05)
 
     async def run(self) -> ReplyResult:
