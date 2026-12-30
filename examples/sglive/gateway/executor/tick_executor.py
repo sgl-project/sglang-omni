@@ -128,6 +128,12 @@ class TickExecutor(Executor):
                 return False
             else:
                 check_tab()
+                if (
+                    self.heard_out_at is not None
+                    and self.heard_out_at.limit_s is not None
+                    and self.words_wait()
+                ):
+                    raise PlaywrightError("Speech began before the form submission")
                 episode.permission = self.may_act.generation
                 self.phone.may_press = lambda: (
                     not self.stopped.is_set()

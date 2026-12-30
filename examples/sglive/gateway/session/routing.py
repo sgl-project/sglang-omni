@@ -14,7 +14,7 @@ import numpy as np
 from gateway.bar.state import BarProcess
 from gateway.config import settings
 from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
-from gateway.executor.checks import Unanswered
+from gateway.executor.checks import SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import executor_headers, model_call, start_turn
@@ -689,7 +689,7 @@ class Routing:
 
     async def may_end(self, executor: Executor) -> None:
         """The end of a task cannot be undone, so it waits like such a step, and while a verdict or typing holds the task."""
-        await self.hear_out(False)
+        await self.hear_out(SpeechCheck())
         # Note (Jiaxin Deng): only while something can still let it go on. After a change that failed the end is the
         # answer, but a reply that is being judged may still change the task.
         while not executor.may_act.is_set() and (
