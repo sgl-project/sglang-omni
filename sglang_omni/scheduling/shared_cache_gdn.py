@@ -282,6 +282,66 @@ def run_gdn_decode_step_static(
     return out.to(orig_dtype)
 
 
+def run_gdn_verify_step_static(
+    mixed_qkv: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    *,
+    num_workers: int,
+    k_verify: int,
+    conv_weights: torch.Tensor,
+    conv_bias: Optional[torch.Tensor],
+    activation: Optional[str],
+    a_log: torch.Tensor,
+    dt_bias: torch.Tensor,
+    num_k_heads: int,
+    num_v_heads: int,
+    head_k_dim: int,
+    head_v_dim: int,
+    gdn_state: torch.Tensor,
+    conv_state: torch.Tensor,
+    gdn_state_hist: torch.Tensor,
+    conv_state_hist: torch.Tensor,
+) -> torch.Tensor:
+    """Graph-capturable multi-token GDN verify step with per-step state snapshots.
+
+    Processes ``k_verify`` consecutive tokens per worker (e.g. ``K_draft + 1``),
+    saving ``gdn_state`` and ``conv_state`` into ``gdn_state_hist[step]`` and
+    ``conv_state_hist[step]`` so rejected speculative tokens can be rolled back
+    in O(1) via::
+
+        gdn_state[w].copy_(gdn_state_hist[n_accept[w] - 1, w])
+        conv_state[w].copy_(conv_state_hist[n_accept[w] - 1, w])
+    """
+    qkv_w = mixed_qkv.view(num_workers, k_verify, -1)
+    a_w = a.view(num_workers, k_verify, -1)
+    b_w = b.view(num_workers, k_verify, -1)
+
+    outs = []
+    for step in range(k_verify):
+        out_step = run_gdn_decode_step_static(
+            qkv_w[:, step].contiguous(),
+            a_w[:, step].contiguous(),
+            b_w[:, step].contiguous(),
+            conv_weights=conv_weights,
+            conv_bias=conv_bias,
+            activation=activation,
+            a_log=a_log,
+            dt_bias=dt_bias,
+            num_k_heads=num_k_heads,
+            num_v_heads=num_v_heads,
+            head_k_dim=head_k_dim,
+            head_v_dim=head_v_dim,
+            gdn_state=gdn_state,
+            conv_state=conv_state,
+        )
+        gdn_state_hist[step].copy_(gdn_state)
+        conv_state_hist[step].copy_(conv_state)
+        outs.append(out_step)
+
+    return torch.stack(outs, dim=1).reshape(num_workers * k_verify, num_v_heads, head_v_dim)
+
+
 def run_shared_cache_gdn_step(
     mixed_qkv: torch.Tensor,
     a: torch.Tensor,

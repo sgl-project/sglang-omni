@@ -1202,3 +1202,87 @@ def test_triton_fused_gdn_decode_recurrence():
 
     assert torch.allclose(out_tri, out_ref, atol=1e-4, rtol=1e-4)
     assert torch.allclose(s_tri, s_ref, atol=1e-4, rtol=1e-4)
+
+
+def test_gdn_verify_step_static_and_rollback():
+    from sglang_omni.scheduling.shared_cache_gdn import (
+        run_gdn_decode_step_static,
+        run_gdn_verify_step_static,
+    )
+
+    dev = _get_test_device()
+    torch.manual_seed(77)
+    w, k_verify, nk, nv, dk, dv, ck = 2, 3, 2, 4, 8, 8, 4
+    conv_dim = 2 * nk * dk + nv * dv
+    cw = torch.randn(conv_dim, ck, device=dev) * 0.1
+    a_log = torch.full((nv,), -0.5, device=dev)
+    dt_bias = torch.zeros(nv, device=dev)
+    qkv = torch.randn(w, k_verify, conv_dim, device=dev)
+    aa = torch.randn(w, k_verify, nv, device=dev)
+    bb = torch.randn(w, k_verify, nv, device=dev)
+
+    s_ver = torch.zeros(w, nv, dv, dk, device=dev, dtype=torch.float32)
+    c_ver = torch.zeros(w, conv_dim, ck, device=dev, dtype=torch.float32)
+    s_hist = torch.zeros(k_verify, w, nv, dv, dk, device=dev, dtype=torch.float32)
+    c_hist = torch.zeros(k_verify, w, conv_dim, ck, device=dev, dtype=torch.float32)
+
+    out_ver = run_gdn_verify_step_static(
+        qkv.reshape(w * k_verify, conv_dim),
+        aa.reshape(w * k_verify, nv),
+        bb.reshape(w * k_verify, nv),
+        num_workers=w,
+        k_verify=k_verify,
+        conv_weights=cw,
+        conv_bias=None,
+        activation="silu",
+        a_log=a_log,
+        dt_bias=dt_bias,
+        num_k_heads=nk,
+        num_v_heads=nv,
+        head_k_dim=dk,
+        head_v_dim=dv,
+        gdn_state=s_ver,
+        conv_state=c_ver,
+        gdn_state_hist=s_hist,
+        conv_state_hist=c_hist,
+    ).view(w, k_verify, nv, dv)
+
+    s_seq = torch.zeros(w, nv, dv, dk, device=dev, dtype=torch.float32)
+    c_seq = torch.zeros(w, conv_dim, ck, device=dev, dtype=torch.float32)
+    for step in range(k_verify):
+        out_s = run_gdn_decode_step_static(
+            qkv[:, step].contiguous(),
+            aa[:, step].contiguous(),
+            bb[:, step].contiguous(),
+            conv_weights=cw,
+            conv_bias=None,
+            activation="silu",
+            a_log=a_log,
+            dt_bias=dt_bias,
+            num_k_heads=nk,
+            num_v_heads=nv,
+            head_k_dim=dk,
+            head_v_dim=dv,
+            gdn_state=s_seq,
+            conv_state=c_seq,
+        )
+        assert torch.allclose(out_ver[:, step], out_s, atol=1e-4, rtol=1e-4)
+        assert torch.allclose(s_hist[step], s_seq, atol=1e-4, rtol=1e-4)
+        assert torch.allclose(c_hist[step], c_seq, atol=1e-4, rtol=1e-4)
+
+    # Verify rollback for worker 0 -> accept 1, worker 1 -> accept 2
+    s_ver[0].copy_(s_hist[0, 0])
+    c_ver[0].copy_(c_hist[0, 0])
+    s_ver[1].copy_(s_hist[1, 1])
+    c_ver[1].copy_(c_hist[1, 1])
+
+    s_chk0 = torch.zeros(1, nv, dv, dk, device=dev, dtype=torch.float32)
+    c_chk0 = torch.zeros(1, conv_dim, ck, device=dev, dtype=torch.float32)
+    run_gdn_decode_step_static(
+        qkv[0:1, 0].contiguous(), aa[0:1, 0].contiguous(), bb[0:1, 0].contiguous(),
+        conv_weights=cw, conv_bias=None, activation="silu",
+        a_log=a_log, dt_bias=dt_bias, num_k_heads=nk, num_v_heads=nv,
+        head_k_dim=dk, head_v_dim=dv, gdn_state=s_chk0, conv_state=c_chk0,
+    )
+    assert torch.allclose(s_ver[0:1], s_chk0, atol=1e-4, rtol=1e-4)
+    assert torch.allclose(c_ver[0:1], c_chk0, atol=1e-4, rtol=1e-4)

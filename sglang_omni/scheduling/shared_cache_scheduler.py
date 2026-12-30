@@ -399,6 +399,7 @@ class _SharedCacheStepPlan:
 
     # Optional O(S) causal self-prefill path
     use_causal_self: bool = False
+    uniform_causal_merge: bool = False
     self_req_slots: Optional[torch.Tensor] = None
     self_req_slot_offsets: Optional[torch.Tensor] = None
     self_q_req_id: Optional[torch.Tensor] = None
@@ -961,6 +962,23 @@ class SharedCacheScheduler:
                 plan.slot_lens,
                 sm_scale=scaling,
             )
+            if plan.uniform_causal_merge:
+                m_ctx = plan.max_segments - 1
+                out_cat = torch.cat(
+                    [
+                        ctx_out.view(plan.num_q_tokens, m_ctx, num_heads, head_dim),
+                        self_out.unsqueeze(1),
+                    ],
+                    dim=1,
+                )
+                lse_cat = torch.cat(
+                    [
+                        ctx_lse.view(plan.num_q_tokens, m_ctx, num_heads),
+                        self_lse.unsqueeze(1),
+                    ],
+                    dim=1,
+                )
+                return merge_attn_states(out_cat, lse_cat)
             total_pad = plan.num_q_tokens * plan.max_segments
             out_pad = torch.zeros(
                 (total_pad, num_heads, head_dim),
