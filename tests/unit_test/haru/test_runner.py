@@ -2,6 +2,7 @@
 """Test how the Haru runner steps conversations and keeps their state."""
 
 from collections.abc import Iterator
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -153,6 +154,20 @@ def test_a_codec_stream_returns_once_however_its_conversation_ends(
     adapter.close(closed_twice)
     adapter.close(closed_twice)
     assert len(adapter.codec_streams) == MAX_SESSIONS
+
+
+def test_closing_a_session_skips_its_queued_prompt(adapter: HaruSessionAdapter) -> None:
+    """A closed conversation still built its prompt ahead of the next caller."""
+    release_worker = Event()
+    adapter.prompt_builder.submit(release_worker.wait)
+    try:
+        session = SessionIdentity("closed")
+        adapter.open(session, OmniRequest(inputs=None, params={}))
+        queued_prompt = adapter.states[session].prompt
+        adapter.close(session)
+        assert queued_prompt.cancelled()
+    finally:
+        release_worker.set()
 
 
 def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(

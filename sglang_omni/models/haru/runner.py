@@ -463,6 +463,7 @@ class HaruSessionAdapter(ARSessionAdapter):
     def close(self, session_identity: SessionIdentity) -> None:
         state = self.states.pop(session_identity, None)
         if state is not None:
+            state.prompt.cancel()
             state.codec.reset()
             self.codec_streams.append(state.codec)
         else:
