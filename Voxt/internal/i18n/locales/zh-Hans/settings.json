@@ -500,6 +500,7 @@
   "volume\u0004Medium": "中",
   "Keeps earlier versions of edited files too. A backup that fails stops the turn": "改过的文件也会保留旧版本。备份失败时，这一轮会停止",
   "%d pt": "%d 点",
+  "%d px": "%d 像素",
   "Proxy": "代理",
   "hf-mirror.com only": "只用 hf-mirror.com",
   "Start without asking": "不询问，直接开始",
@@ -636,5 +637,9 @@
   "Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the tray lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart.": "每个会话有独立的卡片和对话。在卡片的会话行里可以切换会话，用 + 新建，用 × 删除当前会话，双击改名，托盘里也能找到。打开“历史与存储”里的“保存历史”后，重启仍会保留。",
   "Keep each card’s conversation in the tray and taskbar": "在托盘和任务栏里保留每张卡片的对话",
   "After the meeting is more accurate, and the summary comes about a minute later. Both run on this PC": "会后区分更准确，但总结大约晚一分钟。两种都在这台电脑上运行",
-  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文"
+  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文",
+  "Control Windows apps and browsers": "操作 Windows 上的 App 和浏览器",
+  "App actions need approval. App or page contents may go to the task model.": "操作 App 前会询问你。App 或网页内容可能发给任务模型。",
+  "Keep the sign-ins you make in the task browser in separate Chrome profiles on this PC, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "把你在任务浏览器中登录的状态保留在这台电脑上，每个网站使用一个独立的 Chrome 配置。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
+  "236 MB, on this PC. Up to four voices": "236 MB，在这台电脑上运行。最多区分四个人的声音"
 }

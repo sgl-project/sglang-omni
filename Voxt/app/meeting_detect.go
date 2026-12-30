@@ -143,7 +143,13 @@ func (a *app) micHelperChanged(st helper.Status) {
 func (a *app) micChanged(users proto.MicUsers) {
 	a.micUsers = make([]meetdetect.User, 0, len(users.Apps)) // not nil: the helper answered
 	for _, u := range users.Apps {
-		user := meetdetect.User{PID: u.PID, BundleID: u.BundleID}
+		// Windows names apps by a hash of their path: a browser or a
+		// meeting app is known by its program (chrome, ms-teams).
+		id := appctx.BrowserKey(u.BundleID, u.Name, "")
+		if id == u.BundleID {
+			id = meetdetect.WindowsKey(u.BundleID, proto.Program(u.BundleID, u.Name, ""))
+		}
+		user := meetdetect.User{PID: u.PID, BundleID: id}
 		if users.Hosts != nil {
 			user.Hosts = []string{} // the helper looked: none, or these
 			for _, h := range users.Hosts {

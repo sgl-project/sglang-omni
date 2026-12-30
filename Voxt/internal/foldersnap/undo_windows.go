@@ -3,10 +3,15 @@ package foldersnap
 import (
 	"io/fs"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
 const readFile = os.O_RDONLY
 
-// singleLink is false: Windows has no tasks (macOS only), and a FileInfo there
-// does not count hard links, so no file is fingerprinted for an undo.
-func singleLink(fs.FileInfo) bool { return false }
+// singleLink says whether the open file has no other hard link: a Windows
+// FileInfo does not count them, its handle does.
+func singleLink(f *os.File, _ fs.FileInfo) bool {
+	var data windows.ByHandleFileInformation
+	return windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &data) == nil && data.NumberOfLinks == 1
+}

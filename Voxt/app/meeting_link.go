@@ -7,6 +7,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -308,6 +309,14 @@ func (a *app) startMeetingThen(pick meeting.Mode, failed func(msg string, err er
 		}
 		if err == nil && translate {
 			err = a.meetMgr.SetTranslate(id, target, main)
+		}
+		if errors.Is(err, context.Canceled) {
+			// Ended while it started (requestMeetingFinish: a start that
+			// hangs has nothing to keep): the user's choice, no failure.
+			a.post(func() {
+				a.logs.Append(core.LogEntry{Time: time.Now(), Source: meetingLogSource, Level: core.SeverityInfo, Message: "start ended before it recorded: " + err.Error()})
+			})
+			return
 		}
 		if err != nil {
 			a.post(func() {

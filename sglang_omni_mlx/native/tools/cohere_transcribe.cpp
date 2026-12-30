@@ -27,10 +27,11 @@
 #include "common/form.h"
 #include "common/generation.h"
 #include "common/layers.h"
+#include "common/process_exit.h"
 #include "nlohmann/json.hpp"
 #include "silero_vad/speech_segments.h"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   std::string vad_model_directory;
   cohere_transcribe::CohereOptions options;
@@ -139,4 +140,8 @@ int main(int argc, char **argv) {
     mlx::core::clear_cache();
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

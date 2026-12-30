@@ -14,6 +14,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -342,6 +343,12 @@ func settingsResetUpdate(revision uint64, current *atomic.Uint64) func(*settings
 	}
 }
 
+// timeMachineHere: macOS backs up with Time Machine, which the family's
+// models.backup leaves the models out of (actnowkit models.ApplyBackup).
+// Elsewhere that does nothing (models.ErrBackupUnsupported), so Settings ›
+// History and storage has no switch for it. Tests replace it.
+var timeMachineHere = runtime.GOOS == "darwin"
+
 func (a *app) storageSettingsModel() settingsStorageViewState {
 	canChangeModels, modelBackup := false, false
 	if a.fam != nil {
@@ -354,7 +361,7 @@ func (a *app) storageSettingsModel() settingsStorageViewState {
 		MoveDone: a.moveDone, MoveTotal: a.moveTotal, MoveTo: a.moveTo, CanCancelMove: a.moveCancel != nil,
 		ResetAsk: a.resetAsk, ResetText: a.resetText, Erasing: a.erasing,
 		KeptModelsText: keptModelsText(a.eraseKept, a.eraseKeptBytes), ModelDirectory: a.models.Hub(),
-		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, ModelBackup: modelBackup,
+		FamilyOthers: a.familyOthers(), CanChangeModelFolder: canChangeModels, NoTimeMachine: !timeMachineHere, ModelBackup: modelBackup,
 		ModelMoving: a.modelMoving, ModelMoveTo: a.modelMoveTo, CanCancelModelMove: a.modelMoveCancel != nil,
 	})
 	state.Transfer = a.transferViewState()

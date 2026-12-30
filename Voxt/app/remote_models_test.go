@@ -125,7 +125,11 @@ func TestLLMServicesOnlineBeforeThisMac(t *testing.T) {
 	if online > here {
 		t.Errorf("online services are after this Mac's servers: %q", texts)
 	}
-	for _, name := range []string{"Ollama", "oMLX", "LM Studio"} {
+	local := []string{"Ollama", "LM Studio"}
+	if omlxHere {
+		local = append(local, "oMLX") // Apple silicon only (remote_link.go)
+	}
+	for _, name := range local {
 		if !has(tt, name) {
 			t.Errorf("local service %q is missing: %q", name, texts)
 		}

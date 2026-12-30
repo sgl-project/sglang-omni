@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -108,13 +106,13 @@ func TestFolderUndo(t *testing.T) {
 			case "leaf link":
 				other := filepath.Join(dir, "other")
 				must(os.Rename(at, other))
-				must(os.Symlink(other, at))
+				must(symlink(t, other, at))
 			case "parent link":
 				other := filepath.Join(dir, "other")
 				must(os.Rename(filepath.Dir(at), other))
-				must(os.Symlink("other", filepath.Dir(at)))
+				must(symlink(t, "other", filepath.Dir(at)))
 			case "trash link":
-				must(os.Symlink(t.TempDir(), filepath.Join(dir, ".trash")))
+				must(symlink(t, t.TempDir(), filepath.Join(dir, ".trash")))
 			case "wrong archive":
 				must(os.WriteFile(archive.Path, []byte("bad ZIP"), 0600))
 			case "different folder":

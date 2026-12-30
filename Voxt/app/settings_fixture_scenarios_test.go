@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/hehehai/actnowkit/registry"
@@ -243,7 +244,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	} {
 		speakers := newMeetingSettingsFixtureScenario(speaker.name)
 		speakers.meetingSettings.Meeting.LiveSpeakers = true
-		speakers.meetingSettings.ANE.Status = map[string]models.Status{models.SpeakerDiarization: speaker.status}
+		speakers.meetingSettings.ANE.Status = map[string]models.Status{models.LiveSpeakerModel(runtime.GOOS): speaker.status}
 		scenarios = append(scenarios, speakers)
 	}
 	customCorrection := newMeetingSettingsFixtureScenario("meeting-settings-custom-style")

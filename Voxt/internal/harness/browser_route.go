@@ -2,6 +2,7 @@ package harness
 
 import (
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/chromebridge"
@@ -30,7 +31,9 @@ var (
 )
 
 // Only an explicit app chooses Safari or Firefox. A direct link does not
-// itself require computer control.
+// itself require computer control. On Windows a task drives no browser app
+// (there is no Safari, and its UI Automation tool leaves browsers to
+// voxt_browser): a named one is Voxt's browser.
 func browserRequest(words string) (app string, personal, direct bool) {
 	for _, pattern := range []*regexp.Regexp{namedBrowser, browserSuffix} {
 		if match := pattern.FindStringSubmatch(words); match != nil && !browserExtension.MatchString(words) {
@@ -38,7 +41,15 @@ func browserRequest(words string) (app string, personal, direct bool) {
 			break
 		}
 	}
-	return app, personalChrome.MatchString(words), webTask.MatchString(words)
+	personal = personalChrome.MatchString(words)
+	if runtime.GOOS == "windows" {
+		// Nor the user's Chrome: its extension's host is not on Windows.
+		if app == "safari" || app == "firefox" || personal {
+			app = "chrome"
+		}
+		personal = false
+	}
+	return app, personal, webTask.MatchString(words)
 }
 
 // BrowserProblem runs before submitting a draft that cannot work without the

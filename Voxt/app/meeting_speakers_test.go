@@ -13,11 +13,8 @@ import (
 )
 
 func TestMeetingLiveSpeakersIndependentOfFinalLabels(t *testing.T) {
-	if !liveSpeakersOn(runtime.GOOS) {
-		t.Skip("live speaker labels run on macOS only (TestMeetingSpeakersOnWindows)")
-	}
 	a, _, _ := newTestApp(t)
-	seedModels(t, a, models.SpeakerDiarization)
+	seedModels(t, a, models.LiveSpeakerModel(runtime.GOOS))
 	after := func(on bool) {
 		a.updateSettings(func(s *settings.Settings) { s.Features.Meeting.Speakers = on })
 	}
@@ -52,7 +49,7 @@ func TestMeetingSpeakerDownloadIntent(t *testing.T) {
 			a, _, _ := newTestApp(t)
 			drain := queuePosts(a)
 			a.models.Close()
-			mod, _ := models.Lookup(models.SpeakerDiarization)
+			mod, _ := models.Lookup(models.LiveSpeakerModel(runtime.GOOS))
 			mod.Repo, mod.Revision, mod.Files = repo.Ref.Repo, repo.Ref.Revision, nil
 			if action == "failure" {
 				mod.Repo = "example/missing"

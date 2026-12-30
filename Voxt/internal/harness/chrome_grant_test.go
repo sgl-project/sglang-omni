@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build darwin || linux
 
 package harness
 
@@ -29,7 +29,7 @@ func startChromeHost(t *testing.T) *chromeHost {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(home) })
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	dir, err := chromebridge.Dir()
 	if err != nil {
 		t.Fatal(err)
@@ -213,7 +213,7 @@ func TestAskToSignInInOwnChrome(t *testing.T) {
 }
 
 func TestOwnChromePreflight(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	check := func(connected string) {
 		for _, tc := range []struct{ words, account, want string }{
 			{"Check Gmail in my Chrome", "", connected},

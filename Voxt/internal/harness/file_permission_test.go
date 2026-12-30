@@ -1,10 +1,7 @@
-//go:build !windows
-
 package harness
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"testing"
 )
@@ -15,7 +12,7 @@ func TestDocumentPermissionNeedsVerifiedCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(home, "notes.txt")
-	input := `{"file_path":"` + path + `","sandbox_permissions":"danger-full-access","content":"notes"}`
+	input := `{"file_path":` + jsonText(path) + `,"sandbox_permissions":"danger-full-access","content":"notes"}`
 	for _, tc := range []struct {
 		origin, request string
 		ok              bool
@@ -28,7 +25,7 @@ func TestDocumentPermissionNeedsVerifiedCall(t *testing.T) {
 		s := New(Config{ID: "main", Approve: true})
 		s.snap.State = Working
 		s.snap.Steps = []Step{{ID: "c", sessionID: tc.origin, Tool: "write", Input: input}}
-		s.askPermission(&process{}, incoming{ID: json.RawMessage("1"), Params: json.RawMessage(tc.request)})
+		s.askPermission(testProcess(nil), incoming{ID: json.RawMessage("1"), Params: json.RawMessage(tc.request)})
 		if len(s.snap.Asks) != 1 {
 			t.Fatal("missing request")
 		}
@@ -45,10 +42,10 @@ func TestDocumentPermissionBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(home, "link")); err != nil {
+	if err := symlink(t, outside, filepath.Join(home, "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "missing"), filepath.Join(home, "leaf.txt")); err != nil {
+	if err := symlink(t, filepath.Join(outside, "missing"), filepath.Join(home, "leaf.txt")); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"link/notes.md", "leaf.txt", "Library/report.txt", ".ssh/key.txt", "foo.app/notes.md", "../notes.txt", "a/../notes.txt", "script.sh", "package.json", "notes.txt", "notes.md"} {
@@ -60,7 +57,7 @@ func TestDocumentPermissionBoundaries(t *testing.T) {
 		case "notes.md":
 			extra = `,"path":"` + home + `/second.md"`
 		}
-		ask := Ask{Matched: true, Step: Step{Tool: "write", Input: `{"file_path":"` + path + `","sandbox_permissions":"danger-full-access","content":"text"` + extra + `}`}}
+		ask := Ask{Matched: true, Step: Step{Tool: "write", Input: `{"file_path":` + jsonText(path) + `,"sandbox_permissions":"danger-full-access","content":"text"` + extra + `}`}}
 		if f, _ := ask.Document(home); f.Path != "" {
 			t.Errorf("accepted %s", name)
 		}

@@ -23,7 +23,7 @@ func TestTaskSignInCards(t *testing.T) {
 		step := harness.Step{Tool: "voxt_browser", Input: `{"action":"` + op + `","url":"https://example.org/"}`}
 		return buildTaskAsk(i18n.CurrentTranslator(), harness.Ask{Op: op, Stage: stage, Origin: "https://example.org", Account: account, Step: step}, taskStateInput{})
 	}
-	const saved = "If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac."
+	saved := i18n.Platform("If “Remember sign-ins” is on, Voxt saves the sign-in on this Mac.", "If “Remember sign-ins” is on, Voxt saves the sign-in on this PC.")
 	if v := card("sign_in", "ask", "once:1"); v.OfferMore != "" || v.Confirm != "Sign in" || v.Impact != saved {
 		t.Errorf("a new sign-in: %+v", v)
 	}

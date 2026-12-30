@@ -85,6 +85,15 @@ func (server *helperServer) serveTextIO(message proto.Message) {
 			return
 		}
 		server.result(message.ID, result)
+	case proto.MethodTextWaitForRestore:
+		// A paste gives the clipboard back before it answers, and pastes
+		// run one at a time on the UI Automation thread: what waits behind
+		// them there finds the clipboard restored.
+		if !server.automation.call(func(*comObject) {}) {
+			server.fail(message.ID, proto.CodeInternal, "The UI Automation thread stopped")
+			return
+		}
+		server.result(message.ID, proto.Empty{})
 	}
 }
 

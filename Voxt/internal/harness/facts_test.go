@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,15 +41,8 @@ type factsSession struct {
 func newFactsSession(t *testing.T, cfg Config) *factsSession {
 	f := &factsSession{t: t, s: New(cfg)}
 	f.s.snap.State = Working
-	dir, err := os.MkdirTemp("", "voxt") // a socket's path is short
-	if err != nil {
-		t.Fatal(err)
-	}
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = l.Close(), os.RemoveAll(dir) })
+	dir, l := listenPlugin(t)
+	t.Cleanup(func() { _ = l.Close() })
 	go func() {
 		for {
 			c, err := l.Accept()
@@ -68,7 +58,8 @@ func newFactsSession(t *testing.T, cfg Config) *factsSession {
 			_ = c.Close()
 		}
 	}()
-	f.s.p = &process{conn: newConn(&f.out), dir: dir}
+	f.s.p = testProcess(&f.out)
+	f.s.p.dir = dir
 	return f
 }
 

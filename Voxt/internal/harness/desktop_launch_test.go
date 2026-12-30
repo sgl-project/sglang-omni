@@ -1,15 +1,21 @@
 package harness
 
 import (
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
 
 func TestDesktopInvocation(t *testing.T) {
-	for _, bundle := range []string{"/Applications/DeepSeek Harness.app", "/Users/test/Library/Application Support/Voxt/desktop/0.3.0-rc.2/DeepSeek Harness.app"} {
+	exeName, resourcesName := "Contents/MacOS/DeepSeek Harness", "/Contents/Resources"
+	if runtime.GOOS == "windows" {
+		exeName, resourcesName = "DeepSeek Harness.exe", "/resources"
+	}
+	for _, bundle := range testBundles {
 		bin := bundle + desktopCLI
 		command, desktop := desktopInvocation([]string{bin})
-		if !desktop || len(command) != 3 || command[0] != bundle+"/Contents/MacOS/DeepSeek Harness" || command[1] != "--expose-internals" || command[2] != bundle+"/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" {
+		if !desktop || len(command) != 3 || command[0] != filepath.FromSlash(bundle+"/"+exeName) || command[1] != "--expose-internals" || command[2] != filepath.FromSlash(bundle+resourcesName+"/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js") {
 			t.Fatalf("unexpected CLI invocation: %q", command)
 		}
 		wrapped := []string{"/usr/bin/sandbox-exec", "-f", "rules", bin}

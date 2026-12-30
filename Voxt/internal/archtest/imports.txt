@@ -43,6 +43,7 @@ harness appbundle
 harness chromebridge
 harness foldersnap
 harness trust
+harness/harnesstest harness
 helper core
 helper helper/proto
 helper/helpertest helper/proto
@@ -72,6 +73,7 @@ notify core
 omni asr
 omni lang
 omni macx
+omni speaker
 omni vad
 outmute helper/proto
 overlay/ink overlay/layout

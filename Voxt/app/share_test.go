@@ -432,8 +432,8 @@ func TestShareClickThrough(t *testing.T) {
 		opened = append(opened, address)
 	}
 	for i, post := range []struct{ button, site, hint string }{
-		{"Share to LinkedIn", insightsSiteLinkedIn, "Picture copied. Press ⌘V in your LinkedIn post to paste it."},
-		{"Share to X", insightsSiteX, "Picture copied. Press ⌘V in your post on X to paste it."},
+		{"Share to LinkedIn", insightsSiteLinkedIn, "Picture copied. Press " + i18n.Keys("⌘V") + " in your LinkedIn post to paste it."},
+		{"Share to X", insightsSiteX, "Picture copied. Press " + i18n.Keys("⌘V") + " in your post on X to paste it."},
 	} {
 		control(post.button)
 		if len(copied) != 3+i || len(opened) != i+1 || opened[i] != insightsSites[post.site] {

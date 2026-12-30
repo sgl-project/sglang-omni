@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -18,13 +17,13 @@ import (
 var taskLoopback = regexp.MustCompile(`https?://(?:localhost|127\.0\.0\.1|\[::1\]):([0-9]{1,5})(?:[/\s，。]|$)`)
 
 func taskServiceURLs(services []harness.Service, text string) map[int]string {
-	if runtime.GOOS != "darwin" || len(services) == 0 || !taskLoopback.MatchString(text) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" || len(services) == 0 || !taskLoopback.MatchString(text) {
 		return nil
 	}
-	var pids []string
+	var pids []int
 	for _, s := range services {
 		if s.PID > 0 {
-			pids = append(pids, strconv.Itoa(s.PID))
+			pids = append(pids, s.PID)
 		}
 	}
 	if len(pids) == 0 {
@@ -32,14 +31,38 @@ func taskServiceURLs(services []harness.Service, text string) map[int]string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-a", "-p", strings.Join(pids, ","), "-iTCP", "-sTCP:LISTEN", "-Fpn").Output()
+	listeners, err := listeningSockets(ctx, pids)
 	if err != nil {
 		return nil
 	}
-	return reportedServiceURLs(text, string(out))
+	return reportedServiceURLs(text, listeners)
 }
 
-func reportedServiceURLs(text, out string) map[int]string {
+// tcpListener is a process's listening TCP socket.
+type tcpListener struct {
+	pid  int
+	host string // "*", "127.0.0.1", "[::1]" or another address
+	port string
+}
+
+// parseLsof reads lsof -Fpn: a "p<pid>" line, then an "n<address>:<port>"
+// line for each of its sockets.
+func parseLsof(out string) []tcpListener {
+	var listeners []tcpListener
+	pid := 0
+	for line := range strings.SplitSeq(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "p"); ok {
+			pid, _ = strconv.Atoi(rest)
+		} else if address, ok := strings.CutPrefix(line, "n"); ok && pid > 0 {
+			if i := strings.LastIndex(address, ":"); i >= 0 {
+				listeners = append(listeners, tcpListener{pid: pid, host: address[:i], port: address[i+1:]})
+			}
+		}
+	}
+	return listeners
+}
+
+func reportedServiceURLs(text string, listeners []tcpListener) map[int]string {
 	urls := map[string]string{}
 	for _, m := range taskLoopback.FindAllStringSubmatch(text, 32) {
 		port, _ := strconv.Atoi(m[1])
@@ -50,18 +73,11 @@ func reportedServiceURLs(text, out string) map[int]string {
 		urls[m[1]] = scheme + "://localhost:" + m[1]
 	}
 	result := map[int]string{}
-	pid := 0
-	for line := range strings.SplitSeq(out, "\n") {
-		if strings.HasPrefix(line, "p") {
-			pid, _ = strconv.Atoi(line[1:])
-			continue
-		}
-		if pid <= 0 || !strings.HasPrefix(line, "n") {
-			continue
-		}
-		for _, host := range []string{"*:", "127.0.0.1:", "[::1]:"} {
-			if port, ok := strings.CutPrefix(line[1:], host); ok && urls[port] != "" {
-				result[pid] = urls[port]
+	for _, l := range listeners {
+		switch l.host {
+		case "*", "127.0.0.1", "[::1]":
+			if url := urls[l.port]; url != "" {
+				result[l.pid] = url
 			}
 		}
 	}

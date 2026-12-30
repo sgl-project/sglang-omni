@@ -18,7 +18,7 @@ const stageMarker = ".voxt-install-v1"
 // The lock covers the download, extraction and swap. A copied marker or
 // a renamed directory isn't proof that the directory is our scratch space.
 func stageIdentity(dir string, info os.FileInfo) string {
-	return fmt.Sprintf("%s:%d", filepath.Base(dir), inode(info))
+	return fmt.Sprintf("%s:%d", filepath.Base(dir), inode(dir, info))
 }
 
 func markInstall(dir string) (*os.File, error) {
@@ -67,7 +67,7 @@ func cleanInstall(dir string) {
 	}
 	defer root.Close()
 	info, err := root.Stat(".")
-	if err != nil || info.Mode().Perm() != 0700 || !ownedByMe(info) {
+	if err != nil || !info.IsDir() || !modeIs(dir, info, 0700) || !ownedByMe(dir, info) {
 		return
 	}
 	id := stageIdentity(dir, info)
@@ -93,7 +93,7 @@ func cleanInstall(dir string) {
 	}
 	for _, entry := range entries {
 		switch entry.Name() {
-		case stageMarker, "desktop.zip":
+		case stageMarker, downloadName:
 			if !entry.Type().IsRegular() {
 				return
 			}
@@ -106,13 +106,18 @@ func cleanInstall(dir string) {
 		}
 	}
 	// Remove only known paths under the open root. Leave the marker for a retry on error.
-	for _, name := range []string{desktopName, "desktop.zip", stageMarker} {
+	for _, name := range []string{desktopName, downloadName, stageMarker} {
+		if name == stageMarker {
+			unlockToRemove(lock) // Windows removes no open file
+		}
 		if err := root.RemoveAll(name); err != nil {
 			log.Printf("tasks: could not clean installer staging: %v", err)
 			return
 		}
 	}
 	if now, err := os.Lstat(dir); err == nil && os.SameFile(now, info) {
+		unlockToRemove(lock)
+		closeToRemove(root)
 		if err := os.Remove(dir); err != nil {
 			log.Printf("tasks: could not remove installer directory: %v", err)
 		}

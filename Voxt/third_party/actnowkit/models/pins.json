@@ -71,7 +71,7 @@
       "quant": "fp16",
       "role": "diarize",
       "bytes": 236114032,
-      "apps": ["audiosmith", "dicta"]
+      "apps": ["audiosmith", "dicta", "voxtnew"]
     },
     {
       "repo": "mlx-community/DeepFilterNet-mlx",

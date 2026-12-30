@@ -43,7 +43,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0022 != 0 || !ownedByMe(info) {
+	if !info.IsDir() || !closedTo(home, info, 0022) || !ownedByMe(home, info) {
 		return nil, os.ErrPermission
 	}
 	base, err := os.OpenRoot(home)
@@ -61,7 +61,7 @@ func openVersions(home, id string, create bool) (*os.Root, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if !info.IsDir() || !closedTo(filepath.Join(home, name), info, 0077) {
 			return nil, os.ErrPermission
 		}
 	}

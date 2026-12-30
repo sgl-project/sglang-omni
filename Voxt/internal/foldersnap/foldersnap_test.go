@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -47,7 +48,11 @@ func TestDiff(t *testing.T) {
 	at := func(name string) string { return filepath.Join(dir, name) }
 	write(t, dir, "keep.txt", "edit.txt", "delete.txt", "old-name.txt", "photo.jpg", "trashed.txt",
 		"dropped/a.txt", "dropped/b/c.txt", "misc stuff/a.txt", "misc stuff/sub/b.txt", "becomes-folder", "becomes-file/x.txt", "empty/", "sub/mode.txt")
-	must(t, os.Symlink("keep.txt", at("link")))
+	if err := os.Symlink("keep.txt", at("link")); err != nil && runtime.GOOS == "windows" {
+		t.Skip("a symbolic link to a file needs Developer Mode on Windows:", err)
+	} else {
+		must(t, err)
+	}
 	then := look(t, dir)
 	if got := Diff(then, look(t, dir)); len(got) != 0 {
 		t.Fatalf("nothing happened: %+v", got)
@@ -107,6 +112,9 @@ func TestLookHasALimit(t *testing.T) {
 func TestLookLinkedRoot(t *testing.T) {
 	dir, other := t.TempDir(), t.TempDir()
 	link := filepath.Join(t.TempDir(), "selected")
+	if err := os.Symlink(dir, link); err != nil && runtime.GOOS == "windows" {
+		t.Skip("symbolic links need a privilege (Developer Mode):", err)
+	}
 	must(t, os.Symlink(dir, link))
 	must(t, os.Symlink(other, filepath.Join(dir, "alias")))
 	write(t, dir, "note.txt")

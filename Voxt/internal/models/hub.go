@@ -21,6 +21,8 @@ func (k Kind) Role() string {
 		return fammodels.RoleLLM
 	case VAD:
 		return fammodels.RoleVAD
+	case Speaker:
+		return fammodels.RoleDiarize
 	}
 	return fammodels.RoleOther
 }

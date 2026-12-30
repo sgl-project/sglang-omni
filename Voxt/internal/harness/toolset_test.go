@@ -1,6 +1,9 @@
 package harness
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestTaskToolset(t *testing.T) {
 	for _, tt := range []struct {
@@ -47,8 +50,12 @@ func TestTaskToolset(t *testing.T) {
 		{"Use Safari. Check the inbox", true, "safari"},
 		{"Inspect project dependencies", true, "normal"},
 	} {
-		if got := taskToolset(tt.words, tt.computer); got != tt.want {
-			t.Errorf("%q: got %q want %q", tt.words, got, tt.want)
+		want := tt.want
+		if runtime.GOOS == "windows" && (want == "safari" || want == "firefox" || want == "chrome") {
+			want = "browser" // a task drives no browser app on Windows, nor the user's Chrome
+		}
+		if got := taskToolset(tt.words, tt.computer); got != want {
+			t.Errorf("%q: got %q want %q", tt.words, got, want)
 		}
 	}
 }

@@ -222,11 +222,8 @@ func (a *app) liveMeetingSpeakers(mode meeting.Mode) bool {
 	return mode.Diarize() && a.prefs.Features.Meeting.LiveSpeakers && a.meetingSpeakerReady()
 }
 
+// The model is this platform's (models.LiveSpeakerModel): Core ML's on a
+// Mac, Sortformer on the native runtime on Windows.
 func (a *app) meetingSpeakerReady() bool {
-	return liveSpeakersOn(runtime.GOOS) && a.models != nil && a.models.Installed(models.SpeakerDiarization)
+	return a.models != nil && a.models.Installed(models.LiveSpeakerModel(runtime.GOOS))
 }
-
-// liveSpeakersOn reports whether goos can label speakers as they speak.
-// The model is Core ML's, run by a Swift program in the app bundle
-// (Resources/speaker): Windows has neither.
-func liveSpeakersOn(goos string) bool { return goos != "windows" }

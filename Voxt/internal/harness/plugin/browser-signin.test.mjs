@@ -11,8 +11,10 @@ import { launch, registerBrowser } from './browser.mjs';
 // the approval: they sign in before they say so.
 async function site(t) {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-signin-test-'))), original = process.env.HOME;
+    const userProfile = process.env.USERPROFILE;
     process.env.HOME = home;
-    execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=app.example', '-keyout', join(home, 'key'), '-out', join(home, 'cert')], { stdio: 'ignore' });
+    process.env.USERPROFILE = home; // os.homedir on Windows
+    execFileSync(process.platform === 'win32' ? 'openssl' : '/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=app.example', '-keyout', join(home, 'key'), '-out', join(home, 'cert')], { stdio: 'ignore' });
     const state = { home, signed: false, valid: true, requests: [], windows: [], cards: [] };
     const server = createServer({ key: readFileSync(join(home, 'key')), cert: readFileSync(join(home, 'cert')) }, (req, res) => {
         const at = req.headers.host + req.url, cookies = (req.headers.cookie ?? '').split('; ').sort().join(' ');
@@ -53,13 +55,15 @@ async function site(t) {
     state.turn = turn;
     state.run = (action, url, more) => tool.execute({ action, url, description: 'test', ...more },
         { agent: { id: 'root', session: { header: {} } }, callId: String(++call), signal: AbortSignal.timeout(30000) });
-    state.folder = join(home, 'Library/Application Support/Voxt/TaskBrowser');
+    state.folder = process.platform === 'win32' ? join(home, 'AppData', 'Local', 'Voxt', 'TaskBrowser') : join(home, 'Library/Application Support/Voxt/TaskBrowser');
     state.names = () => readdirSync(state.folder).sort();
     t.after(async () => {
         await state.close();
         server.closeAllConnections();
         server.close();
         process.env.HOME = original;
+        if (userProfile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = userProfile;
         rmSync(home, { recursive: true, force: true, maxRetries: 3 });
     });
     return state;

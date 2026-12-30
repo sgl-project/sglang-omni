@@ -4,22 +4,23 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/mod/semver"
-
-	"github.com/sgl-project/sglang-omni/Voxt/internal/appbundle"
 )
 
 // The installer pins a release. An existing signed app may be newer.
 const (
 	DesktopVersion        = "0.4.0-rc.1"
 	minimumDesktopVersion = "0.3.0-rc.5"
-	desktopName           = "DeepSeek Harness.app"
-	desktopCLI            = "/Contents/Resources/runtime/cli/bin/dsh"
+)
+
+// Where the CLI, the Electron program and the host script are in an
+// installation (desktop_mac.go, desktop_windows.go).
+const (
+	desktopCLI  = desktopResources + desktopCLIPath
+	desktopHost = desktopResources + desktopHostPath
 )
 
 var (
@@ -61,14 +62,14 @@ func desktopAt(root string) (string, error) {
 		return "", err
 	}
 	bin := bundle + desktopCLI
-	if st, err := os.Lstat(bin); err != nil || !st.Mode().IsRegular() || st.Mode()&0o111 == 0 {
+	if st, err := os.Lstat(bin); err != nil || !st.Mode().IsRegular() || !runnable(st) {
 		return "", ErrDesktopInvalid
 	}
 	return bin, nil
 }
 
 func desktopVersion(bundle string) (string, error) {
-	version, err := appbundle.Version(filepath.Join(bundle, "Contents", "Resources"))
+	version, err := installedVersion(bundle)
 	if err != nil {
 		return "", ErrDesktopInvalid
 	}
@@ -95,23 +96,10 @@ func VerifyDesktop(ctx context.Context, bin string) error {
 	return verifyBundle(ctx, bundle, version)
 }
 
-func verifyBundle(ctx context.Context, bundle, version string) error {
-	const identity = `anchor apple generic and identifier "com.deepseek.dsh" and certificate leaf[subject.OU] = "NAN929V4UM"`
-	requirement := identity
-	if version != "" {
-		requirement += ` and info[CFBundleShortVersionString] = "` + version + `"`
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--strict", "-R="+requirement, bundle).Run() != nil {
-		return ErrDesktopInvalid
-	}
-	return nil
-}
-
-// desktopInvocation mirrors the pinned macOS launcher's final exec. Executing
-// the shell script inside the bundle can cause an App Management prompt even
-// for a status query. Keep the original CLI path for discovery and signature
+// desktopInvocation mirrors the pinned launcher's final exec: the macOS
+// shell script, or dsh.cmd on Windows. On a Mac executing the script inside
+// the bundle can cause an App Management prompt even for a status query; on
+// Windows cmd.exe would read the arguments again. Keep the original CLI path for discovery and signature
 // checks. Never resolve a runtime from PATH or change a sandbox wrapper.
 func desktopInvocation(command []string) ([]string, bool) {
 	if len(command) != 1 {
@@ -121,9 +109,5 @@ func desktopInvocation(command []string) ([]string, bool) {
 	if !ok || !filepath.IsAbs(bundle) {
 		return command, false
 	}
-	return []string{
-		bundle + "/Contents/MacOS/DeepSeek Harness",
-		"--expose-internals",
-		bundle + "/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js",
-	}, true
+	return []string{bundle + desktopExe, "--expose-internals", bundle + desktopHost}, true
 }

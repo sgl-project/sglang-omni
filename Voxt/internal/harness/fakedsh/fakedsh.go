@@ -1,5 +1,3 @@
-//go:build !windows
-
 // Package fakedsh stands in for the dsh runtime in tests: it speaks the
 // SDK protocol and the plugin's socket, and does what the
 // first word of a request names (Run). A test program runs it in TestMain
@@ -10,14 +8,13 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
-	"net"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -59,15 +56,20 @@ type agent struct {
 //	recall      says all it was given
 //	(other)     says "did: " and the words
 func Run() {
-	if os.Getenv(Env) == "served" {
+	switch os.Getenv(Env) {
+	case "served":
 		fmt.Println("ready")
 		<-time.After(time.Minute) // or until it is killed
+		return
+	case "supervisor", "supervise":
+		supervise()
 		return
 	}
 	a := &agent{}
 	patch, _ := os.ReadFile(os.Args[len(os.Args)-1])
-	if found := regexp.MustCompile(`socket: ([^\s,}]+)`).FindSubmatch(patch); found != nil {
-		if l, err := net.Listen("unix", string(found[1])); err == nil {
+	var path string
+	if found := regexp.MustCompile(`socket: ("(?:[^"\\]|\\.)*")`).FindSubmatch(patch); found != nil && json.Unmarshal(found[1], &path) == nil {
+		if l, err := Listen(path); err == nil {
 			go a.serve(l)
 		}
 	}
@@ -271,22 +273,17 @@ func (a *agent) next() {
 	case first == "serve":
 		page := exec.Command(os.Args[0])
 		page.Env = append(os.Environ(), Env+"=served")
-		page.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // as dsh does
+		page.SysProcAttr = ownGroup() // as dsh does
 		if rest == "system" || rest == "isolated" {
-			page = exec.Command("/bin/sleep", "60")
+			page = systemSleep()
 			if rest == "isolated" {
-				page.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				page.SysProcAttr = ownSession()
 			}
-			page.Env = []string{"PATH=/bin"}
 		} else if rest == "supervised" {
 			// The launcher exits. Only the worker exposes the marker, and
 			// its shell will restart it once if we miss the supervisor.
-			page = exec.Command("/bin/sh", "-c", `/bin/sh -c '
-				echo $$
-				for attempt in 1 2; do VOXT_DSH="$MARK" "$0"; done
-			' "$0" &`, os.Args[0])
-			page.Env = []string{"MARK=" + os.Getenv("VOXT_DSH"), Env + "=served"}
-			page.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			page = supervisor()
+			page.SysProcAttr = ownSession()
 			pipe, err := page.StdoutPipe()
 			if err != nil || page.Start() != nil {
 				panic("start supervisor")
@@ -301,7 +298,7 @@ func (a *agent) next() {
 			a.tool()
 			return
 		} else if rest == "hold" {
-			page.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+			page.SysProcAttr = ownSession()
 		}
 		a.page = page
 		_ = page.Start()
@@ -334,8 +331,14 @@ func (a *agent) next() {
 	a.end("completed", 0)
 }
 
+// Listener is where the plugin answers.
+type Listener interface {
+	Accept() (io.ReadWriteCloser, error)
+	Close() error
+}
+
 // serve is the plugin.
-func (a *agent) serve(l net.Listener) {
+func (a *agent) serve(l Listener) {
 	for {
 		c, err := l.Accept()
 		if err != nil {

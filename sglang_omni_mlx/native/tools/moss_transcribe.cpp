@@ -21,11 +21,12 @@
 #include "common/audio.h"
 #include "common/generation.h"
 #include "common/layers.h"
+#include "common/process_exit.h"
 #include "common/transcription.h"
 #include "moss/moss_transcriber.h"
 #include "nlohmann/json.hpp"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   omni_common::DraftOptions draft;
   const auto draft_flags = draft.Flags();
@@ -101,4 +102,8 @@ int main(int argc, char **argv) {
     std::cout << line.dump() << std::endl;
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

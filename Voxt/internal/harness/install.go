@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,59 +20,47 @@ type desktopRelease struct {
 	Size        int64
 }
 
-// Pinned from https://download.deepseek.com/dsh-desk/feeds/mac-arm64/stable-mac.yml.
-const (
-	DownloadSize = 376408088
-	InstallSpace = 1536 << 20
-)
+// InstallSpace is the free disk an installation needs.
+const InstallSpace = 1536 << 20
 
 var (
-	ErrUnsupported = errors.New("this installer requires a Mac with Apple silicon")
+	ErrUnsupported = errors.New("this installer requires a Mac with Apple silicon or a 64-bit Intel or AMD Windows PC")
 	ErrInUse       = errors.New("quit DeepSeek Harness before updating")
 	ErrDownload    = errors.New("DeepSeek Harness download failed")
 	ErrDamaged     = errors.New("DeepSeek Harness download failed verification")
 )
 
 // Runs reports whether DeepSeek Harness runs on this computer: its
-// desktop app is built for Macs with Apple silicon only.
-func Runs() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+// desktop app is built for Macs with Apple silicon and for 64-bit Windows
+// on Intel and AMD processors.
+func Runs() bool {
+	return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" || runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+}
 
-// Install adds the official app to the user's Applications folder.
+// Install adds the official app to the user's Applications folder, or
+// to their Programs folder on Windows.
 func Install(ctx context.Context, applications, previous string, progress func(done, total int64)) error {
 	if !Runs() {
 		return ErrUnsupported
-	}
-	release := desktopRelease{
-		URL:    "https://download.deepseek.com/dsh-desk/bin/mac-arm64/stable/deepseek-harness-" + DesktopVersion + "-mac-arm64.zip",
-		SHA512: "p9yIGtX8RTqhu/aSatb55ZSbPhNqAr4bCnygUV6g9k7envuYIW+6Tl4peMRiC0dUBZYQ2edYFZ3WturyrBILyw==",
-		Size:   DownloadSize,
 	}
 	dir, err := installLocation(applications, previous)
 	if err != nil {
 		return err
 	}
-	return release.install(ctx, dir, previous != "", progress)
+	return pinnedRelease.install(ctx, dir, previous != "", progress)
 }
 
-func installLocation(applications, previous string) (string, error) {
-	if previous != "" {
-		bundle, ok := strings.CutSuffix(previous, desktopCLI)
-		if !ok || filepath.Base(bundle) != desktopName {
-			return "", ErrDesktopInvalid
-		}
-		applications = filepath.Dir(bundle)
-	}
-	return applications, nil
-}
-
-func (release desktopRelease) install(ctx context.Context, applications string, update bool, progress func(done, total int64)) error {
-	if err := os.MkdirAll(applications, 0o755); err != nil {
+// install puts the release in dir: it never replaces an app it does not
+// know, nor one that runs (checkIdle), and places the verified download
+// the platform's way (placeDesktop).
+func (release desktopRelease) install(ctx context.Context, dir string, update bool, progress func(done, total int64)) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dest := filepath.Join(applications, desktopName)
+	dest := filepath.Join(dir, desktopName)
 	var old os.FileInfo
 	if update {
-		if _, err := FindRuntime(applications); err != ErrDesktopOld {
+		if _, err := FindRuntime(dir); err != ErrDesktopOld {
 			return ErrDesktopUnknown
 		}
 		var err error
@@ -92,7 +79,7 @@ func (release desktopRelease) install(ctx context.Context, applications string, 
 		}
 		return os.ErrExist
 	}
-	staging, err := os.MkdirTemp(applications, stagePrefix+"*")
+	staging, err := os.MkdirTemp(dir, stagePrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -102,11 +89,12 @@ func (release desktopRelease) install(ctx context.Context, applications string, 
 	}
 	defer lock.Close()
 	defer func() {
+		unlockToRemove(lock) // Windows removes no open file
 		if err := os.RemoveAll(staging); err != nil {
 			log.Printf("tasks: could not clean installer staging: %v", err)
 		}
 	}()
-	file, err := os.Create(filepath.Join(staging, "desktop.zip"))
+	file, err := os.Create(filepath.Join(staging, downloadName))
 	if err != nil {
 		return err
 	}
@@ -118,50 +106,26 @@ func (release desktopRelease) install(ctx context.Context, applications string, 
 	if closeErr != nil {
 		return closeErr
 	}
-	// ditto preserves the signed bundle's symlinks and executable bits.
-	unpack := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", file.Name(), staging)
-	unpack.ExtraFiles = []*os.File{lock} // Keep the lock if ditto outlives Voxt.
-	if err := unpack.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", ErrDamaged, err)
-	}
-	bin, err := FindRuntime(staging)
-	if err != nil || VerifyDesktop(ctx, bin) != nil {
-		return ErrDamaged
-	}
-	if update {
-		now, err := os.Lstat(dest)
-		if err != nil || !os.SameFile(old, now) {
-			return ErrDesktopUnknown
-		}
-		if _, err := FindRuntime(applications); err != ErrDesktopOld {
-			return ErrDesktopUnknown
-		}
-		if err := checkIdle(ctx, dest); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return publishDesktop(filepath.Join(staging, desktopName), dest, update)
+	return placeDesktop(ctx, placement{dir: dir, dest: dest, staging: staging, download: file.Name(), lock: lock, old: old})
 }
 
-func checkIdle(ctx context.Context, dest string) error {
-	bundle, err := filepath.EvalSymlinks(dest)
-	if err != nil {
-		return err
+// placement is a verified download on its way to dest. old is dest as the
+// update found it, nil for a new installation.
+type placement struct {
+	dir, dest, staging, download string
+	lock                         *os.File
+	old                          os.FileInfo
+}
+
+func installLocation(applications, previous string) (string, error) {
+	if previous != "" {
+		bundle, ok := strings.CutSuffix(previous, desktopCLI)
+		if !ok || filepath.Base(bundle) != desktopName {
+			return "", ErrDesktopInvalid
+		}
+		applications = filepath.Dir(bundle)
 	}
-	running, err := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "comm=").Output()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || strings.Contains(string(running), bundle+"/Contents/") {
-		return ErrInUse
-	}
-	return nil
+	return applications, nil
 }
 
 func download(ctx context.Context, release desktopRelease, file *os.File, progress func(done, total int64)) error {

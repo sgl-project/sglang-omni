@@ -38,7 +38,9 @@ func TestBuildOmniStagesSileroCopy(t *testing.T) {
 	// The meeting encoder is a local helper, not a model server.
 	others := []string{"meeting_voice_encoder"}
 	for _, s := range omni.Models() {
-		if s.Binary != "" && s.Binary != "silero_vad_server" {
+		// Sortformer's copy is Windows's (build-omni-windows.sh): the Mac
+		// labels speakers with Core ML.
+		if s.Binary != "" && s.Binary != "silero_vad_server" && s.Binary != "sortformer_server" {
 			others = append(others, s.Binary)
 		}
 	}

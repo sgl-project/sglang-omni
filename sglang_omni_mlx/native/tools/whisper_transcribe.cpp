@@ -21,10 +21,11 @@
 #include "common/audio.h"
 #include "common/generation.h"
 #include "common/layers.h"
+#include "common/process_exit.h"
 #include "nlohmann/json.hpp"
 #include "whisper/whisper_transcriber.h"
 
-int main(int argc, char **argv) {
+int Main(int argc, char **argv) {
   std::string model_path;
   std::string draft_path;
   std::optional<int> draft_steps;
@@ -106,4 +107,8 @@ int main(int argc, char **argv) {
     std::cout << line.dump() << std::endl;
   }
   return 0;
+}
+
+int main(int argc, char **argv) {
+  return omni_common::EndProcess(Main(argc, argv));
 }

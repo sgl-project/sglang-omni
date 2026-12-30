@@ -75,19 +75,23 @@ func (a *app) readModelStatus() (installed []string) {
 // progress, its end, a deletion).
 func (a *app) modelsChanged() {
 	before := a.modelStatus
-	speech := false
+	speech, speakers := false, false
 	for _, id := range a.readModelStatus() {
 		m, _ := models.Lookup(id)
 		if id != a.speakersWanted && (m.Kind == models.ASR || m.Kind == models.LLM) {
 			a.toast(i18n.T("%s is installed.", uitext.ModelName(id)))
 		}
 		speech = speech || m.Kind == models.ASR || m.Kind == models.Draft || m.Kind == models.VAD
+		speakers = speakers || id == models.SpeakerSortformer
 	}
 	if speech && omniWarmOnInstall && !a.meetingActive() && !a.sess.State.Live() {
 		// A first load compiles the GPU kernels (minutes with CUDA): it
 		// starts when the download ends, but does not retire the model of a
 		// meeting or session going on.
 		a.warmSpeech()
+	}
+	if speakers && omniWarmOnInstall && !a.meetingActive() {
+		a.warmOmniSpeaker() // models_speaker.go
 	}
 	a.meetingSpeakersInstalled()
 	for id, s := range a.modelStatus {

@@ -16,7 +16,8 @@
 // /v1/audio/transcriptions (SSE, with heartbeats), /v1/realtime (a
 // partial per second of audio, the final segment on commit),
 // /v1/vad/speech_timestamps and /v1/vad/stream (speech is audio louder
-// than -34 dBFS). Every launch and request is appended to Opts.Log as a
+// than -34 dBFS) and, for --model-kind sortformer, /v1/diarization/stream
+// (the first of four speakers in a feed of speech). Every launch and request is appended to Opts.Log as a
 // JSON line (Record), for the tests to check what was sent.
 package omnitest
 
@@ -186,7 +187,7 @@ func opts() Opts {
 
 // Record is one line of the log.
 type Record struct {
-	Event  string            `json:"event"` // launch, final, live, vad-timestamps, vad-stream, shutdown
+	Event  string            `json:"event"` // launch, final, live, vad-timestamps, vad-stream, diarization-stream, shutdown
 	Host   string            `json:"host,omitempty"`
 	Args   []string          `json:"args,omitempty"`
 	Fields map[string]string `json:"fields,omitempty"`

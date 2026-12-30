@@ -1,0 +1,236 @@
+feature	windows	note
+Transcribe	same	Dictation into Notepad and WeChat works (joint test 12-29)
+Voice input while playing audio	unchecked
+Voice input during a meeting	unchecked
+Transcript clean-up by the language model	same	The language model cleaned up dictations into Notepad and WeChat (joint test 12-29); TestPillUseTranscriptEndToEnd passes on Windows
+Transcript clean-up while the user speaks	same	Dictations asked the language model ahead while the user spoke (joint test 12-29 log); TestLivePolishLeavesNothingAfterStop passes on Windows
+How it works lists the settings changed in the settings file, and puts one back	same	Shared code; TestLabPutsBackAFileSetting passes on Windows
+Tuning the speech pieces, the clean-up and the meeting correction	same	Shared code; TestSummaryWindowsWriteShort passes on Windows
+Tuning the meeting summary, also while it records	same	Shared code; TestSummaryWhileRecording passes on Windows
+Language model output limit and warm-up	same	Shared code; TestWarmUpPrefill passes on Windows (still by hand on any system: Whether a real service's prompt cache hits after the warm-up is not checked)
+Transcribe: when to clean up (ahead, by sentence, after Stop)	same	Shared code; TestHeadStartNothingEarly passes on Windows
+Spoken translation	same	Shared code; TestTranslateSpeechCard passes on Windows
+Selection translation, both directions	same	Shared code; TestTranslateSelectionEndToEnd passes on Windows (still by hand on any system: No check that the result is in the target language)
+Translation follow-up and fallback model	same	Shared code; TestTranslateContinue passes on Windows
+Rewrite a selection by a spoken instruction	same	Shared code; TestRewriteBlankSelectionReadsTheCopy passes on Windows
+Rewrite continue with a new selection	same	Shared code; TestRewriteFollowUpNewSelection passes on Windows
+Image input: window screenshot and clipboard image	same	Shared code; TestClipboardImageEndToEnd passes on Windows
+Answer card	same	Shared code; TestRewriteNoCard passes on Windows
+Recording overlay and live text	same	Shared code; TestOverlayDisplayPrefersFocusedWindow passes on Windows
+Live preview: drag the scrollbar to read earlier lines	same	Shared code; TestLiveLinesScrollbar passes on Windows
+Overlay colours: light by default, dark on Settings → Overlay style → Colours	unchecked
+Shortcuts	unchecked
+Shortcuts: every feature has a row in Settings and on its own page	unchecked
+Shortcuts: a feature-page edit updates Settings and keeps conflict checks	same	Shared code; TestFeatureShortcutEditUpdatesCentralShortcuts passes on Windows
+Switching the feature while recording: another feature's shortcut, or Tab	unchecked
+Switching the feature while recording: the session's own work	same	Shared code; TestSwitchWhileRecording passes on Windows
+Switching to Ask opens the Rewrite card's input box with the selection	unchecked
+Dictation over text selected in a field waits in the card, whose Replace pastes over it	unchecked
+Dictation over a selection: the card says Replace and pastes into the start app	unchecked
+A translated selection waits in the card for Replace	unchecked
+Windows: a selection in WPS Writer, a table cell too, is read without moving it and pasted over, its paragraph break and the cell's last letter kept	windows-only	A Windows path for WPS Writer's selections; the Mac has none
+Switched to Translate with a selection: nothing said translates the selection, words said go over it	unchecked
+A read-only selection: the card's main action is Copy	unchecked
+Replace after the selection changed copies instead and says so	unchecked
+A long press still stops after a recording adds bindings (Tab, Return)	unchecked
+End word and long press	same	Shared code; TestSessionLongPress passes on Windows
+App enhancement	unchecked
+App enhancement: per-app Transcribe clean-up	same	Shared code; TestAppEnhancementTranscribeCleanup passes on Windows
+Dictionary and hot words	unchecked
+Dictionary profiles	same	Shared code; TestDictionaryProfileExternalSwitch passes on Windows
+Opt-in dictionary aliases from corrections	same	Shared code; TestLearnAutomaticAlias passes on Windows
+Dictionary suggestions, history scan, learning from edits	same	Shared code; TestScanButtonNeedsTheTranscribeLanguageModel passes on Windows
+Notes	same	Shared code; TestSessionNote passes on Windows
+Tasks: voice input leaves meeting chat focused	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: a spoken task waits for the user	same	Vocode runs on Windows since 12-29: the app tests run there, and a test against the installed DeepSeek Harness reads, writes, runs PowerShell and asks before reaching outside the task folder; a real task made a file in the joint test
+Tasks: what is said later goes to the same conversation	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: Stop, and Continue	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet; resuming a task that named Safari, Firefox or my Chrome stays in Voxt’s browser
+Tasks: stop one background service and keep talking	same	Windows tracks a task’s services in a job object where the Mac uses a POSIX session; the harness service tests pass on Windows
+Tasks: the task folder backup is opt-in	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	differs	The file tools keep the same rules and refuse private folders (keys, credentials, mail, browser profiles; junctions followed), and a read outside the task folder asks. PowerShell commands run in DeepSeek’s Windows sandbox, which keeps their writes in the task folder but takes no list of private folders, so a command can read them
+Tasks: with Automatic on, a request is shown whole	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: computer access is opt-in and missing Mac permissions are checked together	differs	Opt-in as on a Mac; Windows asks no permission to read or control apps, so there are no permission rows: Voxt only checks that DeepSeek signed its UI Automation helper. Apps are chosen by an id from a find step or by their program, one window at a time
+Tasks: Apple Mail accessibility reads can reuse explicit approval within a turn	differs	Windows has no Apple Mail; every app read asks once per step, Outlook included
+Tasks: a site is opened and read without a question only while the user's choice for it holds, and a refusal is about one step	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet. Voxt’s own browser only: the user’s Chrome (its extension’s host) is not on Windows
+Tasks: approve individual background browser actions	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet; the task browser drives Chrome, sign-ins included (real-Chrome tests pass on Windows)
+Tasks: a question is answered with its options	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: the selected text goes along, and the answer goes back into the app	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: conversations are kept between starts	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: the panel beside another app	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet. The card jerks while resized fast (to fix with the rest of the Windows UI)
+Tasks: reopening the capsule reveals the selected tab	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: speak a follow-up on the card and review it before sending	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Meeting live captions	same	Shared code; TestDedupeOverlapText passes on Windows
+Presentation captions	missing	mic.watch looks for a full-screen PowerPoint (POWERPNT.EXE) since 12-29, but nobody has seen the offer on Windows yet: missing until it is
+Meeting started by mistake	same	Shared code; TestMeetingMistakeEndToEnd passes on Windows
+Meeting speakers and clean-up	same	A meeting with live speaker labels was recorded, corrected and summarised (joint test 12-29)
+Meeting detection	differs	The card sits at the bottom right above the taskbar, where Windows shows notifications, and its menu opens upward; a Mac shows it at the top right. Zoom's microphone test may also bring the card: the helper names no Zoom meeting process (Hosts). Seen with Teams 12-29
+Meeting permissions	unchecked
+Meeting system audio	unchecked
+Meeting recordings line up	unchecked
+Kept meeting recordings become M4A	differs	Voxt encodes AAC with macOS’s converter only (macx), so a kept recording stays WAV on Windows, and an M4A made on a Mac does not play there; Media Foundation could do both
+History	same	Shared code; TestHistoryAllTab passes on Windows
+Reopen a card from the menu bar, history for other programs	same	Shared code; TestHistoryAccessReopens passes on Windows
+Local speech models	same	Qwen3-ASR and Whisper Large v3 run on CUDA (joint test 12-29)
+Remote speech recognition and system dictation	differs	Remote speech services work; System dictation (Apple's recognizer, speech.recognize) is not offered, as Windows has no on-device recognizer for it (testdata/windows-parity-helper.txt says what was tried), and Settings -> Permissions leaves out its Speech Recognition row where the helper has none (12-29)
+Remote language models	same	Shared code; TestMessagesRequest passes on Windows (still by hand on any system: Anthropic's own answers and its cache reads are checked by hand (docs/manual-tes)
+Audio settings	unchecked
+A Bluetooth headset gives sound from the start of a recording soon after another	unchecked
+A recording soon after another on a Bluetooth headset starts sooner	unchecked
+A headset that gives a direct read no audio is not held again	unchecked
+A warm dictation follows the system default or stays on the chosen microphone	unchecked
+A recording moved from AirPods to the built-in microphone and back keeps recording	unchecked
+A dictation started after the default input changed during the hold records from the new input	unchecked
+Stopping or cancelling a warm dictation while it starts releases the microphone	unchecked
+A meeting started just after a dictation reads the held headset and leaves no hold	unchecked
+Command-line transcription	same	Shared code; TestTranscribeCLIFailures passes on Windows
+Command-line transcription: speaker labels	same	Shared code; TestTranscribeSpeakersNeedsTheDiarizingModel passes on Windows (still by hand on any system: The real MOSS-Transcribe-Diarize on a long recording is checked by hand only)
+Command-line dictionary import	same	Shared code; TestDictionaryCLIFailures passes on Windows
+Command-line personal dictionary: read and replace without a restart	same	Shared code; TestCommandReplacesThePersonalDictionary passes on Windows
+Command-line personal dictionary: an unsaved edit in the app is kept	same	Shared code; TestCommandLeavesAnUnsavedEditAlone passes on Windows
+In-app update	unchecked
+First use: opening, setup guide, import from 1.x	same	Shared code; TestLegacyImportAsksForOptionalKey passes on Windows
+Library exports include API keys only by request and imports preserve existing keys	same	Shared code; TestStorageLibraryExportImport passes on Windows
+Opening once per major version	same	Shared code; TestOpeningLength passes on Windows
+Settings and appearance	unchecked
+Main window reading font	same	Shared code; TestMainWindowReceivesReadingFont passes on Windows
+Pure black theme	same	Shared code; TestPureBlackThemeIsNeutralAndDark passes on Windows
+Feature settings navigation	same	Shared code; TestSettingsHoldLab passes on Windows
+Announcements and release notes	same	Shared code; TestAnnouncements passes on Windows
+Privacy and where data goes	same	Shared code; TestLearnNeverLogsTheEdit passes on Windows
+Drag the Rewrite card	unchecked
+The Rewrite card takes the front at each shortcut press, then other windows can cover it	unchecked
+The Rewrite card opens over another app's full screen without switching desktops	unchecked
+The Transcribe pill shows over another app's full screen	unchecked
+A card off the user's Space does not take the front	unchecked
+An answer card takes the front when it opens and with a new answer, previews float	unchecked
+Paste a copied picture into the Rewrite card	unchecked
+Home activity calendar and its numbers	unchecked
+Hover a preview's buttons while another app is in front	unchecked
+Return finishes a recording of any feature, switched in Settings → Shortcuts	unchecked
+Snippets page	same	Shared code; TestSnippetsPage passes on Windows
+Snippets in a dictation	same	Shared code; TestSnippets passes on Windows
+Home mascot and its holiday outfits	unchecked
+Share card of Voxt and a sentence said to it, copied as a picture	unchecked
+Share offers the six insights cards, then shows the chosen one	same	Shared code; TestShareClickThrough passes on Windows
+The opening wears the day's hat	same	Shared code; TestOpeningWearsTheDaysHat passes on Windows
+Hat studio: draw, erase, undo, the wardrobe, put on	unchecked
+Home Insights	same	Shared code; TestInsightsNumbers passes on Windows
+The insights cards to share	unchecked
+Session list: switch sessions on the card, each keeping its card and conversation	unchecked
+Keep the session row when returning to an existing translation	same	Shared code; TestDeleteSessionReturnsToSavedTranslation passes on Windows
+Clear all sessions without deleting history	unchecked
+Sessions come back after a restart while history is kept	same	Shared code; TestSessionsSurviveRestart passes on Windows
+Sidebar update control (bar and icon-rail button) and menu bar tray update action	same	Shared code; TestSidebarUpdateControlAndTray passes on Windows
+Meeting summary shows as it is written	unchecked
+Meeting summary types out	same	Shared code; TestSummaryReadsTheMeetingInOrder passes on Windows
+Meeting summary shows its key takeaways, also in copies and exports	same	Shared code; TestMeetingDetailCopiesAndExportsTheSummary passes on Windows
+Meeting detail shows the work left and how long it has taken	same	Shared code; TestMeetingSummaryDraftShows passes on Windows
+Live meeting speaker labels	differs	As they speak runs Streaming Sortformer on the native CUDA runtime (omni.Speakers, sortformer_server.exe; models.LiveSpeakerModel), not Core ML's Nemotron 3: up to four voices, not eight, a 236 MB download, labels per 1.04 s of audio. The server matches the native golden on an RTX 5090; not yet tried in a real meeting
+Meeting speaker colors	same	Shared code; TestMeetingSpeakerColorsDistinct passes on Windows
+Meeting replies without previews reserve no numbers	same	Shared code; TestShortRepliesTakeNoSpeakerNumber passes on Windows
+Meeting previews keep their number on confirmation	same	Shared code; TestTentativeNumbers passes on Windows (still by hand on any system: A short preview can leave a gap in the numbering)
+Storage export privacy notice in both languages	same	Shared code; TestStorageLibraryExportNotice passes on Windows
+Settings transfer controls, conflict review and stopping sync	unchecked
+Meeting previews stay out of storage	same	Shared code; TestTentativeNumbersAreNotStored passes on Windows
+Meeting captions keep the preview when audio arrives first	same	Shared code; TestCommitAfterPreviewKeepsTentativeIdentity passes on Windows
+Meeting speaker promotion during insertion	same	Shared code; TestSpeakerPromotionDuringInsert passes on Windows
+Meeting preview restarts after pause	same	Shared code; TestLivePreviewCannotSpanPause passes on Windows
+Meeting speaker labels on unsure first lines	same	Shared code; TestUnsureFramesDoNotHideAVoice passes on Windows (still by hand on any system: A voice the model splits in two keeps two numbers)
+Meeting speaker names by hand	same	Shared code; TestMeetingDemoActionControls passes on Windows (still by hand on any system: Not yet tried in a real meeting)
+Meeting summary names in speaker colours	same	Shared code; TestMeetingNamePartsColourSpeakers passes on Windows (still by hand on any system: A name the summary spells differently stays plain)
+Meeting live previews require speech evidence	same	Shared code; TestTrackOpensSpeechDetectorAndGuardsPreview passes on Windows
+Meeting file utterances require speech evidence	same	Shared code; TestFileTrackRejectsNoiseBeforeRecognition passes on Windows
+Meeting speaker setup respects download and reuse intent	same	Shared code; TestMeetingSpeakerDownloadIntent passes on Windows
+Meeting audio speakers bypass blocked ASR	same	Shared code; TestCaptureFeedsSpeakersWhileASRSendIsBlocked passes on Windows
+Meeting speaker queue bounds	same	Shared code; TestSpeakerQueueIsBoundedWhileModelLoads passes on Windows
+Meeting speaker process budgets	same	Shared code; TestClientFramesAndCancellation passes on Windows
+Meeting speaker names across numbering resets	same	Shared code; TestReprocessKeepsNamesWhenMOSSRestartsNumbering passes on Windows (still by hand on any system: A matching number alone cannot establish identity)
+Meeting voiceprint consent	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
+Meeting voiceprint matching	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
+Fill missing speaker labels in a saved recording	unchecked
+Review short speaker suggestions individually	unchecked
+Meeting voiceprint matching on track failure	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
+Power-saving meeting final pass keeps live speaker numbers	same	Shared code; TestMergedFinalPassKeepsLiveSpeakers passes on Windows
+Independent segments for Chinese MOSS meetings	same	Shared code; TestIndependentVoiceWindows passes on Windows (still by hand on any system: Compare generated wording and short turns on independent meetings before making )
+Tasks: switch from a recording draft to Rewrite and back	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: undo one file from the last turn after confirmation	same	Undo counts hard links on Windows too since 12-29; the undo tests pass there
+Encrypted Rewrite prompt export and read-only comparison	same	Shared code; TestSettingsCLIRewrite passes on Windows
+Apply or undo a reviewed Rewrite prompt	same	Shared code; TestSettingsCLIReviewedWrite passes on Windows
+Selective settings import, preview and local undo	unchecked
+Encrypted settings exchange between clients	same	Shared code; TestSettingsTransferClientExchange passes on Windows
+Separate confirmation for legacy unencrypted settings	same	Shared code; TestSettingsTransferExplicitUnencryptedImport passes on Windows
+Folder sync, device selection and conflict review	same	Shared code; TestSettingsTransferPeerCycle passes on Windows (still by hand on any system: A live cloud provider is checked separately)
+Restart and removal of a saved sync password	same	Shared code; TestSettingsTransferAuto passes on Windows
+Failed preference writes and password removal when disabling sync	same	Shared code; TestSettingsTransferStopFailures passes on Windows
+Locked credential store leaves both sides unchanged	same	Shared code; TestSettingsTransferLockedStore passes on Windows
+Storage operations and sync exclude each other	same	Shared code; TestSettingsTransferStorageInterlock passes on Windows
+Shared folder and local library stay separate	same	Shared code; TestSyncSeparationSurvivesStorageMoves passes on Windows
+Provider addresses cannot inherit existing credentials	same	Shared code; TestGuardProviderUntilCommit passes on Windows
+Dictionary edits across named and legacy profiles	same	Shared code; TestOlderDictionaryChoiceAndView passes on Windows
+Offline migration with an encrypted preview and rollback	same	Shared code; TestCLIReviewEncryptedAndRollback passes on Windows
+Reconnected folder changes and one-way sync	same	Shared code; TestReceiveOnlyFollowsAcceptedSourceUntilLocalEdit passes on Windows
+Local model and shortcut mapping	unchecked
+Model preference imported into a local MLX session	unchecked
+Tasks: select an OpenAI-compatible model without redirecting saved conversations	same	Vocode runs on Windows since 12-29: the app tests run there, and a test against the installed DeepSeek Harness reads, writes, runs PowerShell and asks before reaching outside the task folder; a real task made a file in the joint test
+Tasks: video links and thumbnails	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
+Tasks: local video changes	differs	A task’s local videos, pictures and PDFs open in Quick Look on a Mac; Windows has no Quick Look, so they stay file rows that open in their own app
+Lab: try the saved instructions on your own text, in place	same	Shared code; TestLabTriesInstructionsInPlace passes on Windows (still by hand on any system: real model answers)
+Settings: try the saved instructions on your own text, in place	same	Shared code; TestLabTriesInstructionsInPlace passes on Windows (still by hand on any system: real model answers)
+App rules: duplicate a rule	same	Shared code; TestDuplicateAppRule passes on Windows
+Problem report preview without the home folder	same	Shared code; TestReportPreviewHidesHome passes on Windows (still by hand on any system: GitHub itself)
+Meeting list: number of speakers	same	Shared code; TestMeetingSpeakerCounts passes on Windows
+Main window: only a page opened from another has a way back in its top bar, to where that page was scrolled	same	Shared code; TestTopBarWayBack passes on Windows
+Tasks on the screen through an SGLive gateway (experiment)	missing	The Windows helper has no screen requests (screen.look, screen.target, screen.act: testdata/windows-parity-helper.txt)
+SGLive inside Voxt: its section in Settings, only if this Voxt contains it, and a switch that opens nothing	unchecked
+Models for SGLive: every preset model of a service that it can use, apart from the clean-up model	unchecked
+Check with a test picture whether a model for SGLive can see	unchecked
+Two consents before SGLive opens, for the model and for an online speech service; another model, service or address asks again	unchecked
+Open button and state of SGLive in Settings, and what to do first	unchecked
+Shortcut of SGLive in Settings, with the conflict check	unchecked
+Memory of SGLive: each task card has its own	unchecked
+SGLive's page in the sidebar, the rail and the palette, only while SGLive is on; turning it off leaves the page	unchecked
+One click on SGLive's page opens its bar with the microphone on, also after a failure or a wait for a permission, and the same button closes it; the second click of a double click does nothing	unchecked
+SGLive's page says what is missing, and its button leads to where it is solved	unchecked
+SGLive's page after a failure: open again, or go to what was wrong	unchecked
+Clicks for an SGLive gateway: a risky one asks first, and the user's own input stops the task	unchecked
+Tasks for an SGLive gateway without a screen: Voxt asks for Screen Recording before the first one starts	unchecked
+Dialogs in which macOS asks for a permission, a password or the keychain: SGLive neither looks nor acts, and the card says why	unchecked
+Buttons of a checkout page for an SGLive gateway: each asks first, except one that leaves the page	unchecked
+The SGLive in Voxt: the shortcut opens its bar with the microphone on, then turns the microphone off and on	unchecked
+The SGLive in Voxt: an earlier settings notification does not cancel a bar opened with the latest choice	unchecked
+The SGLive in Voxt: quitting saves the last choice even after the UI loop stops	unchecked
+The SGLive in Voxt: consent for a model that failed to save does not go to the previous model	unchecked
+The SGLive in Voxt: nothing but the shortcut and the bar opens the microphone, also not a start after a failure	unchecked
+The SGLive in Voxt: starts nothing without a model, a recognizer, a consent or a permission, and says what is missing	unchecked
+The SGLive in Voxt: asks for one missing permission after the other, names it, and goes on by itself	unchecked
+The SGLive in Voxt: Esc stops its task also when Voxt swallows it	unchecked
+The SGLive in Voxt: also asks when it is not sure until the user turns that off, and a change of the switch closes the bar	unchecked
+The SGLive in Voxt: the step limit of the settings goes to its gateway, and a new limit closes the bar	unchecked
+The SGLive in Voxt: the switch for polished requests goes to its gateway, and the clean-up of Transcribe answers it	unchecked
+SGLive uses larger text, buttons and captions on the next open when Larger floating bar is on	unchecked
+The SGLive in Voxt: another shortcut stops its task instead of Esc, while the bar is open, also when it is late or modifiers are held	unchecked
+The SGLive in Voxt: one shortcut for opening and stopping stops a task, or else turns the microphone on or off	unchecked
+The SGLive in Voxt: the keys in view stop its task while a change of its shortcuts is saved, or when that fails	unchecked
+The SGLive in Voxt: the earlier keys stop its task until the helper watches the new ones	unchecked
+The SGLive in Voxt: the keys that open it can become the ones that stop it, and Esc again, while its bar is open	unchecked
+The SGLive in Voxt: Esc stops its task again while the helper does not watch the keys	unchecked
+The SGLive in Voxt: what the user types in its bar is for the bar, also C and Return beside a card that waits to replace a selection	unchecked
+The SGLive in Voxt: after a microphone that did not open, the next press asks again	unchecked
+The SGLive in Voxt: quitting does not wait for a question of the Keychain	unchecked
+The SGLive in Voxt: utterances go to the recognizer of Transcribe and leave nothing in the history	unchecked
+The SGLive in Voxt: a model that cannot work closes the bar with one sentence, and a failure that may pass does not	unchecked
+The SGLive in Voxt: a check that ends after the bar closed changes nothing	unchecked
+The SGLive in Voxt: an online recognizer that cannot work closes the bar with one sentence	unchecked
+The SGLive in Voxt: a speech model that does not load closes the bar with one sentence	unchecked
+The SGLive in Voxt: an utterance that is not recognized gets a notice, once for each open bar	unchecked
+The SGLive in Voxt: hears nothing while Voxt records the microphone	unchecked
+The SGLive in Voxt: hears nothing while a meeting, subtitles or a voice memo record the microphone	unchecked
+The SGLive in Voxt: hears nothing of a recording that Tab makes another feature's, and its shortcut switches nothing	unchecked
+The SGLive in Voxt: its shortcut does nothing while a shortcut is recorded	unchecked
+The SGLive in Voxt: its notices show in the voice panel, but never in place of a recording	unchecked
+Context for one meeting, written before or after it	same	Shared code; TestMeetingContextFields passes on Windows
+Meeting card	same	Shared code; TestLiveCorrectionReplacesTheCommittedSentence passes on Windows
+Meeting pause and resume	unchecked
+Accessibility revocation in setup and Settings	differs	Windows asks no Accessibility permission: Settings › Permissions shows it allowed, so there is nothing to revoke or guide
+Accessibility drag guide in setup and Settings	differs	Windows asks no Accessibility permission, so setup and Settings show no drag guide
+The SGLive in Voxt: the start and stop sounds play when its microphone turns on and off, not while Voxt records	unchecked
