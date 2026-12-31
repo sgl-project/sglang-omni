@@ -104,6 +104,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	new.Overlay.Dark = a.prefs.Overlay.Dark // resolved, not stored: resolveOverlayFace compares
 	resolveTasks(&new)                      // tasks_platform.go
 	a.prefs = new
+	a.searchModels()
 	a.resolveOverlayFace()
 	a.familySettingsChanged(old, new) // family.go: the shared settings, the manifest
 	if (old.Dictionary.Learn && !new.Dictionary.Learn) || (old.Dictionary.Enabled && !new.Dictionary.Enabled) {

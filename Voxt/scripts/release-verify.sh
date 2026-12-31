@@ -71,6 +71,9 @@ check "the helper is dev.hehehai.voxtnew.helper" has "$helper" '^Identifier=dev\
 check "the app may use the microphone (audio-input)" entitled "$app" com.apple.security.device.audio-input
 check "the helper may use the microphone (audio-input)" entitled "$helper" com.apple.security.device.audio-input
 check "the helper is arm64" test "$(lipo -archs "$helper")" = arm64
+check "Voice Search is executable" test -x "$res/helper/voxt-search"
+check "Voice Search is arm64" test "$(lipo -archs "$res/helper/voxt-search")" = arm64
+check "Voice Search signature" codesign --verify --strict "$res/helper/voxt-search"
 check "voxtnew-ane is inside, arm64" test "$(lipo -archs "$res/helper/voxtnew-ane")" = arm64
 check "voxtnew-ane is dev.hehehai.voxtnew.ane" has "$res/helper/voxtnew-ane" '^Identifier=dev\.hehehai\.voxtnew\.ane$'
 dmg="$(compgen -G "$dir/*.dmg" | head -1 || true)"

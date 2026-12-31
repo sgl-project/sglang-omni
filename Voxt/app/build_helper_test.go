@@ -5,7 +5,7 @@ package main
 // Swift 6.4.2's SwiftPM puts the product in .build/out/Products/Release,
 // so the script stopped with "No such file or directory". It must copy
 // from wherever swift build --show-bin-path says. Runs on Linux too:
-// uname, swift and codesign are fakes at the front of PATH. A future diff
+// uname, swift, xcrun and codesign are fakes at the front of PATH. A future diff
 // that hardcodes a product path again turns this red.
 
 import (
@@ -41,7 +41,7 @@ func TestBuildHelperCopiesFromSwiftBinPath(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, name := range []string{"scripts/build-helper.sh", "scripts/swift-sandbox-flag.sh", "mygo.json", "helper/Support/Info.plist", "helper/Support/helper.entitlements"} {
+			for _, name := range []string{"scripts/build-helper.sh", "scripts/build-search.sh", "search-panel/Panel.swift", "scripts/swift-sandbox-flag.sh", "mygo.json", "helper/Support/Info.plist", "helper/Support/helper.entitlements"} {
 				content, err := os.ReadFile(name)
 				if err != nil {
 					t.Fatal(err)
@@ -75,6 +75,14 @@ mkdir -p "$FAKE_SWIFT_PRODUCTS"
 version="$(sed -n 's/^  "version": *"\([^"]*\)".*/\1/p' ../mygo.json)"
 printf '<key>CFBundleShortVersionString</key>\n<string>%s</string>\n' "$version" > "$FAKE_SWIFT_PRODUCTS/voxtnew-helper"
 echo ane > "$FAKE_SWIFT_PRODUCTS/voxtnew-ane"
+`,
+				"xcrun": `#!/bin/sh
+[ "$1" = swiftc ] || exit 1
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = -o ]; then echo search > "$2"; exit 0; fi
+  shift
+done
+exit 1
 `,
 				"codesign": "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_CODESIGN_LOG\"\n",
 			}
@@ -116,13 +124,16 @@ echo ane > "$FAKE_SWIFT_PRODUCTS/voxtnew-ane"
 				t.Fatal(err)
 			}
 			stagedDir := strings.TrimSpace(string(stagedDirOut))
-			for _, name := range []string{"voxtnew-helper", "voxtnew-ane"} {
+			for _, name := range []string{"voxtnew-helper", "voxtnew-ane", "voxt-search"} {
 				if !strings.Contains(string(codesignLog), stagedDir+"/"+name) {
 					t.Fatalf("codesign did not sign the staged %s:\n%s", name, codesignLog)
 				}
 			}
 			if ane, err := os.ReadFile(filepath.Join(outDir, "voxtnew-ane")); err != nil || string(ane) != "ane\n" {
 				t.Fatalf("voxtnew-ane not staged from %s: %q %v", testCase.productDir, ane, err)
+			}
+			if panel, err := os.ReadFile(filepath.Join(outDir, "voxt-search")); err != nil || string(panel) != "search\n" {
+				t.Fatalf("search panel not staged: %q %v", panel, err)
 			}
 			swiftLog, err := os.ReadFile(swiftLogPath)
 			if err != nil {

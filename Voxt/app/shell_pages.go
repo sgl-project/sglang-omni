@@ -34,6 +34,7 @@ var navGroups = []navGroup{
 	{"Features", []navPage{
 		{"/notes", "Notes", notesIcon},
 		{"/transcribe", "Transcribe", transcribeIcon},
+		{voiceSearchPath, "Voice Search", searchIcon},
 		{"/translate", "Translate", translateIcon},
 		{"/rewrite", "Rewrite", rewriteIcon},
 		{"/meetings", "Meetings", meetingIcon},
@@ -50,6 +51,9 @@ var navGroups = []navGroup{
 	}},
 }
 
+// Voice Search opens a companion panel over the current page.
+const voiceSearchPath = "/" + labSearch
+
 // settingsPath opens the settings dialog (navigate), at the section shown
 // last.
 const settingsPath = "/settings"
@@ -62,6 +66,9 @@ var shortcutPages = []string{"/home", "/history", "/notes", "/meetings", "/dicti
 func (a *app) pageHidden(path string) bool { return pageHiddenIn(a.prefs.Features, path) }
 
 func pageHiddenIn(features settings.Features, path string) bool {
+	if path == voiceSearchPath {
+		return searchPanelPath == ""
+	}
 	if path == sglivePath { // its section of the settings shows also while it is off
 		return !features.SGLive.On || !sgliveShipped()
 	}
@@ -70,6 +77,8 @@ func pageHiddenIn(features settings.Features, path string) bool {
 
 func sidebarOptional(path string) bool {
 	switch path {
+	case voiceSearchPath:
+		return searchPanelPath != ""
 	case "/notes", "/transcribe", "/translate", "/rewrite", "/meetings", tasksPath, sglivePath, "/dictionary", "/snippets":
 		return true
 	}
@@ -81,7 +90,7 @@ var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
 		for _, p := range g.pages {
-			if p.path != settingsPath && movedPaths[p.path] == "" {
+			if p.path != settingsPath && p.path != voiceSearchPath && movedPaths[p.path] == "" {
 				out = append(out, p)
 			}
 		}
@@ -169,6 +178,8 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 		return translator.T("History")
 	case "/transcribe":
 		return translator.T("Transcribe")
+	case voiceSearchPath:
+		return translator.T("Voice Search")
 	case "/translate":
 		return translator.T("Translate")
 	case "/rewrite":

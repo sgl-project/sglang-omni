@@ -32,10 +32,11 @@ const (
 	labMeeting    = settings.HideMeetings
 	labNotes      = settings.HideNotes
 	labTasks      = "tasks"
+	labSearch     = "voice-search"
 	labSGLive     = hotkey.SGLive
 )
 
-var labFeatures = []string{labTranscribe, hotkey.Translate, hotkey.Rewrite, labMeeting, labNotes, labTasks, labSGLive}
+var labFeatures = []string{labTranscribe, labSearch, hotkey.Translate, hotkey.Rewrite, labMeeting, labNotes, labTasks, labSGLive}
 
 type labFeatureViewState struct {
 	Feature string    `json:"feature"`
@@ -129,6 +130,9 @@ func buildLabViewState(translator *i18n.Translator, input labViewStateInput) lab
 		state.Title = translator.N(n, "You changed %d thing from Voxt’s defaults", "You changed %d things from Voxt’s defaults", n)
 	}
 	for _, feature := range labFeatures {
+		if _, present := input.Models[feature]; feature == labSearch && !present {
+			continue
+		}
 		if prefs.Features.IsHidden(feature) {
 			continue
 		}
@@ -149,7 +153,7 @@ func labModelUses(translator *i18n.Translator, input labViewStateInput, pick fun
 	var uses []labModelUse
 	features := map[string][]string{}
 	for _, feature := range labFeatures {
-		if feature == labTasks || input.Settings.Features.IsHidden(feature) {
+		if feature == labTasks || feature == labSearch || input.Settings.Features.IsHidden(feature) {
 			continue
 		}
 		name, used := pick(feature, input.Models[feature])
@@ -190,6 +194,10 @@ func dictionaryInUse(translator *i18n.Translator, prefs settings.Settings, words
 func buildLabFeature(translator *i18n.Translator, input labViewStateInput, feature string, changes []labChangeViewState) labFeatureViewState {
 	prefs := input.Settings
 	state := labFeatureViewState{Feature: feature, Title: pageTitleFor(translator, "/"+feature), Models: input.Models[feature]}
+	if feature == labSearch {
+		state.Note = translator.T("Speech model: %s", cmp.Or(state.Models.ASR, translator.T("Not set up"))) + " · " + translator.T("Choose the search service and answer model in Voice Search.")
+		return state
+	}
 	if feature == labTasks {
 		state.Note = translator.T("Works in %s", input.TaskFolder)
 		return state

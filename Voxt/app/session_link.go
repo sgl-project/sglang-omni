@@ -48,6 +48,7 @@ var liveFeatures = []string{hotkey.Transcribe, hotkey.Translate, hotkey.Rewrite}
 
 // sessionState is the sessions' view state.
 type sessionState struct {
+	web *searchBridge
 	mgr *session.Manager
 	// sess is the current (or last) session, as its newest snapshot said.
 	sess session.Snapshot
@@ -313,6 +314,7 @@ func (a *app) sessionChanged(s session.Snapshot) {
 	}
 	was := a.sess
 	a.sess = s
+	a.searchSpeech(s)
 	a.wave.Feed(s.ID, s.Levels, s.LevelCount, time.Now())
 	if a.box.open {
 		if s.ID == a.box.session {

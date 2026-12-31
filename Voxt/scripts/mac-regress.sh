@@ -109,6 +109,7 @@ omni_models="asr.accurate=$(snap asr.accurate);asr.fast=$(snap asr.fast);vad.sil
 
 step helper-build 'built|helper' scripts/build-helper.sh --out "$OUT/helper"
 step helper-swift-test 'Executed .* tests' bash -c 'cd helper && swift test -j 2'
+step voice-search 'Voice Search tests passed' scripts/test-search.sh
 step omni-e2e 'MEASURE asr.accurate live|^(ok|FAIL)' env VOXTNEW_MAC_E2E=1 VOXTNEW_OMNI_MODELS="$omni_models" \
   go test -count=1 -run TestMacE2EOmni -v ./app
 if ((FULL)); then
