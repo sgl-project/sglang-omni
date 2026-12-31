@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable
 from copy import deepcopy
 from dataclasses import dataclass
 
@@ -21,7 +22,7 @@ from gateway.executor.browser import (
     released_on_cancel,
 )
 from gateway.executor.checks import SpeechChanged, SpeechCheck, Unanswered
-from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import (
     executor_headers,
@@ -54,6 +55,7 @@ from gateway.session.failures import (
     error_code,
     failure_log_line,
     failure_sentence,
+    may_pass,
     paused_sentence,
     paused_task_instruction,
 )
@@ -116,6 +118,8 @@ MAX_TITLE_LENGTH = 200
 OFFER_S = 60
 # Words that begin within this time after the verdict on ignored talk are read as going on from it.
 TALK_BEFORE_S = 5.0
+# How long a task that an internal error broke off waits before each time it goes on.
+TASK_RETRY_PAUSES_S = (0.5, 2)
 # Start the first screenshot step while the router decides; it acts only if the route is "look".
 SPECULATE = settings.speculate and STYLE != "tick"
 POLISH = settings.polish_requests
@@ -488,7 +492,7 @@ class Routing:
                     f"(Delegated task; fix misheard names, for example {VOCABULARY}. "
                     "If the new words revise or continue an earlier request, carry on from the current state of the screen.)"
                 )
-            result = await self.executor.run(prompt)
+            result = await self.run_task(self.executor, self.executor.run(prompt))
             if result is IGNORED:
                 if (
                     self.task is asyncio.current_task()
@@ -726,6 +730,25 @@ class Routing:
             self.executor.may_act.set()
         self.hear_next()
         await self.front_inject(f"Current task: {text}")
+
+    async def run_task(
+        self, executor: Executor, run: Awaitable[str | Ignored | None]
+    ) -> str | Ignored | None:
+        """Waits for the run of a screen task and goes on with it after an error that may pass."""
+        for pause_s in TASK_RETRY_PAUSES_S:
+            try:
+                return await run
+            except Exception as exc:
+                if (
+                    self.task is not asyncio.current_task()
+                    or not may_pass(exc)
+                    or not executor.can_resume()
+                ):
+                    raise
+                logger.warning(f"Going on with the task after {failure_log_line(exc)}")
+            await asyncio.sleep(pause_s)
+            run = executor.resume()
+        return await run
 
     async def answer_when_spoken_to(self, text: str, log: list[str]) -> str | None:
         return await answer_when_spoken_to(
@@ -2409,7 +2432,7 @@ class Routing:
                     )
                     try:
                         try:
-                            outcome = await executor.run(task)
+                            outcome = await self.run_task(executor, executor.run(task))
                         except (httpx.HTTPError, anthropic.APIError, ValueError) as exc:
                             if task_adopted or not is_aside:
                                 raise
@@ -2493,7 +2516,9 @@ class Routing:
                                     draft.action if draft and draft.used else None
                                 )
                         try:
-                            outcome = await (run or self.executor.run(task))
+                            outcome = await self.run_task(
+                                self.executor, run or self.executor.run(task)
+                            )
                         except (httpx.HTTPError, anthropic.APIError, ValueError):
                             if not (run and draft and draft.used) or executor.metrics:
                                 raise
@@ -2501,7 +2526,7 @@ class Routing:
                             executor.drafted = executor.prefill = None
                             executor.messages.clear()
                             await executor.settle("", [], None, None)
-                            outcome = await executor.run(task)
+                            outcome = await self.run_task(executor, executor.run(task))
                     else:
                         pass
                     # The router can take a question to SGLive for one about the screen, and the executor then ignores it.

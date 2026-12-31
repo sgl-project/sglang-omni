@@ -435,6 +435,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
+    # Where the run is, so that one that broke off can go on from there (resume).
+    task: str = field(default="", init=False)
+    history: list[str] = field(default_factory=list, init=False)
+    step: int = field(default=0, init=False)
+    action_id: int = field(default=0, init=False)
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -587,7 +592,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         else:
             return result
 
-    async def run(self, task: str) -> str | Ignored | None:
+    def can_resume(self) -> bool:
+        """Whether a run that broke off can go on without doing anything twice.
+
+        Not after a send, a deletion or a payment, and not when the error came in the middle of an action or a
+        listen-ahead draft has acted: what that did is not in the history.
+        """
+        return (
+            STYLE == "line"
+            and not self.stopped.is_set()
+            and not self.irreversible
+            and self.cut_off_action is None
+            and not (self.drafted and self.drafted.done() and self.drafted.result())
+        )
+
+    async def resume(self) -> str | Ignored | None:
+        """Goes on with the run that broke off: a new look at the screen, with the history and the steps left."""
+        self.drafted = self.prefill = self.screen = None
+        # The next run would count the clicks from the start.
+        self.click_count = None
+        self.history.append(
+            "progress An internal error interrupted the task here. The lines above say what was done; "
+            "do not repeat it. Look at the screen and go on from there"
+        )
+        return await self.run(self.task, resumed=True)
+
+    async def run(self, task: str, *, resumed: bool = False) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         speech = self.may_act.speech
         deferred_progress: list[str] = []
@@ -690,7 +720,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
         self.seen_lines = {}
-        history: list[str] = []
+        if not resumed:
+            self.task, self.history, self.step, self.action_id = task, [], 0, 0
+        else:
+            pass
+        history = self.history
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
         # Actions after which the control list changed.
@@ -723,7 +757,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
-        action_id = 0
+        action_id = self.action_id
         last_screen_action_id = None
         last_context = None
         last_screen_history_index: int | None = None
@@ -746,10 +780,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             lost_replies = 0
             terminal_eligible = False
             retried_speech_step = -1
-            steps_left = list(range(MAX_STEPS, -1, -1))
+            steps_left = list(range(MAX_STEPS, self.step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
-                step = steps_left.pop()
+                step = self.step = steps_left.pop()
+                self.action_id = action_id
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
