@@ -596,10 +596,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         """Whether a run that broke off can go on without doing anything twice.
 
         Not after a send, a deletion or a payment, and not when the error came in the middle of an action or a
-        listen-ahead draft has acted: what that did is not in the history.
+        listen-ahead draft has acted: what that did is not in the history. A run that never began has no task.
         """
         return (
             STYLE == "line"
+            and bool(self.task)
             and not self.stopped.is_set()
             and not self.irreversible
             and self.cut_off_action is None
