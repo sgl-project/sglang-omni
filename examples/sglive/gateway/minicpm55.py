@@ -275,6 +275,10 @@ Order two lamps. SGLive asks: Pay 40 dollars now? | Okay, Nora, I'm coming. -> p
 ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
+# With the page's words, half as many characters of the names on it are wrong. A picture makes the model answer the user.
+ON_SCREEN = "The user is looking at this page:\n{}\n\n"
+SPELL = " Names the user says may be on the page: spell those as the page does. Write what was said, not what the page says."
+ON_SCREEN_CHARS = 4000
 STOP_OR_CHANGE_PROMPT = """An assistant is carrying out a task on the user's computer when the user says something. Does the task end, or does it go on in a changed way? Answer with one word. stop: the user wants the work to end or to pause, or will do it alone, whatever the reason. change: the user says what the assistant should do differently, or next.
 Examples:
 Stop, that's the wrong file. -> stop
@@ -304,6 +308,8 @@ SAME_TALK_ASKED_S = 20.0
 PAUSE = bytes(32000)
 # The most a call waits for the answer; without one the words count as the user's request.
 WHOM_WAIT_S = 1.0
+# The most a call waits for the transcript of the user's words; without one the model's own words count.
+WORDS_WAIT_S = 2.0
 # The same for a yes, which never counts without the answer
 YES_WAIT_S = 5.0
 # For the end of an utterance that the model already made a call about
@@ -361,6 +367,10 @@ class MiniCPMFront(SophonFront):
         # The utterances of the talk that goes on, and the question whom all of it is for
         self.talk: list[bytes] = []
         self.whom: asyncio.Task[str] | None = None
+        # The transcript of all of it
+        self.written: asyncio.Task[str] | None = None
+        # The last request is a transcript, which leaves out nothing that a second call could add
+        self.has_exact_words = False
         # The gateway's speech_generation of the words last asked about
         self.asked_about = 0
         self.last_words = b""
@@ -478,19 +488,39 @@ class MiniCPMFront(SophonFront):
         self.talk.append(self.last_words)
         if self.whom is not None:
             self.whom.cancel()
-        self.whom = asyncio.create_task(self.whom_for(PAUSE.join(self.talk)))
+        sound = recording(PAUSE.join(self.talk))
+        self.written = asyncio.create_task(self.write_down(sound))
+        self.whom = asyncio.create_task(self.whom_for(sound, self.written))
 
     def forget_talk(self) -> None:
         """What is said next is judged by itself."""
-        self.talk, self.whom = [], None
+        self.talk, self.whom, self.written = [], None, None
 
-    async def whom_for(self, pcm: bytes) -> str:
+    async def write_down(self, sound: dict) -> str:
+        shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
+        page = ON_SCREEN.format(shown) if shown.strip() else ""
+        return await self.ask_chat(
+            None, sound, page + TRANSCRIBE + (SPELL if page else "")
+        )
+
+    async def exact_words(self) -> str:
+        """All that the user just said, word for word: in its own calls the model shortens a request and changes names and numbers."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self.utterance_closed.wait(), UTTERANCE_WAIT_S)
+        self.ask_whom()
+        if self.written is None:
+            return ""
+        try:
+            async with asyncio.timeout(WORDS_WAIT_S):
+                return await asyncio.shield(self.written)
+        except (TimeoutError, httpx.HTTPError, LookupError, ValueError):
+            return ""
+
+    async def whom_for(self, sound: dict, written: asyncio.Task[str]) -> str:
         """OTHERS when neither the sound nor its transcript is for SGLive; during a task, when the transcript has nothing to do with it."""
-        sound = recording(pcm)
         before = NO_REQUEST
         if self.request:
             before = f"The user's last request to SGLive was: {self.request[-300:]}"
-        written = asyncio.create_task(self.ask_chat(None, sound, TRANSCRIBE))
         try:
             if self.running():
                 asks = ASKS[self.task_lang].format(self.question)
@@ -513,8 +543,6 @@ class MiniCPMFront(SophonFront):
                 return SGLIVE if "yes" in answer else OTHERS
         except (httpx.HTTPError, LookupError, ValueError):
             return UNKNOWN
-        finally:
-            written.cancel()
 
     async def ask_chat(self, system: str | None, *parts: dict | str) -> str:
         content = [
@@ -524,7 +552,7 @@ class MiniCPMFront(SophonFront):
         body = {
             "model": VISION_MODEL,
             "temperature": 0,
-            "max_tokens": 5 if system else 150,
+            "max_tokens": 5 if system else 300,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [*messages, {"role": "user", "content": content}],
         }
@@ -709,7 +737,14 @@ class MiniCPMFront(SophonFront):
         else:
             must_ask = name == "computer"
         if must_ask:
+            said = ""
+            if name == "computer" and not asked:
+                said = await self.exact_words()
             whom = await self.words_for()
+            if said:
+                event = {**event, "arguments": json.dumps({"request": said})}
+            if said or self.heard_since(self.taken_at):
+                self.has_exact_words = bool(said)
         elif is_clear_stop and self.running() and not asked:
             executor = gateway.executor
             is_change = await self.is_change(words)
@@ -783,7 +818,8 @@ class MiniCPMFront(SophonFront):
         elif name == "computer":
             # A call can come again without new words, also after the user said no. Only a second part of the same words counts, sent as a call of its own.
             is_second_part = (
-                self.asked_at < self.taken_at
+                not self.has_exact_words
+                and self.asked_at < self.taken_at
                 and time.perf_counter() - self.taken_at < SAME_TURN_S
                 and sophon.novelty(words, self.request) >= 0.5
             )

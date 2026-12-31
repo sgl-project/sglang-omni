@@ -369,6 +369,16 @@ class Tabs:
         windows = self.page.windows_on_screen(size) if MACOS else ""
         return described + windows + (there if apps else "")
 
+    async def words(self) -> str:
+        """The text of the page in front, to spell what the user says as the page does; on the desktop only the window's title."""
+        if DESKTOP:
+            return await self.describe()
+        try:
+            text = self.page.evaluate("document.body ? document.body.innerText : ''")
+            return str(await asyncio.wait_for(text, TITLE_TIMEOUT_S))
+        except (PlaywrightError, asyncio.TimeoutError, IndexError):
+            return ""
+
     async def describe(self) -> str:
         if DESKTOP:
             return f"Active window: {await self.page.title()}"

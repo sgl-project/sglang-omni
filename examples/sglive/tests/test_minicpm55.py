@@ -484,7 +484,8 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert await waiting == minicpm55.OTHERS
             await hear("person", "Assistant")
             await self.say_and_call("d", "computer", spoke=False, request="open it")
-            assert "open it" in hooks.request
+            # The task gets the transcript, not the model's version of it.
+            assert hooks.request == "the words"
             FakeExecutor.block = True
             await hear("assistant", "")
             await self.say_and_call("e", "computer", spoke=False, request="sort it")
