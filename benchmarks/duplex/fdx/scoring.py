@@ -347,8 +347,6 @@ def cascade_diagnostic(
     completed = next(iter(reversed(terminals)), None)
     if cut is not None:
         outcome = "interrupted"
-    elif completed and completed["reason"] in ("input_end", "session_closed"):
-        outcome = "input_terminated"
     elif completed and completed["reason"] == "max_output_tokens":
         outcome = "token_limit"
     elif completed and completed["status"] == "incomplete":

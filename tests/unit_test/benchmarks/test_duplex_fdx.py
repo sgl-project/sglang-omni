@@ -683,11 +683,22 @@ def test_cascade_episode_boundaries_and_version_denominators() -> None:
         )
     ]
     assert cascade_diagnostic(result, metadata, True)["outcome"] == "token_limit"
-    diagnostics["events"][0]["reason"] = "input_end"
-    assert cascade_diagnostic(result, metadata, True)["outcome"] == "input_terminated"
     diagnostics["events"][0].update(status="cancelled", reason="client_cancelled")
     record = cascade_diagnostic(result, metadata, True)
     assert record["outcome"] == "censored"
+    assert record["confirmed_latency_s"] is None
+    diagnostics["events"] = [
+        dict(
+            command="terminal",
+            response_id="r1",
+            t_s=1.3,
+            status="cancelled",
+            reason="client_closed",
+        )
+    ]
+    record = cascade_diagnostic(result, metadata, True)
+    assert record["outcome"] == "censored"
+    assert record["terminals"] == []
     assert record["confirmed_latency_s"] is None
     completed = dict(
         command="terminal", response_id="r1", t_s=0.7, status="completed", reason="stop"
