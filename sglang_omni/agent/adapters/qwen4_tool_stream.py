@@ -8,6 +8,7 @@ splits inside BPE pieces and never leaks thinking text into TTS or tool drafts.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -202,6 +203,7 @@ def normalize_tool_arguments(
 def validate_parsed_tool_calls(
     calls: Sequence[tuple[str, dict[str, object]]],
     schemas: Mapping[str, Mapping[str, object]],
+    default_observation_id: str | None = None,
 ) -> tuple[list[tuple[str, str]], str | None]:
     """Validate and serialize tool calls; return compact retry hint on error."""
     if not calls:
@@ -223,6 +225,16 @@ def validate_parsed_tool_calls(
         else:
             pass
         norm_args = normalize_tool_arguments(name, raw_args, schema)
+        req_raw = schema.get("required")
+        if (
+            default_observation_id
+            and isinstance(req_raw, list)
+            and "observation_id" in req_raw
+            and "observation_id" not in norm_args
+        ):
+            norm_args["observation_id"] = default_observation_id
+        else:
+            pass
         err = validate_json_value(norm_args, schema, "$", 0)
         if err is not None:
             compact_schema = json.dumps(schema, ensure_ascii=False)
@@ -248,15 +260,163 @@ def sentence_chunks(text: str) -> list[str]:
     return [m.group(0) for m in SENTENCE_SPLIT_RE.finditer(text) if m.group(0).strip()]
 
 
-def build_retry_feedback(error_text: str) -> str:
-    return (
-        "INTERNAL VALIDATION FEEDBACK (not spoken by user): Your previous tool call "
-        "was rejected before dispatch and did not execute.\n"
-        f"Reason: {error_text}\n"
-        "Re-emit exactly one valid <tool_call> block now using the exact parameter names "
-        "and types from the schema. Do not wrap parameters inside the tool name. "
-        "Output ONLY the corrected <tool_call> block with no spoken text."
+OBS_ID_RE = re.compile(r'"observation_id"\s*:\s*"([^"]+)"')
+TOOL_NAME_IN_ERR_RE = re.compile(r"Tool ([A-Za-z0-9_]+) arguments")
+TRAILING_JUNK_RE = re.compile(r"[^A-Za-z0-9_]+$")
+
+
+def extract_latest_observation_id(state: SessionState) -> str | None:
+    for rec in reversed(state.items):
+        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.text:
+            m = OBS_ID_RE.search(rec.text)
+            if m:
+                return m.group(1)
+            else:
+                pass
+        else:
+            pass
+    return None
+
+
+def resolve_tool_name(raw_name: str, allowed_names: Sequence[str]) -> str:
+    allowed = list(allowed_names)
+    if raw_name in allowed:
+        return raw_name
+    else:
+        pass
+    stripped = TRAILING_JUNK_RE.sub("", raw_name.strip())
+    if stripped in allowed:
+        return stripped
+    else:
+        pass
+    lower_map = {name.lower(): name for name in allowed}
+    if raw_name.lower() in lower_map:
+        return lower_map[raw_name.lower()]
+    elif stripped.lower() in lower_map:
+        return lower_map[stripped.lower()]
+    else:
+        pass
+    prefix_matches = [
+        a
+        for a in allowed
+        if stripped.startswith(a + "_") or stripped.startswith(a + ".")
+    ]
+    if prefix_matches:
+        prefix_matches.sort(key=len, reverse=True)
+        return prefix_matches[0]
+    else:
+        pass
+    close = difflib.get_close_matches(raw_name, sorted(allowed), n=1, cutoff=0.72)
+    if close:
+        return close[0]
+    else:
+        return raw_name
+
+
+def example_value_for_type(param_name: str, spec: Mapping[str, object]) -> str:
+    t = spec.get("type")
+    if t == "integer":
+        return "3"
+    elif t == "number":
+        return "1.0"
+    elif t == "boolean":
+        return "true"
+    elif t == "array":
+        return "[1, 2]"
+    elif param_name == "observation_id":
+        return "COPY_observation_id_FROM_LATEST_AX_HEADER"
+    elif param_name == "element_id":
+        return "12"
+    elif param_name == "action":
+        return "press"
+    elif param_name == "bundle_id":
+        return "com.apple.Stickies"
+    else:
+        return "value"
+
+
+def build_retry_feedback(
+    error_text: str, schemas: Mapping[str, Mapping[str, object]]
+) -> str:
+    reasons: list[str] = []
+    if "missing required field" in error_text:
+        reasons.append(
+            "You omitted required parameter(s). Include EVERY required parameter explicitly."
+        )
+    else:
+        pass
+    if "additional property" in error_text:
+        reasons.append(
+            "You included parameter names that do not exist in the schema. Remove extra keys."
+        )
+    else:
+        pass
+    if "Malformed" in error_text or "markup" in error_text:
+        reasons.append(
+            "Your XML tool_call markup had wrong newlines or tags. Follow the exact template below."
+        )
+    else:
+        pass
+    if not reasons:
+        reasons.append(
+            "Fix argument types and required fields according to the schema."
+        )
+    else:
+        pass
+
+    tool_name = None
+    m = TOOL_NAME_IN_ERR_RE.search(error_text)
+    if m and m.group(1) in schemas:
+        tool_name = m.group(1)
+    else:
+        for name in schemas:
+            if name in error_text:
+                tool_name = name
+                break
+            else:
+                pass
+
+    template_lines: list[str] = []
+    if tool_name is not None and tool_name in schemas:
+        schema = schemas[tool_name]
+        req = schema.get("required")
+        props = schema.get("properties")
+        props_map = dict(props) if isinstance(props, Mapping) else {}
+        keys: list[str] = []
+        if isinstance(req, list) and req:
+            keys = [str(k) for k in req]
+        else:
+            keys = list(props_map.keys())[:3]
+        template_lines.append("<tool_call>")
+        template_lines.append(f"<function={tool_name}>")
+        for k in keys:
+            spec_raw = props_map.get(k, {})
+            spec = dict(spec_raw) if isinstance(spec_raw, Mapping) else {}
+            ex = example_value_for_type(k, spec)
+            template_lines.append(f"<parameter={k}>")
+            template_lines.append(ex)
+            template_lines.append("</parameter>")
+        template_lines.append("</function>")
+        template_lines.append("</tool_call>")
+    else:
+        pass
+
+    parts = [
+        "INTERNAL VALIDATION FEEDBACK (not from user): Your previous tool call was rejected before execution.",
+        f"Validation error: {error_text[:700]}",
+        *reasons,
+    ]
+    if template_lines:
+        parts.append("Exact required format and newlines for this tool:")
+        parts.extend(template_lines)
+    else:
+        parts.append(
+            "Choose a valid tool name from <tools> and use its exact schema parameters."
+        )
+    parts.append(
+        "Output ONLY one corrected <tool_call> block now, with no spoken text."
     )
+    return "\n".join(parts)
 
 
 @dataclass(frozen=True, kw_only=True)

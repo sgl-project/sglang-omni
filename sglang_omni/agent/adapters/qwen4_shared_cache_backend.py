@@ -15,7 +15,6 @@ torch and NPU accelerator libraries installed.
 from __future__ import annotations
 
 import asyncio
-import difflib
 import importlib.util
 import json
 import logging
@@ -33,7 +32,9 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
     ToolParseResult,
     build_qwen4_messages,
     build_retry_feedback,
+    extract_latest_observation_id,
     normalize_chat_tools,
+    resolve_tool_name,
     sentence_chunks,
     validate_parsed_tool_calls,
 )
@@ -188,28 +189,6 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "schema_rejected_after_retries": 0,
         }
 
-    def normalize_tool_name(self, raw_name: str) -> str:
-        if raw_name in self.allowed_tool_names:
-            return raw_name
-        else:
-            pass
-        if not self.allowed_tool_names:
-            return raw_name
-        else:
-            pass
-
-        close = difflib.get_close_matches(
-            raw_name, sorted(self.allowed_tool_names), n=1, cutoff=0.8
-        )
-        if close:
-            self.stats["tool_names_normalized"] += 1
-            logger.warning(
-                f"[ToolNameFix] normalized unknown tool {raw_name!r} -> {close[0]!r}"
-            )
-            return close[0]
-        else:
-            return raw_name
-
     async def configure_tools(
         self,
         session_id: str,
@@ -297,8 +276,6 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
     async def generate(
         self, view_id: str, input_text: str, epoch: int, sink: AgentStreamSink
     ) -> None:
-        pass
-
         if view_id in self.tombstoned_views:
             self.stats["stale_skips"] += 1
             return
@@ -320,6 +297,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             pass
 
         root_ids = self.root_token_ids(snapshot)
+        latest_obs_id = extract_latest_observation_id(snapshot)
         prompt_all = root_ids + list(self.gen_prompt_ids)
 
         prior_branch_blocks = self.view_blocks.get(view_id, [])
@@ -397,13 +375,16 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 self.stats["invalid_drafts"] += last_invalid_count
 
                 clean_calls = [
-                    (self.normalize_tool_name(n), args) for n, args in raw_calls
+                    (resolve_tool_name(n, sorted(self.tool_schemas)), args)
+                    for n, args in raw_calls
                 ]
                 validated: list[tuple[str, str]] = []
                 err: str | None = None
                 if clean_calls:
                     validated, err = validate_parsed_tool_calls(
-                        clean_calls, self.tool_schemas
+                        clean_calls,
+                        self.tool_schemas,
+                        default_observation_id=latest_obs_id,
                     )
                 else:
                     pass
@@ -437,7 +418,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     break
                 else:
                     last_feedback = build_retry_feedback(
-                        err or "Unknown tool draft validation failure"
+                        err or "Unknown tool draft validation failure",
+                        self.tool_schemas,
                     )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1

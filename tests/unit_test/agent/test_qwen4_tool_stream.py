@@ -322,3 +322,59 @@ def test_validate_and_normalize_tool_calls():
     # Unknown tool -> error lists valid tool names
     _bad2, err4 = validate_parsed_tool_calls([("bogus_tool", {})], schemas)
     assert err4 is not None and "Unknown tool" in err4 and "observe" in err4
+
+
+def test_tool_name_fuzzy_prefix_and_obs_id_autofill_and_feedback():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import build_retry_feedback as brf
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        extract_latest_observation_id,
+        resolve_tool_name,
+    )
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        validate_parsed_tool_calls as vtpc,
+    )
+
+    allowed = ["observe", "activate_app", "element_action", "finish_task"]
+    assert resolve_tool_name("activate_app", allowed) == "activate_app"
+    assert resolve_tool_name("activate_app_bnh3[]", allowed) == "activate_app"
+    assert resolve_tool_name("activate_app_bench", allowed) == "activate_app"
+    assert resolve_tool_name("OBSERVE", allowed) == "observe"
+
+    schemas = {
+        "element_action": {
+            "type": "object",
+            "properties": {
+                "observation_id": {"type": "string"},
+                "element_id": {"type": "integer"},
+                "action": {"type": "string"},
+            },
+            "required": ["observation_id", "element_id", "action"],
+            "additionalProperties": False,
+        }
+    }
+    valid, err = vtpc(
+        [("element_action", {"element_id": 3, "action": "press"})],
+        schemas,
+        default_observation_id="obs_real_99",
+    )
+    assert err is None
+    assert '"observation_id": "obs_real_99"' in valid[0][1]
+
+    st = SessionState(session_id="s_obs")
+    st.items.append(
+        ItemRecord(
+            item_id="o1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text='{"observation_id":"obs_abc_123","screen_id":"s1"}\n# AX4 END',
+        )
+    )
+    assert extract_latest_observation_id(st) == "obs_abc_123"
+
+    fb = brf(
+        'Tool element_action arguments {"element_id": 3} failed validation: missing required field observation_id',
+        schemas,
+    )
+    assert "<function=element_action>\n<parameter=observation_id>" in fb
+    assert "do not wrap" not in fb.lower()
+    assert "omitted required parameter" in fb.lower()
