@@ -1084,9 +1084,9 @@ def test_all_sampled_and_mixed_batches_capture_separate_graphs():
 
     keys = sorted(talker.predictor_graphs)
     assert len(keys) == 2
-    assert len({key[:-1] for key in keys}) == 1
+    assert len({key[:-2] for key in keys}) == 1
     assert {key[1] for key in keys} == {"sampled"}
-    assert {key[-1] for key in keys} == {False, True}
+    assert {key[-2:] for key in keys} == {(False, False), (True, False)}
 
 
 @pytest.mark.accelerator
