@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -61,16 +62,33 @@ func TestUpgradeAndRemove(t *testing.T) {
 		}
 		checkBytes(t, path, "old")
 	}
+	// The old release had no version field. A failed update must not stamp it.
+	oldVersion := releaseVersion
+	t.Cleanup(func() { releaseVersion = oldVersion })
+	releaseVersion = "2.2.1-beta.20261231.03"
+	checkVersion := func(want string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, "app", receipt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var installed inventory
+		if err := json.Unmarshal(raw, &installed); err != nil || installed.Version != want {
+			t.Fatalf("installed version %q, want %q: %v", installed.Version, want, err)
+		}
+	}
 	damaged := append([]string(nil), upgrade...)
 	damaged[4] = "broken"
 	if err := run(damaged); !errors.Is(err, errPayload) {
 		t.Fatalf("corrupt archive accepted: %v", err)
 	}
 	checkBytes(t, path, "old")
+	checkVersion("")
 	if err := run(upgrade); err != nil {
 		t.Fatal(err)
 	}
 	checkBytes(t, path, "new")
+	checkVersion(releaseVersion)
 	checkBytes(t, filepath.Join(dir, "app", "doc", "中文.txt"), "new")
 	if err := run([]string{"remove", dir, "user"}); !errors.Is(err, errPath) {
 		t.Fatal("sandbox can impersonate a user install")

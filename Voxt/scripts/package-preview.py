@@ -12,14 +12,20 @@ import stat
 import subprocess
 import tempfile
 import zipfile
+from datetime import datetime
 from pathlib import Path
+from typing import Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "windows-amd64"
 NAME = "Voxt Preview"
 IDENTIFIER = "dev.hehehai.voxtnew.localpreview"
 APP = NAME + ".exe"
-VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)-preview\.(\d+)\.(\d+)")
+TAG_PREFIX = "voxt-win-v"
+BETA_VERSION = re.compile(
+    r"((?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2})"
+    r"-beta\.([0-9]{8})(?:\.(?:[01][0-9]|2[0-3]))?"
+)
 
 
 def require(condition, message):
@@ -35,8 +41,37 @@ def sha(path):
     return h.hexdigest()
 
 
+def release_tag(explicit: list[str], env: Mapping[str, str], checkout: Path) -> str:
+    tags = set(explicit)
+    ref = env.get("GITHUB_REF", "")
+    if ref.startswith("refs/tags/") or env.get("GITHUB_REF_TYPE") == "tag":
+        require(env.get("GITHUB_REF_TYPE", "tag") == "tag", "conflicting ref type")
+        require(not ref or ref.startswith("refs/tags/"), "conflicting GitHub ref")
+        if ref:
+            tags.add(ref.removeprefix("refs/tags/"))
+        tags.add(env.get("GITHUB_REF_NAME", ref.removeprefix("refs/tags/")))
+    if "CI_COMMIT_TAG" in env:
+        tags.add(env["CI_COMMIT_TAG"])
+    if (checkout / ".git").exists():
+        tags.update(
+            subprocess.check_output(
+                ["git", "tag", "--points-at", "HEAD", "--list", "voxt-win-*"],
+                cwd=checkout,
+                text=True,
+            ).splitlines()
+        )
+    require(tags, "no Windows release tag found, pass --tag")
+    require(len(tags) == 1, "conflicting Windows release tags")
+    tag = tags.pop()
+    match = BETA_VERSION.fullmatch(tag.removeprefix(TAG_PREFIX))
+    if not tag.startswith(TAG_PREFIX) or not match:
+        raise ValueError("expected voxt-win-vX.Y.Z-beta.YYYYMMDD[.HH]")
+    datetime.strptime(match[2], "%Y%m%d")
+    require(all(int(n) < 65536 for n in match[1].split(".")), "version too large")
+    return tag
+
+
 def config(version):
-    require(VERSION.fullmatch(version), "expected X.Y.Z-preview.MACBUILD.REVISION")
     cfg = json.loads((ROOT / "mygo.json").read_text("utf-8-sig"))
     require(
         cfg["name"] == "Voxt" and cfg["identifier"] == "dev.hehehai.voxtnew",
@@ -254,7 +289,8 @@ def assemble(args, work, stage, generic, env):
 
 
 def build(args):
-    cfg = config(args.version)
+    tag = release_tag(args.tag, os.environ, ROOT.parent)
+    version = tag.removeprefix(TAG_PREFIX)
     require(os.name == "nt", "use a native Windows amd64 build machine")
     private = Path(args.work or tempfile.gettempdir()).resolve()
     private.mkdir(parents=True, exist_ok=True)
@@ -266,13 +302,13 @@ def build(args):
     require(nsis.is_file(), "makensis.exe not found")
     env = env_for(nsis)
     args.out.mkdir(parents=True, exist_ok=True)
-    filename = f"Voxt-{cfg['version']}-windows-amd64-setup.exe"
+    filename = f"{tag}.exe"
     dest = args.out / filename
     checksum = dest.with_suffix(".exe.sha256")
     require(not dest.exists() and not checksum.exists(), "use a fresh release folder")
     with tempfile.TemporaryDirectory(prefix="vp-", dir=private) as tmp:
         work = Path(tmp)
-        stage, generic = compile_app(work, args.version, env)
+        stage, generic = compile_app(work, version, env)
         payload, size = assemble(args, work, stage, generic, env)
         guard = work / "guard.exe"
         subprocess.run(
@@ -280,7 +316,7 @@ def build(args):
                 "go",
                 "build",
                 "-trimpath",
-                "-ldflags=-s -w -H=windowsgui",
+                f"-ldflags=-s -w -H=windowsgui -X main.releaseVersion={version}",
                 "-o",
                 guard,
                 "./scripts/preview-installer",
@@ -290,11 +326,10 @@ def build(args):
             check=True,
         )
         result = work / "preview.exe"
-        numbers = VERSION.fullmatch(args.version).groups()
-        require(all(int(n) < 65536 for n in numbers), "version component too large")
         defines = dict(
-            VERSION=args.version,
-            FILEVERSION=".".join(numbers[:4]),
+            VERSION=version,
+            # Match MyGo's four 16-bit fields. The strings retain the date and hour.
+            FILEVERSION=version.split("-")[0] + ".0",
             GUARD=guard,
             PAYLOAD=payload,
             RESULT=result,
@@ -329,7 +364,12 @@ def build(args):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--version", required=True)
+    p.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        help="voxt-win-vX.Y.Z-beta.YYYYMMDD[.HH] (defaults to the Git or CI tag)",
+    )
     p.add_argument("--omni", type=Path, default=ROOT / "resources" / TARGET / "omni")
     p.add_argument(
         "--sglive", type=Path, default=ROOT / "resources" / TARGET / "sglive"

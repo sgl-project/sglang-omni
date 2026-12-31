@@ -25,6 +25,8 @@ const (
 )
 
 var (
+	releaseVersion string // Stamped by package-preview.py, absent from older receipts.
+
 	errPath    = errors.New("choose the dedicated Voxt Preview directory")
 	errForeign = errors.New("unexpected files or a different application")
 	errChanged = errors.New("files have changed since installation")
@@ -35,6 +37,7 @@ var (
 type inventory struct {
 	ID      string
 	Sandbox bool
+	Version string `json:",omitempty"`
 	Files   map[string]string
 }
 
@@ -179,7 +182,7 @@ func extract(root *os.Root, test bool, archive, expected, remover string) error 
 	if err != nil {
 		return errPayload
 	}
-	inv := inventory{ID: product, Sandbox: test, Files: map[string]string{}}
+	inv := inventory{ID: product, Sandbox: test, Version: releaseVersion, Files: map[string]string{}}
 	used := map[string]bool{strings.ToLower(uninstall): true}
 	for _, entry := range payload.File {
 		lower := strings.ToLower(entry.Name)
