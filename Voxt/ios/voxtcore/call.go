@@ -15,18 +15,18 @@ import (
 
 // Methods Call answers.
 const (
-	MethodLanguages      = "languages"
-	MethodPresets        = "presets"
+	MethodLanguages        = "languages"
+	MethodPresets          = "presets"
 	MethodSpeechPresets    = "speech.presets"
 	MethodSpeechTransports = "speech.transports"
-	MethodProcess        = "process"
-	MethodTestProvider   = "provider.test"
-	MethodTestSpeech     = "speech.test"
-	MethodTranscribe     = "speech.transcribe"
-	MethodSpeechPlan     = "speech.plan"
-	MethodLLMPlan        = "llm.plan"
-	MethodAudioClean     = "audio.clean"
-	MethodComposePrompts = "compose.prompts"
+	MethodProcess          = "process"
+	MethodTestProvider     = "provider.test"
+	MethodTestSpeech       = "speech.test"
+	MethodTranscribe       = "speech.transcribe"
+	MethodSpeechPlan       = "speech.plan"
+	MethodLLMPlan          = "llm.plan"
+	MethodAudioClean       = "audio.clean"
+	MethodComposePrompts   = "compose.prompts"
 )
 
 // Error is a failed call's error: a message for the user's log and a

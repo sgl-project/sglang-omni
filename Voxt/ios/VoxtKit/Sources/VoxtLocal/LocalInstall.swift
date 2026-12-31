@@ -26,7 +26,11 @@ public enum LocalInstall {
             return content(folder, part: p, want: entries(listed, p)).map { (p, $0) }
         }
         guard !bad.isEmpty else {
-            return wanted.contains(c.folder) && Set(parts(c, r).map { release(folder, $0) }).count > 1 ? mixedRelease : nil
+            guard wanted.contains(c.folder) else { return nil }
+            let present = parts(c, r).filter {
+                FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+            }
+            return Set(present.map { release(folder, $0) }).count > 1 ? mixedRelease : nil
         }
         // a half-copied part says so: the fix is to wait for the copy or copy again, not to look for a lost folder
         let plain = ["missing", "incomplete"].compactMap { k -> String? in
@@ -725,7 +729,7 @@ public enum LocalInstall {
                 LocalEngines.update { $0.cleanup = .loading; $0.loadedCleanup = choice }
                 Thread.detachNewThread { [self] in
                     defer { lock.withLock { loadInFlight = false } }
-                    if let why = LocalInstall.problem(folder, choice.parts, choice, recognition) {
+                    if let why = LocalInstall.problem(folder, choice.parts, choice, .qwen3_17B) {
                         let mapped = LocalReadiness.Model(problem: why)
                         let reported: LocalReadiness.Model = (mapped == .notInstalled) ? .failed(why, retryAt: nil) : mapped
                         lock.withLock {

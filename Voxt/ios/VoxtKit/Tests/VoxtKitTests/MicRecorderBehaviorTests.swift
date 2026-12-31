@@ -504,6 +504,23 @@ private func makeSineBuffer(sampleRate: Double, channels: AVAudioChannelCount, f
         ) == false)
     }
 
+    @Test func voiceProcessingDisablesDuringBackgroundStandbyWhilePreservingForeground() {
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false,
+            profile: .closeFieldDictation,
+            isBackgroundStandby: false
+        ) == true)
+        #expect(MicRecorder.shouldEnableVoiceProcessing(
+            portType: "MicrophoneBuiltIn",
+            isBluetoothHighQualityRecordingEnabled: false,
+            hasHardwareVoiceCallProcessing: false,
+            profile: .closeFieldDictation,
+            isBackgroundStandby: true
+        ) == false)
+    }
+
     @Test func audioCapturePolicyEvalPreventsAirPodsAndWebKitFlipFlops() throws {
         let testFile = URL(fileURLWithPath: #filePath)
         let iosRoot = testFile

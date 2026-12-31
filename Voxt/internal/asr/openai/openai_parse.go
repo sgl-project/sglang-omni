@@ -58,15 +58,15 @@ func parseSSEStream(r io.Reader, keepDiarize bool) (asr.Result, error) {
 		Text    string  `json:"text"`
 	}
 	type sseEvent struct {
-		Type     string          `json:"type"`
-		Delta    string          `json:"delta"`
-		Text     *string         `json:"text"`
-		Language string          `json:"language"`
-		Duration float64         `json:"duration"`
-		Speaker  string          `json:"speaker"`
-		Start    float64         `json:"start"`
-		End      float64         `json:"end"`
-		Segments []sseSegment    `json:"segments"`
+		Type     string       `json:"type"`
+		Delta    string       `json:"delta"`
+		Text     *string      `json:"text"`
+		Language string       `json:"language"`
+		Duration float64      `json:"duration"`
+		Speaker  string       `json:"speaker"`
+		Start    float64      `json:"start"`
+		End      float64      `json:"end"`
+		Segments []sseSegment `json:"segments"`
 		MetaInfo *struct {
 			AudioDurationS float64 `json:"audio_duration_s"`
 		} `json:"meta_info"`

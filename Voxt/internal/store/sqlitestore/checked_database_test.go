@@ -37,7 +37,10 @@ func TestReadersOpenAWALModeExportWithoutItsSideFiles(t *testing.T) {
 		"CheckFile":       func(ctx context.Context, p string) error { _, err := CheckFile(ctx, p); return err },
 		"ReadTransfer":    func(ctx context.Context, p string) error { _, err := ReadTransfer(ctx, p); return err },
 		"LibrarySettings": func(ctx context.Context, p string) error { _, err := LibrarySettings(ctx, p); return err },
-		"ReadPortableRaw": func(ctx context.Context, p string) error { _, _, _, err := ReadPortableRaw(ctx, p, []string{"settings:app"}); return err },
+		"ReadPortableRaw": func(ctx context.Context, p string) error {
+			_, _, _, err := ReadPortableRaw(ctx, p, []string{"settings:app"})
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			export := filepath.Join(t.TempDir(), "export.voxtlibrary")

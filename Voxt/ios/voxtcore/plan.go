@@ -31,16 +31,16 @@ var noSpeechSubstrings = []string{
 // a remote speech service so the zero-Go iOS Keyboard Extension can invoke it
 // directly via URLSession / URLSessionWebSocketTask.
 type ASRPlanRequest struct {
-	Preset        string   `json:"preset,omitempty"`
-	Endpoint      string   `json:"endpoint,omitempty"`
-	Model         string   `json:"model,omitempty"`
-	AppID         string   `json:"appID,omitempty"`
-	Language      string   `json:"language,omitempty"`
-	LanguageHints []string `json:"languageHints,omitempty"`
-	Prompt        string   `json:"prompt,omitempty"`
-	Terms           []Term `json:"terms,omitempty"`
-	SpeechTransport string `json:"speechTransport,omitempty"`
-	LiveStreaming   *bool  `json:"liveStreaming,omitempty"`
+	Preset          string   `json:"preset,omitempty"`
+	Endpoint        string   `json:"endpoint,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	AppID           string   `json:"appID,omitempty"`
+	Language        string   `json:"language,omitempty"`
+	LanguageHints   []string `json:"languageHints,omitempty"`
+	Prompt          string   `json:"prompt,omitempty"`
+	Terms           []Term   `json:"terms,omitempty"`
+	SpeechTransport string   `json:"speechTransport,omitempty"`
+	LiveStreaming   *bool    `json:"liveStreaming,omitempty"`
 	// Key is accepted for request-shape compatibility but NEVER copied into the plan.
 	Key string `json:"key,omitempty"`
 }
@@ -62,23 +62,23 @@ type ResolvedASRPlan struct {
 	ResponseStream      bool              `json:"responseStream,omitempty"`
 	SupportedTransports []string          `json:"supportedTransports,omitempty"`
 	ResolvedTransport   string            `json:"resolvedTransport,omitempty"`
-	Endpoint          string            `json:"endpoint"`
-	RestBaseURL       string            `json:"restBaseURL,omitempty"`
-	RealtimeURL       string            `json:"realtimeURL,omitempty"`
-	Headers           map[string]string `json:"headers,omitempty"`
-	FormFields        map[string]string `json:"formFields,omitempty"`
-	Basic             bool              `json:"basic,omitempty"`
-	LanguageHeader    string            `json:"languageHeader,omitempty"`
-	LanguageHints     []string          `json:"languageHints,omitempty"`
-	Prompt            string            `json:"prompt,omitempty"`
-	Context           *ASRContext       `json:"context,omitempty"`
-	ASROptions        map[string]any    `json:"asrOptions,omitempty"`
-	PostStripRegex    string            `json:"postStripRegex,omitempty"`
-	SilenceSubstrings []string          `json:"silenceSubstrings,omitempty"`
-	SupportsContext   bool              `json:"supportsContext"`
-	BatchCodec        string            `json:"batchCodec"`
-	MaxPromptBytes    int               `json:"maxPromptBytes,omitempty"`
-	KeyOptional       bool              `json:"keyOptional,omitempty"`
+	Endpoint            string            `json:"endpoint"`
+	RestBaseURL         string            `json:"restBaseURL,omitempty"`
+	RealtimeURL         string            `json:"realtimeURL,omitempty"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	FormFields          map[string]string `json:"formFields,omitempty"`
+	Basic               bool              `json:"basic,omitempty"`
+	LanguageHeader      string            `json:"languageHeader,omitempty"`
+	LanguageHints       []string          `json:"languageHints,omitempty"`
+	Prompt              string            `json:"prompt,omitempty"`
+	Context             *ASRContext       `json:"context,omitempty"`
+	ASROptions          map[string]any    `json:"asrOptions,omitempty"`
+	PostStripRegex      string            `json:"postStripRegex,omitempty"`
+	SilenceSubstrings   []string          `json:"silenceSubstrings,omitempty"`
+	SupportsContext     bool              `json:"supportsContext"`
+	BatchCodec          string            `json:"batchCodec"`
+	MaxPromptBytes      int               `json:"maxPromptBytes,omitempty"`
+	KeyOptional         bool              `json:"keyOptional,omitempty"`
 }
 
 // ResolveASRPlan compiles req into a deterministic, secret-free ResolvedASRPlan.

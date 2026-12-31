@@ -154,6 +154,7 @@ protocol AudioEngineDriver: AnyObject {
     var activeInputPortType: String? { get }
     func startTap(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
+    func startTap(profile: AudioCaptureProfile, allowVoiceProcessing: Bool, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func setVoiceProcessingBypassed(_ bypassed: Bool)
     func stopAndReset()
     func rebuild()
@@ -168,6 +169,10 @@ extension AudioEngineDriver {
 
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         try startTap(onBuffer: onBuffer)
+    }
+
+    func startTap(profile: AudioCaptureProfile, allowVoiceProcessing: Bool, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try startTap(profile: profile, onBuffer: onBuffer)
     }
 }
 
@@ -455,6 +460,10 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
     }
 
     func startTap(profile: AudioCaptureProfile, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
+        try startTap(profile: profile, allowVoiceProcessing: true, onBuffer: onBuffer)
+    }
+
+    func startTap(profile: AudioCaptureProfile, allowVoiceProcessing: Bool, onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
         stopAndReset()
         #if os(iOS)
         let inputPort = AVAudioSession.sharedInstance().currentRoute.inputs.first
@@ -466,7 +475,8 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
             portType: currentPort,
             isBluetoothHighQualityRecordingEnabled: btHQActive,
             hasHardwareVoiceCallProcessing: hwVoiceCallProc,
-            profile: profile
+            profile: profile,
+            isBackgroundStandby: !allowVoiceProcessing
         )
         if wantVP {
             do {
@@ -485,7 +495,9 @@ private final class SystemAudioEngineDriver: AudioEngineDriver, @unchecked Senda
             if currentEngine.inputNode.isVoiceProcessingEnabled {
                 rebuild()
             }
-            if profile == .ambientMeeting {
+            if !allowVoiceProcessing {
+                setVoiceProcessingStatus("off(standby)")
+            } else if profile == .ambientMeeting {
                 setVoiceProcessingStatus("off(ambient)")
             } else {
                 setVoiceProcessingStatus(btHQActive ? "off(btHQ)" : "off(\(currentPort ?? "none"))")
@@ -719,8 +731,10 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
         portType: String?,
         isBluetoothHighQualityRecordingEnabled: Bool,
         hasHardwareVoiceCallProcessing: Bool = false,
-        profile: AudioCaptureProfile = .closeFieldDictation
+        profile: AudioCaptureProfile = .closeFieldDictation,
+        isBackgroundStandby: Bool = false
     ) -> Bool {
+        guard !isBackgroundStandby else { return false }
         guard profile == .closeFieldDictation else { return false }
         guard let portType, !portType.isEmpty else { return false }
         guard !isBluetoothHighQualityRecordingEnabled, !hasHardwareVoiceCallProcessing else { return false }
@@ -1306,7 +1320,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             }
         }
         do {
-            try engine.startTap(profile: profile, onBuffer: onBuffer)
+            try engine.startTap(profile: profile, allowVoiceProcessing: !mixing, onBuffer: onBuffer)
         } catch {
             let e = error as NSError
             guard error as? RecorderError == .noInput || e.code == Int(kAudioUnitErr_FormatNotSupported)
@@ -1315,7 +1329,7 @@ public final class MicRecorder: AudioRecorder, MicrophoneHolder, @unchecked Send
             // Bluetooth input goes, or one the new route rejects). Try a fresh engine once.
             rebuildEngineObserver()
             do {
-                try engine.startTap(profile: profile, onBuffer: onBuffer)
+                try engine.startTap(profile: profile, allowVoiceProcessing: !mixing, onBuffer: onBuffer)
             } catch {
                 DiagnosticsLog.shared.record(.audio, "audio.engine.rebuild", fields: ["ok": "false", "osStatus": "\((error as NSError).code)"])
                 throw error
