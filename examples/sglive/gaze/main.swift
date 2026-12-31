@@ -129,6 +129,7 @@ final class Panel: NSView, NSWindowDelegate {
     let layer = NSPanel(
       contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
       defer: false)
+    layer.sharingType = .none
     layer.backgroundColor = .clear
     layer.isOpaque = false
     layer.hasShadow = false
@@ -157,7 +158,7 @@ final class Panel: NSView, NSWindowDelegate {
     toggle.action = #selector(begin)
     reset.target = self
     reset.action = #selector(calibrate)
-    reset.isEnabled = false
+    reset.isEnabled = UserDefaults.standard.data(forKey: Calibration.key) != nil
     surface.setup()
     heading.alignment = .center
     heading.font = .systemFont(ofSize: 16, weight: .semibold)
@@ -263,6 +264,7 @@ final class Panel: NSView, NSWindowDelegate {
           startCalibration()
         }
         watchdog(6)
+        window?.orderOut(nil)
         c.start()
       }
     }
@@ -287,8 +289,9 @@ final class Panel: NSView, NSWindowDelegate {
     surface.clear()
     changeDisplay()
     overlay?.orderOut(nil)
+    window?.orderFrontRegardless()
     heading.stringValue = "视线定位"
-    reset.isEnabled = false
+    reset.isEnabled = UserDefaults.standard.data(forKey: Calibration.key) != nil
     toggle.title = "开启相机"
     toggle.action = #selector(begin)
     status.stringValue = ""
@@ -299,7 +302,13 @@ final class Panel: NSView, NSWindowDelegate {
     NSApp.terminate(nil)
   }
   @objc func calibrate() {
-    if camera != nil { UserDefaults.standard.removeObject(forKey: Calibration.key) }
+    UserDefaults.standard.removeObject(forKey: Calibration.key)
+    guard camera != nil else {
+      reset.isEnabled = false
+      status.stringValue = "校准已清除，请开启相机重新校准"
+      return
+    }
+    window?.orderOut(nil)
     startCalibration()
   }
   func startCalibration() {
@@ -336,6 +345,7 @@ final class Panel: NSView, NSWindowDelegate {
       off()
       status.stringValue = "长时间未检测到双眼，已关闭相机"
     } else if let failure = tracker.failure {
+      if window?.isVisible == false { window?.orderFrontRegardless() }
       status.stringValue = failure
     } else if now - lastValid > 0.75 {
       status.stringValue = "请正对镜头，确保双眼清晰可见"
@@ -429,12 +439,13 @@ if CommandLine.arguments.contains("--test") {
   exit(0)
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 guard let screen = primaryDisplay() else { exit(1) }
 let area = screen.visibleFrame
 let window = NSPanel(
   contentRect: NSRect(x: area.maxX - 292, y: area.maxY - 146, width: 272, height: 124),
-  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+  styleMask: [.nonactivatingPanel, .titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+window.sharingType = .none
 window.backgroundColor = .clear
 window.isOpaque = false
 window.titleVisibility = .hidden
@@ -453,6 +464,11 @@ NotificationCenter.default.addObserver(
 window.title = "SGLive · 视线定位"
 panel.setup()
 panel.attachDesktop(screen.frame)
+let controls = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+controls.button?.title = "视线"
+controls.button?.toolTip = "停止相机并显示视线定位设置"
+controls.button?.target = panel
+controls.button?.action = #selector(Panel.off)
 if CommandLine.arguments.contains("--voxt") {
   window.orderFrontRegardless()
   FileHandle.standardInput.readabilityHandler = { handle in
@@ -463,6 +479,6 @@ if CommandLine.arguments.contains("--voxt") {
   }
   panel.begin()
 } else {
-  window.makeKeyAndOrderFront(nil)
+  window.orderFrontRegardless()
 }
 app.run()

@@ -644,6 +644,53 @@ def test_last_client_disconnect_clears_reported_process_id(
     asyncio.run(run())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+def test_gaze_controls_cannot_receive_a_desktop_click(monkeypatch):
+    monkeypatch.setattr(macos, "AppKit", Mock())
+    monkeypatch.setattr(macos, "process_at", lambda x, y: 42)
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "local.sglive.gaze")
+    target = Mock()
+    target.point.return_value = (12, 15)
+    with pytest.raises(PlaywrightError, match="Gaze controls"):
+        macos.DesktopPage.check_gaze_controls(
+            Mock(), target, {"action": "click", "x": 12, "y": 15}
+        )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+def test_gaze_panel_is_never_the_foreground_target(monkeypatch):
+    app = Mock()
+    app.bundleIdentifier.return_value = "local.sglive.gaze"
+    kit = Mock()
+    kit.NSWorkspace.sharedWorkspace.return_value.frontmostApplication.return_value = app
+    monkeypatch.setattr(macos, "AppKit", kit)
+    with pytest.raises(PlaywrightError, match="No foreground"):
+        macos.front_app()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS gaze companion")
+@pytest.mark.parametrize("on_panel", [True, False])
+def test_gaze_input_uses_owner_instead_of_overlay_bounds(monkeypatch, on_panel):
+    monitor = macos_input.InputMonitor.__new__(macos_input.InputMonitor)
+    monitor.ignored_process_id = monitor.client_process_id = None
+    monitor.callback = Mock()
+    monitor.generation = 0
+    monkeypatch.setattr(macos_input, "settings", types.SimpleNamespace(gaze=True))
+    kit = Mock()
+    lookup = kit.NSRunningApplication.runningApplicationWithProcessIdentifier_
+    lookup.return_value.bundleIdentifier.return_value = (
+        "local.sglive.gaze" if on_panel else "test.editor"
+    )
+    monkeypatch.setattr(macos_input, "AppKit", kit)
+    q = macos_input.Q
+    monkeypatch.setattr(q, "CGEventGetIntegerValueField", lambda _, key: 0)
+    monkeypatch.setattr(q, "CGEventGetLocation", lambda _: Mock(x=10, y=20))
+    monkeypatch.setattr(macos_input, "process_at", lambda x, y: 77)
+    monitor.receive(None, q.kCGEventLeftMouseDown, None, None)
+    monitor.callback.assert_called_once_with(False, on_panel)
+    assert monitor.generation == int(not on_panel)
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS screen capture")
 def test_capture_shares_timeout_between_callbacks(
     monkeypatch: pytest.MonkeyPatch,
@@ -653,8 +700,12 @@ def test_capture_shares_timeout_between_callbacks(
     display = Mock()
     display.displayID.return_value = target.display_id
     status_bar = Mock()
-    status_bar.owningApplication.return_value.processID.return_value = 42
-    shareable = Mock(displays=lambda: [display], windows=lambda: [status_bar])
+    status_bar.processID.return_value = 42
+    gaze = Mock()
+    gaze.bundleIdentifier.return_value = "local.sglive.gaze"
+    shareable = Mock(
+        displays=lambda: [display], applications=lambda: [status_bar, gaze, Mock()]
+    )
     clock = [0]
 
     def discovered(timeout):
@@ -669,8 +720,8 @@ def test_capture_shares_timeout_between_callbacks(
 
     with pytest.raises(PlaywrightError, match="timed out"):
         macos.screenshot(target, 70, hidden_process_id=42, timeout=1000)
-    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingWindows_.assert_called_once_with(
-        display, [status_bar]
+    macos.SC.SCContentFilter.alloc.return_value.initWithDisplay_excludingApplications_exceptingWindows_.assert_called_once_with(
+        display, [status_bar, gaze], []
     )
     content.result.assert_called_once_with(timeout=1)
     image.result.assert_called_once_with(timeout=0.25)

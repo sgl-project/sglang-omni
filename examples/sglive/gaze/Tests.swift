@@ -78,7 +78,7 @@ func preview() throws {
   try save(panel, "Checked")
   panel.toggle.title = "关闭相机"
   panel.reset.isEnabled = true
-  panel.calibrate()
+  panel.startCalibration()
   precondition(panel.status.stringValue.isEmpty && !panel.channel.active)
   print("PASS one display option, no calibration copy, no sharing before successful calibration")
   try save(panel, "Settings")

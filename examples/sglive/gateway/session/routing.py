@@ -2676,12 +2676,14 @@ class Routing:
         else:
             pass
         request = f'{text}"\n(Speech transcript; fix misheard names, for example {examples}. {note})'
+        task = self.look_head(context) + request
         if gaze and gaze_executor is not None:
             target, hint = gaze
             if self.tabs.page.foreground() == target:
-                gaze_executor.gaze_fallback = target, self.look_head(context) + request
-                context = [*context, hint.rstrip()]
-        return self.look_head(context) + request
+                # ScreenPrefill has already sent the session and the opening quote.
+                gaze_executor.gaze_fallback = target, task
+                return task + "\n" + hint.rstrip()
+        return task
 
     async def polish(self, text: str) -> str:
         """The words as a dictation would have written them, or as they were heard."""

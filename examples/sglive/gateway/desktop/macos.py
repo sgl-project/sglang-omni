@@ -31,6 +31,7 @@ from gateway.desktop.macos_app_lookup import (
 from gateway.desktop.macos_input import (
     FAST_HOLD_S,
     FAST_HOVER_S,
+    GAZE_BUNDLE,
     NATIVE_DISPATCH,
     InputMonitor,
     click,
@@ -40,6 +41,7 @@ from gateway.desktop.macos_input import (
     keypress,
     mark_dispatch,
     modifier_flags,
+    process_at,
     scroll,
     type_characters,
     window_frames,
@@ -506,13 +508,13 @@ def screenshot(
         if display is None:
             raise PlaywrightError("Display disconnected during capture")
         hidden = [
-            w
-            for w in content.windows()
-            if w.owningApplication() is not None
-            and w.owningApplication().processID() == hidden_process_id
+            app
+            for app in content.applications()
+            if app.processID() == hidden_process_id
+            or app.bundleIdentifier() == GAZE_BUNDLE
         ]
-        capture = SC.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
-            display, hidden
+        capture = SC.SCContentFilter.alloc().initWithDisplay_excludingApplications_exceptingWindows_(
+            display, hidden, []
         )
         config = SC.SCStreamConfiguration.new()
         width, height = target.image_size
@@ -530,11 +532,18 @@ def screenshot(
             if timings is not None:
                 timings.update(stream_frame_hit=0, stream_miss=0, one_shot_count=0)
             # Window IDs are cheap to query and determine the exclusion filter.
+            hidden_pids = {
+                app.processIdentifier()
+                for app in AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(
+                    GAZE_BUNDLE
+                )
+            }
+            hidden_pids.add(hidden_process_id)
             hidden_ids = tuple(
                 sorted(
                     w["kCGWindowNumber"]
                     for w in on_screen_windows()
-                    if w["kCGWindowOwnerPID"] == hidden_process_id
+                    if w["kCGWindowOwnerPID"] in hidden_pids
                 )
             )
             key = target.display_id, target.display, target.image_size, hidden_ids
@@ -644,7 +653,7 @@ def front_app() -> AppKit.NSRunningApplication:
     # NSWorkspace caches the front app until the main CFRunLoop processes activation changes.
     Q.CFRunLoopRunInMode(Q.kCFRunLoopDefaultMode, 0, False)
     app = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
-    if app is None:
+    if app is None or app.bundleIdentifier() == GAZE_BUNDLE:
         raise PlaywrightError("No foreground application")
     return app
 
@@ -1688,14 +1697,32 @@ class DesktopPage:
             )
         )
 
+    def check_gaze_controls(self, target: Target, action: dict) -> None:
+        # The user can reopen the hidden controls between capture and dispatch.
+        if not AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(
+            GAZE_BUNDLE
+        ):
+            return
+        if action["action"] == "scroll" and "x" not in action:
+            points = [self.pointer_location()]
+        elif on_grid(action):
+            points = [target.point(action["x"], action["y"])]
+            if action["action"] == "drag":
+                points.append(target.point(action["to_x"], action["to_y"]))
+        else:
+            return
+        for point in points:
+            if point and (pid := process_at(*point)) and bundle_id(pid) == GAZE_BUNDLE:
+                raise PlaywrightError("Gaze controls cover the pointer target")
+
     @asynccontextmanager
     async def pointer_guard(self, target: Target, action: dict) -> AsyncIterator[None]:
         bar = self.pointer_bar
-        if (
-            bar is None
-            or action["action"] not in ("click", "double_click", "drag", "scroll")
-            or not self.panel_overlaps(target, action)
-        ):
+        if action["action"] not in ("click", "double_click", "drag", "scroll"):
+            yield
+            return
+        if bar is None or not self.panel_overlaps(target, action):
+            self.check_gaze_controls(target, action)
             yield
             return
         self.check(target)
@@ -1712,6 +1739,7 @@ class DesktopPage:
                 raise PlaywrightError("Focused control or action target changed")
             if self.panel_overlaps(target, action, on_screen_only=True):
                 raise PlaywrightError("Desktop panel is still visible")
+            self.check_gaze_controls(target, action)
             yield
         finally:
             bar.unlock_pointer(pointer_id)

@@ -106,6 +106,10 @@ class GazeTest(unittest.IsolatedAsyncioTestCase):
                 await gateway.pending
             run.assert_awaited_once()
             task = run.await_args.args[0]
+            if expected:
+                self.assertTrue(
+                    task.startswith(gateway.look_head([]) + "比较这里和刚才那个")
+                )
             self.assertEqual("current (80%, 20%)" in task, expected)
             self.assertEqual("previous (10%, 50%)" in task, expected)
             self.assertEqual("answer without clicking or typing" in task, expected)

@@ -25,6 +25,7 @@ on:
       - "sglang_omni_mlx/**"
       - "!sglang_omni_mlx/**/*.md"
       - "examples/sglive/gateway/**"
+      - "examples/sglive/gaze/**"
       - ".github/workflows/voxt*.yaml"
       - "!.github/workflows/voxt-windows-*.yaml"
       - ".github/workflows/mac-ci.yaml"

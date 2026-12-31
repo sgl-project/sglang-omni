@@ -81,6 +81,7 @@ EVENT_MASK = sum(
 MODIFIER_FLAGS = Q.kCGEventFlagMaskSecondaryFn | sum(MODIFIER_KEY_CODES)
 MARKER = int.from_bytes(b"SGLive", "big")
 # The mark on the keys Voxt posts itself, such as the Command+V of a paste. Voxt/helper names it InjectedEvent.marker.
+GAZE_BUNDLE = "local.sglive.gaze"
 VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
@@ -514,6 +515,21 @@ class InputMonitor:
                     point = Q.CGEventGetLocation(event)
                     process = process_at(point.x, point.y)
                 is_bar_input = process == self.client_process_id
+            if settings.gaze and not is_bar_input and not is_escape:
+                # Never match the bounds of the full-display click-through indicator.
+                pid = Q.CGEventGetIntegerValueField(
+                    event, Q.kCGEventTargetUnixProcessID
+                )
+                if not pid and kind != Q.kCGEventKeyDown:
+                    point = Q.CGEventGetLocation(event)
+                    pid = process_at(point.x, point.y)
+                if pid:
+                    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+                        pid
+                    )
+                    is_bar_input = (
+                        app is not None and app.bundleIdentifier() == GAZE_BUNDLE
+                    )
             if not is_bar_input:
                 self.generation += 1
             # After a trackpad flick macOS scrolls on by itself. The page still moves, so a planned click must look again,

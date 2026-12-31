@@ -29,6 +29,7 @@ on:
       - "Voxt/scripts/release*.sh"
       - "Voxt/scripts/build-*.sh"
       - "Voxt/scripts/sglive/**"
+      - "examples/sglive/gaze/**"
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -81,12 +82,24 @@ jobs:
           # The build runs third-party code, and only the draft release needs the write token.
           persist-credentials: false
 
+      - name: Check gaze calibration and socket with synthetic samples
+        run: |
+          cp -R ../examples/sglive/gaze "$RUNNER_TEMP/gaze"
+          "$RUNNER_TEMP/gaze/build.sh"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: Voxt/go.mod
           cache-dependency-path: Voxt/go.sum
 
       - uses: astral-sh/setup-uv@v6
+
+      - name: Test macOS gaze window isolation with stand-ins
+        if: github.event_name == 'pull_request'
+        working-directory: examples/sglive
+        run: |
+          uv run --no-project --python 3.12 --with-requirements ../../Voxt/scripts/sglive/requirements.in --with pytest \
+            python -m pytest -q tests/test_desktop.py -k 'gaze or capture_shares_timeout'
 
       - name: Stable behavior regression tests
         if: env.IS_RELEASE == 'true' || github.event_name == 'pull_request'
@@ -218,7 +231,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Voxt/build/runtimes/sglive
-          key: voxt-sglive-${{ hashFiles('examples/sglive/gateway/**', 'Voxt/scripts/build-sglive.sh', 'Voxt/scripts/sglive/**', 'Voxt/LICENSES/sglive/**') }}
+          key: voxt-sglive-${{ hashFiles('examples/sglive/gateway/**', 'examples/sglive/gaze/**', 'Voxt/scripts/build-sglive.sh', 'Voxt/scripts/sglive/**', 'Voxt/LICENSES/sglive/**') }}
 
       - name: Build the SGLive gateway
         if: env.IS_BETA == 'true' && steps.sglive-cache.outputs.cache-hit != 'true'

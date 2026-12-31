@@ -6,7 +6,9 @@ Use the camera to help SGLive resolve “here” or “the one I was looking at 
 
 In a Voxt build that bundles the companion, select **Settings → Experiments → Gaze hints for SGLive** (设置 → 实验 → SGLive 视线定位). The switch is off by default. Changing it closes an open SGLive bar. Open SGLive to start the camera and allow access when macOS asks. Closing the bar also stops the companion.
 
-On first use, follow seven targets and two validation points. Only a successful calibration is saved. The app keeps one local mapping for your camera, primary display, resolution and rotation. It does not store frames, eye samples or gaze history. With the same setup the next launch reuses that mapping without asking you to follow dots. A different setup requires calibration. Select 重新校准 on the panel if you change seats or notice a consistent offset. This clears the old mapping before collecting a new one.
+The panel hides during tracking. Click **视线** in the menu bar to stop the camera and reopen the controls.
+
+On first use, follow seven targets and two validation points. Only a successful calibration is saved. The app keeps one local mapping for your camera, primary display, resolution and rotation. It does not store frames, eye samples or gaze history. With the same setup the next launch reuses that mapping without asking you to follow dots. A different setup requires calibration. Select 重新校准 on the panel and start the camera again if you change seats or notice a consistent offset. This clears the old mapping before collecting a new one.
 
 ## Standalone gateway
 
