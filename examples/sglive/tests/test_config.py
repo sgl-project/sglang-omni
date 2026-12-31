@@ -242,6 +242,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("max_steps: 101", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
+        ("executor_screens: on", "executor_screens"),
+        ("executor_screens: off", "executor_screens"),
         ("vad_rms: 0", "vad_rms"),
         ("vad_rms: .nan", "vad_rms"),
         ("vad_rms: .inf", "vad_rms"),
@@ -272,9 +274,12 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    file.write_text(
+        "port: 0\nexecutor_screens: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n"
+    )
     loaded = config.from_command_line(["--config", str(file)])
     assert loaded.port == 0
+    assert loaded.executor_screens == 0
     assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
@@ -468,3 +473,56 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+def test_decision_options_resolve_at_session_start() -> None:
+    script = """
+import json, sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.session import options as o
+print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None]))
+"""
+    import json
+
+    def resolve(*args: str) -> list:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    "--executor-base-url",
+                    "http://router/v1",
+                    "--executor-model",
+                    "router",
+                    "--executor-reasoning",
+                    "high",
+                    *args,
+                ],
+                cwd=ROOT,
+            )
+        )
+
+    assert resolve() == ["http://router/v1", "router", "high", None]
+    assert resolve("--decision-model", "other") == [
+        "http://router/v1",
+        "other",
+        None,
+        "EXECUTOR_API_KEY",
+    ]
+    assert resolve("--decision-base-url", "http://decision/v1/") == [
+        "http://decision/v1",
+        "router",
+        None,
+        "DECISION_API_KEY",
+    ]
+    assert resolve(
+        "--decision-base-url",
+        "http://decision/v1",
+        "--decision-model",
+        "other",
+        "--decision-reasoning",
+        "low",
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]

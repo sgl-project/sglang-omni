@@ -214,7 +214,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
 	b.gateway.Crash(t, b.run(1))
 	b.phase(sgliveFailed)
-	if n := b.notice; n == nil || n.action != actionSGLiveAgain || !strings.Contains(n.text, "ended unexpectedly") || b.sgliveNow().Problem != n.text {
+	if n := b.cachedNotice(); n == nil || n.Action != actionSGLiveAgain || !strings.Contains(n.Text, "ended unexpectedly") || b.sgliveNow().Problem != n.Text {
 		t.Fatalf("notice %+v, %+v", n, b.sgliveNow())
 	}
 	b.drain(50 * time.Millisecond)
