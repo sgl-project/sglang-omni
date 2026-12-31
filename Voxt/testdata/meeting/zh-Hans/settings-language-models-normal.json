@@ -394,7 +394,8 @@
               "label": "直到退出 Voxt",
               "value": "quit"
             }
-          ]
+          ],
+          "offers_keep_resident": true
         },
         "delete": {},
         "network": {

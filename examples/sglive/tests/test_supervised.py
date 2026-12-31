@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
+import os
 import runpy
 import signal
 import subprocess
@@ -400,7 +401,10 @@ def test_a_public_sglang_server_can_still_turn_thinking_off(
         ("kimi-k3", None),
         ("kimi-k3.1-pro", None),
         ("moonshotai/Kimi-K3", None),
-        ("kimi-k2.6", 0),
+        ("kimi-k2.7-code", None),
+        ("kimi-k2.6", None),
+        ("kimi-k2.5", None),
+        ("kimi-k2", 0),
         ("Qwen/Qwen3.8-27B", 0),
     ],
 )
@@ -437,6 +441,7 @@ def test_a_request_shape_keeps_its_token_field_for_openai_models(
         ("kimi-k3", None, "disabled", "low", None),
         ("moonshotai/Kimi-K3.1-Pro", "high", "disabled", "high", None),
         ("kimi-k3", None, "enabled", None, "enabled"),
+        ("kimi-k2.7-code", None, "disabled", "low", None),
         ("kimi-k2.6", None, "disabled", None, "disabled"),
     ],
 )
@@ -473,3 +478,34 @@ def test_kimi_k3_keeps_its_own_effort_when_nothing_is_set() -> None:
     """At low effort it finished a third sooner, but fewer tasks succeeded."""
     body = with_reasoning(line_body("kimi-k3", "image", "text"), None, LOCAL_URL)
     assert "reasoning_effort" not in body
+
+
+def test_start_line_accepts_optional_decision_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import executor_headers
+    from gateway.supervised import StartLine, set_credentials
+
+    old = StartLine.model_validate({"token": TOKEN, "key": KEY})
+    assert old.decision_key == "" and old.decision_request is None
+    start = StartLine.model_validate(
+        {
+            "token": TOKEN,
+            "key": KEY,
+            "decision_key": "sk-decision",
+            "decision_request": {
+                "max_tokens_field": "max_completion_tokens",
+                "extra_body": {"top_p": 0.5},
+            },
+        }
+    )
+    monkeypatch.setattr(
+        os, "environ", {"EXECUTOR_API_KEY": "previous", "DECISION_API_KEY": "previous"}
+    )
+    set_credentials(start.key, start.decision_key)
+    assert executor_headers("DECISION_API_KEY") == {
+        "Authorization": "Bearer sk-decision"
+    }
+    assert start.decision_request == config.RequestShape(
+        max_tokens_field="max_completion_tokens", extra_body={"top_p": 0.5}
+    )

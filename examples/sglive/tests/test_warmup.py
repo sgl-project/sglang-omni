@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import os
+import threading
 import wave
 from array import array
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 from gateway import server, warmup
 from gateway.executor import executor, options
 from gateway.session import gateway as session_gateway
-from gateway.session import routing, speech
+from gateway.session import routing, speaker, speech
 from gateway.session.gateway import Gateway
 from gateway.tick import TickConfig, system_prompt
 from patching import patch_all
@@ -99,7 +100,7 @@ async def make_gateway(
 @pytest.fixture
 def page(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The gateway's only page, in place of a browser."""
-    page = AsyncMock(on=Mock())
+    page = AsyncMock(on=Mock(), url="http://site/")
     page.evaluate.return_value = ["", False, False]
     shot = io.BytesIO()
     Image.new("RGB", (1280, 800)).save(shot, "JPEG")
@@ -216,10 +217,37 @@ def test_the_tick_policy_is_warmed_with_requests_of_its_own_shape(
     asyncio.run(run())
 
 
+def test_the_speaker_model_downloads_beside_a_running_gateway(
+    monkeypatch: pytest.MonkeyPatch, page: AsyncMock
+) -> None:
+    """A slow download keeps SGLive neither from starting nor from quitting."""
+    downloaded, model = threading.Event(), Mock()
+
+    def download() -> Mock:
+        downloaded.wait(20)
+        return model
+
+    monkeypatch.setattr(speaker, "load_speaker_model", download)
+
+    async def run() -> None:
+        gateway = await make_gateway(monkeypatch, ModelServer())
+        async with asyncio.timeout(10):
+            async with server.lifespan(server.app):
+                assert gateway.speakers.model is None
+            downloaded.set()
+            while gateway.speakers.model is not model:
+                await asyncio.sleep(0.01)
+
+    asyncio.run(run())
+
+
 def test_both_routing_prompts_start_as_the_users_does(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     page.title.return_value = ""
+    monkeypatch.setattr(
+        executor.Executor, "read_pressed", AsyncMock(return_value=[True])
+    )
     """With a session of any content, a prompt has to share more than the two warm-up prompts share with each other."""
     arguments = {"press_key": '{"key": "Enter"}', "dictate": '{"skip": ""}'}
 

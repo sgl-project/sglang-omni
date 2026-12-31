@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	boxReadPasteboard = func() []byte { return nil } // the pasteboard of the Mac it runs on
 	// Nothing a test does is heard: not the cues, nor a meeting's recording.
 	cueOutput = sounds.Silent{}
 	audio.SetVolume(0)
@@ -76,6 +77,8 @@ func TestMain(m *testing.M) {
 		crashInTest(dir) // shell_crash_test.go
 	}
 	runListModels = failListModels
+	// The Models page has the same rows on every system the tests run on.
+	offersKeepResident = func() bool { return true }
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
 	omniWarmOnInstall = false                    // and a model loads at its first use, as there
@@ -447,6 +450,7 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"Left ⌥", "Left Alt",
 	"Left ⇧", "Left Shift",
 	"Left ⌃", "Left Ctrl",
+	"(⌘V)", "(Ctrl+V)", // i18n.Keys, not a shortcut of the user's
 	"⌘C", "Win C",
 	"⌘V", "Win V",
 	"⌘K", "Win K",

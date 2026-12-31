@@ -12,6 +12,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 
 PKG = "sglang_omni.models.minicpm_o.native_stages"
 DEFAULT_MAX_SESSIONS = 2
@@ -27,6 +28,18 @@ FORWARD_FLOOR_MS = 45
 MAX_DRAIN_UNITS = 3
 # note (bianyutong): the thinker drafts its next unit as if that unit is silent, in its own code; no SGLang draft worker serves this algorithm.
 SILENCE_HYPOTHESIS_ALGORITHM = "SILENCE_HYPOTHESIS"
+MODEL_STAGES = frozenset({"perception", "thinker", "talker", "code2wav", "speech"})
+
+
+def resolve_thread_defaults(config: PipelineConfig, stage_name: str) -> dict[str, str]:
+    """OpenMP default of a model stage on CPU, unless a stage of its process sets one."""
+    from sglang_omni.platforms import (  # noqa: PLC0415  # the configuration loads without SGLang
+        current_platform,
+    )
+
+    return compute_process_thread_defaults(
+        config, stage_name, MODEL_STAGES, current_platform
+    )
 
 
 def stages() -> list[StageConfig]:
@@ -234,6 +247,12 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
         "sglang_omni.models.minicpm_o.session_adapters.build_realtime_deployment"
     )
     is_realtime_only: ClassVar[bool] = True
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **resolve_thread_defaults(self, stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, JsonValue]:
         request_slots = (

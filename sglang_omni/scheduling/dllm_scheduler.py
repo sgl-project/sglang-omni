@@ -19,8 +19,13 @@ from typing import TYPE_CHECKING
 
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.dllm.config import DllmConfig
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
 from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
@@ -177,10 +182,13 @@ class DllmScheduler:
                 forward_batch,
                 batch=batch,
             )
+            del forward_batch
 
             self.apply_results(batch, batch_result)
+            # note (shichangs): Serial offload clears the device cache and releases residency in post_step.
+            del batch_result
             self.post_step(batch)
-            del batch, forward_batch, batch_result
+            del batch
 
     def drain_and_purge(self) -> bool:
         with self.abort_lock:
@@ -663,7 +671,6 @@ class DllmScheduler:
             token_to_kv_pool_allocator=self.token_to_kv_pool_allocator,
             tree_cache=self.tree_cache,
             model_config=self.model_config,
-            enable_overlap=False,
             spec_algorithm=SpeculativeAlgorithm.NONE,
             dllm_config=self.dllm_config,
         )

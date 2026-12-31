@@ -15,6 +15,19 @@ type settingsTasksLocalUI struct {
 }
 
 func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions, local *settingsTasksLocalUI) {
+	switchTitle := i18n.T("Use Vocode")
+	settingRow(c, "tasks-on-row", switchTitle, "", func() {
+		on := state.On
+		if toggle(c.Key("tasks-on"), &on).Label(switchTitle).Changed() {
+			actions.setTasksFeatureOn(on)
+		}
+	})
+	if !state.On {
+		return
+	}
+	if len(state.Models) > 0 {
+		taskModelRow(c, &state, actions)
+	}
 	featureShortcutRows(c, state.Shortcuts, actions)
 	settingRowNoteTip(c, "tasks-folder-row", i18n.T("Task folder"), i18n.T("Where tasks work and put their files."), state.Folder, func() {
 		if ghostButton(c.Key("tasks-folder"), i18n.T("Choose…")).Clicked() {

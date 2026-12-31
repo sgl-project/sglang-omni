@@ -96,7 +96,8 @@ jobs:
               - 'tests/unit_test/sophon_realtime/test_thinker_order.py'
               - 'tests/unit_test/qwen3_omni/test_thinker_weight_loading.py'
               - 'tests/unit_test/miburi/**'
-              - 'tests/unit_test/personaplex/test_depformer.py'
+              - 'tests/unit_test/personaplex/**'
+              - 'tests/unit_test/utils/test_cpu.py'
               - 'tests/unit_test/fixtures/miburi.py'
               - 'tests/unit_test/models/test_ellsa2_xpu.py'
               - 'tests/unit_test/benchmarks/test_ellsa2_parity.py'
@@ -369,6 +370,11 @@ jobs:
               tests/unit_test/sophon_realtime/test_thinker_order.py \
               tests/unit_test/miburi/test_miburi_gesture_xpu.py \
               tests/unit_test/personaplex/test_depformer.py \
+              tests/unit_test/personaplex/test_realtime.py \
+              tests/unit_test/utils/test_cpu.py::test_the_scheduler_slice_covers_running_and_later_threads \
+              tests/unit_test/personaplex/test_session_hooks.py::test_replayed_encode_matches_eager_for_interleaved_and_later_calls \
+              tests/unit_test/personaplex/test_code2wav_stream.py::test_batched_graph_replay_matches_eager_decode_across_slot_reuse \
+              tests/unit_test/personaplex/test_code2wav_batch.py::test_graph_replay_matches_eager_decode_through_the_scheduler \
               tests/unit_test/models/test_ellsa2_xpu.py \
               tests/unit_test/benchmarks/test_ellsa2_parity.py \
               tests/unit_test/firered_tts3/test_flow_graph.py \

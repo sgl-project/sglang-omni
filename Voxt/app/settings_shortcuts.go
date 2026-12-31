@@ -65,6 +65,9 @@ func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibili
 			note = key.TriggerText
 		}
 	}
+	if first.Hint != "" {
+		note = first.Hint
+	}
 	settingRowWith(c, "sc-"+first.Feature, first.Title, "", note, func() {
 		if len(problems) > 0 {
 			problemLines(c, problems) // feature_keys.go

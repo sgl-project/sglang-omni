@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -133,7 +134,7 @@ class BarView:
     reply_point: tuple[float, float] | None = None
     annotations_json: str = ""
     annotate_revision: int = 0
-    annotate_seconds: float = 12.0
+    annotate_deadline: float | None = None
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -711,7 +712,7 @@ class Bar:
         self.stop_keys = ""
         self.annotations_json = ""
         self.annotate_revision = 0
-        self.annotate_seconds = 12.0
+        self.annotate_deadline: float | None = None
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -732,6 +733,10 @@ class Bar:
 
     def is_task_over(self) -> bool:
         return self.phase in (Phase.IDLE, Phase.FAILED, Phase.STOPPED)
+
+    def is_thinking(self) -> bool:
+        """New words are being read while the last request, if any, is over."""
+        return bool(self.pending_status) and self.is_task_over()
 
     def is_running(self) -> bool:
         return bool(self.task) and not self.is_task_over()
@@ -774,6 +779,7 @@ class Bar:
         was_running = self.is_running()
         # A key action waiting for permission also has a task and a Stop button.
         working = self.is_looking or was_running
+        was_thinking = self.is_thinking()
         if kind in (
             "task",
             "done",
@@ -811,7 +817,7 @@ class Bar:
                 if message_kind == "mic_check" and not working:
                     self.is_hearing = False
                     self.phase, self.status = Phase.IDLE, text
-                    self.outcome = text
+                    self.outcome, self.pending_status = text, ""
                     return self.view()
                 # A side answer and the task result may arrive in either order.
                 if side and self.is_task_over():
@@ -909,7 +915,7 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
-            self.pending_command = self.pending_status = ""
+            self.pending_command = ""
         elif kind == "user_text":
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
@@ -927,13 +933,9 @@ class Bar:
             self.is_hearing = False
             # Muting cancels a partial transcript. Otherwise keep it until the router answers.
             if event.get("discarded"):
-                self.pending_command = ""
-            elif self.pending_status and self.is_task_over():
-                self.task = ""
-                self.phase, self.status = Phase.WORKING, self.pending_status
+                self.pending_command = self.pending_status = ""
             else:
                 pass
-            self.pending_status = ""
         elif kind == "task":
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
@@ -962,7 +964,10 @@ class Bar:
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):
-                if event.get("append") and self.annotations_json:
+                now = time.monotonic()
+                deadline = self.annotate_deadline
+                is_expired = deadline is not None and now >= deadline
+                if event.get("append") and self.annotations_json and not is_expired:
                     try:
                         existing = json.loads(self.annotations_json)
                     except ValueError:
@@ -971,18 +976,20 @@ class Bar:
                 else:
                     combined = items
                 self.annotations_json = json.dumps(combined, ensure_ascii=False)
-                raw_seconds = event.get("seconds", 12.0)
-                self.annotate_seconds = (
-                    max(0.0, float(raw_seconds))
+                raw_seconds = event.get("seconds")
+                seconds = (
+                    float(raw_seconds)
                     if isinstance(raw_seconds, (int, float))
                     else 12.0
                 )
+                self.annotate_deadline = now + seconds if seconds > 0 else None
                 self.annotate_revision += 1
             else:
                 pass
         elif kind == "clear_annotations":
             if self.annotations_json:
                 self.annotations_json = ""
+                self.annotate_deadline = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1002,19 +1009,19 @@ class Bar:
                 and self.question_id is None
                 and (not working or phase in ("observing", "verifying"))
             ):
-                # An unfinished utterance can be discarded without starting a request.
+                is_over = self.is_task_over()
+                if is_over:
+                    self.task, self.is_acting = "", False
+                else:
+                    pass
+                # These words may be no request, and then the result of the last one stays.
                 if (
-                    self.is_hearing
-                    and self.is_task_over()
+                    is_over
                     and not self.is_dictating
                     and phase in ("recognizing", "routing")
                 ):
                     self.pending_status = label
                     return self.view()
-                if self.is_task_over():
-                    self.task, self.is_acting = "", False
-                else:
-                    pass
                 self.phase, self.status = Phase.WORKING, label
                 if phase in ("observing", "verifying"):
                     # Looking begins the next step, and checking ends the last one.
@@ -1161,6 +1168,7 @@ class Bar:
                 and not (self.task and self.phase is Phase.WORKING)
                 and self.phase is not Phase.CONFIRMING
                 and self.question_id is None
+                and (event.get("from_text") or not self.command)
             )
             or event.get("terminal")
         ):
@@ -1171,8 +1179,16 @@ class Bar:
                 "未识别为指令" if chinese else "Ignored: not a request",
             )
             self.outcome = self.status
+            if event.get("from_text"):
+                self.command = event["text"].encode("utf-8", "ignore").decode().strip()
+            else:
+                pass
         elif kind == "stopped":
-            if self.phase not in (Phase.IDLE, Phase.STOPPED) or self.is_hearing:
+            if (
+                self.phase not in (Phase.IDLE, Phase.STOPPED)
+                or self.is_hearing
+                or was_thinking
+            ):
                 self.is_looking = self.is_hearing = False
                 self.phase = Phase.STOPPED
                 if chinese:
@@ -1223,6 +1239,7 @@ class Bar:
                 kind == "stopped" or (kind == "session_state" and not self.connected)
             ) and self.annotations_json:
                 self.annotations_json = ""
+                self.annotate_deadline = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1288,14 +1305,17 @@ class Bar:
             return "等待回复" if chinese else "Waiting for your reply"
         elif interruption:
             return interruption
-        elif self.is_hearing:
+        elif self.is_hearing and not (
+            self.phase is Phase.WORKING and self.is_running()
+        ):
+            # Note (Jiaxin Deng): sound no longer holds a task, so its bar goes on saying what the task does.
             return "正在听" if chinese else "Listening to you"
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
         elif self.phase is Phase.WORKING and self.is_acting:
             # Note (Jiaxin Deng): it does not go back to thinking between two actions, which changed it every second.
             return "正在执行" if chinese else "Working"
-        elif self.phase is Phase.WORKING:
+        elif self.phase is Phase.WORKING or self.is_thinking():
             return "正在思考" if chinese else "Thinking"
         elif self.phase is Phase.STOPPED:
             return "已停止" if chinese else "Stopped"
@@ -1319,12 +1339,9 @@ class Bar:
         elif self.is_dictating:
             voice, phase = one_line(self.heard), Phase.DICTATING
         else:
-            voice, phase = one_line(self.heard), self.phase
-        status = (
-            self.pending_status
-            if self.is_hearing and self.is_task_over() and self.pending_status
-            else one_line(self.status)
-        )
+            voice = one_line(self.heard)
+            phase = Phase.WORKING if self.is_thinking() else self.phase
+        status = self.pending_status if self.is_thinking() else one_line(self.status)
         # While a task runs, changing the width of its command would move Stop under the pointer.
         running = self.is_running()
         command = self.command if running else self.pending_command or self.command
@@ -1376,7 +1393,7 @@ class Bar:
             reply_point=self.reply_point,
             annotations_json=self.annotations_json,
             annotate_revision=self.annotate_revision,
-            annotate_seconds=self.annotate_seconds,
+            annotate_deadline=self.annotate_deadline,
         )
 
 

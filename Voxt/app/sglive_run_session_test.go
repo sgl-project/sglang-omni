@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -46,30 +47,77 @@ func TestSGLiveHeldWhileFeaturesSwitch(t *testing.T) {
 	b.said(`{"hold":true}`, 1)
 }
 
-// TestSGLiveHeldByAMeeting: a meeting, subtitles and a voice memo record the
-// microphone too. A dictation within one ends nothing.
-func TestSGLiveHeldByAMeeting(t *testing.T) {
+// TestSGLiveDuringAMeeting: a meeting, subtitles and a voice memo turn the microphone
+// off as they begin, once, and the shortcut turns it on. Only a dictation within one
+// holds it.
+func TestSGLiveDuringAMeeting(t *testing.T) {
 	b := newBarApp(t, "", func(s *settings.Settings) {
 		s.Features.Meeting.NoFinalPass, s.Features.Meeting.NoAutoSummary = true, true
 	})
 	useTestSounds(t, b.app)
 	b.playSound = func(sounds.Target) {}
-	b.openSGLive(false)
+	b.openSGLive(true)
 	b.phase(sgliveOpen)
+	b.said(`{"mic":true}`, 1)
+	recording := func() bool { return b.meetSnap.State == meeting.StateRecording }
 	for i, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeCaptions, meeting.ModeRecording} {
 		b.startMeetingThen(mode, func(msg string, err error) { t.Errorf("%s: %s %v", mode, msg, err) })
-		b.pump(string(mode), func() bool { return b.meetSnap.State == meeting.StateRecording })
-		b.said(`{"hold":true}`, i+1)
+		b.pump(string(mode), recording)
+		b.said(`{"mic":false}`, i+1)
+		b.said(`{"raw_mic":true}`, i+1)
+		b.said(`{"hold":true}`, i)
+		b.press()
+		b.said(`{"mic":true}`, i+2)
+
+		if err := b.meetMgr.Pause(t.Context(), b.meetSnap.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.pump("the pause", func() bool { return b.meetSnap.State == meeting.StatePaused })
+		if err := b.meetMgr.Resume(t.Context(), b.meetSnap.ID); err != nil {
+			t.Fatal(err)
+		}
+		b.pump("the rest", recording)
+		b.said(`{"raw_mic":false}`, i)
+
 		b.record(store.KindTranscribe)
+		b.said(`{"hold":true}`, i+1)
 		b.cancelSession()
-		b.pump("the end of the dictation", func() bool { return b.sess.State.Ended() })
-		b.said(`{"hold":false}`, i)
+		b.said(`{"hold":false}`, i+1)
 		if err := b.meetMgr.Discard(t.Context(), b.meetSnap.ID); err != nil {
 			t.Fatal(err)
 		}
 		b.pump("the end of "+string(mode), func() bool { return !b.meetingActive() })
-		b.said(`{"hold":false}`, i+1)
+		b.said(`{"raw_mic":false}`, i+1)
+		if b.said(`{"mic":false}`, i+1); !b.bar.wantMic {
+			t.Errorf("%s: the pause or the end turned the microphone off", mode)
+		}
 	}
+}
+
+// TestSGLiveMeetingBeginsWhileItStarts: a meeting that begins before SGLive is
+// ready turns the microphone it was opened with off; the bar opens without it.
+func TestSGLiveMeetingBeginsWhileItStarts(t *testing.T) {
+	needsAllOfMacOS(t)
+	b := newBarApp(t, "", func(s *settings.Settings) {
+		s.Features.Meeting.NoFinalPass, s.Features.Meeting.NoAutoSummary = true, true
+	})
+	useTestSounds(t, b.app)
+	b.playSound = func(sounds.Target) {}
+	waitForPermissions(t, time.Minute)
+	b.gateway.Allow(t, allowed(false, false, false))
+	b.press()
+	b.pump("the wait for a permission", func() bool { return b.sgliveNow().Missing != "" })
+	b.startMeetingThen(meeting.ModeMeeting, func(msg string, err error) { t.Errorf("%s %v", msg, err) })
+	b.pump("the meeting", func() bool { return b.meetSnap.State == meeting.StateRecording })
+	b.drain(50 * time.Millisecond)
+	b.gateway.Allow(t, allowed(true, true, true))
+	b.phase(sgliveOpen)
+	if b.bar.wantMic {
+		t.Fatal("the bar opened with the microphone that the meeting turned off")
+	}
+	b.said(`{"raw_mic":true}`, 1)
+	b.press()
+	b.said(`{"mic":true}`, 1)
 }
 
 // TestSGLiveWhileAShortcutIsRecorded: the keys go to the button, so SGLive's own

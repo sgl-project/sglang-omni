@@ -591,7 +591,8 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
         replies = [f"<ANSWER>{action}</ANSWER>"] * 5
         async with session(replies, label="Send") as (gateway, client, page):
             page.frames = [page]
-            page.evaluate_handle.return_value = AsyncMock(spec=ElementHandle)
+            page.evaluate_handle.return_value = focused = AsyncMock(spec=ElementHandle)
+            focused.evaluate_handle.return_value.evaluate.return_value = ["Send", False]
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
         assert client.of("error") == []
@@ -1008,6 +1009,48 @@ def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
     on_a_phone(
         "<script>window.hits=0</script>"
         '<button id=target style="position:fixed;inset:0" onclick="hits++">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "submitter",
+    [
+        "<button>Next</button>",
+        "<input type=image alt=Next>",
+        "<button role=switch aria-checked=false>Email updates</button>",
+        "<button><span role=button style='position:absolute;inset:0'>Next</span></button>",
+    ],
+)
+def test_a_stop_after_the_check_keeps_a_post_tap_back(
+    monkeypatch: pytest.MonkeyPatch,
+    submitter: str,
+) -> None:
+    """A tap submitted a POST form after speech began during the last page read."""
+    allowed = TickExecutor.allowed
+
+    async def speak_after_check(
+        executor: TickExecutor,
+        action: dict[str, str | float],
+        target: None,
+        *,
+        decision_permission: int | None,
+    ) -> bool:
+        result = await allowed(
+            executor, action, target, decision_permission=decision_permission
+        )
+        executor.hears_words = lambda check: True
+        return result
+
+    async def check(phone: Phone, page: Page) -> None:
+        await run_on_phone(page, "Next", [CLICK], AsyncMock())
+        assert await page.evaluate("hits") == 0
+
+    monkeypatch.setattr(TickExecutor, "allowed", speak_after_check)
+    on_a_phone(
+        "<script>window.hits=0</script><form method=post onsubmit='hits++;return false'>"
+        "<style>button,input{position:fixed;inset:0;width:100%;height:100%}</style>"
+        f"{submitter}</form>",
         check,
     )
 

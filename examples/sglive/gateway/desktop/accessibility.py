@@ -70,6 +70,8 @@ OPTIONAL_ATTRIBUTE_ERRORS = (
 # How far a rebuilt field may move, in points, and still be the same field.
 REBUILT_FIELD_SHIFT = 2
 MAX_CONTROLS = 60
+# As many as browser mode lists.
+MAX_PAGE_CONTROLS = 120
 CONTAINERS = {
     "AXWebArea",
     "AXWindow",
@@ -427,6 +429,27 @@ def has_page(pid: int) -> bool:
     return False
 
 
+def controls_on_screen(page: AXUIElementRef) -> list[AXUIElementRef]:
+    """The links and controls of a web page that are not scrolled away, or nothing from an app without this search."""
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
+    error, found = AX.AXUIElementCopyParameterizedAttributeValue(
+        page,
+        "AXUIElementsForSearchPredicate",
+        {
+            "AXSearchKey": ["AXControlSearchKey", "AXLinkSearchKey"],
+            "AXDirection": "AXDirectionNext",
+            "AXVisibleOnly": True,
+            "AXResultsLimit": MAX_VISITS,
+        },
+        None,
+    )
+    return list(found) if error == AX.kAXErrorSuccess and found else []
+
+
 def controls(
     pid: int, display: Rectangle, deadline: float | None = None
 ) -> list[Control]:
@@ -444,6 +467,8 @@ def controls(
         # the page's places.
         page: deque = deque()
         queue = deque([window])
+        # Note (Jiaxin Deng): the heart of a post on X is about the 900th element of its page, too deep for a walk.
+        on_screen: deque = deque()
         found: list[Control] = []
         outside: list[Control] = []
         rows: list[Control] = []
@@ -452,13 +477,14 @@ def controls(
         deadline = min(limit, deadline) if deadline is not None else limit
         for _ in range(MAX_VISITS):
             if (
-                not (page or queue)
-                or len(found) == MAX_CONTROLS
+                not (on_screen or page or queue)
+                or len(found) == MAX_PAGE_CONTROLS
                 or time.monotonic() >= deadline
             ):
                 break
-            in_page = bool(page)
-            element = (page or queue).popleft()
+            is_searched = bool(on_screen)
+            in_page = bool(on_screen or page)
+            element = (on_screen or page or queue).popleft()
             hidden, raw_role, subrole = attributes(
                 element, ("AXHidden", "AXRole", "AXSubrole")
             )
@@ -468,14 +494,19 @@ def controls(
                 raw_role = "AXCheckBox"
             else:
                 pass
+            if is_searched:
+                children = []
+            elif raw_role == "AXWebArea" and (searched := controls_on_screen(element)):
+                on_screen.extend(searched)
+                children = []
             # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
-            if (
+            elif (
                 not in_page
                 and raw_role in ("AXOutline", "AXTable")
-                and (on_screen := attribute(element, "AXVisibleRows"))
+                and (shown := attribute(element, "AXVisibleRows"))
             ):
                 header = attribute(element, "AXHeader")
-                children = [*on_screen, *([] if header is None else [header])]
+                children = [*shown, *([] if header is None else [header])]
             else:
                 children = visible_children(element)
             if children:
@@ -533,7 +564,7 @@ def controls(
                     pass
                 group.append(control)
         # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
-        outside = (outside + rows)[: MAX_CONTROLS - len(found)]
+        outside = (outside + rows)[: max(0, MAX_CONTROLS - len(found))]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
         # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
         for group in (found, outside):

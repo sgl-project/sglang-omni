@@ -88,6 +88,7 @@ type settingsShortcutsActions interface {
 
 type settingsTasksActions interface {
 	keyActions
+	setTasksFeatureOn(on bool)
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAccount(chrome bool)

@@ -100,7 +100,7 @@ func TestSessionSlotSwitchWhileAnswerStreams(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -154,7 +154,7 @@ func TestSessionSlotAnswerFinishesInItsSlot(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, _ := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -474,7 +474,7 @@ func TestSessionSlotCloseLeavesOtherSlotStreaming(t *testing.T) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{text: `{"title":"Plan","content":"` + full + `"}`, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, _ := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -682,7 +682,7 @@ func TestSwitchBackToAShortcutSessionShowsTheConversation(t *testing.T) {
 	if a.followUp != a.answer.id {
 		t.Fatalf("the dictation shortcut in the card did not follow up: followUp %q, card %q", a.followUp, a.answer.id)
 	}
-	tap(a, "rewrite/0", self)
+	a.boxSend()
 	a.pump("the follow-up", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	turns := len(a.answer.turns)
 	a.newSession()

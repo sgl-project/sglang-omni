@@ -255,7 +255,7 @@ func gateway(dir string) int {
 		fmt.Println(`{"event": "ready", "port": 49888}`)
 	}
 	if mode == ModeFails {
-		fmt.Fprintf(os.Stderr, "the user said something\nSGLive could not do a request: ConnectError: %s", line)
+		fmt.Fprintf(os.Stderr, "the user said something\nSGLive microphone: Voxt turns it on\nSGLive could not do a request: ConnectError: %s", line)
 	}
 	mic, held, typing := false, false, false
 	set := func(on bool) {

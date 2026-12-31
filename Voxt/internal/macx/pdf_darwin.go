@@ -3,11 +3,11 @@
 package macx
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"strings"
 	"sync"
-	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -22,6 +22,7 @@ var pdfNative struct {
 	once      sync.Once
 	err       error
 	thumbnail func(objc.ID, objc.SEL, pdfSize, int) objc.ID
+	quality   uintptr
 }
 
 var (
@@ -31,6 +32,7 @@ var (
 	pdfSelFileURL        = objc.RegisterName("fileURLWithPath:")
 	pdfSelInitURL        = objc.RegisterName("initWithURL:")
 	pdfSelInitBytes      = objc.RegisterName("initWithBytes:length:encoding:")
+	pdfSelLocked         = objc.RegisterName("isLocked")
 	pdfSelString         = objc.RegisterName("string")
 	pdfSelPageCount      = objc.RegisterName("pageCount")
 	pdfSelPageAt         = objc.RegisterName("pageAtIndex:")
@@ -58,6 +60,7 @@ func loadPDF() error {
 			return
 		}
 		purego.RegisterFunc(&pdfNative.thumbnail, messageSend)
+		pdfNative.quality, pdfNative.err = axConstant(purego.RTLD_DEFAULT, "NSImageCompressionFactor")
 	})
 	return pdfNative.err
 }
@@ -85,10 +88,13 @@ func pdfBytes(data objc.ID) []byte {
 	return append([]byte(nil), unsafe.Slice(pointer, length)...)
 }
 
-// ReadPDF extracts a PDF's text layer. It also renders up to maxPages pages
-// that have no text or only a thin multi-page text layer. The returned page
-// count says how many pages need rendering, including pages beyond maxPages.
-func ReadPDF(path string, maxPages int) (text string, pages [][]byte, pageCount int, err error) {
+// ReadsPDF says that ReadPDF works on this system.
+const ReadsPDF = true
+
+// ReadPDF extracts a PDF's text layer, and renders the pages without one
+// (pdfPictures) as JPEGs. pageCount is the number of pages of the document.
+// It ends early with ctx.
+func ReadPDF(ctx context.Context, path string) (text string, pages [][]byte, pageCount int, err error) {
 	if err = loadPDF(); err != nil {
 		return "", nil, 0, err
 	}
@@ -100,29 +106,48 @@ func ReadPDF(path string, maxPages int) (text string, pages [][]byte, pageCount 
 			return
 		}
 		defer document.Send(pdfSelRelease)
-		text = goString(document.Send(pdfSelString))
-		documentPageCount := objc.Send[int](document, pdfSelPageCount)
-		const minTextRunesPerPage = 20 // Short multi-page text is usually a scan's page numbers or watermark.
-		for index := 0; index < documentPageCount; index++ {
-			page := document.Send(pdfSelPageAt, index)
-			pageText := strings.TrimSpace(goString(page.Send(pdfSelString)))
-			if pageText != "" && (documentPageCount == 1 || utf8.RuneCountInString(pageText) >= minTextRunesPerPage) {
-				continue
-			}
-			pageCount++
-			if len(pages) >= maxPages {
-				continue
-			}
-			image := pdfNative.thumbnail(page, pdfSelThumbnail, pdfSize{width: 1600, height: 1600}, 1)
-			representation := class("NSBitmapImageRep").Send(pdfSelImageRep, image.Send(pdfSelTIFF))
-			encoded := pdfBytes(representation.Send(pdfSelRepresentation, uintptr(4), uintptr(0)))
-			if len(encoded) == 0 {
-				err = fmt.Errorf("macx: cannot render PDF page %d", index+1)
-				pages = nil
+		if objc.Send[bool](document, pdfSelLocked) {
+			err = ErrPDFLocked
+			return
+		}
+		pageCount = objc.Send[int](document, pdfSelPageCount)
+		texts := make([]string, pageCount)
+		for index := range texts {
+			if err = ctx.Err(); err != nil {
 				return
 			}
-			pages = append(pages, encoded)
+			pooled(func() {
+				texts[index] = strings.TrimSpace(goString(document.Send(pdfSelPageAt, index).Send(pdfSelString)))
+			})
+		}
+		text = strings.TrimSpace(strings.Join(texts, "\n"))
+		for index, picture := range pdfPictures(texts) {
+			if !picture {
+				continue
+			}
+			if err = ctx.Err(); err != nil {
+				return
+			}
+			// Its own pool: a rendered page's bitmaps take tens of MB, and
+			// the outer pool would keep every page's until the end.
+			pooled(func() {
+				page := document.Send(pdfSelPageAt, index)
+				image := pdfNative.thumbnail(page, pdfSelThumbnail, pdfSize{width: 1600, height: 1600}, 1)
+				representation := class("NSBitmapImageRep").Send(pdfSelImageRep, image.Send(pdfSelTIFF))
+				encoded := pdfBytes(representation.Send(pdfSelRepresentation, uintptr(3), nsDictionary(map[uintptr]objc.ID{pdfNative.quality: class("NSNumber").Send(selNumberFloat, 0.7)})))
+				if len(encoded) == 0 {
+					err = fmt.Errorf("macx: cannot render PDF page %d", index+1)
+					return
+				}
+				pages = append(pages, encoded)
+			})
+			if err != nil {
+				return
+			}
 		}
 	})
-	return text, pages, pageCount, err
+	if err != nil {
+		return "", nil, 0, err
+	}
+	return text, pages, pageCount, nil
 }

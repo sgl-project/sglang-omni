@@ -16,13 +16,17 @@ from test_tasks import ScriptedMac, Target
 
 
 def run_replies(
-    replies: list[str], *, notes: bool = True
+    replies: list[str], *, notes: bool = True, is_hung: bool = False
 ) -> tuple[executor.Executor, list[str]]:
     """Runs the scripted replies on two tabs and returns the executor and the prompt text of each step."""
     pages = []
     for title, shade in (("Rules", 0), ("Form", 255)):
         page = AsyncMock(is_closed=Mock(return_value=False))
         page.title.return_value = title
+        if is_hung:
+            page.title.side_effect = asyncio.Event().wait
+        else:
+            pass
         page.url = f"http://site/{title}"
         page.goto.side_effect = lambda url, page=page, **_: setattr(page, "url", url)
         page.screenshot.return_value = jpeg(shade)
@@ -45,7 +49,7 @@ def run_replies(
         patched("executor", "NOTES", notes),
         patch.object(runner, "deltas", deltas),
     ):
-        asyncio.run(runner.run("Fill in the form"))
+        asyncio.run(asyncio.wait_for(runner.run("Fill in the form"), timeout=10))
     return runner, prompts
 
 
@@ -54,6 +58,12 @@ def test_note_and_switch_in_one_reply_keep_the_note_on_the_next_page():
     assert runner.tabs.index == 1
     assert "[tab 1: Rules] the owner is Hugo" in prompts[1]
     assert "HELD ONCE" not in prompts[1]
+
+
+def test_a_page_that_hangs_does_not_hold_up_a_step():
+    """The title for the notes was read without a limit, so a busy page stopped the request for good."""
+    _, prompts = run_replies(["note 42\nwait\n", "done ok\n"], is_hung=True)
+    assert "[tab 1] 42" in prompts[1]
 
 
 def test_switch_without_a_note_is_held_once():
@@ -143,21 +153,15 @@ def test_pages_with_one_title_are_held_separately():
     assert runner.tabs.index == 1
 
 
-class Window(Target):
-    @property
-    def window(self) -> str:
-        return self.application
-
-
 class Windows(ScriptedMac):
     """A Mac with two applications; every click switches to the other one, as a click on the Dock does."""
 
     CONTROLS = {"Rules": {}, "Form": {}}
 
-    def foreground(self) -> Window:
-        return Window(self.application)
+    def foreground(self) -> Target:
+        return Target(self.application)
 
-    async def screenshot(self, *, target: Window) -> bytes:
+    async def screenshot(self, *, target: Target) -> bytes:
         return jpeg(0 if target.application == "Rules" else 255)
 
     async def act(self, target, action: dict, control: None, **kwargs) -> None:
@@ -224,7 +228,7 @@ def test_desktop_click_that_opens_another_document_in_the_window_is_reported():
 
     with (
         patch.object(Windows, "title", title),
-        patch.object(Window, "window", "Mail"),
+        patch.object(Target, "window", "Mail"),
     ):
         _, prompts = run_desktop(["click 100 200 Second mail\n", "done ok\n"])
     assert "NOT NOTED: you left [Mail 0] without" in prompts[1]
@@ -407,6 +411,10 @@ def test_windows_desktop_tab_click_waits_once_for_a_note() -> None:
     assert "Active window: Answer" in prompts[2]
     assert "[Sum] 42" in prompts[2]
     assert "NOT NOTED" not in prompts[2]
+
+    _, prompts = run_windows(["click 500 500 OK\nnote 42\n", "done\n"])
+    # The clicked control's name used to replace the window's.
+    assert "[Sum] 42" in prompts[1]
 
     desktop, prompts = run_windows(["click #1\n", "done\n"])
     assert desktop.log == ["click"]

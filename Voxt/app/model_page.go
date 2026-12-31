@@ -49,6 +49,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 		}
 		groupBlock(c, func() { remoteProviderCards(c, &state.RemoteCards, actions, width) })
 		keepModelsLoaded(c, &models.Advanced, actions, local)
+		keepModelsResident(c, &models.Advanced, actions)
 	})
 	if models.ShowLLM {
 		settingGroup(c, i18n.T("Language models no longer used"), func() {

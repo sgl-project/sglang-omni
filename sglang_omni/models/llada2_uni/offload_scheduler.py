@@ -86,6 +86,8 @@ class SerialOffloadDllmScheduler(DllmScheduler):
     def post_step(self, batch: ScheduleBatch) -> None:
         super().post_step(batch)
         if not self.staging_queue:
+            # note (shichangs): The event loop still holds this batch when the thinker clears the device cache.
+            batch.input_ids = None
             self.release_thinker()
         else:
             pass

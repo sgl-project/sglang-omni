@@ -182,6 +182,9 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if old.Models.KeepLoaded != new.Models.KeepLoaded {
 		a.applyKeepLoaded(new.Models) // models_keep.go
 	}
+	if old.Models.KeepResident != new.Models.KeepResident {
+		a.applyKeepResident(new.Models)
+	}
 	if !reflect.DeepEqual(old.Providers, new.Providers) || old.Network != new.Network {
 		a.readUnreadKeys() // remote_link.go: a setup that came over
 		a.syncRemote()
@@ -247,6 +250,7 @@ func (a *app) settingsShown(sub string) {
 		a.colorEditorOpen, a.cardEditorOpen = false, false
 	case "/permissions":
 		a.recheckPermissions() // permissions.go
+		a.watchAccessibility()
 	case "/audio":
 		a.loadDevices()         // settings_audio_controller.go
 		a.prepareSoundChoices() // settings_soundchoice_controller.go
@@ -334,7 +338,7 @@ func (a *app) settingsDialogModel(now time.Time) settingsDialogViewState {
 // top-level feature pages. The section models are the same in both places.
 func (a *app) settingsDialogLocal() settingsDialogLocalUI {
 	local := settingsDialogLocalUI{
-		Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
+		Router: a.setRouter, Form: &a.settingsForm,
 		HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
 		Updates: &a.updUI, Models: &a.modelsLocalUI,
 		Remote:  remoteLocalUI{dialog: &a.provDlg.providerDialogLocalUI},
@@ -351,11 +355,6 @@ func (a *app) settingsDialogLocal() settingsDialogLocalUI {
 // existing Settings section content.
 func (a *app) showFeaturePage(c *uiContext) {
 	featureSettingsPage(c, a.settingsDialogModel(a.now()), a, a.settingsDialogLocal())
-}
-
-// showSettingsCatalog draws Settings' grouped directory in the content area.
-func (a *app) showSettingsCatalog(c *uiContext) {
-	settingsCatalogPage(c, a.settingsDialogModel(a.now()), a, a.settingsDialogLocal())
 }
 
 // settingsDialogSectionModel builds one section's state. Global search calls it

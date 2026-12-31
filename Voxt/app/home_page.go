@@ -13,9 +13,12 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 )
 
+// homeBrandH is the height of the names in Home's title bar.
+const homeBrandH = 20
+
 func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 	c.After(time.Minute) // the rolling usage windows change at local midnight
-	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, nil)
+	topBarWithMark(c, i18n.T("Home"), "", func() { homeMascot(c, state.Outfit) }, func() { homeBrand(c) })
 	pageScroll(c, "home-scroll").Grow(1).MinHeight(0).Children(func() {
 		pageColumn(c).Gap(px(c.Theme(), sp4)).Children(func() {
 			if state.Error != "" {
@@ -28,6 +31,16 @@ func homePage(c *ui.Context, state *homeViewState, actions homeActions) {
 			homeModels(c, state, actions)
 			homeNext(c, state, actions)
 		})
+	})
+}
+
+// homeBrand is "Voxt by SGLang Omni" at the right of Home's title bar.
+// Note (Jiaxin Deng): in the title bar and not in a card, as it left Home with the card that held it.
+func homeBrand(c *ui.Context) {
+	t := c.Theme()
+	h := px(t, homeBrandH)
+	ui.Row(c.Key("home-brand")).Gap(h * .3).AlignItems(ui.Center).Shrink(0).Role(ui.RoleImage).Label("Voxt by SGLang Omni").PassThrough().Children(func() {
+		brandNames(c, h, tok(t).Text)
 	})
 }
 

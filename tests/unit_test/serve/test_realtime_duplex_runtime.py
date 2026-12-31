@@ -9,7 +9,7 @@ import json
 import logging
 import struct
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -47,6 +47,7 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.lateness import SUSTAINED_LATE_UNITS
 from sglang_omni.serve.realtime.manager import (
     RealtimeDeployment,
     RealtimeSessionManager,
@@ -713,10 +714,100 @@ async def receive_until(
                 pass
 
 
+@pytest.mark.asyncio
+async def test_a_cancel_tells_the_adapter_how_much_input_came_before_it() -> None:
+    class InputCountingAdapter(GatedAdapter):
+        cancelled_at: int | None = None
+
+        async def cancel_at_input(self, accepted_samples: int) -> None:
+            self.cancelled_at = accepted_samples
+
+    adapter = InputCountingAdapter([])
+    async with open_runtime(adapter) as runtime:
+        await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
+        await asyncio.wait_for(adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+        await runtime.cancel()
+        adapter.release.set()
+
+    assert adapter.cancelled_at == UNIT_BYTES * 3 // 2
+
+
+@pytest.mark.asyncio
+async def test_an_adapter_with_several_units_reports_its_own_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class TwoUnitAdapter(GatedAdapter):
+        max_unanswered_units = 2
+
+        async def close(self) -> None:
+            await asyncio.sleep(0)
+            assert self.unit_answered is not None
+            self.unit_answered()
+            await super().close()
+
+    adapter = TwoUnitAdapter([])
+    adapter.release.set()
+    reported = asyncio.Event()
+
+    async def report(session_id: str, is_behind: Callable[[], bool]) -> None:
+        assert is_behind()
+        reported.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime_module, "report_host_load", report)
+    async with open_runtime(
+        adapter, capabilities=Capabilities(reports_unit_lateness=True)
+    ) as runtime:
+        assert runtime.lateness is not None
+        assert runtime.lateness.max_unanswered_units == 2
+        await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
+        await receive_until(runtime, UnitCompleted)
+        assert runtime.lateness.ages_ms == []
+        assert adapter.unit_answered is not None
+        adapter.unit_answered()
+        assert len(runtime.lateness.ages_ms) == 1
+        assert runtime.host_load_task is None
+        runtime.lateness.unit_ms = -1.0
+        runtime.lateness.late_streak = SUSTAINED_LATE_UNITS - 1
+        adapter.unit_answered()
+        host_load_task = runtime.host_load_task
+        await asyncio.wait_for(reported.wait(), TEST_WAIT_TIMEOUT_SECONDS)
+
+    assert host_load_task is not None and host_load_task.cancelled()
+    assert runtime.host_load_task is host_load_task
+
+
 def ready_observation(
     timestamp_ns: int, run_id: str = "run-a"
 ) -> SessionUnitReadyObservation:
     return SessionUnitReadyObservation(timestamp_ns=timestamp_ns, run_id=run_id)
+
+
+@pytest.mark.asyncio
+async def test_a_session_reports_how_long_units_waited_behind_a_held_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = GatedAdapter([])
+    held_s = 0.1
+    with caplog.at_level(logging.INFO):
+        async with open_runtime(
+            adapter, capabilities=Capabilities(reports_unit_lateness=True)
+        ) as runtime:
+            await runtime.append(b"\1" * UNIT_BYTES * 3, 0, None, "client_append_0")
+            await asyncio.wait_for(
+                adapter.has_started.wait(), TEST_WAIT_TIMEOUT_SECONDS
+            )
+            await asyncio.sleep(held_s)
+            await runtime.end("client_end")
+            adapter.release.set()
+            await receive_until(runtime, Drained)
+            lateness = runtime.lateness
+
+    assert lateness is not None
+    assert len(adapter.units) == len(lateness.ages_ms) == lateness.late_units == 3
+    assert lateness.max_wait_ms >= held_s * 1000
+    assert lateness.max_run_ms >= held_s * 1000
+    assert "pace: 3 units, 3 late" in caplog.text
 
 
 @pytest.mark.asyncio

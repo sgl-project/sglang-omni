@@ -66,8 +66,6 @@ type app struct {
 	// a system or transparent theme (systemThemeChanged).
 	systemDark bool
 	events     // events.go: the observers of sessions and the history
-	// tabHints counts what the pill's "Tab to switch mode" waits for (voice_pill.go).
-	tabHints tabHintCount
 
 	shellState
 	settingsState
@@ -165,6 +163,7 @@ func (a *app) toastUndo(msg string, undo func()) {
 // quit releases what the app holds; it runs in App.OnQuit, before the
 // library closes.
 func (a *app) quit() {
+	a.closeAccessibilityGuide()
 	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)
@@ -173,6 +172,7 @@ func (a *app) quit() {
 	if a.stopLearning != nil {
 		a.stopLearning() // learn_link.go: no read goes to a helper that stopped
 	}
+	a.boxTakeBack()
 	a.rememberAskDraft()
 	a.savingAskDraft()()
 	a.closeSessions() // session_link.go

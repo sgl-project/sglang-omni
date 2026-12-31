@@ -7,12 +7,12 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from haru.config import CodecConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.haru import runner as haru_runner
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.model_config import CodecConfig
 from sglang_omni.models.haru.runner import HaruModelRunner, HaruSessionAdapter
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -93,13 +93,16 @@ class FakeCodecStream:
 @pytest.fixture
 def adapter(monkeypatch: pytest.MonkeyPatch) -> Iterator[HaruSessionAdapter]:
     monkeypatch.setattr(haru_runner, "build_prompt", Mock())
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     monkeypatch.setattr(
         haru_runner, "open_stream", lambda codec, backend: FakeCodecStream()
     )
     model = SimpleNamespace(
         config=SimpleNamespace(
-            frame_samples=8, pad_token_id=100, eop_token_id=101, eos_token_id=None
+            frame_samples=8,
+            pad_token_id=100,
+            eop_token_id=101,
+            lm=SimpleNamespace(eos_token_id=None),
         ),
         codec=Mock(),
         device=torch.device("cpu"),
@@ -175,7 +178,7 @@ def test_a_prompt_that_fails_to_build_fails_the_first_step_of_its_conversation(
 def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(haru_runner, "load_tokenizer", lambda model_path: Mock())
+    monkeypatch.setattr(haru_runner, "Tokenizer", Mock())
     codec = VibeVoiceCodec(
         CodecConfig(
             base_channels=2,
@@ -188,9 +191,8 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
             frame_samples=codec.config.frame_samples,
             pad_token_id=100,
             eop_token_id=101,
-            eos_token_id=None,
             latent_dim=64,
-            lm={"vocab_size": 128},
+            lm=SimpleNamespace(vocab_size=128, eos_token_id=None),
         ),
         codec=codec,
         device=torch.device("cpu"),
@@ -225,16 +227,20 @@ def test_a_torch_codec_stream_resets_outside_inference_mode_after_stepping(
         session_adapter.prompt_builder.shutdown()
 
 
+@pytest.mark.accelerator
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA graph replay")
 def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
-    from haru.config import HeadConfig
-    from haru.models.meanflow_head import MeanFlowHead
+    from sglang_omni.models.haru.meanflow_head import MeanFlowHead
+    from sglang_omni.models.haru.model_config import HeadConfig
 
     device = torch.device("cuda", torch.cuda.current_device())
     config = HeadConfig(hidden_size=64, num_layers=1)
     runner = object.__new__(HaruModelRunner)
     runner.model = SimpleNamespace(
-        config=config,
+        config=SimpleNamespace(
+            lm=SimpleNamespace(hidden_size=config.hidden_size),
+            latent_dim=config.latent_dim,
+        ),
         device=device,
         dtype=torch.bfloat16,
         head=MeanFlowHead(config).to(device, torch.bfloat16).eval(),
@@ -258,7 +264,10 @@ def test_audio_head_replay_preserves_each_conversations_feedback() -> None:
         assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
-@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.accelerator)],
+)
 @pytest.mark.parametrize("mode", ["greedy", "top_k", "mixed"])
 def test_text_draws_preserve_each_conversations_generator(
     device: str, mode: str
@@ -267,9 +276,8 @@ def test_text_draws_preserve_each_conversations_generator(
         pytest.skip("needs CUDA")
     else:
         pass
-    from haru.sampling import sample_token
-
     from sglang_omni.models.haru.config import HaruSampling
+    from sglang_omni.models.haru.sampling import sample_token
 
     samplings = [
         HaruSampling(temperature=0.0 if mode == "greedy" else 0.7) for _ in range(4)

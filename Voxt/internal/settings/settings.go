@@ -347,6 +347,7 @@ const (
 	// DefaultNote is the note shortcut's default, Voxt 1.x's: right
 	// Command tapped alone, which no ActNow app has.
 	DefaultNote = "RightCommand"
+	DefaultTask = "Control+Option+C"
 )
 
 // Defaults returns the settings of a fresh install.
@@ -365,6 +366,7 @@ func Defaults() Settings {
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Task:           Hotkey{Keys: DefaultTask, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
 			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
 			ReturnFinishes: true,
@@ -398,6 +400,8 @@ func Migrate(data []byte) (Settings, error) {
 	if len(data) == 0 {
 		return s, nil
 	}
+	// An omitted task shortcut in a saved document can mean the user cleared it.
+	s.Features.Task = Hotkey{}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Defaults(), err
 	}

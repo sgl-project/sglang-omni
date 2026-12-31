@@ -3,17 +3,15 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from haru.models.loaders import load_tokenizer
-from haru.models.vibevoice_codec import open_stream
-from haru.prompt import Prompt
-from haru.sampling import DryConfig, DryState, StreamDetokenizer, sample_token
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
@@ -21,6 +19,7 @@ from sglang.srt.model_executor.forward_batch_info import (
     ForwardMode,
 )
 from sglang.srt.sampling.sampling_params import SamplingParams
+from tokenizers import Tokenizer
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.base import ModelRunner
@@ -28,8 +27,10 @@ from sglang_omni.model_runner.prefill_inputs import (
     OmniPrefillInputs,
     attach_omni_prefill_inputs,
 )
+from sglang_omni.models.haru.codec_stream import open_stream
 from sglang_omni.models.haru.config import HaruSampling
-from sglang_omni.models.haru.prompt import build_prompt
+from sglang_omni.models.haru.prompt import Prompt, build_prompt
+from sglang_omni.models.haru.sampling import DryState, StreamDetokenizer, sample_token
 from sglang_omni.models.haru.sglang_model import HaruSGLangModel
 from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.device_graph import ReplayableGraph, batch_capture
@@ -154,7 +155,9 @@ class HaruModelRunner(ModelRunner):
         graphs = {}
         # Note (BBuf): The synchronous scheduler replays one batch at a time. Use exact sizes so a different GEMM shape cannot change the feedback latents.
         hidden = torch.zeros(
-            (max_sessions, model.config.hidden_size), device=device, dtype=model.dtype
+            (max_sessions, model.config.lm.hidden_size),
+            device=device,
+            dtype=model.dtype,
         )
         noise = torch.zeros(
             (max_sessions, model.config.latent_dim), device=device, dtype=model.dtype
@@ -289,7 +292,7 @@ class HaruModelRunner(ModelRunner):
         config = model.config
         frame_duration_ms = config.frame_samples * MS_PER_SECOND / config.sample_rate
         stream_ids = [config.pad_token_id, config.eop_token_id]
-        banned_token_ids = sorted(set(stream_ids) | ({config.eos_token_id} - {None}))
+        banned_token_ids = sorted(set(stream_ids) | ({config.lm.eos_token_id} - {None}))
         states = [request.data.state for request in requests]
         logits_rows = logits_rows.float()
         stream_logits = hidden_rows.float() @ model.stream_weight.T
@@ -383,7 +386,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         reference_cache_bytes: int,
     ) -> None:
         self.model = runner.model
-        self.tokenizer = load_tokenizer(model_path)
+        self.tokenizer = Tokenizer.from_file(f"{model_path}/tokenizer.json")
         self.context_length = context_length
         self.states: dict[SessionIdentity, HaruSessionState] = {}
         self.reference_cache: StageOutputCache[tuple[torch.Tensor, int | None]] = (
@@ -428,7 +431,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         else:
             generator.manual_seed(sampling.seed)
         silent_ids = {config.pad_token_id, config.eop_token_id}
-        banned_token_ids = silent_ids | ({config.eos_token_id} - {None})
+        banned_token_ids = silent_ids | ({config.lm.eos_token_id} - {None})
         device_module = torch.get_device_module(self.model.device)
 
         @torch.no_grad()
@@ -456,7 +459,7 @@ class HaruSessionAdapter(ARSessionAdapter):
             codec=self.codec_streams.pop(),
             generator=generator,
             detokenizer=StreamDetokenizer(self.tokenizer, silent_ids),
-            dry_state=DryState(DryConfig(), banned_token_ids) if sampling.dry else None,
+            dry_state=DryState(banned_token_ids) if sampling.dry else None,
         )
 
     def close(self, session_identity: SessionIdentity) -> None:
@@ -537,9 +540,9 @@ class HaruSessionAdapter(ARSessionAdapter):
         native_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
-            vocab_size=int(config.lm["vocab_size"]),
+            vocab_size=config.lm.vocab_size,
         )
         return HaruRequestData(
             req=native_request,

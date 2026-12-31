@@ -338,6 +338,16 @@ func meetingCardBody(c *ui.Context, state meetingOverlayViewState, actions meeti
 	switch {
 	case state.Question != nil:
 		meetingCardAsks(c, state.Question, actions)
+	case state.Unfinished:
+		ui.Row(c.Key("mt-unfinished")).Height(meetingCardBtnH).Shrink(0).Margin(0, 10-layout.Border, 12, meetingCardPadX-layout.Border).Gap(8).AlignItems(ui.Center).Children(func() {
+			cardRow(c, i18n.T("This meeting didn’t finish")).SingleLine().Ellipsis("…").Grow(1).MinWidth(0)
+			if meetingCardButton(c.Key("mt-open"), nil, i18n.T("Open"), meetingButtonPlain).Clicked() {
+				actions.openSavedMeeting()
+			}
+			if meetingCardButton(c.Key("mt-continue"), nil, i18n.T("Continue processing"), meetingButtonPrimary).Clicked() {
+				actions.continueUnfinishedMeeting()
+			}
+		})
 	case state.Saved:
 		ui.Row(c.Key("mt-saved")).Height(meetingCardBtnH).Shrink(0).Margin(0, 10-layout.Border, 12, meetingCardPadX-layout.Border).Gap(8).AlignItems(ui.Center).Children(func() {
 			cardRow(c, i18n.T("Saved to Meetings")).SingleLine().Grow(1).MinWidth(0)
