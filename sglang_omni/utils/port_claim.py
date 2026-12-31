@@ -16,8 +16,6 @@ import socket
 import tempfile
 from pathlib import Path
 
-import psutil
-
 NCCL_PORT_BASE = 29500
 NCCL_PORT_SPAN = 400
 CLAIM_DIR_ENV = "SGLANG_OMNI_PORT_CLAIM_DIR"
@@ -27,6 +25,9 @@ _HELD_CLAIMS: dict[int, int] = {}
 
 def owns_service_port(process_id: int, port: int) -> bool:
     """Only the launched service or a worker it spawned can satisfy strict readiness."""
+    # The CPU-only CI scripts also import the port allocator without psutil.
+    import psutil
+
     launcher = psutil.Process(process_id)
     for process in [launcher, *launcher.children(recursive=True)]:
         try:
