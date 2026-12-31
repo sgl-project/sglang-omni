@@ -34,5 +34,6 @@
   "Sound settings…": "声音设置…",
   "Your microphone is muted": "麦克风已静音",
   "From %s · %s": "原文 %s · %s",
-  "%s characters": "%s 字"
+  "%s characters": "%s 字",
+  "Voice did not match your voiceprint.": "说话人声音与已录入的声纹不匹配。"
 }

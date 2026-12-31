@@ -37,7 +37,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 			}
 		}
 		if audio := state.Audio; audio != nil {
-			host.settingsForm.settingsAudioLocalUI = settingsAudioLocalUI{muteOutput: audio.MuteOutput}
+			host.settingsForm.settingsAudioLocalUI = settingsAudioLocalUI{muteOutput: audio.MuteOutput, voiceprintEnabled: audio.Voiceprint.Enabled}
 		}
 		if shortcuts := state.Shortcuts; shortcuts != nil {
 		}
@@ -268,6 +268,15 @@ func (host *meetingDemoHost) setPaletteColor(color string) {
 }
 
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }
+func (host *meetingDemoHost) setVoiceprintEnabled(on bool) {
+	host.record("setVoiceprintEnabled %t", on)
+}
+func (host *meetingDemoHost) setVoiceprintThreshold(threshold float64) {
+	host.record("setVoiceprintThreshold %.2f", threshold)
+}
+func (host *meetingDemoHost) enrollVoiceprintSample() { host.record("enrollVoiceprintSample") }
+func (host *meetingDemoHost) testVoiceprint()         { host.record("testVoiceprint") }
+func (host *meetingDemoHost) clearVoiceprint()        { host.record("clearVoiceprint") }
 
 func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode %d", mode) }
 func (host *meetingDemoHost) setDownloadSource(source int) {

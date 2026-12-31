@@ -74,6 +74,8 @@ func sessionProblemTextFor(translator *i18n.Translator, p *session.Problem) (tex
 		return translator.T("This feature is not available."), "", actionNone
 	case session.ProblemTooShort:
 		return "", "", actionNone
+	case session.ProblemVoiceprintRejected:
+		return translator.T("Voice did not match your voiceprint."), errText(p.Err), actionSound
 	}
 	return translator.T("Something went wrong: %s", errText(p.Err)), "", actionNone
 }

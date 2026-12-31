@@ -12,9 +12,10 @@ import (
 
 // Config is what a Manager needs. Audio, Text and Resolve are required.
 type Config struct {
-	Audio   Audio
-	Text    deliver.TextIO
-	Resolve Resolver
+	Audio      Audio
+	Text       deliver.TextIO
+	Resolve    Resolver
+	Voiceprint VoiceprintVerifier
 	// ResolveASR and ResolveLLM are the independent readiness lanes for
 	// ordinary voice Transcribe; Resolve keeps the other feature paths compatible.
 	ResolveASR ASRResolver

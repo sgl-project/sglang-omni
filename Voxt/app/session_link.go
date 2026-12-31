@@ -212,9 +212,10 @@ func (a *app) openSessions() {
 	}
 	resolve, resolveASR, resolveLLM := sessionResolvers(lm)
 	a.mgr = session.New(session.Config{
-		Audio:  heldAudio{a.mic().Listener(), &a.sgliveHolds}, // a dictation during a meeting hears the meeting's microphone
-		Text:   a.textIO(),                                    // family_runtime.go: the family's paste rule
-		Select: session.HelperText{H: sup},
+		Audio:      heldAudio{a.mic().Listener(), &a.sgliveHolds}, // a dictation during a meeting hears the meeting's microphone
+		Text:       a.textIO(),                                    // family_runtime.go: the family's paste rule
+		Voiceprint: a.voiceprintVerifier(),
+		Select:     session.HelperText{H: sup},
 		Window: func(ctx context.Context, pid int) ([]byte, error) {
 			var r proto.ScreenWindowResult
 			raw, err := sup.Call(ctx, "", proto.MethodScreenWindow, proto.ScreenWindowParams{PID: pid}, nil)

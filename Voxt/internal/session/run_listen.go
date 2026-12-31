@@ -395,6 +395,9 @@ func (r *run) listen() (string, bool) {
 		r.m.end(r, Cancelled, func(s *Snapshot) { s.Problem = &Problem{Code: ProblemTooShort} }, nil)
 		return "", false
 	}
+	if !r.verifyVoiceprint(stream) {
+		return "", false
+	}
 	r.head.ask(said)
 	asrStart := r.now()
 

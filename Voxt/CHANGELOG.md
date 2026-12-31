@@ -5,6 +5,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
+- **Owner voiceprint verification**: Settings → Microphone and sound → Voiceprint lets you enroll short samples of your own voice locally with 3D-Speaker CAM++ (27 MB ONNX, via `voiceprint_encoder`) and turn on **Only recognize my voice**. Non-owner speech is discarded before recognition, language-model processing, pasting, or history storage.
 - **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
@@ -153,6 +154,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
+- **本人声纹识别校验**：在「设置 → 麦克风与声音 → 声纹识别」中可在本地使用 3D-Speaker CAM++（27 MB ONNX，通过 `voiceprint_encoder`）录入本人语音样本并开启「仅识别我的声音」。开启后，工位或多人环境中的他人声音会在进入语音识别、语言模型和历史记录前被本地拦截丢弃，声纹特征仅保存在本机。
 - **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。

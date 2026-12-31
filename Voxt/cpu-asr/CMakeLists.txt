@@ -88,25 +88,41 @@ if(VOXT_CPU_ASR_BUILD_SERVER)
     message(FATAL_ERROR "libonnxruntime not found under ${SHERPA_ONNX_ROOT}")
   endif()
 
+  add_executable(voiceprint_encoder src/voiceprint_encoder.cpp)
+  target_include_directories(voiceprint_encoder PRIVATE
+    "${SHERPA_ONNX_ROOT}/include")
+  target_link_libraries(voiceprint_encoder PRIVATE "${SHERPA_C_API_LIB}")
+  if(ONNXRUNTIME_LIB)
+    target_link_libraries(voiceprint_encoder PRIVATE "${ONNXRUNTIME_LIB}")
+  endif()
+
   if(WIN32)
     target_link_libraries(cpu_asr_server PRIVATE ws2_32 shell32)
     target_compile_options(cpu_asr_server PRIVATE
       $<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W3;/O2;/arch:AVX2>
       $<$<CXX_COMPILER_ID:GNU,Clang>:-O3;-mavx2;-mfma;-Wall>)
+    target_compile_options(voiceprint_encoder PRIVATE
+      $<$<CXX_COMPILER_ID:MSVC>:/utf-8;/W3;/O2>
+      $<$<CXX_COMPILER_ID:GNU,Clang>:-O3;-Wall>)
     if(MINGW)
       target_link_options(cpu_asr_server PRIVATE -static-libgcc -static-libstdc++)
+      target_link_options(voiceprint_encoder PRIVATE -static-libgcc -static-libstdc++)
     endif()
   elseif(APPLE)
     target_link_libraries(cpu_asr_server PRIVATE pthread "-framework Accelerate")
     target_compile_definitions(cpu_asr_server PRIVATE SGL_USE_ACCELERATE)
     target_compile_options(cpu_asr_server PRIVATE -Wall -Wextra -O3)
-    set_target_properties(cpu_asr_server PROPERTIES
+    target_link_libraries(voiceprint_encoder PRIVATE pthread)
+    target_compile_options(voiceprint_encoder PRIVATE -Wall -Wextra -O3)
+    set_target_properties(cpu_asr_server voiceprint_encoder PROPERTIES
       BUILD_RPATH "${SHERPA_ONNX_ROOT}/lib"
       INSTALL_RPATH "@loader_path")
   else()
     target_link_libraries(cpu_asr_server PRIVATE pthread)
     target_compile_options(cpu_asr_server PRIVATE -Wall -Wextra -O3)
-    set_target_properties(cpu_asr_server PROPERTIES
+    target_link_libraries(voiceprint_encoder PRIVATE pthread)
+    target_compile_options(voiceprint_encoder PRIVATE -Wall -Wextra -O3)
+    set_target_properties(cpu_asr_server voiceprint_encoder PROPERTIES
       BUILD_RPATH "${SHERPA_ONNX_ROOT}/lib"
       INSTALL_RPATH "$ORIGIN")
   endif()

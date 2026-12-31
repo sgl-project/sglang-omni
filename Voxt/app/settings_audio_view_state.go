@@ -17,6 +17,15 @@ type settingsAudioDeviceViewState struct {
 	Present bool   `json:"present"`
 }
 
+type settingsVoiceprintViewState struct {
+	Enabled     bool    `json:"enabled"`
+	SampleCount int     `json:"sample_count"`
+	Threshold   float64 `json:"threshold"`
+	Busy        bool    `json:"busy"`
+	Status      string  `json:"status"`
+	Error       string  `json:"error"`
+}
+
 type settingsAudioViewState struct {
 	HelperReady    bool                           `json:"helper_ready"`
 	DevicesRead    bool                           `json:"devices_read"`
@@ -30,6 +39,7 @@ type settingsAudioViewState struct {
 	UploadMB       float64                        `json:"upload_mb"`
 	MaxMinutes     float64                        `json:"max_minutes"`
 	MuteOutput     bool                           `json:"mute_output"`
+	Voiceprint     settingsVoiceprintViewState    `json:"voiceprint"`
 	Sounds         settingsSoundsViewState        `json:"sounds"`
 }
 
@@ -40,6 +50,7 @@ type settingsAudioStateInput struct {
 	DevicesRead    bool
 	DevicesLoading bool
 	DevicesError   string
+	Voiceprint     settingsVoiceprintViewState
 	Sounds         settingsSoundsViewState
 }
 
@@ -47,7 +58,7 @@ func buildSettingsAudioViewState(translator *i18n.Translator, input settingsAudi
 	state := settingsAudioViewState{
 		HelperReady: input.HelperReady, DevicesRead: input.DevicesRead, DevicesLoading: input.DevicesLoading, DevicesError: input.DevicesError,
 		SkipSilence: !input.Audio.VAD.Off, CleanSound: !input.Audio.Clean.Off, LiveResult: input.Audio.LiveResult,
-		UploadMB: float64(input.Audio.UploadMB), MaxMinutes: float64(input.Audio.MaxSeconds) / 60, MuteOutput: input.Audio.MuteOn(), Sounds: input.Sounds,
+		UploadMB: float64(input.Audio.UploadMB), MaxMinutes: float64(input.Audio.MaxSeconds) / 60, MuteOutput: input.Audio.MuteOn(), Voiceprint: input.Voiceprint, Sounds: input.Sounds,
 	}
 	inUse := deviceInUse(input.Audio.Devices, input.Devices)
 	for _, id := range input.Audio.Devices {

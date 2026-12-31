@@ -640,5 +640,20 @@
   "Each session keeps its own card and conversation. The session row on the card, the Rewrite card included, switches sessions, adds one with +, deletes the current one with × and renames one on a double-click; the tray lists them too. Keep a history, in History and storage, keeps sessions and their titles after a restart.": "每个会话有独立的卡片和对话。在卡片的会话行里可以切换会话，用 + 新建，用 × 删除当前会话，双击改名，托盘里也能找到。打开“历史与存储”里的“保存历史”后，重启仍会保留。",
   "Keep each card’s conversation in the tray and taskbar": "在托盘和任务栏里保留每张卡片的对话",
   "After the meeting is more accurate, and the summary comes about a minute later. Both run on this PC": "会后区分更准确，但总结大约晚一分钟。两种都在这台电脑上运行",
-  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文"
+  "2.1 GB, on this PC. Chinese or English only": "2.1 GB，在这台电脑上运行。只支持中文或英文",
+  "Voiceprint": "声纹识别",
+  "Only recognize my voice": "仅识别我的声音",
+  "Verify recordings locally with 3D-Speaker CAM++ and discard speech that does not match your enrolled voiceprint.": "在本地使用 3D-Speaker CAM++ 校验录音，丢弃与已录入声纹不匹配的语音",
+  "Not enrolled": "未录入",
+  "Enrolled (%d sample)": "已录入（%d 条样本）",
+  "Enrolled (%d samples)": "已录入（%d 条样本）",
+  "Owner voiceprint": "本人声纹",
+  "Record 2-3 short samples of your normal speaking voice. Stored locally on this Mac only.": "请用平时说话的语气录制 2 到 3 段短语音，声纹特征仅保存在本机",
+  "Record sample": "录制样本",
+  "Reset": "重置",
+  "Match sensitivity": "匹配严格度",
+  "Higher threshold rejects other speakers more strictly.": "阈值越高，拦截他人声音越严格",
+  "Relaxed (0.45)": "宽松（0.45）",
+  "Balanced (0.55)": "均衡（0.55）",
+  "Strict (0.65)": "严格（0.65）"
 }

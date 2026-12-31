@@ -138,6 +138,14 @@
       "upload_mb": 12,
       "max_minutes": 30,
       "mute_output": false,
+      "voiceprint": {
+        "enabled": false,
+        "sample_count": 0,
+        "threshold": 0.55,
+        "busy": false,
+        "status": "",
+        "error": ""
+      },
       "sounds": {
         "source_options": [
           "自带",

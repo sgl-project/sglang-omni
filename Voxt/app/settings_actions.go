@@ -151,6 +151,11 @@ type settingsAudioActions interface {
 	removeDevice(deviceID string)
 	setMaxMinutes(minutes float64)
 	setMuteOutput(on bool)
+	setVoiceprintEnabled(on bool)
+	setVoiceprintThreshold(threshold float64)
+	enrollVoiceprintSample()
+	testVoiceprint()
+	clearVoiceprint()
 }
 
 type settingsSoundsActions interface {

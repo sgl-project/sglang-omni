@@ -590,5 +590,15 @@
   "one of its Win key shortcuts": "Win 键快捷键",
   "Already on this PC": "已在这台电脑上",
   "Type the keys, as in Ctrl+Alt+Space.": "请输入按键，例如 Ctrl+Alt+Space",
-  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。"
+  "Unknown key. Type the modifiers first, then one key, as in RightAlt, Ctrl+Alt+Space or Ctrl+F5.": "有无法识别的按键。先输入修饰键，再输入一个键，例如 RightAlt、Ctrl+Alt+Space 或 Ctrl+F5。",
+  "Record at least one voice sample first.": "请先录制至少一条本人语音样本",
+  "Speak for 4 seconds to test voiceprint…": "请说话 4 秒以测试声纹匹配…",
+  "Preparing CAM++ model and recording 4 seconds…": "正在准备 CAM++ 模型并准备录制 4 秒…",
+  "Listening (4 seconds)…": "正在收听（4 秒）…",
+  "Recording your voice sample (4 seconds)…": "正在录制你的声纹样本（4 秒）…",
+  "Too little speech detected. Please speak normally for 2-4 seconds.": "检测到的有效语音太短，请正常说话 2 到 4 秒",
+  "Matched your voiceprint (score %.2f / %.2f)": "声纹匹配通过（相似度 %.2f / 阈值 %.2f）",
+  "Did not match your voiceprint (score %.2f / %.2f)": "声纹不匹配（相似度 %.2f / 阈值 %.2f）",
+  "Enrolled %d voice sample": "已录入 %d 条声纹样本",
+  "Enrolled %d voice samples": "已录入 %d 条声纹样本"
 }

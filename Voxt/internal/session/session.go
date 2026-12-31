@@ -117,6 +117,8 @@ const (
 	// ProblemTooShort: the recording was too short to send (the session
 	// is cancelled quietly).
 	ProblemTooShort = "tooShort"
+	// ProblemVoiceprintRejected: the speaker did not match the enrolled owner voiceprint.
+	ProblemVoiceprintRejected = "voiceprintRejected"
 	// ProblemNoLLM: Translate and Rewrite need a language model, and none
 	// is ready (Speech models).
 	ProblemNoLLM = "noLLM"
@@ -142,6 +144,11 @@ type Problem struct {
 	Err  error
 	// Degraded: the session went on without the failed part.
 	Degraded bool
+}
+
+// VoiceprintVerifier checks whether mono 16 kHz PCM16 audio matches the enrolled owner.
+type VoiceprintVerifier interface {
+	Verify(ctx context.Context, pcm []byte) (matched bool, score float64, err error)
 }
 
 // HeardNothing reports whether the session ended for want of words, not

@@ -101,7 +101,7 @@ func TestCatalog(t *testing.T) {
 		t.Errorf("%d defaults of the Neural Engine's models", aneDefaults)
 	}
 	for _, id := range []string{ASRAccurate, ASRFast, VADSilero, LLMBalanced, LLMFast, LLMTranslate, LLMQwen3, LLMGemma4,
-		ASRQwen6bit, ASRWhisperTurbo, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, ASRXASR, AuxWhisperLarge, AuxWhisperSmall,
+		ASRQwen6bit, ASRWhisperTurbo, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, ASRXASR, AuxWhisperLarge, AuxWhisperSmall, AuxVoiceprintCAMPP,
 		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft, ANECohereNano, ANECohere2B, AuxNemotronDiar} {
 		if !seen[id] {
 			t.Errorf("%s missing", id)
@@ -126,7 +126,7 @@ func TestFamilyPins(t *testing.T) {
 	// The drafts are proposed to the family pins table too; until an
 	// actnowkit release lists them, TestOmniPins alone checks their pins.
 	// The independent Core ML runtime pins Nemotron 3 Diarization in speaker.go.
-	unpinned := []string{SpeakerDiarization, ASRQwen6bit, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, ASRXASR, AuxWhisperLarge, AuxWhisperSmall,
+	unpinned := []string{SpeakerDiarization, ASRQwen6bit, ASRWhisperLarge, ASRWhisperSmall, ASRParakeet, ASRSenseVoice, ASRCohere, ASRNemotron, ASRMoss, ASRXASR, AuxWhisperLarge, AuxWhisperSmall, AuxVoiceprintCAMPP,
 		ASRAccurateDraft, ASRFastDraft, ASRMossDraft, ASRWhisperLargeDraft, ANECohereNano, ANECohere2B, AuxNemotronDiar}
 	mine := map[string]fammodels.Pin{}
 	for _, p := range fammodels.PinsOfApp("voxtnew") {
