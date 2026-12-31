@@ -263,6 +263,12 @@ func (l *Live) finishStream(st asr.Stream, commit bool) error {
 				l.emit(seg)
 			}
 		case asr.EventError:
+			// No Final comes: the words shown so far are the ones to keep.
+			if commit {
+				if seg, ok := l.committer.Final(l.committer.cumulative, l.timeline); ok {
+					l.emit(seg)
+				}
+			}
 			return ev.Err
 		}
 	}

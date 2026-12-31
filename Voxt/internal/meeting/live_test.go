@@ -177,6 +177,28 @@ func TestLiveRotateFinalDoesNotRepeat(t *testing.T) {
 	}
 }
 
+// TestLiveFinishKeepsTheWordsShown: a stream that fails at the end brings no
+// Final; the words shown and not yet committed stay in the transcript, and
+// the failure is still reported.
+func TestLiveFinishKeepsTheWordsShown(t *testing.T) {
+	old := &liveFakeStream{events: make(chan asr.Event, 1), done: true}
+	old.events <- asr.Event{Kind: asr.EventError, Err: &asr.Error{Kind: asr.KindNetwork, Detail: "the connection closed"}}
+	close(old.events)
+	var got []string
+	live := Live{Clock: time.Now, stream: old, OnCommit: func(s Segment) { got = append(got, s.Text) }}
+	live.committer.Partial("今天下午开会")
+	if _, ok := live.committer.Tick(time.Second, silenceFinalizeLive); !ok {
+		t.Fatal("expected commit")
+	}
+	live.committer.Partial("今天下午开会还有一点")
+	if err := live.Finish(context.Background()); asr.KindOf(err) != asr.KindNetwork {
+		t.Fatalf("Finish = %v, want the stream's error", err)
+	}
+	if len(got) != 1 || got[0] != "还有一点" {
+		t.Fatalf("committed %q, want the words shown", got)
+	}
+}
+
 // levelModel is a VAD that calls any non-zero frame speech.
 type levelModel struct{}
 
