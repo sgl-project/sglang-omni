@@ -317,6 +317,7 @@ class Settings(BaseModel):
         "port",
         "cdp_port",
         "max_steps",
+        "executor_screens",
         "vad_rms",
         "reply_seconds",
         "tts_barge_in_min_seconds",
