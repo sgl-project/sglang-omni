@@ -242,6 +242,10 @@ IS_FOR_SGLIVE_PROMPT = """SGLive is a voice assistant that works on the user's c
 yes: they greet or thank it, or ask about it; or they want something done, found or changed that is on a computer, also when they only state the wish or what is wrong.
 no: they are about things in the room, about people or about the day; they tell a story, teach, sell something or read out numbers; or it is a remark that needs no answer."""
 IS_FOR_SGLIVE = "Are the words in the recording for SGLive? yes or no"
+# Asked with the page in front, because an order can begin with what happened: "Ruth Berg moved out. Her flat is free again."
+IS_FOR_PAGE_PROMPT = """A user has a page open on the computer and a voice assistant that works on it. The microphone hears some words. Would the assistant have something to do on this page after hearing them? Answer yes or no.
+yes: something on the page is to be changed, booked, noted, sorted out, compared or looked up, also when the user only says what has happened to a person or thing that the page keeps track of.
+no: the words are a chat, a remark, a story, a broadcast, one side of a phone call, or ask a person in the room for something that needs hands."""
 # The question while a task runs, which knows the task: a remark to somebody else changed it otherwise.
 IS_FOR_TASK_PROMPT = """SGLive is a voice assistant that is doing a task on the user's computer. Its microphone also hears what the user says to other people, on the phone or to himself, and voices from a video. Given the task and the new words, whom are the new words for? Answer with one word. task: they correct the task, add something to it or take something away, stop or delay it, ask how it goes, or ask for something else that a computer can do or find, also when they are only a name, a number, a color or a time that fits the task. person: another person in the room, often addressed by name, or asked for something that has nothing to do with the task. phone: one side of a phone call. audience: a broadcast, a lesson or a video. nobody: somebody thinks aloud about something else.
 Examples:
@@ -496,9 +500,19 @@ class MiniCPMFront(SophonFront):
         """What is said next is judged by itself."""
         self.talk, self.whom, self.written = [], None, None
 
+    async def shown_words(self) -> str:
+        return (await self.gateway.tabs.words())[:ON_SCREEN_CHARS].strip()
+
+    async def is_for_page(self, words: str) -> bool:
+        shown = await self.shown_words()
+        if not shown:
+            return False
+        question = f"The page:\n{shown}\n\nThe words: {words}\nyes or no?"
+        return "yes" in await self.ask_chat(IS_FOR_PAGE_PROMPT, question)
+
     async def write_down(self, sound: dict) -> str:
-        shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
-        page = ON_SCREEN.format(shown) if shown.strip() else ""
+        shown = await self.shown_words()
+        page = ON_SCREEN.format(shown) if shown else ""
         return await self.ask_chat(
             None, sound, page + TRANSCRIBE + (SPELL if page else "")
         )
@@ -533,8 +547,11 @@ class MiniCPMFront(SophonFront):
             if SGLIVE in heard:
                 return SGLIVE
             question = f"Heard: {await written}\n{before}\n{WHOM.format('')}"
-            read = await self.ask_chat(WHOM_PROMPT, question)
-            if SGLIVE in read:
+            read, is_for_page = await asyncio.gather(
+                self.ask_chat(WHOM_PROMPT, question), self.is_for_page(await written)
+            )
+            is_talk = re.search("person|phone", heard + read)
+            if SGLIVE in read or is_for_page and not is_talk:
                 return SGLIVE
             elif "nobody" not in heard + read:
                 return OTHERS

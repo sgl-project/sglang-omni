@@ -410,7 +410,11 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         speech = {"type": "response.output_text.delta", "delta": "I will bring it."}
 
         async def hear(
-            by_sound: str, by_text: str, second: str = "no", during: str = "person"
+            by_sound: str,
+            by_text: str,
+            second: str = "no",
+            during: str = "person",
+            page: str = "no",
         ) -> None:
             """The user says something, and the chat server is asked whom it was for."""
 
@@ -421,6 +425,8 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
                     said = during
                 elif system["content"] == minicpm55.IS_FOR_SGLIVE_PROMPT:
                     said = second
+                elif system["content"] == minicpm55.IS_FOR_PAGE_PROMPT:
+                    said = page
                 elif system["role"] != "system":
                     said = "the words"
                 reply = Mock()
@@ -457,6 +463,11 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             # A greeting or a short request looks like words for nobody at first.
             await hear("nobody", "nobody", "Yes")
             assert hooks.talk_for() == minicpm55.SGLIVE
+            # An order that begins with what happened looks like a remark, until the page shows what it is about.
+            for shown, whom in (("Flats", minicpm55.SGLIVE), ("", minicpm55.OTHERS)):
+                with patch.object(gateway.tabs, "words", AsyncMock(return_value=shown)):
+                    await hear("nobody", "audience", page="yes")
+                    assert await hooks.whom == whom
             # A talk is judged as a whole, until a pause or a request ends it.
             hooks.forget_talk()
             await hear("person", "person")
