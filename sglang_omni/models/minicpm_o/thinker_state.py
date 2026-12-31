@@ -17,6 +17,16 @@ from sglang_omni.scheduling.sglang_backend.request_data import (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class PendingPromptUpdate:
+    """A queued system instruction update waiting for its audio boundary."""
+
+    apply_from_ms: float
+    prompt_ids: tuple[int, ...]
+    instructions: str
+    update_id: int = 0
+
+
 @dataclass(kw_only=True)
 class ReplyUnit:
     """A unit since the latest reply began: its own ids and spans, so a cut before it can re-feed it as a listen unit, and while it is spoken, where its output begins and the sampler state from before it."""
@@ -68,6 +78,20 @@ class MiniCPMOThinkerSessionState:
     # Mid-session injected text waits for the next idle unit but is cleared on an interrupt.
     injected_token_ids: list[int] = field(default_factory=list)
     draft_token_ids: list[int] = field(default_factory=list)
+    # Leading system prompt token ids and text currently committed in the session before reference audio.
+    committed_prompt_ids: list[int] | None = None
+    committed_instructions: str = ""
+    # Queued instruction updates waiting for their audio boundary.
+    pending_prompt_updates: list[PendingPromptUpdate] = field(default_factory=list)
+    # Instructions and update ID of the prefix replacement currently staged for the in-flight unit.
+    pending_replacement_instructions: str | None = None
+    pending_replacement_update_id: int = 0
+    # Token count of one standard audio-only unit (<unit> plus audio placeholders), learned on unit 0.
+    unit_audio_token_count: int = 0
+    # Scheduler input-length limits observed via control validation when attached to an ARSessionBridge.
+    scheduler_max_req_len: int | None = None
+    scheduler_max_req_input_len: int | None = None
+    speculative_reserve_tokens: int = 0
     # note (MayDomine): FC (O5.5 agent slot protocol) session and per-unit state.
     fc_tools: list[dict[str, object]] = field(default_factory=list)
     fc_pending_events: list[dict[str, object]] = field(default_factory=list)
@@ -156,3 +180,5 @@ class DuplexUnitRequestData(SGLangARRequestData):
     # note (bianyutong): Prompt ids past the unit's own; the prefill accepts the leading ones the sampler would have produced.
     draft_token_ids: list[int] = field(default_factory=list)
     accepted_draft_count: int = 0
+    # Deferred instruction rejection payload emitted on this unit's result when a staged replacement cannot fit.
+    instruction_update_rejection: dict[str, str | int] | None = None

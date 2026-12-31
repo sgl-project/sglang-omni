@@ -398,6 +398,7 @@ class SpeechHooks(BatchedSessionHooks):
         is_speech_cut: bool,
         eos: bool,
         is_partial_unit: bool = False,
+        instruction_update_rejection: dict[str, str | int] | None = None,
         tool_calls: Sequence[dict[str, object]] = (),
     ) -> None:
         chunk, context = append.chunk, append.context
@@ -412,7 +413,7 @@ class SpeechHooks(BatchedSessionHooks):
         else:
             pass
         duration_ms = (len(pcm) // PCM16_BYTES_PER_SAMPLE) * 1000 / OUTPUT_SAMPLE_RATE
-        voice_payload = dict(
+        voice_payload: dict[str, object] = dict(
             text=text,
             pcm=pcm,
             end_of_turn=end_of_turn,
@@ -427,6 +428,10 @@ class SpeechHooks(BatchedSessionHooks):
             delegates=delegates,
             tool_calls=list(tool_calls),
         )
+        if instruction_update_rejection is not None:
+            voice_payload["instruction_update_rejection"] = instruction_update_rejection
+        else:
+            pass
         if talker_result.get("speak_probability") is not None:
             # note (MayDomine): Forward the thinker's P(speak) for offline threshold sweeps; absent on the legacy path.
             voice_payload["speak_probability"] = talker_result["speak_probability"]
@@ -511,6 +516,9 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                instruction_update_rejection=talker_result.get(
+                    "instruction_update_rejection"
+                ),
                 tool_calls=talker_result.get("tool_calls") or [],
             )
             appends[index].payload.data = None

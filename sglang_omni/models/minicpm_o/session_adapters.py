@@ -31,11 +31,13 @@ from sglang_omni.models.minicpm_o.components.streaming_perception import (
     UNIT_MS,
     UNIT_SAMPLES,
     PerceptionStepPlan,
+    encode_system_prompt,
 )
 from sglang_omni.models.minicpm_o.generation_defaults import duplex_sampling_defaults
 from sglang_omni.models.minicpm_o.hf_config import checkpoint_uses_hybrid_backbone
 from sglang_omni.models.minicpm_o.native_config import (
     MAX_DRAIN_UNITS,
+    THINKER_CONTEXT_LENGTH,
     MiniCPMODuplexPipelineConfig,
     MiniCPMODuplexSampling,
     MiniCPMODuplexWindow,
@@ -52,8 +54,10 @@ from sglang_omni.models.minicpm_o.special_tokens import (
 from sglang_omni.models.minicpm_o.thinker_state import (
     DuplexUnitRequestData,
     MiniCPMOThinkerSessionState,
+    PendingPromptUpdate,
     ReplyUnit,
 )
+from sglang_omni.pipeline.types import SessionControlRejectedError
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import (
     OutputChunk,
@@ -62,6 +66,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import (
+    CONFIGURE,
     CONTROL,
     INJECT_TEXT,
     INTERRUPT,
@@ -75,6 +80,7 @@ from sglang_omni.proto.tools import ToolResponse, tool_response_chunk, tool_resp
 from sglang_omni.scheduling.sglang_backend.ar_session import (
     ARSessionAdapter,
     ARSessionPreparation,
+    PrefixReplacement,
 )
 from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import EmbeddingSpan
@@ -87,6 +93,7 @@ from sglang_omni.serve.realtime.output import (
     AudioDelta,
     AudioFinished,
     FunctionCallFinished,
+    InstructionUpdateRejected,
     OutputEvent,
     ResponseFinished,
     ResponseStarted,
@@ -95,8 +102,10 @@ from sglang_omni.serve.realtime.output import (
     TextFinished,
     UnitDecision,
 )
+from sglang_omni.serve.realtime.schema import SessionConfiguration
 from sglang_omni.serve.realtime.types import (
     Capabilities,
+    OutputSink,
     ProtocolError,
     Unit,
     samples_to_ms,
@@ -111,6 +120,9 @@ STACKED_UNIT_IMAGES = 2
 DELEGATE_FUNCTION_NAME = "delegate"
 # note (cuzmi): The checkpoint's own task runner hands the model no longer result than this.
 MAX_CALL_OUTPUT_CHARS = 3000
+DEFAULT_INSTRUCTIONS = "Streaming Omni Conversation."
+APPLY_FROM_MS = "apply_from_ms"
+UPDATE_ID = "update_id"
 PROTOCOL_TOKENS = (*REQUIRED_SPECIAL_TOKENS, *DELEGATE_SPECIAL_TOKENS)
 # note (bianyutong): Eight digest bytes give the sampler a 64-bit seed per session, drawn from the server seed and the session's identity.
 NOISE_SEED_BYTES = 8
@@ -237,6 +249,7 @@ class ThinkerAdapter(ARSessionAdapter):
         rotary_embedding: RotaryEmbedding | None,
         random_seed: int,
         is_draft_enabled: bool,
+        max_context_tokens: int = THINKER_CONTEXT_LENGTH,
         canvas_mrope: bool = False,
     ) -> None:
         # note (MayDomine): the dense backbone uses full-width neox RoPE; a hybrid
@@ -258,6 +271,7 @@ class ThinkerAdapter(ARSessionAdapter):
         self.rotary_embedding: RotaryEmbedding | None = rotary_embedding
         self.random_seed: int = random_seed
         self.is_draft_enabled: bool = is_draft_enabled
+        self.max_context_tokens: int = max_context_tokens
         self.canvas_mrope: bool = canvas_mrope
         self.special: MiniCPMOSpecialTokenIds = resolve_special_token_ids(
             tokenizer, bad_token_ids=tuple(tokenizer.bad_token_ids)
@@ -296,6 +310,17 @@ class ThinkerAdapter(ARSessionAdapter):
         )
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        initial_instructions = request.params.get("instructions")
+        committed_prompt_ids = (
+            encode_system_prompt(self.tokenizer, initial_instructions)
+            if isinstance(initial_instructions, str)
+            else None
+        )
+        committed_instructions = (
+            initial_instructions
+            if isinstance(initial_instructions, str)
+            else DEFAULT_INSTRUCTIONS
+        )
         state = MiniCPMOThinkerSessionState(
             sampling=MiniCPMODuplexSampling.model_validate(
                 {
@@ -314,6 +339,8 @@ class ThinkerAdapter(ARSessionAdapter):
                 if self.is_draft_enabled
                 else None
             ),
+            committed_prompt_ids=committed_prompt_ids,
+            committed_instructions=committed_instructions,
         )
         if state.sampling.duplex_protocol == "fc":
             state.fc_tools = list(request.params.get("tools") or [])
@@ -323,6 +350,145 @@ class ThinkerAdapter(ARSessionAdapter):
 
     def close(self, session_identity: SessionIdentity) -> None:
         self.states.pop(session_identity, None)
+
+    def max_unit_input_tokens(
+        self,
+        max_new_tokens: int,
+        *,
+        max_req_len: int | None = None,
+        max_req_input_len: int | None = None,
+        speculative_reserve_tokens: int = 0,
+    ) -> int:
+        """Return the largest origin_input_ids length accepted by OmniScheduler for a unit."""
+        effective_max_req_len = (
+            self.max_context_tokens - 1 if max_req_len is None else max_req_len
+        )
+        effective_max_req_input_len = (
+            effective_max_req_len - 1
+            if max_req_input_len is None
+            else max_req_input_len
+        )
+        max_input_tokens = max(
+            0, effective_max_req_input_len - speculative_reserve_tokens
+        )
+        # validate_input_length rejects len(origin_input_ids) >= max_input_tokens.
+        max_prompt_tokens = max(0, max_input_tokens - 1)
+        max_decode_input_tokens = (
+            effective_max_req_len + 1 - max_new_tokens - speculative_reserve_tokens
+        )
+        return min(max_prompt_tokens, max_decode_input_tokens)
+
+    def validate_control(
+        self,
+        session_identity: SessionIdentity,
+        event: TimedChunk,
+        *,
+        retained_history_length: int,
+        max_req_len: int,
+        max_req_input_len: int,
+        speculative_reserve_tokens: int,
+    ) -> str | None:
+        if control_type(event) != CONFIGURE:
+            return None
+        else:
+            pass
+        instructions = event.payload.get("instructions")
+        if not isinstance(instructions, str):
+            return None
+        else:
+            pass
+        state = self.states[session_identity]
+        state.scheduler_max_req_len = max_req_len
+        state.scheduler_max_req_input_len = max_req_input_len
+        state.speculative_reserve_tokens = speculative_reserve_tokens
+        prompt_ids = encode_system_prompt(
+            self.tokenizer, instructions or DEFAULT_INSTRUCTIONS
+        )
+        if (
+            state.committed_prompt_ids is not None
+            and prompt_ids == state.committed_prompt_ids
+        ):
+            return None
+        else:
+            pass
+        max_total_input = self.max_unit_input_tokens(
+            state.sampling.max_new_tokens_per_unit,
+            max_req_len=max_req_len,
+            max_req_input_len=max_req_input_len,
+            speculative_reserve_tokens=speculative_reserve_tokens,
+        )
+        if state.is_prefix_pending or retained_history_length == 0:
+            im_end_len = len(
+                self.tokenizer.encode("<|im_end|>", add_special_tokens=False)
+            )
+            # Minimum unit-0 tokens after the system prompt: audio_start, audio_end, im_end, unit, and at least one audio token.
+            # Pending backend or injected tokens are only drained on idle units, so their exact budget is enforced at build time.
+            min_unit0_tail = 4 + im_end_len
+            min_required = len(prompt_ids) + min_unit0_tail
+            if min_required > max_total_input:
+                return (
+                    f"instructions require at least {min_required} tokens, "
+                    f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                )
+            else:
+                return None
+        else:
+            committed_prompt_ids = (
+                state.committed_prompt_ids
+                if state.committed_prompt_ids is not None
+                else encode_system_prompt(self.tokenizer, DEFAULT_INSTRUCTIONS)
+            )
+            old_length = len(committed_prompt_ids)
+            if state.kept_token_count is not None:
+                effective_retained = state.kept_token_count
+                effective_unit_starts = [
+                    start
+                    for start in state.unit_starts
+                    if start < state.kept_token_count
+                ]
+                extra_prefix_tokens = len(state.refill_token_ids)
+            else:
+                effective_retained = retained_history_length
+                effective_unit_starts = state.unit_starts
+                extra_prefix_tokens = 0
+            if self.silence_unit_plan is not None:
+                unit_plan_tokens = len(self.silence_unit_plan["token_ids"])
+            elif state.unit_audio_token_count > 0:
+                unit_plan_tokens = state.unit_audio_token_count
+            else:
+                unit_plan_tokens = 2
+            interrupt_suffix_tokens = (
+                1 if state.is_interrupt_pending and not state.is_turn_ended else 0
+            )
+            # Pending backend or injected tokens are only drained when the unit is idle, so exact pending-token overflow is handled at prefix-replacement time.
+            next_unit_tokens = (
+                extra_prefix_tokens + 1 + unit_plan_tokens + interrupt_suffix_tokens
+            )
+            rebuilt_history_length = effective_retained + len(prompt_ids) - old_length
+            history_capacity = max_total_input - next_unit_tokens
+            if rebuilt_history_length <= history_capacity:
+                return None
+            elif self.window.sliding_window_mode == "off":
+                return (
+                    f"instructions require {rebuilt_history_length + next_unit_tokens} tokens, "
+                    f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                )
+            else:
+                droppable_tokens = (
+                    effective_unit_starts[-1] - effective_unit_starts[0]
+                    if len(effective_unit_starts) >= 2
+                    else 0
+                )
+                if rebuilt_history_length - droppable_tokens <= history_capacity:
+                    return None
+                else:
+                    min_total = (
+                        rebuilt_history_length - droppable_tokens + next_unit_tokens
+                    )
+                    return (
+                        f"instructions require at least {min_total} tokens after history trimming, "
+                        f"exceeding maximum allowed input length ({max_total_input} tokens)"
+                    )
 
     def control(self, session_identity: SessionIdentity, event: TimedChunk) -> None:
         if control_type(event) == INTERRUPT:
@@ -353,6 +519,50 @@ class ThinkerAdapter(ARSessionAdapter):
                 self.cut_reply(state, keep_through_unit_of(event))
             else:
                 # note (ruoyu): The truncate names a reply that ended, but the model may already have begun the next one, whose units the client will hear.
+                pass
+        elif control_type(event) == CONFIGURE:
+            state = self.states[session_identity]
+            instructions = event.payload.get("instructions")
+            if isinstance(instructions, str):
+                if state.committed_prompt_ids is None:
+                    state.committed_prompt_ids = encode_system_prompt(
+                        self.tokenizer, DEFAULT_INSTRUCTIONS
+                    )
+                    state.committed_instructions = DEFAULT_INSTRUCTIONS
+                else:
+                    pass
+                effective_instructions = instructions or DEFAULT_INSTRUCTIONS
+                prompt_ids = encode_system_prompt(
+                    self.tokenizer, effective_instructions
+                )
+                raw_apply_from = event.payload.get(APPLY_FROM_MS, 0.0)
+                apply_from_ms = (
+                    float(raw_apply_from)
+                    if isinstance(raw_apply_from, (int, float))
+                    else 0.0
+                )
+                raw_update_id = event.payload.get(UPDATE_ID, 0)
+                update_id = (
+                    raw_update_id
+                    if isinstance(raw_update_id, int)
+                    and not isinstance(raw_update_id, bool)
+                    else 0
+                )
+                state.draft_token_ids = []
+                state.pending_prompt_updates = [
+                    queued
+                    for queued in state.pending_prompt_updates
+                    if queued.apply_from_ms < apply_from_ms
+                ]
+                state.pending_prompt_updates.append(
+                    PendingPromptUpdate(
+                        apply_from_ms=apply_from_ms,
+                        prompt_ids=tuple(prompt_ids),
+                        instructions=effective_instructions,
+                        update_id=update_id,
+                    )
+                )
+            else:
                 pass
         elif event.format == TOOL_RESPONSE:
             state = self.states[session_identity]
@@ -508,13 +718,39 @@ class ThinkerAdapter(ARSessionAdapter):
             for position in dropped_positions:
                 state.reply_units[position].is_spoken = False
 
+    def take_pending_prompt(
+        self, state: MiniCPMOThinkerSessionState, unit_start_ms: float
+    ) -> PendingPromptUpdate | None:
+        """Consume all queued instruction updates due by unit_start_ms and return the latest distinct update."""
+        latest_update: PendingPromptUpdate | None = None
+        remaining: list[PendingPromptUpdate] = []
+        for queued in state.pending_prompt_updates:
+            if queued.apply_from_ms <= unit_start_ms:
+                latest_update = queued
+            else:
+                remaining.append(queued)
+        state.pending_prompt_updates = remaining
+        if (
+            latest_update is None
+            or list(latest_update.prompt_ids) == state.committed_prompt_ids
+        ):
+            return None
+        else:
+            return latest_update
+
     def prepare_unit(
         self,
         session_identity: SessionIdentity,
         chunk: TimedChunk,
         payload: StagePayload,
     ) -> ARSessionPreparation:
+        if chunk.eos and chunk.duration_ms == 0:
+            return ARSessionPreparation()
+        else:
+            pass
         state = self.states[session_identity]
+        state.pending_replacement_instructions = None
+        state.pending_replacement_update_id = 0
         kept_token_count = state.kept_token_count
         state.kept_token_count = None
         if kept_token_count is not None:
@@ -523,7 +759,104 @@ class ThinkerAdapter(ARSessionAdapter):
             ]
         else:
             pass
-        return ARSessionPreparation(kept_token_count=kept_token_count)
+        prefix_replacement: PrefixReplacement | None = None
+        if not state.is_prefix_pending and state.pending_prompt_updates:
+            pending_update = self.take_pending_prompt(state, chunk.t_start_ms)
+            if pending_update is not None:
+                assert state.committed_prompt_ids is not None
+                prefix_replacement = PrefixReplacement(
+                    old_length=len(state.committed_prompt_ids),
+                    new_token_ids=pending_update.prompt_ids,
+                )
+                state.pending_replacement_instructions = pending_update.instructions
+                state.pending_replacement_update_id = pending_update.update_id
+            else:
+                pass
+        else:
+            pass
+        return ARSessionPreparation(
+            kept_token_count=kept_token_count,
+            prefix_replacement=prefix_replacement,
+        )
+
+    def can_fit_prefix_replacement(
+        self,
+        session_identity: SessionIdentity,
+        request_data: DuplexUnitRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+    ) -> bool:
+        if rebuilt_history_length <= history_capacity:
+            return True
+        elif self.window.sliding_window_mode == "off":
+            return False
+        else:
+            state = self.states[session_identity]
+            droppable_tokens = (
+                state.unit_starts[-1] - state.unit_starts[0]
+                if len(state.unit_starts) >= 2
+                else 0
+            )
+            return rebuilt_history_length - droppable_tokens <= history_capacity
+
+    def on_prefix_replacement_committed(
+        self, session_identity: SessionIdentity, replacement: PrefixReplacement
+    ) -> None:
+        state = self.states[session_identity]
+        delta = len(replacement.new_token_ids) - replacement.old_length
+        state.committed_prompt_ids = list(replacement.new_token_ids)
+        if state.pending_replacement_instructions is not None:
+            state.committed_instructions = state.pending_replacement_instructions
+            state.pending_replacement_instructions = None
+        else:
+            pass
+        state.pending_replacement_update_id = 0
+        state.unit_starts = [start + delta for start in state.unit_starts]
+        for reply_unit in state.reply_units:
+            reply_unit.kept_token_count += delta
+
+    def on_prefix_replacement_rejected(
+        self,
+        session_identity: SessionIdentity,
+        request_data: DuplexUnitRequestData,
+        replacement: PrefixReplacement,
+        rebuilt_history_length: int,
+        history_capacity: int,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        state = self.states[session_identity]
+        rejected_update_id = state.pending_replacement_update_id
+        state.pending_replacement_instructions = None
+        state.pending_replacement_update_id = 0
+        if reason is None:
+            unit_tokens = len(request_data.req.origin_input_ids)
+            max_allowed_tokens = history_capacity + unit_tokens
+            if self.window.sliding_window_mode == "off":
+                required_tokens = rebuilt_history_length + unit_tokens
+                reason = (
+                    f"instructions require {required_tokens} input tokens, "
+                    f"exceeding maximum allowed input length ({max_allowed_tokens} tokens)"
+                )
+            else:
+                droppable_tokens = (
+                    state.unit_starts[-1] - state.unit_starts[0]
+                    if len(state.unit_starts) >= 2
+                    else 0
+                )
+                min_required = rebuilt_history_length - droppable_tokens + unit_tokens
+                reason = (
+                    f"instructions require at least {min_required} input tokens after history trimming, "
+                    f"exceeding maximum allowed input length ({max_allowed_tokens} tokens)"
+                )
+        else:
+            pass
+        request_data.instruction_update_rejection = {
+            "reason": reason,
+            "instructions": state.committed_instructions,
+            "update_id": rejected_update_id,
+        }
 
     def finish_input(
         self, session_identity: SessionIdentity, payload: StagePayload
@@ -569,6 +902,17 @@ class ThinkerAdapter(ARSessionAdapter):
         silence_unit_plan = plan.get("silence_unit_plan")
         if silence_unit_plan is not None:
             self.silence_unit_plan = silence_unit_plan
+        else:
+            pass
+        audio_spans = [
+            span for span in plan["embedding_spans"] if span["modality"] == "audio"
+        ]
+        if audio_spans:
+            last_audio_span = audio_spans[-1]
+            # One standard audio-only unit carries the unit marker plus its audio placeholder tokens.
+            state.unit_audio_token_count = (
+                1 + last_audio_span["token_end"] - last_audio_span["token_start"]
+            )
         else:
             pass
         is_interrupted = state.is_interrupt_pending
@@ -623,7 +967,60 @@ class ThinkerAdapter(ARSessionAdapter):
             state.injected_token_ids = []
         else:
             pending_token_ids = []
-        own_token_ids = [*plan["token_ids"], *pending_token_ids]
+        instruction_update_rejection: dict[str, str | int] | None = None
+        prompt_delta = 0
+        if state.is_prefix_pending and state.pending_prompt_updates:
+            pending_update = self.take_pending_prompt(state, chunk.t_start_ms)
+        else:
+            pending_update = None
+        if pending_update is not None:
+            assert state.committed_prompt_ids is not None
+            new_prompt_ids = list(pending_update.prompt_ids)
+            old_length = len(state.committed_prompt_ids)
+            rebuilt_input_tokens = (
+                len(new_prompt_ids)
+                + (len(plan["token_ids"]) - old_length)
+                + len(pending_token_ids)
+            )
+            max_unit0_input_tokens = self.max_unit_input_tokens(
+                sampling.max_new_tokens_per_unit,
+                max_req_len=state.scheduler_max_req_len,
+                max_req_input_len=state.scheduler_max_req_input_len,
+                speculative_reserve_tokens=state.speculative_reserve_tokens,
+            )
+            if rebuilt_input_tokens > max_unit0_input_tokens:
+                reason = (
+                    f"instructions require {rebuilt_input_tokens} input tokens, "
+                    f"exceeding maximum allowed input length ({max_unit0_input_tokens} tokens)"
+                )
+                logger.warning(
+                    f"Session {session_identity.id}: rejecting pre-unit-0 instruction update ({reason}); keeping existing instructions"
+                )
+                instruction_update_rejection = {
+                    "reason": reason,
+                    "instructions": state.committed_instructions,
+                    "update_id": pending_update.update_id,
+                }
+                plan_token_ids = plan["token_ids"]
+                plan_spans_at_zero = plan_embedding_spans(plan, 0)
+            else:
+                delta = len(new_prompt_ids) - old_length
+                prompt_delta = delta
+                plan_token_ids = [*new_prompt_ids, *plan["token_ids"][old_length:]]
+                plan_spans_at_zero = [
+                    EmbeddingSpan(
+                        start=span.start + delta,
+                        end=span.end + delta,
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in plan_embedding_spans(plan, 0)
+                ]
+                state.committed_prompt_ids = new_prompt_ids
+                state.committed_instructions = pending_update.instructions
+        else:
+            plan_token_ids = plan["token_ids"]
+            plan_spans_at_zero = plan_embedding_spans(plan, 0)
+        own_token_ids = [*plan_token_ids, *pending_token_ids]
         if is_listen_forced:
             # note (bianyutong): A forced listen ends the unit at its first token, so no draft can be accepted.
             draft_token_ids = []
@@ -648,12 +1045,19 @@ class ThinkerAdapter(ARSessionAdapter):
             unit_token_index=len(prefix)
             + max(
                 index
-                for index, token_id in enumerate(plan["token_ids"])
+                for index, token_id in enumerate(plan_token_ids)
                 if token_id == self.special.unit
             ),
             unit_embedding_spans=[
                 *refill_embedding_spans,
-                *plan_embedding_spans(plan, len(prefix)),
+                *(
+                    EmbeddingSpan(
+                        start=span.start + len(prefix),
+                        end=span.end + len(prefix),
+                        input_embeds=span.input_embeds,
+                    )
+                    for span in plan_spans_at_zero
+                ),
             ],
             is_listen_forced=is_listen_forced,
             is_interrupted=is_interrupted,
@@ -662,12 +1066,13 @@ class ThinkerAdapter(ARSessionAdapter):
             noise_unit_index=noise_unit_index,
             # note (cuzmi): A cut re-feeds a unit from these ids, so the result it read stays read.
             perception_token_ids=own_token_ids,
-            perception_embedding_spans=plan_embedding_spans(plan, 0),
+            perception_embedding_spans=plan_spans_at_zero,
             is_turn_ended_at_start=state.is_turn_ended,
             generated_history_at_start=list(state.generated_history),
             draft_token_ids=draft_token_ids,
+            instruction_update_rejection=instruction_update_rejection,
             unit_mrope_positions=self.unit_canvas_positions(
-                token_ids, plan, len(prefix)
+                token_ids, plan, len(prefix) + prompt_delta
             ),
         )
 
@@ -694,6 +1099,7 @@ class ThinkerAdapter(ARSessionAdapter):
             or state.is_listen_held
             or state.force_listen_counter < sampling.force_listen_count
             or state.kept_token_count is not None
+            or bool(state.pending_prompt_updates)
             or (
                 state.is_turn_ended
                 and bool(state.backend_token_ids or state.injected_token_ids)
@@ -916,7 +1322,7 @@ class ThinkerAdapter(ARSessionAdapter):
             state.is_latest_reply_ended = True
         else:
             pass
-        data.stage_payload.data = dict(
+        result_payload: dict[str, object] = dict(
             # note (cuzmi): The talker conditions pair one to one, in order, with the generated ids.
             talker_conditions=list(compress(data.talker_conditions, is_spoken)),
             text=self.tokenizer.decode(
@@ -931,14 +1337,21 @@ class ThinkerAdapter(ARSessionAdapter):
             hears_user=data.hears_user,
             delegates=tasks,
         )
+        if data.instruction_update_rejection is not None:
+            result_payload["instruction_update_rejection"] = (
+                data.instruction_update_rejection
+            )
+        else:
+            pass
         if state.speak_probability is not None:
             # note (MayDomine): Reported when binary or log_prob computed it, so a
             # threshold can be swept offline; absent on the untouched legacy path.
             # The speech stage forwards it through the voice chunk to the
             # realtime UnitDecision event (sglang.unit.decision) in recordings.
-            data.stage_payload.data["speak_probability"] = state.speak_probability
+            result_payload["speak_probability"] = state.speak_probability
         else:
             pass
+        data.stage_payload.data = result_payload
         return data.stage_payload
 
     def fc_event_token_ids(self, state: MiniCPMOThinkerSessionState) -> list[int]:
@@ -1386,6 +1799,12 @@ class ThinkerAdapter(ARSessionAdapter):
             delegates=[],
             tool_calls=tool_calls,
         )
+        if data.instruction_update_rejection is not None:
+            data.stage_payload.data["instruction_update_rejection"] = (
+                data.instruction_update_rejection
+            )
+        else:
+            pass
         if state.speak_probability is not None:
             data.stage_payload.data["speak_probability"] = state.speak_probability
         else:
@@ -1695,15 +2114,45 @@ class OutputConverter:
             )
         else:
             pass
+        rejection = value.get("instruction_update_rejection")
+        if not is_partial and isinstance(rejection, dict):
+            raw_update_id = rejection.get("update_id", 0)
+            rejected_update_id = (
+                raw_update_id
+                if isinstance(raw_update_id, int)
+                and not isinstance(raw_update_id, bool)
+                else 0
+            )
+            events.append(
+                InstructionUpdateRejected(
+                    message=str(rejection["reason"]),
+                    instructions=str(rejection["instructions"]),
+                    rejected_update_id=rejected_update_id,
+                )
+            )
+        else:
+            pass
         return events
 
 
 class RealtimeAdapter(CoordinatorAdapter):
-    """The coordinator adapter with the client stop, the client truncate, mid-session text injection, and the client's answers to the calls of a native duplex reply."""
+    """The coordinator adapter with the client stop, the client truncate, hot instruction updates, mid-session text injection, and the client's answers to the calls of a native duplex reply."""
 
     output_converter: OutputConverter
     has_pending_injection: bool = False
+    current_instructions: str = DEFAULT_INSTRUCTIONS
+    instruction_update_serial: int = 0
+    latest_instruction_update_id: int = 0
     barge_in_detector: BargeInDetector | None = None
+
+    async def open(
+        self, session_id: str, config: SessionConfiguration, emit: OutputSink
+    ) -> None:
+        self.has_pending_injection = False
+        self.current_instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
+        self.instruction_update_serial = 0
+        self.latest_instruction_update_id = 0
+        await super().open(session_id, config, emit)
 
     async def process(self, unit: Unit) -> int:
         detector = self.barge_in_detector
@@ -1720,6 +2169,57 @@ class RealtimeAdapter(CoordinatorAdapter):
         else:
             pass
         return await super().process(unit)
+
+    async def update_at_input(
+        self, config: SessionConfiguration, accepted_samples: int
+    ) -> None:
+        """Replace the session's system instructions from the first unit containing input received after this update."""
+        assert self.session_identity is not None
+        instructions = config.get("instructions") or DEFAULT_INSTRUCTIONS
+        if instructions != self.current_instructions:
+            apply_from_ms = samples_to_ms(accepted_samples, SAMPLE_RATE)
+            update_id = self.instruction_update_serial + 1
+            self.instruction_update_serial = update_id
+            try:
+                await self.client.control_session(
+                    self.session_identity,
+                    TimedChunk(
+                        CONTROL,
+                        0,
+                        0,
+                        0,
+                        {
+                            "type": CONFIGURE,
+                            "instructions": instructions,
+                            APPLY_FROM_MS: apply_from_ms,
+                            UPDATE_ID: update_id,
+                        },
+                        format=SESSION_CONTROL,
+                    ),
+                    stages=[THINKER_STAGE],
+                )
+            except SessionControlRejectedError as exc:
+                raise ProtocolError(
+                    "invalid_request", str(exc), "session.instructions"
+                ) from exc
+            self.current_instructions = instructions
+            self.latest_instruction_update_id = update_id
+        else:
+            pass
+
+    def restore_instructions(
+        self, instructions: str, *, rejected_update_id: int
+    ) -> bool:
+        """Restore tracked instructions only when the rejected update ID matches the latest update."""
+        if (
+            rejected_update_id > 0
+            and self.latest_instruction_update_id == rejected_update_id
+        ):
+            self.current_instructions = instructions
+            self.latest_instruction_update_id = 0
+            return True
+        else:
+            return False
 
     async def finish_tail(self, last_unit: Unit, max_tail_units: int) -> None:
         """Feed bounded silence so the reply can end without more client audio."""
@@ -1987,7 +2487,7 @@ def build_realtime_deployment(
         default_instructions = (
             FC_DEFAULT_INSTRUCTIONS
             if sampling.get("duplex_protocol") == "fc"
-            else "Streaming Omni Conversation."
+            else DEFAULT_INSTRUCTIONS
         )
         params: dict[str, object] = {
             "instructions": session.get("instructions") or default_instructions,
@@ -2057,6 +2557,7 @@ def build_realtime_deployment(
         tail_policy="pad",
         supports_natural_finish=True,
         supports_reference_audio=True,
+        supports_instruction_updates=True,
         supports_text_injection=True,
         supports_truncate=True,
         supports_cancel=True,
