@@ -259,9 +259,10 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		items = append(items, item)
 		if a.canUseMeetingVoice() {
 			items = append(items, &mygo.MenuItem{
-				Label:   i18n.T("System audio control"),
-				ToolTip: i18n.T("Say “SGLive” followed by a request. Review each request on this Mac before sending it."),
-				Type:    mygo.MenuItemCheckbox, Checked: a.meetingVoice != nil, Click: act(a.toggleMeetingVoice),
+				Label: i18n.T("System audio control"),
+				ToolTip: i18n.Platform("Say “SGLive” followed by a request. Review each request on this Mac before sending it.",
+					"Say “SGLive” followed by a request. Review each request on this PC before sending it."),
+				Type: mygo.MenuItemCheckbox, Checked: a.meetingVoice != nil, Click: act(a.toggleMeetingVoice),
 			})
 		}
 	}
@@ -401,7 +402,8 @@ var setDockShown = func(a *app, shown bool) {
 func (a *app) applyDock() { setDockShown(a, !a.prefs.General.HideDock) }
 
 func meetingCommandDialog(command, speaker string) mygo.MessageOptions {
-	detail := i18n.T("This came from system audio. SGLive may share your screen with the configured model and control this Mac. Busy tasks will not be interrupted.")
+	detail := i18n.Platform("This came from system audio. SGLive may share your screen with the configured model and control this Mac. Busy tasks will not be interrupted.",
+		"This came from system audio. SGLive may share your screen with the configured model and control this PC. Busy tasks will not be interrupted.")
 	if meeting.IsNumberedSpeaker(speaker) {
 		detail += "\n" + i18n.T("Estimated speaker %s (identity not verified)", speaker[1:])
 	}

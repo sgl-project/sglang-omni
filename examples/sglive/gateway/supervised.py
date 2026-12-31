@@ -272,6 +272,7 @@ class SupervisedServer(uvicorn.Server):
             or gateway.composing
             or gateway.speech
             or gateway.input_stop is not None
+            or gateway.running_stop is not None
             or gateway.pending_change is not None
             or gateway.held_change is not None
             or (gateway.offer is not None and time.monotonic() < gateway.offer[1])

@@ -78,6 +78,10 @@ jobs:
             tests/test_shipped_packages.py tests/test_turn_timeline.py \
             tests/test_front_frames.py tests/test_speaker.py
 
+      - name: Test SGLive meeting protocol and busy states
+        working-directory: examples/sglive
+        run: python -m pytest -q tests/test_supervised_meeting.py
+
   sglive-browser-guards:
     needs: [playback-test]
     if: needs.playback-test.outputs.run_browser_guards == 'true'
@@ -127,3 +131,20 @@ jobs:
             echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."
             exit 1
           fi
+
+  sglive-meeting-bar:
+    needs: [playback-test]
+    if: needs.playback-test.outputs.run_browser_guards == 'true'
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test reviewed meeting requests with native stand-ins
+        working-directory: examples/sglive
+        run: |
+          python -m pip install -r ../../Voxt/scripts/sglive/requirements.txt
+          python -m pip install pytest
+          python -m pytest -q tests/test_supervised_bar.py::test_reviewed_meeting_request_only_starts_an_idle_native_task

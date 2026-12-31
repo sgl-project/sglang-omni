@@ -71,6 +71,7 @@ def test_reviewed_meeting_speech_cannot_answer_a_question_or_approval() -> None:
                 ("pending_confirm", asyncio.Future()),
                 ("speech", [b"pcm"]),
                 ("input_stop", asyncio.Future()),
+                ("running_stop", Mock()),
                 ("offer", (Mock(), time.monotonic() + 60)),
             ):
                 previous = getattr(gateway, state)
