@@ -20,6 +20,7 @@
 namespace moss {
 
 namespace mx = mlx::core;
+using omni_common::CollapseTokenLoop;
 using omni_common::DraftStatistics;
 using omni_common::FinishReason;
 using omni_common::GenerationCancelled;
@@ -241,7 +242,7 @@ std::vector<SpeakerSegment> ParseSegments(const std::string &text,
     segment.text = segment_text;
     segments.push_back(std::move(segment));
   }
-  if (segments.empty()) {
+  if (segments.empty() && !text.empty()) {
     SpeakerSegment segment;
     segment.start_seconds = offset_seconds;
     segment.end_seconds = offset_seconds + std::max(duration_seconds, 0.0);
@@ -624,8 +625,10 @@ bool MossTranscriber::Commit(ChunkOutput &output, int token_id,
   } else {
   }
   output.output_ids.push_back(token_id);
-  if (options.stop_on_token_loop &&
-      (IsTokenLoop(output.output_ids) || IsTagLoop(output.output_ids))) {
+  output.stopped_on_token_loop =
+      options.stop_on_token_loop && IsTokenLoop(output.output_ids);
+  if (output.stopped_on_token_loop ||
+      (options.stop_on_token_loop && IsTagLoop(output.output_ids))) {
     output.finish_reason = FinishReason::kStop;
     return true;
   } else {
@@ -637,8 +640,16 @@ TranscriptionResult
 MossTranscriber::ChunkResult(const ChunkOutput &output, int sample_count,
                              double offset_seconds,
                              const DraftStatistics &draft_statistics) const {
-  const std::string raw_text =
-      StripUnicodeWhitespace(tokenizer_.Decode(output.output_ids, true));
+  std::string raw_text = StripUnicodeWhitespace(tokenizer_.Decode(
+      output.stopped_on_token_loop ? CollapseTokenLoop(output.output_ids)
+                                   : output.output_ids,
+      true));
+  // Note (XXXXRT666): one copy of a digit loop, the 2.0.0.1 of 2.0.0.1.1.1.1,
+  // would read as a dictated version number.
+  if (output.stopped_on_token_loop && IsTagsOnly(raw_text)) {
+    raw_text.clear();
+  } else {
+  }
   TranscriptionResult result;
   result.text = OffsetTimestampTags(raw_text, offset_seconds);
   result.segments =
