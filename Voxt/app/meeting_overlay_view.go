@@ -98,6 +98,8 @@ func textLines(s, font string, size float32, weight int, width float32) float32 
 func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, over bool, room int) meetingOverlayModel {
 	model := meetingOverlayModel{FaceW: meetingCardW, Radius: meetingCardRadius}
 	switch state.Shape {
+	case meetingShapeChat:
+		model.FaceW = max(model.FaceW, state.Size.W)
 	case meetingShapeMemo, meetingShapePill:
 		over = over || menu != meetingMenuNone
 		model.FaceW, model.Radius = meetingPillWidth(state, over), meetingPillRadius
@@ -114,21 +116,22 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	switch {
 	case state.Question != nil:
 		body = meetingCardTitleH + 2 + meetingCardSubH + meetingCardAskGap + meetingCardBtnH + 12
-	case state.Saved:
+	case state.Saved, state.Unfinished:
 		body = meetingCardBtnH + 12
 	case model.MemoLines:
 		body = meetingMemoHeight(state, float32(model.FaceW-2*meetingMemoPadX))
 	case model.Radius == meetingPillRadius:
 	case state.Shape == meetingShapeStrip:
 		// As high before the first words as with them.
-		body = meetingCaptionLineH + meetingCaptionBottom - meetingCaptionUp
+		scale := float32(state.Scale)
+		body = meetingCaptionLineH*scale + meetingCaptionBottom - meetingCaptionUp
 		if state.TargetTitle != "" && !state.OnlyTranslation {
-			body += 4 + meetingCaptionSubH
+			body += 4 + meetingCaptionSubH*scale
 		}
 	case state.Note != "":
-		body = meetingCardTitleH + meetingCardPadX
+		body = meetingCardTitleH*float32(state.Scale) + meetingCardPadX
 	default:
-		width := float32(meetingCardW - 2*meetingCardPadX)
+		width := float32(model.FaceW - 2*meetingCardPadX)
 		if !state.NoSpeakers {
 			width -= meetingCardBarW + meetingCardBarGap
 		}
@@ -147,6 +150,9 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 		}
 	}
 	model.FaceH = min(meetingCardRowH+int(math.Ceil(float64(body))), meetingCardMaxH)
+	if state.resizes() && state.Size.H > 0 {
+		model.FaceH = max(state.Size.H, meetingCardMinH+model.NoticeH)
+	}
 	model.MenuW, model.MenuH = meetingMenuSize(state, menu)
 	model.Width = max(model.FaceW, model.MenuW+meetingCardPadX) + 2*layout.Pad
 	model.Height = model.FaceH + model.MenuH + 2*layout.Pad
@@ -182,28 +188,30 @@ func meetingPillWidth(state meetingOverlayViewState, over bool) int {
 }
 
 func meetingMemoHeight(state meetingOverlayViewState, width float32) float32 {
+	scale := float32(state.Scale)
 	if len(state.Rows) == 0 {
-		return meetingCardLineH + 12
+		return meetingCardLineH*scale + 12
 	}
 	height := float32(12 + meetingMemoGap*(len(state.Rows)-1))
 	for _, row := range state.Rows {
-		height += meetingCardLineH * textLines(row.Text, state.Font, 13, 0, width)
+		height += meetingCardLineH * scale * textLines(row.Text, state.Font, 13*scale, 0, width)
 	}
 	return height
 }
 
 func meetingLinesHeight(state meetingOverlayViewState, width float32) float32 {
+	scale := float32(state.Scale)
 	height := float32(12)
 	for index, row := range state.Rows {
 		if index > 0 {
 			height += meetingCardGap
 		}
 		if row.First && row.Who != "" {
-			height += meetingCardSubH
+			height += meetingCardSubH * scale
 		}
-		height += meetingCardLineH * textLines(row.Text, state.Font, 13, 0, width)
+		height += meetingCardLineH * scale * textLines(row.Text, state.Font, 13*scale, 0, width)
 		if row.Translation != "" {
-			height += 1 + meetingCardSubH*textLines(row.Translation, "", 12, 0, width)
+			height += 1 + meetingCardSubH*scale*textLines(row.Translation, "", 12*scale, 0, width)
 		}
 	}
 	return height

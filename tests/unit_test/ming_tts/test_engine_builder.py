@@ -16,6 +16,7 @@ def adjust_overrides(key: str, value: Any) -> dict[str, Any]:
     overrides: dict[str, Any] = {
         "disable_overlap_schedule": True,
         "disable_radix_cache": True,
+        "max_running_requests": 8,
         key: value,
     }
     MingTtsEngineBuilder().adjust_overrides(overrides)
@@ -94,7 +95,9 @@ def test_ming_tts_default_policy_passes_validation_on_cuda(
     )
 
     monkeypatch.setattr(
-        engine_builder_module, "current_platform", SimpleNamespace(is_cuda=lambda: True)
+        engine_builder_module,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: True, is_cpu=lambda: False),
     )
     builder = MingTtsEngineBuilder()
     builder.context_length = 8192

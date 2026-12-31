@@ -6,10 +6,11 @@ import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway.executor import browser, prompts
+from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
-from patching import patch_all
+from gateway.model_profiles import model_profile
+from patching import FakeObservation, patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -41,9 +42,21 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
                 ]
             ),
         )
+        page.title = AsyncMock(return_value="Test window")
+        page.apps_on_other_screens = Mock(return_value=[])
+        page.screen_stream = Mock(generation=0)
+        page.observation.side_effect = (
+            lambda target, permission, current: FakeObservation(
+                page, target, permission
+            )
+        )
+        page.windows_on_screen = Mock(return_value="")
+        page.stop_capture = AsyncMock()
         emit = AsyncMock()
         agent = Executor("", "test", Tabs([page]), emit, AsyncMock(return_value=True))
         agent.allowed = AsyncMock(return_value=True)
+        agent.listed_place = Mock(return_value=None)
+        agent.moved_on = AsyncMock(return_value=False)
         agent.screen_note = AsyncMock(return_value="")
         actions = iter(
             [
@@ -98,7 +111,7 @@ def test_a_scroll_at_a_place_on_a_moving_page(
     patch_all(monkeypatch, "executor", "DESKTOP", True)
     monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
-    place = "960 512" if prompts.uses_pixel_coordinates(model) else "750 500"
+    place = "960 512" if model_profile(model).pixel_coordinates else "750 500"
     texts = []
 
     def shot(**kwargs) -> bytes:
@@ -120,11 +133,18 @@ def test_a_scroll_at_a_place_on_a_moving_page(
         elements=AsyncMock(return_value=[]),
         pointer_position=Mock(return_value=(350, 500)),
         apps_on_other_screens=Mock(return_value=[]),
+        windows_on_screen=Mock(return_value=""),
         action_hits=AsyncMock(return_value=(None,)),
         buttons_within=Mock(return_value=[]),
         security_switch=Mock(return_value=None),
         act=AsyncMock(return_value={"desktop_point": (850, 600)}),
     )
+    page.title = AsyncMock(return_value="Test window")
+    page.screen_stream = Mock(generation=0)
+    page.observation.side_effect = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
+    page.stop_capture = AsyncMock()
     emit = AsyncMock()
 
     async def run() -> None:
@@ -151,6 +171,8 @@ def test_actual_pointer_and_accessibility_click(
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.clicked = {}
+    page.dispatching = False
+    page.action_generation = 0
     page.check = Mock()
     page.monitor = Mock(generation=target.generation)
     event = object()

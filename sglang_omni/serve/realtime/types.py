@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from typing import Protocol, get_args
+from typing import Literal, Protocol, get_args
 
 from sglang_omni.pipeline.types import SessionIdleTimeoutError, SessionOutputBudgetError
 from sglang_omni.profiler.duplex_events import SessionUnitReadyObservation
@@ -124,12 +124,14 @@ class Capabilities:
     engine_options: tuple[str, ...] = ()
     # The functions the session asks the client to run, which the client may declare as tools.
     function_names: tuple[str, ...] = ()
+    accepts_client_tools: bool = False
     supports_reference_audio: bool = False
     # Note (Junnan Li): The fields of session.sglang.avatar the deployment's nodes render by.
     avatar_settings: tuple[AvatarSetting, ...] = ()
     voices: tuple[str, ...] = ()
     supports_instruction_updates: bool = False
     supports_sampling_updates: bool = False
+    supports_text_injection: bool = False
     supports_truncate: bool = False
     supports_cancel: bool = False
     supports_client_commit: bool = False
@@ -151,6 +153,9 @@ class Capabilities:
     # note (bianyutong): Draining needs a separate empty EOS because only audio receives a unit receipt.
     separate_audio_eos: bool = False
     ordered_tool_inputs: bool = False
+    supports_tentative_barge_in: bool = False
+    # Whether the session logs how far its answers lag its input; for units answered one for one.
+    reports_unit_lateness: bool = False
 
     def __post_init__(self) -> None:
         if self.interaction not in get_args(Interaction):
@@ -239,6 +244,7 @@ class Capabilities:
             supports_cancel=self.supports_cancel,
             supports_resume=False,
             supports_priority_output_control=self.supports_priority_output_control,
+            supports_tentative_barge_in=self.supports_tentative_barge_in,
             partial_style=self.partial_style,
             pressure_policy="reject",
             strict_order=True,
@@ -251,6 +257,10 @@ class Capabilities:
 
         if self.supports_natural_finish:
             granted["supports_natural_finish"] = True
+        else:
+            pass
+        if self.supports_text_injection:
+            granted["supports_text_injection"] = True
         else:
             pass
 
@@ -330,8 +340,18 @@ class OutputSink(Protocol):
 PlaybackControlSink = Callable[[PlaybackControl], None]
 
 
+class AnswerListener(Protocol):
+    def __call__(self) -> None: ...
+
+
 class InteractionAdapter:
     """Adapters override what they support; the runtime never probes for methods."""
+
+    tentative_barge_in_enabled: bool = False
+    # Units the adapter keeps in the pipeline at once; above 1, process returns before the unit is answered.
+    max_unanswered_units: int = 1
+    # Set when max_unanswered_units is above 1 and the runtime times the units; the adapter calls it for each answer.
+    unit_answered: AnswerListener | None = None
 
     def set_limits(self, limits: RuntimeLimits) -> None:
         pass
@@ -357,11 +377,20 @@ class InteractionAdapter:
     async def cancel(self) -> None:
         raise ProtocolError("not_supported", "this session does not cancel responses")
 
+    async def cancel_at_input(self, accepted_samples: int) -> None:
+        """A cancel arriving after accepted_samples of input, some of which may still wait for the model."""
+        await self.cancel()
+
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
         raise ProtocolError("not_supported", "this session does not truncate responses")
 
     async def answer_call(self, call_id: str, output: str) -> None:
         raise ProtocolError("not_supported", "this session makes no function calls")
+
+    async def create_item(self, role: Literal["user", "system"], text: str) -> None:
+        raise ProtocolError(
+            "not_supported", "this session does not accept injected messages"
+        )
 
     async def say(self, text: str) -> None:
         raise ProtocolError("not_supported", "this session does not speak given text")

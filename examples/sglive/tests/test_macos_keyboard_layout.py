@@ -24,7 +24,6 @@ import objc
 import Quartz as Q
 from gateway.desktop import macos_input
 from gateway.desktop import macos_keyboard_layout as keyboard_layout
-from gateway.executor.actions import is_risky_key
 from playwright.async_api import Error as PlaywrightError
 
 carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
@@ -279,10 +278,10 @@ def test_other_keys_keep_their_place(
     assert posted == [("down", key_code), ("up", key_code)]
 
 
-def test_layout_data_gives_q_or_w_only_for_text_that_is_risky(
+def test_layout_data_gives_q_or_w_only_when_asked_for(
     keyboard: Keyboard,
 ) -> None:
-    """The keys of the intercepted events, looked up in every layout that macOS ships; is_risky_key judges the text. Named keys such as Left are pressed in all of them."""
+    """The keys of the intercepted events, looked up in every layout that macOS ships. Named keys such as Left are pressed in all of them."""
     requests = [
         *(("key", name) for name in (*macos_input.KEYS, *macos_input.SHIFTED_KEYS)),
         *(("hold", name) for name in macos_input.KEYS),
@@ -308,7 +307,7 @@ def test_layout_data_gives_q_or_w_only_for_text_that_is_risky(
             if (
                 is_moved
                 or is_other_letter
-                or (is_close_or_quit and not is_risky_key(shortcut))
+                or (is_close_or_quit and name not in ("q", "w"))
             ):
                 wrong.append((layout, way, shortcut, key_code, given))
             else:
@@ -455,6 +454,93 @@ def test_a_shortcut_from_another_thread_is_refused(keyboard: Keyboard) -> None:
     assert not thread.is_alive()
     assert len(errors) == 1 and "main thread" in errors[0]
     assert not keyboard.events
+
+
+def test_typing_refuses_a_newline_before_posting_any_key(keyboard: Keyboard) -> None:
+    """A chat Return must not send half a dictated message during clipboard fallback."""
+    with pytest.raises(PlaywrightError, match="clipboard.*newline"):
+        asyncio.run(macos_input.type_characters("半句话\n不要发送"))
+    assert not keyboard.events
+
+
+def test_typing_counts_surrogate_pairs_as_utf16(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CGEventKeyboardSetUnicodeString takes UTF-16 units, not Python code points."""
+    lengths = []
+    set_unicode = Q.CGEventKeyboardSetUnicodeString
+
+    def capture_length(event, length: int, text: str) -> None:
+        lengths.append(length)
+        set_unicode(event, length, text)
+
+    monkeypatch.setattr(Q, "CGEventKeyboardSetUnicodeString", capture_length)
+    asyncio.run(macos_input.type_characters("😀"))
+    assert lengths == [2, 2]
+
+
+def test_typing_checks_between_chunks(keyboard: Keyboard) -> None:
+    """A stop or focus change is noticed after a small chunk, not after the whole text."""
+    checks = []
+
+    def check() -> None:
+        checks.append(len(keyboard.events))
+        if len(checks) == 2:
+            raise PlaywrightError("stop")
+
+    with pytest.raises(PlaywrightError, match="stop"):
+        asyncio.run(macos_input.type_characters("a" * 33, check))
+    assert checks == [0, 32]
+    assert len(keyboard.events) == 32
+
+
+def test_typing_yields_to_a_stop_queued_after_the_first_character(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real key loop must let a queued Stop run instead of typing all 128 characters."""
+    post = macos_input.post
+
+    async def run() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+
+        def stop() -> None:
+            task.cancel()
+
+        def post_and_queue_stop(event) -> None:
+            post(event)
+            if len(keyboard.events) == 1:
+                asyncio.get_running_loop().call_soon(stop)
+
+        monkeypatch.setattr(macos_input, "post", post_and_queue_stop)
+        with pytest.raises(asyncio.CancelledError):
+            await macos_input.type_characters("a" * 128)
+        assert 0 < len(keyboard.events) < 256
+
+    asyncio.run(run())
+
+
+def test_typing_waits_long_enough_for_a_delayed_stop(
+    keyboard: Keyboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sleep(0) yields one turn; Stop arrives after the socket and a focus update instead."""
+    post = macos_input.post
+
+    async def run() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+
+        def post_and_queue_stop(event) -> None:
+            post(event)
+            if len(keyboard.events) == 1:
+                asyncio.get_running_loop().call_later(0.005, task.cancel)
+
+        monkeypatch.setattr(macos_input, "post", post_and_queue_stop)
+        with pytest.raises(asyncio.CancelledError):
+            await macos_input.type_characters("a" * 128)
+        assert 0 < len(keyboard.events) < 256
+
+    asyncio.run(run())
 
 
 def test_the_layout_in_use_has_the_letters_that_appkit_reads() -> None:

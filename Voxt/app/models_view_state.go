@@ -84,6 +84,10 @@ type modelsAdvancedViewState struct {
 	Value     string                  `json:"value"`
 	Selection string                  `json:"selection"`
 	Options   []modelsChoiceViewState `json:"options"`
+	// OffersKeepResident: this computer can keep a model from being
+	// swapped out (Settings.Models.KeepResident).
+	OffersKeepResident bool `json:"offers_keep_resident,omitempty"`
+	KeepResident       bool `json:"keep_resident,omitempty"`
 }
 
 type modelPlainDeleteViewState struct {
@@ -154,6 +158,9 @@ type modelsViewStateInput struct {
 	NoRuntime bool
 	// NeuralEngine: this copy can run the Neural Engine models.
 	NeuralEngine bool
+	// OffersKeepResident: this computer can keep a model from being
+	// swapped out.
+	OffersKeepResident bool
 }
 
 func buildModelsViewState(translator *i18n.Translator, input modelsViewStateInput) modelsViewState {
@@ -372,6 +379,7 @@ func buildModelsAdvancedViewState(translator *i18n.Translator, input modelsViewS
 	return modelsAdvancedViewState{
 		Locale: translator.Locale(), Value: value,
 		Selection: keepLabelFor(translator, value), Options: options,
+		OffersKeepResident: input.OffersKeepResident, KeepResident: input.Settings.Models.KeepResident,
 	}
 }
 

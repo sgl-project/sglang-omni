@@ -28,7 +28,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 		padX = layout.CardLongPadX
 	}
 	ui.Column(context).Fill().Padding(layout.CardPadTop-layout.Border, padX-layout.Border, layout.CardPadY-layout.Border).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace)).Children(func() {
-		sessionRow(context, card.Sessions, layout.CardSessionsH-sessionChipH, actions, local.Card)
+		sessionRow(context, card.Sessions, layout.CardSessionsH-sessionChipH, actions, local.Card, nil)
 		cardAttachView(context, card, local)
 		cardSource(context, card, layoutState.ReadingFont, &local.Overlay.sourceScroll, actions)
 		cardBody(context, state.SessionID, card, bodyHeight, padX, layoutState, animation.Motion, actions, local, onMeasured)
@@ -53,7 +53,7 @@ func overlayCard(context *ui.Context, state *sessionOverlayViewState, layoutStat
 			}
 		})
 		cardLine(context, card, float32(layoutState.Width-2*layout.CardPadX), animation)
-		cardResizeEdges(context, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
+		cardResizeEdges(context, cardEdgesAll, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 	})
 }
 
@@ -71,9 +71,12 @@ var cardResizeHandles = [...]struct {
 	{cardEdgeRight | cardEdgeTop, ui.CursorResizeNESW}, {cardEdgeLeft | cardEdgeBottom, ui.CursorResizeNESW},
 }
 
-func cardResizeEdges(context *ui.Context, resize func(edges uint8, dx, dy float32), end func(), resizing *bool) {
+func cardResizeEdges(context *ui.Context, edges uint8, resize func(edges uint8, dx, dy float32), end func(), resizing *bool) {
 	held := false
 	for index, handle := range cardResizeHandles {
+		if handle.edges&^edges != 0 {
+			continue
+		}
 		box := ui.Box(context.Key("ov-card-resize").Key(index)).Absolute().Cursor(handle.cursor).Label(i18n.T("Resize the card"))
 		horizontal, vertical := handle.edges&(cardEdgeLeft|cardEdgeRight) != 0, handle.edges&(cardEdgeTop|cardEdgeBottom) != 0
 		switch {

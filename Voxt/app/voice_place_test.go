@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -21,8 +22,8 @@ func TestVoicePanelHasOnePlace(t *testing.T) {
 		t.Helper()
 		check := func(what string, frame mygo.Rectangle) {
 			t.Helper()
-			if !sameTop(frame, want) {
-				t.Errorf("%s at %+v, want the bar's top at %+v", what, frame, want)
+			if !sameBottom(frame, want) {
+				t.Errorf("%s at %+v, want the bar's bottom at %+v", what, frame, want)
 			}
 		}
 		snap(a, session.Snapshot{ID: "s1", State: session.Recording})
@@ -41,13 +42,16 @@ func TestVoicePanelHasOnePlace(t *testing.T) {
 		a.answer = answerCard{}
 		a.overlaySync()
 		a.box.area = ovTestArea
-		check("Ask", a.boxFrame())
+		check("Rewrite", a.boxFrame())
 	}
 	t.Run("dragged", func(t *testing.T) {
 		a, _, _ := newTestAppIn(t, dir)
 		snap(a, session.Snapshot{ID: "s1", State: session.Recording})
-		if want := layout.Frame(ovTestArea, settings.Defaults().Overlay, a.ov.w, a.ov.h); a.ov.frame != want || want.Y != ovTestArea.Y+152-layout.Pad {
-			t.Fatalf("a new user's bar at %+v, want %+v, 152 from the top", a.ov.frame, want)
+		if want := layout.Frame(ovTestArea, settings.Defaults().Overlay, a.ov.w, a.ov.h); a.ov.frame != want || want.Y+want.Height != ovTestArea.Y+ovTestArea.Height-96+layout.Pad {
+			t.Fatalf("a new user's bar at %+v, want %+v, 96 from the bottom", a.ov.frame, want)
+		}
+		if a.ov.layout.Alpha != settings.DefaultOpacity {
+			t.Errorf("a new user's bar is %v opaque, want %v", a.ov.layout.Alpha, settings.DefaultOpacity)
 		}
 		moveVoice(a, -250, 90)
 		moved = a.ov.frame
@@ -150,15 +154,26 @@ func TestSettingsPlaceAfterADrag(t *testing.T) {
 	}
 }
 
-// TestLongSourceOpensWide: the card of a long text opens as wide as its
-// result will be, so that nothing moves aside as it is written.
+// TestLongSourceOpensWide: selected Translate streams into the card and
+// reserves the wide face for the long source before the result arrives.
 func TestLongSourceOpensWide(t *testing.T) {
-	a, _, _ := newTestApp(t)
 	source := strings.Repeat("The release moves to Thursday. ", 12)
-	for _, draft := range []string{"发布", strings.Repeat("发布推迟到周四。", 30)} {
-		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: source, Draft: draft})
-		if a.ov.mode != ovAnswer || a.ov.w != layout.CardLongW {
-			t.Errorf("with %d characters written: %s, %d wide, want %d", len([]rune(draft)), a.ov.mode, a.ov.w, layout.CardLongW)
+	for _, tc := range []struct {
+		draft string
+		wantW int
+	}{{"发布", layout.CardLongW}, {strings.Repeat("发布推迟到周四。", 30), layout.CardLongW}} {
+		a, _, _ := newTestApp(t)
+		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Card: true, Selection: source, Draft: tc.draft})
+		if a.ov.mode != ovAnswer {
+			t.Errorf("with %d characters written: %s, want the streaming answer card", len([]rune(tc.draft)), a.ov.mode)
+		}
+		if card := a.cachedCard(); !card.Writing || !strings.HasPrefix(tc.draft, cardTextForTest(card)) {
+			t.Errorf("with %d characters written: card %q (writing %v), want the streamed draft", len([]rune(tc.draft)), cardTextForTest(card), card.Writing)
+		}
+		snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Card: true,
+			Selection: source, Result: tc.draft, Delivery: deliver.ReasonCard})
+		if a.ov.mode != ovAnswer || a.ov.w != tc.wantW {
+			t.Errorf("with %d characters written: %s, %d wide, want %d", len([]rune(tc.draft)), a.ov.mode, a.ov.w, tc.wantW)
 		}
 	}
 }

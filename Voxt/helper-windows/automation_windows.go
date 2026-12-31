@@ -25,6 +25,7 @@ const (
 	elementCurrentName            = 23
 	elementCurrentAutomationID    = 24
 	elementCurrentIsPassword      = 35
+	elementCurrentNativeWindow    = 36
 	elementCurrentFramework       = 40
 	patternValue                  = 10002
 	patternText                   = 10014
@@ -69,6 +70,12 @@ type comObject struct {
 	vtable *[64]uintptr
 }
 
+// call passes arguments that callers wrote as uintptr(unsafe.Pointer(&x)):
+// uintptrescapes keeps each x on the heap and alive until the call returns,
+// where it could otherwise move with its goroutine's stack before the
+// method reads it.
+//
+//go:uintptrescapes
 func (object *comObject) call(method int, arguments ...uintptr) uintptr {
 	if object == nil {
 		return 0
@@ -82,17 +89,24 @@ func (object *comObject) release() {
 	object.call(comRelease)
 }
 
+// output calls a method whose last argument receives an object. Its own
+// receiving pointer is pinned, since it reaches call inside a slice, which
+// uintptrescapes does not cover.
+//
+//go:uintptrescapes
 func (object *comObject) output(method int, arguments ...uintptr) (*comObject, error) {
-	var output *comObject
-	arguments = append(arguments, uintptr(unsafe.Pointer(&output)))
-	result := object.call(method, arguments...)
+	output := new(*comObject)
+	var pinner runtime.Pinner
+	pinner.Pin(output)
+	defer pinner.Unpin()
+	result := object.call(method, append(arguments, uintptr(unsafe.Pointer(output)))...)
 	if int32(result) < 0 {
 		return nil, hresultError("UIA output", result)
 	}
-	if output == nil {
+	if *output == nil {
 		return nil, fmt.Errorf("UIA returned no object")
 	}
-	return output, nil
+	return *output, nil
 }
 
 func hresultError(operation string, result uintptr) error {

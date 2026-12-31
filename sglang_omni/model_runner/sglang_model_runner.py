@@ -35,12 +35,19 @@ from sglang.srt.model_executor.runner.eager_runner import EagerRunner
 from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
     PrefillCudaGraphRunner,
 )
-from sglang.srt.runtime_context import get_exec, get_flags, get_parallel, get_schedule
+from sglang.srt.runtime_context import (
+    get_exec,
+    get_flags,
+    get_model,
+    get_parallel,
+    get_schedule,
+)
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.utils import get_available_gpu_memory
 from torch import nn
 
+from sglang_omni.model_runner.jit_warmup import start_jit_kernel_warmup
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.platforms import cpu_numa_memory, cpu_numa_topology, current_platform
 from sglang_omni.utils.cpu import cgroup_memory_limits_and_usage
@@ -727,13 +734,32 @@ class SGLModelRunner(ModelRunner):
         else:
             pass
 
-        super().__init__(
-            model_config=model_config,
-            mem_fraction_static=get_schedule().mem_fraction_static,
-            gpu_id=gpu_id,
-            nccl_port=nccl_port,
-            server_args=server_args,
-        )
+        if model_config is not None:
+            parallel = get_parallel()
+            self.jit_warmup = start_jit_kernel_warmup(
+                model_config=model_config,
+                gpu_id=gpu_id,
+                tp_size=parallel.tp_size,
+                attn_tp_size=parallel.attn_tp_size,
+                attn_dcp_size=parallel.attn_dcp_size,
+                kv_cache_dtype_name=get_model().kv_cache_dtype,
+            )
+        else:
+            self.jit_warmup = None
+
+        try:
+            super().__init__(
+                model_config=model_config,
+                mem_fraction_static=get_schedule().mem_fraction_static,
+                gpu_id=gpu_id,
+                nccl_port=nccl_port,
+                server_args=server_args,
+            )
+        finally:
+            if self.jit_warmup is not None:
+                self.jit_warmup.join()
+            else:
+                pass
 
     def _extend_forward_kwargs(self, forward_batch, pp_proxy_tensors):
         """Expose Omni's private prefill sidecar after graph admission.
@@ -909,6 +935,11 @@ class SGLModelRunner(ModelRunner):
         capture boundary instead of relying on every stage to mirror the
         scheduler's post-capture hook.
         """
+        jit_warmup = getattr(self, "jit_warmup", None)
+        if jit_warmup is not None:
+            jit_warmup.join()
+        else:
+            pass
         record = self.weight_share_record
         if record is not None:
             from sglang_omni.utils import ipc_weights

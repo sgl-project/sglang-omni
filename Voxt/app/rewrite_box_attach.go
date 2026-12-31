@@ -47,6 +47,8 @@ func (a *app) boxPaste(svc uiServices) bool {
 		return false
 	}
 	switch {
+	case a.boxImageBlocked():
+		return true
 	case len(a.box.images)+a.boxPending >= boxMaxImages:
 		a.box.limit = true
 		a.boxSync()
@@ -70,9 +72,19 @@ func (a *app) boxPaste(svc uiServices) bool {
 	}
 }
 
+// The sent turn owns the thumbnails until the reply finishes.
+func (a *app) boxImageBlocked() bool {
+	if !a.boxSent() && !(a.box.typedFollowUp && a.boxSessionID() != "") {
+		return false
+	}
+	a.box.err = i18n.T("Wait for the reply to finish before adding an image.")
+	a.boxSync()
+	return true
+}
+
 // boxDrop takes picture files dropped on the box.
 func (a *app) boxDrop(files []string) {
-	if !a.box.open {
+	if !a.box.open || len(files) == 0 || a.boxImageBlocked() {
 		return
 	}
 	remaining := max(0, boxMaxImages-len(a.box.images)-a.boxPending)
@@ -97,7 +109,7 @@ func (a *app) boxDrop(files []string) {
 			a.post(func() {
 				errText := ""
 				if err != nil {
-					errText, jpeg = i18n.T("This image could not be read; paste it (⌘V) instead."), nil
+					errText, jpeg = i18n.T("This image could not be read; paste it (%s) instead.", i18n.Keys("⌘V")), nil
 				}
 				a.boxConverted(gen, seq, jpeg, errText, filepath.Base(f))
 			})

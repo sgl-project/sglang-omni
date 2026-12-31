@@ -25,9 +25,12 @@ const (
 	mostOutput = 2048 // bytes kept of what a gateway writes
 
 	// failedRequest starts a line on standard error that says why a request failed
-	// (LOG_PREFIX of gateway/session/failures.py). Only these go to the log while
-	// SGLive runs: the other lines can hold what the user said.
+	// (LOG_PREFIX of gateway/session/failures.py), and micChange one that says who
+	// turned the microphone on or off (MIC_LOG_PREFIX of gateway/session/bar_control.py).
+	// Only these go to the log while SGLive runs: the other lines can hold what the
+	// user said.
 	failedRequest = "SGLive could not do a request: "
+	micChange     = "SGLive microphone: "
 )
 
 // startLine is the first line on the gateway's standard input, and the only
@@ -65,6 +68,8 @@ func (g Gateway) spawn(args []string, start startLine) (*Run, error) {
 	r.requests.each = func(line []byte) {
 		if bytes.HasPrefix(line, []byte(failedRequest)) {
 			g.log("warning", r.scrub(string(line)))
+		} else if bytes.HasPrefix(line, []byte(micChange)) {
+			g.log("debug", string(line))
 		}
 	}
 	r.cmd.Stdout, r.cmd.Stderr = &r.out, io.MultiWriter(&r.errs, &r.requests)
@@ -119,8 +124,20 @@ func (r *Run) SetMic(on bool) { r.send(map[string]bool{"mic": on}) }
 // SetHold keeps all sound from SGLive while Voxt records for itself.
 func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 
+// SetRawMic makes the microphone open without echo cancellation, which macOS
+// applies to the whole device: it makes what Voxt records at that time quiet.
+func (r *Run) SetRawMic(on bool) { r.send(map[string]bool{"raw_mic": on}) }
+
 // StopTask stops what SGLive does, as Esc does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
+
+// StopTaskOrSetMic stops a task that runs, or else does what SetMic does. The
+// gateway decides, because only it knows at once whether one runs.
+func (r *Run) StopTaskOrSetMic(on bool) { r.send(map[string]bool{"stop_or_mic": on}) }
+
+// SetStopKeys names the shortcut that the user stops SGLive with, as the bar
+// shows it, and then Esc alone stops nothing. "" is Esc.
+func (r *Run) SetStopKeys(name string) { r.send(map[string]string{"stop_keys": name}) }
 
 // said takes a line of the gateway's output.
 func (r *Run) said(line []byte, g Gateway) {
@@ -196,8 +213,8 @@ func (r *Run) scrub(text string) string {
 func (r *Run) Stop() {
 	r.closeInput()
 	if !r.exits(stopWait) {
-		_ = r.cmd.Process.Signal(syscall.SIGTERM)
-		if !r.exits(termWait) {
+		// An error says that it is gone, or that this is Windows, which has no SIGTERM.
+		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil || !r.exits(termWait) {
 			_ = r.cmd.Process.Kill() // an error says that it is gone
 		}
 	}

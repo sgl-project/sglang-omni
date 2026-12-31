@@ -449,12 +449,29 @@ def extract_audio_from_path(
             if audio_stream is None:
                 return None
             else:
+                audio_codec = audio_stream.codec_context
+
+            if audio_codec is None:
+                raise VideoDecodeError(
+                    f"Invalid media data while extracting embedded audio from {video_path}: no decodable audio track"
+                )
+            else:
                 pass
 
-            sample_rate = audio_stream.rate
+            # note (Ricky): Some FFmpeg versions keep the container's channel count even when the five-bit AAC object type is zero.
+            audio_config = audio_codec.extradata if audio_codec.name == "aac" else None
+            if audio_codec.layout.nb_channels == 0 or (
+                audio_config and audio_config[0] >> 3 == 0
+            ):
+                raise VideoDecodeError(
+                    f"Invalid media data while extracting embedded audio from {video_path}: invalid channel layout or AAC configuration"
+                )
+            else:
+                sample_rate = audio_codec.sample_rate
+
             resampler = av.AudioResampler(
                 format="fltp",
-                layout=audio_stream.layout.name,
+                layout=audio_codec.layout.name,
                 rate=sample_rate,
             )
             chunks: list[npt.NDArray[np.float32]] = []
@@ -504,7 +521,8 @@ def is_invalid_video(path: Path, error: Exception) -> bool:
                 ),
                 None,
             )
-            if stream is None:
+            # note: PyAV 16.1 segfaults when it decodes a stream without a codec context.
+            if stream is None or stream.codec_context is None:
                 return True
             else:
                 pass

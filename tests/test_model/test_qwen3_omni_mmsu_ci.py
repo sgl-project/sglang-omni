@@ -30,7 +30,7 @@ from tests.test_model.omni_router_utils import (
 )
 from tests.utils import MetricCheckCollector, assert_speed_thresholds
 
-CONCURRENCY_BY_MODEL = {"qwen3-omni": 96, "minicpmo": 16}
+CONCURRENCY_BY_MODEL = {"qwen3-omni": 96, "minicpmo": 16, "minicpmo5": 16}
 
 
 @pytest.mark.benchmark

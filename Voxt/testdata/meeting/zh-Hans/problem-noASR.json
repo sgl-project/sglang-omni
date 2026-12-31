@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "提问",
+      "改写",
       "更多"
     ],
     "passed": [
@@ -72,7 +72,7 @@
           "text": "还没安装语音识别模型",
           "more": "",
           "action": "models",
-          "action_label": "打开 AI 与语音"
+          "action_label": "打开模型"
         },
         "failure_text": "",
         "show_result": false,

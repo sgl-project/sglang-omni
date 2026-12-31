@@ -224,8 +224,8 @@ func TestRewriteFollowUpSelectionRetry(t *testing.T) {
 	if a.answer.text != "two" || len(a.answer.turns) != 2 || a.answer.turns[1].Selection != chatB || !a.answer.conversation {
 		t.Errorf("card %+v", a.answer)
 	}
-	if frame := a.ov.frame; frame.X != moved.X || frame.Y != moved.Y || frame.Width != moved.Width {
-		t.Errorf("retry moved the card: %+v, want the position and width of %+v", frame, moved)
+	if frame := a.ov.frame; !sameBottom(frame, moved) || frame.Width != moved.Width {
+		t.Errorf("retry moved the card: %+v, want the bottom edge and width of %+v", frame, moved)
 	}
 }
 

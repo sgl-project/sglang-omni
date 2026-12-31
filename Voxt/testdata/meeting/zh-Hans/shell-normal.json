@@ -4,16 +4,11 @@
   "shell": {
     "theme": "system",
     "scale": 1,
+    "reading_font": "Charter, Songti SC",
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
       "footer": [
-        {
-          "path": "/lab",
-          "title": "Lab",
-          "keys": "⌘6",
-          "selected": false
-        },
         {
           "path": "/settings",
           "title": "设置",
@@ -30,23 +25,38 @@
               "title": "首页",
               "keys": "⌘1",
               "selected": true
-            }
-          ]
-        },
-        {
-          "id": "Saved",
-          "title": "已保存",
-          "pages": [
+            },
             {
               "path": "/history",
               "title": "历史",
               "keys": "⌘2",
               "selected": false
-            },
+            }
+          ]
+        },
+        {
+          "id": "Features",
+          "title": "功能",
+          "pages": [
             {
               "path": "/notes",
               "title": "笔记",
               "keys": "⌘3",
+              "selected": false
+            },
+            {
+              "path": "/transcribe",
+              "title": "转录",
+              "selected": false
+            },
+            {
+              "path": "/translate",
+              "title": "翻译",
+              "selected": false
+            },
+            {
+              "path": "/rewrite",
+              "title": "改写",
               "selected": false
             },
             {
@@ -57,14 +67,14 @@
             },
             {
               "path": "/tasks",
-              "title": "任务",
+              "title": "Vocode",
               "selected": false
             }
           ]
         },
         {
           "id": "Resources",
-          "title": "我的",
+          "title": "跨功能",
           "pages": [
             {
               "path": "/dictionary",
@@ -101,10 +111,6 @@
         {
           "path": "/dictionary",
           "num": 5
-        },
-        {
-          "path": "/lab",
-          "num": 6
         }
       ],
       "settings": {

@@ -33,33 +33,26 @@ func cardIconButton(context *ui.Context, label, tip string, icon icons.Icon, ena
 	}).Clicked()
 }
 
-// note (luojiaxuan): cardPrimary is the capsule of a view's one forward action (Continue,
-// Use transcript, Done, Send): filled with the accent, cardCapsule while it
-// cannot be used.
-func cardPrimary(context *ui.Context, label string, enabled bool) bool {
-	if !enabled {
-		return cardCapsule(context, label, enabled)
-	}
-	theme := context.Theme()
-	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label)
-	fill := theme.Accent
-	if button.Hovered() {
-		fill = theme.AccentHover
-	}
-	button.Background(fill).Border(1, fill)
-	return button.Children(func() {
-		cardLabel(context, label, theme.AccentText).SingleLine()
-	}).Clicked()
-}
-
-// cardCapsule is a card's other capsules; dimmed while it cannot be used
-// (Send with nothing to send), so a card keeps its shape.
-func cardCapsule(context *ui.Context, label string, enabled bool) bool {
-	return cardCapsuleWithIcon(context, label, enabled, nil)
-}
-
-func cardCapsuleWithIcon(context *ui.Context, label string, enabled bool, icon *icons.Icon) bool {
+// cardButton is the one capsule shared by session and Vocode cards. children
+// receives the same ink as the label, so keyboard hints stay in that style.
+func cardButton(context *ui.Context, label string, enabled, primary bool, children func(ui.Color)) ui.Element {
 	button := ui.ButtonBase(context).Height(layout.CardBtn).Padding(0, 10-layout.Border).Radius(layout.CardBtn / 2).Center().Shrink(0).Label(label).Disabled(!enabled)
+	if primary && enabled {
+		theme := context.Theme()
+		fill := theme.Accent
+		if button.Hovered() {
+			fill = theme.AccentHover
+		}
+		button.Background(fill).Border(1, fill)
+		return button.Children(func() {
+			ink := theme.AccentText
+			if children != nil {
+				children(ink)
+			} else {
+				cardLabel(context, label, ink).SingleLine()
+			}
+		})
+	}
 	background, alpha := ovInk(context, 0.10), float32(0.88)
 	switch {
 	case !enabled:
@@ -70,6 +63,29 @@ func cardCapsuleWithIcon(context *ui.Context, label string, enabled bool, icon *
 	button.Background(background).Border(layout.Border, ui.Color{})
 	return button.Children(func() {
 		ink := ovInk(context, alpha)
+		if children != nil {
+			children(ink)
+		} else {
+			cardLabel(context, label, ink).SingleLine()
+		}
+	})
+}
+
+// note (luojiaxuan): cardPrimary is the capsule of a view's one forward action (Continue,
+// Use transcript, Done, Send): filled with the accent, cardCapsule while it
+// cannot be used.
+func cardPrimary(context *ui.Context, label string, enabled bool) bool {
+	return cardButton(context, label, enabled, true, nil).Clicked()
+}
+
+// cardCapsule is a card's other capsules; dimmed while it cannot be used
+// (Send with nothing to send), so a card keeps its shape.
+func cardCapsule(context *ui.Context, label string, enabled bool) bool {
+	return cardCapsuleWithIcon(context, label, enabled, nil)
+}
+
+func cardCapsuleWithIcon(context *ui.Context, label string, enabled bool, icon *icons.Icon) bool {
+	return cardButton(context, label, enabled, false, func(ink ui.Color) {
 		if icon != nil {
 			ui.Row(context).Gap(4).AlignItems(ui.Center).Children(func() {
 				ui.Icon(context, icon.Linear).Size(layout.CardBtnIcon, layout.CardBtnIcon).TextColor(ink)

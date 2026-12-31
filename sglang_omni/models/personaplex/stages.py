@@ -16,6 +16,7 @@ from sglang_omni.models.personaplex.architecture import (
     DEFAULT_AUDIO_TOP_K,
     MIMI_WEIGHTS_GLOB,
     SAMPLE_RATE,
+    SAMPLES_PER_FRAME,
 )
 from sglang_omni.models.personaplex.code2wav_stream import (
     PersonaPlexCode2WavScheduler,
@@ -35,12 +36,14 @@ from sglang_omni.models.personaplex.engine_builder import (
     PersonaPlexSessionEngineBuilder,
 )
 from sglang_omni.models.personaplex.mimi_decode_graph import MimiDecodeSlots
+from sglang_omni.models.personaplex.mimi_encode_graph import capture_mimi_encoders
 from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.prompts import (
     DEFAULT_TEXT_PROMPT,
     DEFAULT_VOICE,
     VoicePrompt,
     decode_text,
+    is_moshi_checkpoint,
     load_text_tokenizer,
     load_voice_prompt,
     pad_to_whole_frames,
@@ -57,7 +60,9 @@ from sglang_omni.models.personaplex.session_hooks import (
     PromptPreparer,
     encode_waveform,
 )
+from sglang_omni.models.personaplex.timeline import no_codes
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.transcription import (
     police_request_audio,
     resolve_audio_source,
@@ -70,6 +75,7 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.scheduling.stage_cache import StageOutputCache, value_size_bytes
 from sglang_omni.utils.audio import load_audio
 from sglang_omni.utils.audio_payload import audio_waveform_payload
+from sglang_omni.utils.cpu import shorten_scheduler_slice
 from sglang_omni.utils.device import resolve_concrete_device
 
 # note (jli2786): Client-selected voice paths can otherwise grow the cache without bound.
@@ -107,7 +113,9 @@ def prompt_preparer(
     *,
     voice_prompt_cache_bytes: int,
 ) -> PromptPreparer:
-    """The role prompt and voice a request asks for, as the LM's prompt state."""
+    """The role prompt and voice a request asks for, as the LM's prompt state;
+    a Moshi checkpoint takes neither."""
+    moshi = is_moshi_checkpoint(model_dir)
 
     def voice_prompt_size(prompt: VoicePrompt) -> int:
         return value_size_bytes((prompt.embeddings, prompt.tail_codes, prompt.waveform))
@@ -120,6 +128,17 @@ def prompt_preparer(
 
     def prepare_prompt(request: OmniRequest) -> PersonaPlexState:
         params = stage_request_params(request.params, PREPROCESSING_STAGE)
+        if moshi:
+            for name in ("voice", "text_prompt", "instructions"):
+                if params.get(name):
+                    raise ValueError(
+                        f"Moshi takes no {name}: its conversations start without a prompt"
+                    )
+                else:
+                    pass
+            return PersonaPlexState(moshi=True)
+        else:
+            pass
         state = PersonaPlexState()
         text_prompt = params.get(
             "text_prompt", params.get("instructions", DEFAULT_TEXT_PROMPT)
@@ -185,6 +204,7 @@ def create_session_preprocessing_executor(
     max_open_sessions: int,
     voice_prompt_cache_bytes: int = VOICE_PROMPT_CACHE_MAX_BYTES,
 ) -> SessionScheduler:
+    prepare_session_process()
     model_dir = Path(resolve_model_path(model_path))
     prepare_prompt = prompt_preparer(
         model_dir,
@@ -194,6 +214,14 @@ def create_session_preprocessing_executor(
     return SessionScheduler(
         PreprocessingHooks(prepare_prompt), max_open_sessions=max_open_sessions
     )
+
+
+def prepare_session_process() -> None:
+    """Keep the stage's device waits short when other work shares its CPUs."""
+    if current_platform.is_xpu():
+        shorten_scheduler_slice()
+    else:
+        pass
 
 
 def load_codec(
@@ -216,7 +244,16 @@ def create_mimi_encode_executor(
     def encode(payload: StagePayload) -> StagePayload:
         state = PersonaPlexState.from_dict(payload.data)
         if state.waveform is not None:
-            state.user_codes = encode_waveform(codec, device, state.waveform)
+            # note (Chen Cheng): Moshi never reads the first frame, so a
+            # recording is encoded after it, as a session is.
+            waveform = (
+                state.waveform[SAMPLES_PER_FRAME:] if state.moshi else state.waveform
+            )
+            state.user_codes = (
+                encode_waveform(codec, device, waveform)
+                if waveform.numel()
+                else no_codes()
+            )
             state.waveform = None
         else:
             pass
@@ -236,14 +273,23 @@ def create_session_mimi_encode_executor(
     *,
     max_open_sessions: int,
     max_concurrency: int = 1,
+    overlaps_units: bool = False,
+    emits_caller_frames: bool = False,
     device: str | None = None,
     gpu_id: int | None = None,
 ) -> SessionScheduler:
     """Each session encodes on its own streaming state; max_concurrency sessions'
     units encode at once."""
+    prepare_session_process()
     codec, device = load_codec(model_path, device=device, gpu_id=gpu_id, mode="encode")
     return SessionScheduler(
-        MimiEncodeHooks(codec, device),
+        MimiEncodeHooks(
+            codec,
+            device,
+            capture_mimi_encoders(codec, num_sessions=max_open_sessions),
+            overlaps_units=overlaps_units,
+            emits_caller_frames=emits_caller_frames,
+        ),
         max_open_sessions=max_open_sessions,
         max_concurrency=max_concurrency,
     )
@@ -296,6 +342,7 @@ def create_session_lm_executor(
     server_args_overrides: dict[str, object] | None = None,
     **overrides: object,
 ) -> OmniScheduler[SGLangARRequestData]:
+    prepare_session_process()
     server_args_overrides = {**overrides, **(server_args_overrides or {})}
     builder = PersonaPlexSessionEngineBuilder(
         tokenizer=load_text_tokenizer(resolve_model_path(model_path)),
@@ -388,6 +435,7 @@ def create_session_code2wav_executor(
     """Every open session holds a decode slot, and one step decodes every ready
     session whose unit has as many frames, with device graphs for units of up to
     max_graph_frames frames (0 turns the graphs off)."""
+    prepare_session_process()
     codec, _ = load_codec(model_path, device=device, gpu_id=gpu_id, mode="decode")
     decode_slots = MimiDecodeSlots(
         codec,

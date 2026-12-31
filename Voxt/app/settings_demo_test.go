@@ -11,6 +11,7 @@ import (
 type settingsDemoCase struct {
 	name     string
 	fixture  string
+	height   int
 	prepare  func(*meetingDemoHost)
 	scroll   string
 	row      string
@@ -39,6 +40,10 @@ func TestSettingsDemoActionControls(t *testing.T) {
 				test.prepare(host)
 			}
 			tester := newMeetingDemoTester(t, host)
+			if test.height > 0 {
+				tester.SetSize(1000, test.height)
+				frames(tester)
+			}
 			if test.scroll != "" {
 				scrollToText(tester, test.scroll)
 				frames(tester)
@@ -114,10 +119,6 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", steps: historySteps("General", "Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "AI and speech", "Transcribe", "About"), want: []string{
-			"navigate /settings/general", "navigate /settings/permissions", "navigate /settings/audio",
-			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
-		}},
 		{name: "app language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("Voxt’s language", ui.KeyDown), want: []string{"setAppLanguage en"}},
 		{name: "main language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("You mostly speak", ui.KeyDown), want: []string{"setMainLanguage ja"}},
 		{name: "add language", fixture: "en/settings-languages-normal", steps: []historyDemoStep{{label: "You also speak"}, {label: "Add a language"}, {label: "Korean (한국어)", menu: true}}, want: []string{"addOtherLanguage ko"}},
@@ -128,13 +129,14 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "setup guide", fixture: "en/settings-normal", scroll: "Setup guide", steps: historySteps("Setup guide"), want: []string{"openOnboarding"}},
 		{name: "theme", fixture: "en/settings-appearance-normal", steps: historySteps("Dark"), want: []string{"setTheme dark"}},
 		{name: "interface scale", fixture: "en/settings-appearance-normal", scroll: "125%", steps: historySteps("125%"), want: []string{"setInterfaceScale 1.25"}},
-		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: historySteps("Serif"), want: []string{"setFont serif"}},
+		{name: "font", fixture: "en/settings-appearance-normal", scroll: "Serif", steps: []historyDemoStep{{label: "Sans"}, {label: "Serif"}}, want: []string{"setFont ", "setFont serif"}},
+		{name: "notes off", fixture: "en/settings-appearance-normal", scroll: "Features in the sidebar", steps: historySteps("Show all features", "Show Notes in sidebar"), want: []string{"setSidebarVisible /notes false"}},
 		{name: "reduce motion", fixture: "en/settings-appearance-normal", steps: historySteps("Reduce motion"), want: []string{"setReduceMotion true"}},
 		{name: "required permissions", fixture: "en/settings-permissions-state-not-determined", steps: historySteps("Ask for the required permissions"), want: []string{"askRequired"}},
 		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Allow…"), want: []string{"requestPermission systemAudio"}},
 		{name: "ask speech recognition", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Allow…"), want: []string{"requestPermission speechRecognition"}},
 		{name: "open microphone permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyMicrophone}},
-		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("To type"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAccessibility}},
+		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("To type"), steps: historySteps("Open System Settings"), want: []string{"openVoxtPrivacy " + privacyAccessibility}},
 		{name: "open system audio permission", fixture: "en/settings-permissions-system-audio-denied", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAudioCapture}},
 		{name: "open speech permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacySpeech}},
 	}

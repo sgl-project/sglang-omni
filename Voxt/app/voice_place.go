@@ -80,8 +80,13 @@ func (a *app) voiceRoom(area mygo.Rectangle) int {
 }
 
 func (a *app) onScreen(frame, area mygo.Rectangle) mygo.Rectangle {
-	frame.X = min(max(frame.X, area.X-layout.Pad), area.X+area.Width-frame.Width+layout.Pad)
-	frame.Y = min(max(frame.Y, area.Y-layout.Pad), area.Y+area.Height-frame.Height+layout.Pad)
+	// Card frames are stored in card units; their native windows are larger or
+	// smaller by Appearance.Scale. Clamp the native frame, then keep the logical
+	// position (scaledCardFrame leaves positions unchanged).
+	scaled := scaledCardFrame(frame, a.prefs.Appearance.Scale)
+	scaled.X = min(max(scaled.X, area.X-layout.Pad), area.X+area.Width-scaled.Width+layout.Pad)
+	scaled.Y = min(max(scaled.Y, area.Y-layout.Pad), area.Y+area.Height-scaled.Height+layout.Pad)
+	frame.X, frame.Y = scaled.X, scaled.Y
 	return frame
 }
 
@@ -109,6 +114,7 @@ func (a *app) watchVoiceDrag() {
 		default:
 			a.overlayDragged() // the last move may still be on its way
 			a.boxDragged()
+			a.panelMoved()
 			a.releaseVoice()
 		}
 	})

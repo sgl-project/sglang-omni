@@ -3,12 +3,144 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 )
+
+func TestPermissionsAccessibilityRevoked(t *testing.T) {
+	for _, entry := range []string{"setup", "settings"} {
+		t.Run(entry, func(t *testing.T) {
+			a, fs, _ := newTestApp(t)
+			fs.handlers[proto.MethodPermissionsStatus] = func(json.RawMessage) (any, error) {
+				return proto.PermissionsResult{Accessibility: true}, nil // stale after revocation
+			}
+			granted := true
+			var probeErr error
+			a.accessWatch.probe = func() (bool, error) { return granted, probeErr }
+			var tick func()
+			a.laterHook = func(d time.Duration, fn func()) {
+				if d == accessibilityInterval {
+					if tick != nil {
+						t.Fatal("duplicate permission timer")
+					}
+					tick = fn
+				}
+			}
+			advance := func() {
+				t.Helper()
+				if tick == nil {
+					t.Fatal("permissions stopped refreshing")
+				}
+				fn := tick
+				tick = nil
+				fn()
+			}
+			if entry == "setup" {
+				a.openOnboarding()
+				a.obGo(obPermissions)
+			} else {
+				a.navigate("/settings/permissions")
+			}
+			check := func(want bool) {
+				t.Helper()
+				row := a.permissionsModel().Accessibility
+				if row.Allowed != want || row.Open == want {
+					t.Fatalf("settings: %+v, want allowed %t", row, want)
+				}
+				if entry == "setup" {
+					access := a.onboardingViewState().Permissions.Access
+					if access.OK != want || access.CanAsk == want || access.CanOpen == want {
+						t.Fatalf("onboarding: %+v, want allowed %t", access, want)
+					}
+				}
+			}
+			check(true)
+			granted, probeErr = false, errors.New("probe timed out")
+			advance()
+			check(true)
+			probeErr = nil
+			advance()
+			check(false)
+			a.recheckPermissions()
+			check(false)
+			granted = true
+			advance()
+			check(true)
+			if entry == "setup" {
+				a.obGo(obWelcome)
+			} else {
+				a.navigate("/settings/general")
+			}
+			advance()
+			if tick != nil {
+				t.Fatal("permission timer survived leaving the page")
+			}
+		})
+	}
+}
+
+func TestPermissionsAccessibilityPendingCheck(t *testing.T) {
+	a := &app{}
+	var pending []func()
+	a.postQueue = func(fn func()) { pending = append(pending, fn) }
+	finish := func() {
+		t.Helper()
+		if len(pending) != 1 {
+			t.Fatalf("expected one outstanding check, got %d", len(pending))
+		}
+		fn := pending[0]
+		pending = nil
+		fn()
+	}
+	a.accessWatch.probe = func() (bool, error) { return true, nil }
+	a.reportAccessibility(true)
+	a.verifyAccessibility()
+	a.verifyAccessibility()
+	a.reportAccessibility(false)
+	finish()
+	if a.perms.access || a.accessWatch.checking {
+		t.Fatal("late success overrode a newer denial or blocked the next check")
+	}
+	a.accessWatch.probe = func() (bool, error) { return false, nil }
+	a.reportAccessibility(true)
+	a.verifyAccessibility()
+	a.reportAccessibility(false)
+	a.reportAccessibility(true)
+	finish()
+	if !a.perms.access || a.accessWatch.revoked {
+		t.Fatal("late denial overrode a new grant")
+	}
+	a.verifyAccessibility()
+	a.reportAccessibility(true)
+	finish()
+	if a.perms.access || !a.accessWatch.revoked {
+		t.Fatal("repeated grant report masked a fresh denial")
+	}
+	// Outside the permission pages there is no timer to verify a new grant.
+	a.reportAccessibility(true)
+	a.reportAccessibility(false)
+	a.accessWatch.probe = func() (bool, error) { return true, nil }
+	a.reportAccessibility(true)
+	finish()
+	if a.perms.access {
+		t.Fatal("accepted a new grant before checking it")
+	}
+	finish()
+	if !a.perms.access || a.accessWatch.revoked {
+		t.Fatal("lost the grant reported during the previous check")
+	}
+	a.quitting = true
+	a.reportAccessibility(true)
+	a.verifyAccessibility()
+	if len(pending) != 0 {
+		t.Fatal("started another check while quitting")
+	}
+}
 
 // TestRecheckFirstReadShowsOwn: before anything was read, a recheck shows
 // this process's read until the helper answers, not empty rows; the

@@ -24,9 +24,9 @@ const (
 
 // previewWall is the picture behind the previews: the prototype's --wall.
 func previewWall(e ui.Element, dark bool) ui.Element {
-	from, mid, to := ui.Hex("#CFE5DF"), ui.Hex("#E3ECE9"), ui.Hex("#D5E5EA")
+	from, mid, to := ui.Hex("#DCDCDC"), ui.Hex("#ECECEC"), ui.Hex("#E2E2E2")
 	if dark {
-		from, mid, to = ui.Hex("#0E2A27"), ui.Hex("#061010"), ui.Hex("#10302C")
+		from, mid, to = ui.Hex("#292929"), ui.Hex("#101010"), ui.Hex("#303030")
 	}
 	return e.LinearGradient(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{{Color: from, At: 0}, {Color: mid, At: .5}, {Color: to, At: 1}}})
 }
@@ -37,7 +37,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 	t := c.Theme()
 	view, style := form.preview(state)
 	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, Measure: func(key ovSized) (ovMeasured, bool) {
-		w, h := c.MeasureText(key.wrap, key.span())
+		w, h := measureText(c, key)
 		return ovMeasured{w, h}, true
 	}})
 	w, h := float32(overlay.Width), float32(overlay.Height)
@@ -57,12 +57,14 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 		}
 		row := ui.Row(c.Key("place")).Absolute().Left(0).Right(0).Height(h).Justify(ui.Center)
 		row.Top(row.Animate("y", y, previewMove)).Children(func() {
-			c.SetTheme(overlayTheme(state.Palette, style.Dark))
+			c.SetTheme(sessionCardTheme(state.Palette, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
 			ui.Box(c.Key("bar")).Size(w, h).Shrink(0).PassThrough().Children(func() {
 				ui.Box(c).Absolute().Fill().Radius(overlay.Radius).Material(glass.Blur{Radius: 8})
 				face := ui.Column(c.Key("face")).Absolute().Left(0).Top(0).Right(0).Bottom(0)
-				faceStyle(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove)).Children(func() {
-					overlayPill(c, &view, pillLook{lines: overlay.LiveLines, font: style.ReadingFont, w: overlay.Width}, nil)
+				sessionFace(c, face, overlay.Radius, face.Animate("alpha", overlay.Alpha, previewMove), overlay.Height, &view).Children(func() {
+					look := pillLook{lines: overlay.LiveLines, font: style.ReadingFont, w: overlay.Width}
+					look.linesW, look.linesH = linesRoom(&view.Pill, overlay.Width, overlay.Height)
+					overlayPill(c, &view, look, nil)
 				})
 			})
 			c.SetTheme(t)
@@ -82,7 +84,7 @@ func windowPreview(c *ui.Context, font string) {
 				for i, item := range []struct {
 					icon icons.Icon
 					name string
-				}{{icons.LineHistory, i18n.T("History")}, {icons.LineBook, i18n.T("Dictionary")}, {icons.LineNotes, i18n.T("Notes")}} {
+				}{{icons.History, i18n.T("History")}, {icons.NotebookBookmark, i18n.T("Dictionary")}, {icons.Notes, i18n.T("Notes")}} {
 					row := ui.Row(c.Key(i)).Gap(px(t, 7)).AlignItems(ui.Center).Height(px(t, 24)).Padding(0, px(t, 6)).Radius(px(t, 6))
 					if i == 0 {
 						row.Background(k.AccentSoft)

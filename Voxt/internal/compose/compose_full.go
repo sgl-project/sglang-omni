@@ -11,7 +11,7 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 	render := func(name string, extra map[string]string) string {
 		x := maps.Clone(flags)
 		maps.Copy(x, extra)
-		return Render(template(set, name), vars, x)
+		return Render(in.template(set, name), vars, x)
 	}
 	var parts, layers []string
 	add := func(layer, text string) {
@@ -37,9 +37,6 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		}
 	}
 	dictionary := addDictionary(in, add)
-	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
-		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
-	}
 	out := Output{Language: set}
 	in.Glossary = in.glossary()
 	g := Glossary(in.Glossary, in.Instruction+"\n"+in.Text+"\n"+in.Typed, set)
@@ -52,6 +49,9 @@ func buildFullPrompt(in Input, set string, vars, flags map[string]string, full s
 		if g != "" {
 			out.Glossary = wrap("glossary", g)
 		}
+	}
+	if s := in.Scene; s != nil && strings.TrimSpace(s.AppName) != "" {
+		add("scene", render("scene", map[string]string{"SCENE_PROMPT": Render(strings.TrimSpace(s.Prompt), vars, nil)}))
 	}
 	if in.Task == Transcribe && in.Cleanup {
 		// note (luojiaxuan): a prompt edited from the built-in one already

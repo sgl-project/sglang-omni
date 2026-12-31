@@ -18,8 +18,11 @@ import (
 var paperEase = ui.CubicBezier(0.22, 1, 0.36, 1)
 
 // sheetFace is a card's face between two sizes. The window has the larger
-// one at once; the face goes there inside it, its top and left edges still.
+// one at once; the face goes there inside it, its left edge still and its top
+// one, or the bottom one where it opens up.
 type sheetFace struct {
+	liveLines bool // a growing recording preview rather than an answer
+
 	session  string // whose card it is
 	pillFor  string // the session the pill last showed for: its card rises from there
 	w, h     float32
@@ -29,6 +32,7 @@ type sheetFace struct {
 	paperAt  time.Time // when the card took the pill's place; zero: it was there
 	unrolls  bool      // it came long
 	foldAt   time.Time // when it began to close
+	up       bool      // it opens up
 }
 
 // step moves the face towards w by h, session's card, and says whether it
@@ -47,7 +51,7 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 		}
 	case f.to != to:
 		took := layout.CardGrow
-		if to[0] > f.to[0] {
+		if to[0] > f.to[0] || f.liveLines && to[1] > f.to[1] {
 			took = layout.CardUnfold
 		}
 		took = max(took, f.dur-now.Sub(f.at))
@@ -62,6 +66,10 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 		f.at, f.dur = time.Time{}, 0
 	}
 	e := paperEase(u)
+	if f.liveLines {
+		// Ease into each new line instead of opening most of it in the first frames.
+		e = vEaseSwell(u)
+	}
 	f.w, f.h = f.from[0]+(to[0]-f.from[0])*e, f.from[1]+(to[1]-f.from[1])*e
 	return u < 1
 }
@@ -78,7 +86,11 @@ func (f *sheetFace) folded(now time.Time) float32 {
 func (f *sheetFace) material(style mygo.VibrancyStyle, w, h int) mygo.VibrancyStyle {
 	if f.h > 0 && (!f.at.IsZero() || !f.foldAt.IsZero()) {
 		style.Right += max(0, float64(float32(w)-f.w))
-		style.Bottom += max(0, float64(float32(h)-f.h))
+		if rest := max(0, float64(float32(h)-f.h)); f.up {
+			style.Top += rest
+		} else {
+			style.Bottom += rest
+		}
 	}
 	return style
 }

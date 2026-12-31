@@ -15,7 +15,7 @@ func historyDetail(c *ui.Context, state *historyDetailViewState, actions history
 		ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Children(func() {
 			truncText(c, state.Meta).FontSize(px(t, 12)).TextColor(k.Ink(.5)).Grow(1)
 			moreMenu(c.Key("hist-more"), i18n.T("More about this entry"), func(menu *ui.Menu) {
-				if state.CanReveal && menu.Item(i18n.T("Show recording in Finder")).Chosen() {
+				if state.CanReveal && menu.Item(i18n.Platform("Show recording in Finder", "Show recording in File Explorer")).Chosen() {
 					actions.showHistoryRecording(state.ID)
 				}
 				if menu.Item(i18n.T("Add a word to Dictionary…")).Chosen() {
@@ -97,8 +97,8 @@ func historyFactList(c *ui.Context, facts []historyFactViewState, local *history
 		toggle := ghostBase(c.Key("toggle")).Height(px(t, 20)).Padding(0, px(t, 2)).Gap(px(t, 2)).AlignSelf(ui.Start).
 			Label(i18n.T("Times and settings")).Expanded(local.facts)
 		toggle.Children(func() {
-			ui.Text(c, i18n.T("Times and settings")).FontSize(px(t, 12)).TextColor(k.Ink(.55))
-			chevron := ui.Icon(c, icons.LineForward.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.55))
+			ui.Text(c, i18n.T("Times and settings")).FontSize(px(t, 12)).TextColor(k.Text2)
+			chevron := ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Ink(.55))
 			if local.facts {
 				chevron.Rotate(90)
 			}
@@ -130,7 +130,7 @@ func detailBlock(c *ui.Context, key, name, copyLabel string, copyText, body func
 			}
 			body()
 		})
-		b := iconButtonSized(c.Key("copy"), icons.LineCopy, copyLabel, 22, 13)
+		b := iconButtonSized(c.Key("copy"), icons.Copy, copyLabel, 22, 13)
 		if !block.Hovered() && !b.Focused() {
 			b.Opacity(0)
 		}
