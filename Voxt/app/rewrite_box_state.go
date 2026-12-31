@@ -42,6 +42,12 @@ func (a *app) boxVoiceLive() bool {
 	return a.sess.Polishing || a.sess.State == session.Recording || a.sess.State == session.Recognizing
 }
 
+// boxVoiceASR is the level predicate: Polishing is the LLM cleanup after
+// recognition, so it is coverable even though boxVoiceLive still displays it.
+func (a *app) boxVoiceASR() bool {
+	return !a.sess.Polishing && a.boxVoiceLive()
+}
+
 // boxSubtitle is the line under the header: why the last send did not
 // work, else nothing (the composer's field says what to do, the
 // answer's place that it is being written).
@@ -86,12 +92,13 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	state.FaceWidth, state.FaceHeight = a.boxFace()
 	state.TurnsMax = float32(max(layout.CardLimit(a.box.area.Height)-layout.CardChrome, cardBodyLeast))
 	id := a.boxSessionID()
-	state.Stoppable = id != "" && a.sess.ID == id && a.sess.State == session.Composing
+	card := a.cardSnapshot()
+	state.Stoppable = id != "" && card.ID == id && card.State == session.Composing
 	state.CanSwitch = id != "" && a.sess.ID == id && a.modeHotkeyGeneration() != 0
 	state.CanRetry = a.box.failed && a.box.instruction != "" && !a.sess.State.Live()
 	state.SelectionAppName = cmp.Or(a.box.source.Name, a.box.target.Name)
 	if state.Conversation {
-		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, state.FaceWidth
+		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), cmp.Or(id, a.answer.id), state.FaceWidth
 	}
 	if a.boxSent() { // the sent turn shows them: the composer is empty again
 		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.VoiceLine = nil, nil, "", boxTextSegment{}, ""
@@ -198,7 +205,9 @@ func (a *app) boxSync() {
 		return // tests: the state is enough
 	}
 	reveal := a.ov.visible && !a.box.winShown && a.overlayMotion() // it takes the overlay's place
-	a.overlayGivesPlace(reveal)
+	if !a.guestBesideBox() {
+		a.overlayGivesPlace(reveal)
+	}
 	if a.box.win == nil {
 		a.box.win, a.box.panel = a.newBoxWin(false), false
 	}
@@ -232,10 +241,22 @@ func (a *app) boxSync() {
 		}
 	}
 	a.boxWatchSelection()
-	// It stays above every window: the user goes on to select text in
-	// other apps, and it quotes what they select.
-	a.box.front.floats = true
-	a.box.front.settle(a.box.win, func() cardMay { return a.cardMayTake(a.box.target.PID) })
+	if a.boxVoiceASR() {
+		// Chenyang 1798696633.378129: only this window's own voice/ASR
+		// keeps Rewrite above other windows. The answer, its LLM output and
+		// the wait to send stay coverable; another feature's voice must not
+		// lift this card. A fresh ASR restores the level through the same
+		// state test, and stale callbacks cannot lower a new recording.
+		a.box.front.floatASR(a.box.win)
+		a.box.front.settleASR(a.box.win, func() cardMay { return a.cardMayTake(a.box.target.PID) })
+	} else {
+		a.box.front.settle(a.box.win, func() cardMay { return a.cardMayTake(a.box.target.PID) })
+		if !a.box.front.waiting && !a.box.front.lowered && !a.box.front.floats {
+			// float during voice clears waiting; the next non-voice sync
+			// must still finish lowering an ordinary window.
+			a.box.front.lower(a.box.win)
+		}
+	}
 }
 
 // newBoxWin creates the card's window: an ordinary one, or a panel.
@@ -246,13 +267,12 @@ func (a *app) newBoxWin(panel bool) boxWindow {
 	options.Panel = panel
 	last := &boxLast{}
 	a.box.last = last
-	actions := a.boxActions()
 	win := newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) {
 		if last.closing {
 			return last.state, &last.ui
 		}
 		return a.boxViewState(), &a.box.ui
-	}, actions, options)
+	}, a.boxActions, options)
 	win.SetVisibleOnAllWorkspaces(true) // on the Space the user is on
 	return win
 }

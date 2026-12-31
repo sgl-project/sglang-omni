@@ -59,7 +59,7 @@ func (a *app) paceDraft() {
 	// The model asked again (Translate's strict retry, a fallback, another
 	// thinking level): the new answer shows at the pace from its start.
 	r.shown = min(r.shown, total)
-	if r.ticking || r.shown >= total || !live && r.shown == 0 || !a.timersRun() || a.overlayModeNow() != ovAnswer {
+	if r.ticking || r.shown >= total || !live && r.shown == 0 || !a.timersRun() || a.overlayModeNow() != ovAnswer && !a.boxConversing() {
 		return
 	}
 	r.ticking = true

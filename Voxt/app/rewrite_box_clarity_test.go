@@ -101,7 +101,7 @@ func TestRewriteBoxSurfaceMatchesAnswer(t *testing.T) {
 		return native
 	}
 	defer func() { newBoxNativeWindow = previous }()
-	newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &rewriteBoxLocalUI{} }, a.boxActions(), floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
+	newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &rewriteBoxLocalUI{} }, a.boxActions, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
 	shared := floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil)
 	if options.Frameless != shared.Frameless || options.Transparent != shared.Transparent || options.DisableShadow != shared.DisableShadow || options.AlwaysOnTop != shared.AlwaysOnTop || options.SkipTaskbar != shared.SkipTaskbar {
 		t.Fatalf("box options differ from the answer window: %+v", options)

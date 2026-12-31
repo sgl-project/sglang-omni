@@ -270,7 +270,7 @@ func (a *app) followUpWith(hold, typed string, selectionSource proto.App) bool {
 		// joins (Voxt's).
 		a.answer.conversation, a.answer.msg = true, ""
 		a.showBox(card.target, id)
-		a.box.typedFollowUp = typed != ""
+		a.box.typedFollowUp = typed != "" || a.box.typedFollowUp
 		a.overlaySync()
 	}
 	return true
@@ -308,22 +308,42 @@ func (a *app) canFollowUp() bool {
 	return card.open && ok && card.problem == nil && !a.sess.State.Live() && !bgLive
 }
 
+// guestOverRewrite says the open card is an external Transcribe's or
+// Translate's temporary result card over a Rewrite card or Ask box left
+// underneath.
+func (a *app) guestOverRewrite() bool {
+	return a.answer.open && a.answer.temporary && besideGuestKind(a.answer.kind) &&
+		(a.under.open || a.box.open || a.bgVisible())
+}
+
 // closeAnswer closes the answer card (and cancels a follow-up, another
 // language, or the backgrounded answer, on its way).
 func (a *app) closeAnswer() {
-	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
+	over := a.guestOverRewrite()
+	if !over && (a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live()) {
 		a.cancelCardSession()
 	}
 	if i := a.slotIndex(a.slot); i >= 0 && !a.answer.temporary && a.answer.conv != "" {
 		a.slots[i].conv = a.answer.conv
 	}
 	defer a.giveFrontBack(a.answer.target.PID)() // after the card's window went: VoxtNew in front with no window
+	followUp := a.followUp
 	a.answer, a.followUp, a.emptyCard = answerCard{}, "", false
+	if over {
+		// Only the dictation's card on top closes: the conversation, its
+		// follow-up link and any streaming background answer stay.
+		a.followUp = followUp
+		if a.under.open {
+			a.answer, a.under = a.under, answerCard{}
+		}
+	}
 	// The window goes before the pointer can leave it.
 	a.ov.cardHover, a.ov.resize = false, cardResize{} // nor a resize it cut short
-	if a.box.open {                                   // the card that showed it
-		a.cancelBoxDictation()
-		a.dropBox()
+	if a.box.open {
+		if !over { // over: the box belongs to the card that comes back
+			a.cancelBoxDictation()
+			a.dropBox()
+		}
 		a.boxSync()
 	}
 	a.resurface()

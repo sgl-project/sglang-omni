@@ -19,7 +19,7 @@ func (a *app) experimentalSettingsModel() settingsExperimentalViewState {
 func (a *app) setSessionsOn(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.SessionsOn = on })
 	if !on {
-		a.switchSlot(a.sessions()[0].id)
+		a.switchSlot(a.sessions()[0].id, false)
 		a.emptyCard = false
 	}
 	a.buildTrayMenu() // its session list comes and goes with the switch

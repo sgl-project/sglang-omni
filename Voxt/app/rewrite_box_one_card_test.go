@@ -462,7 +462,7 @@ func TestRewriteCardDrags(t *testing.T) {
 	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
 	t.Cleanup(func() { newBoxNativeWindow = previous })
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
-	a.box.win = newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &a.box.ui }, a.boxActions(), floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
+	a.box.win = newBoxWindow(func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return a.boxViewState(), &a.box.ui }, a.boxActions, floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil))
 	anchored := a.boxFrame()
 	a.box.frame = anchored
 	if native.onMove == nil {
@@ -502,24 +502,22 @@ func TestRewriteCardDrags(t *testing.T) {
 
 // TestRewriteCardTakesTheFront: each press of the Rewrite shortcut on the
 // card is a click on it. Pressed in WeChat, the card showed under WeChat's
-// window: macOS keeps an ordinary window of an app that is not in front
-// under the front app's. The card now floats above every window at once,
-// and VoxtNew comes in front with it once the selection of the app in
-// front is read (it may get a ⌘C); it stays above the user's next app,
-// where they select text for it. A
-// refresh does not raise it, and a user who went to another app while the
-// selection was read keeps the front.
+// window: it opens above the windows and VoxtNew comes in front with it
+// once the selection of the app in front is read (it may get a ⌘C), then
+// settles to an ordinary window at the windows' level so the user's next
+// app can cover it. A refresh after that does not raise it, and a user who
+// went to another app while the selection was read keeps the front.
 func TestRewriteCardTakesTheFront(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.ov.native = true
-	native := &fakeBoxDropWindow{onTop: true}
+	native := &fakeBoxDropWindow{}
 	previous, front := newBoxNativeWindow, frontmostPID
 	newBoxNativeWindow = func(mygo.WindowOptions) boxDropWindow { return native }
 	frontmostPID = func() int { return 42 } // the user is in WeChat
 	t.Cleanup(func() { newBoxNativeWindow, frontmostPID = previous, front })
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea} // already placed: no screen to ask in a test
 	a.boxSync()
-	if !native.onTop || native.raised != 0 || native.focused != 0 {
+	if native.onTop || native.raised != 0 || native.focused != 0 {
 		t.Fatalf("the new card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
@@ -530,17 +528,19 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	}
 	a.sess.ReadingSelection = false
 	a.boxSync()
+	// Chenyang 1798696633.378129: only the level expectation changes during
+	// voice/ASR; the original focused=1 activation is still required.
 	if !native.onTop || native.focused != 1 {
-		t.Fatalf("once it is read: on top %v, focused %d", native.onTop, native.focused)
+		t.Fatalf("once it is read, floating during voice/ASR: on top %v, focused %d", native.onTop, native.focused)
 	}
 	a.boxSync()
-	if native.raised != 1 || native.focused != 1 {
-		t.Errorf("a refresh raised the card: raised %d, focused %d", native.raised, native.focused)
+	if !native.onTop || native.raised != 1 || native.focused != 1 {
+		t.Errorf("a refresh raised or unfloated the card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
 	a.sess = session.Snapshot{}
 	a.boxShortcutSend(a.box.target) // the shortcut again (or its hold let go): it sends
-	if !native.onTop || native.raised != 2 || native.focused != 2 {
+	if native.onTop || native.raised != 2 || native.focused != 2 {
 		t.Errorf("the shortcut's send: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 
@@ -549,8 +549,16 @@ func TestRewriteCardTakesTheFront(t *testing.T) {
 	frontmostPID = func() int { return 77 } // the user went to another app
 	a.sess.ReadingSelection = false
 	a.boxSync()
-	if !native.onTop || native.focused != 2 {
-		t.Errorf("the user went elsewhere: on top %v, focused %d", native.onTop, native.focused)
+	if !native.onTop || native.focused != 2 || native.raised != 3 {
+		t.Errorf("the user went elsewhere during voice/ASR: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
+	}
+	// Streaming refreshes after it settled never raise it over the app in front.
+	for i := 0; i < 3; i++ {
+		a.sess = session.Snapshot{ID: "r3", Kind: store.KindRewrite, State: session.Composing, Raw: strings.Repeat("answer ", i+1), Rev: a.sess.Rev + 1}
+		a.boxSync()
+	}
+	if native.onTop || native.raised != 3 || native.focused != 2 {
+		t.Errorf("streaming refreshes raised the card: on top %v, raised %d, focused %d", native.onTop, native.raised, native.focused)
 	}
 }
 
@@ -613,8 +621,8 @@ func TestRewriteCardOverAFullScreenApp(t *testing.T) {
 	a.sess = session.Snapshot{}
 	a.box = rewriteBox{open: true, shown: true, winShown: true, area: ovTestArea}
 	a.showBox(proto.App{PID: 42}, "r2")
-	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || !made[2].onTop {
-		t.Fatalf("the next card on a desktop: %d windows, panel %v/%v, focused %d, on top %v", len(made), options[len(options)-1].Panel, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop)
+	if len(made) != 3 || options[2].Panel || a.box.panel || made[2].focused != 1 || made[2].onTop {
+		t.Fatalf("the next card on a desktop settles to normal level: %d windows, panel %v/%v, focused %d, on top %v", len(made), options[len(options)-1].Panel, a.box.panel, made[len(made)-1].focused, made[len(made)-1].onTop)
 	}
 
 	fullScreen, made[2].offSpace = true, true // the user went to a full-screen app, the card open

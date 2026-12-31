@@ -24,8 +24,8 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	case quiet:
 		a.box.shown, a.box.focusText, a.box.quiet = true, true, true
 	case s.State == session.Done:
-		if a.boxAnswered() {
-			a.boxKeep() // the answer is in the card, which takes the next follow-up
+		if a.boxAnswered() || a.guestOverRewrite() {
+			a.boxKeep() // the answer is in the card (or waiting under a dictation's card), which takes the next follow-up
 		} else {
 			a.dropBox() // inserted, or nothing to show
 		}

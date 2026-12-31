@@ -38,6 +38,11 @@ func TestWaitingResultStaysTheLastOne(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Privacy.KeepHistory = false })
 	copied := false
 	a.copyText = func(string) error { copied = true; return nil }
+	// External Transcribe keeps a Rewrite card or box open; a Translate card is
+	// the one whose place the next dictation still takes.
+	a.dropBox()
+	a.boxSync()
+	a.answer.kind = store.KindTranslate
 	id, notice := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe})
 	if id == "" {
 		t.Fatalf("no session: %+v", notice)

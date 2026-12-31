@@ -113,9 +113,9 @@ const (
 type cardFront struct {
 	lowered bool // at the windows' level
 	waiting bool // raised, VoxtNew not in front yet
-	// floats: it stays above every window. The Ask card, which quotes what
-	// the user selects in other apps, and a panel over another app's full
-	// screen (overlayOnSpace), which the app in front would cover.
+	// floats: it stays above every window: a panel over another app's
+	// full screen (boxPanel, overlayOnSpace), which the app in front would
+	// cover.
 	floats bool
 }
 
@@ -125,6 +125,31 @@ func (c *cardFront) float(win cardWindow) {
 		win.SetAlwaysOnTop(true)
 	}
 	c.lowered, c.waiting = false, false
+}
+
+// floatASR keeps a voice preview above other windows without cancelling the
+// card's pending activation. settleASR still takes the front when allowed,
+// but never lowers the window while its own voice/ASR is live.
+func (c *cardFront) floatASR(win cardWindow) {
+	if c.lowered {
+		win.SetAlwaysOnTop(true)
+	}
+	c.lowered = false
+}
+
+func (c *cardFront) settleASR(win cardWindow, may func() cardMay) {
+	if !c.waiting {
+		return
+	}
+	switch may() {
+	case cardWait:
+		return
+	case cardTake:
+		if win.IsOnActiveSpace() {
+			win.Focus()
+		}
+	}
+	c.waiting = false
 }
 
 // raise shows win above every window at once: the user acted on it.

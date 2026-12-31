@@ -65,7 +65,9 @@ func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {
 	var dropped []string
 	newBoxWindow(
 		func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return rewriteBoxViewState{}, &rewriteBoxLocalUI{} },
-		rewriteBoxActions{drop: func(paths []string) { dropped = paths }},
+		func() rewriteBoxActions {
+			return rewriteBoxActions{drop: func(paths []string) { dropped = paths }}
+		},
 		floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil),
 	)
 	if native.onDrop == nil {
@@ -75,6 +77,49 @@ func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {
 	native.onDrop(&mygo.FileDropEvent{Paths: want})
 	if !slices.Equal(dropped, want) {
 		t.Fatalf("dropped %v, want %v", dropped, want)
+	}
+}
+
+func TestRewriteBoxWindowKeepsComposerAfterSlotSwitch(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.prefs.Features.SessionsOn = true
+	a.sessions()
+	a.slots[0].title = "First tab"
+	a.box = rewriteBox{open: true, shown: true, focusText: true}
+	a.box.text = "tab zero draft"
+
+	tt := hudTester(boxWindowContent(func() (rewriteBoxViewState, *rewriteBoxLocalUI) {
+		return a.boxViewState(), &a.box.ui
+	}, a.boxActions), boxWinW, boxWinH)
+	frames(tt)
+	if !tt.HasText("Send") {
+		t.Fatalf("initial tab does not draw the composer send button: texts=%q", tt.Texts())
+	}
+
+	if undo := a.freshSession(); undo == nil {
+		t.Fatal("freshSession did not open a new tab in the open box")
+	}
+	tab2 := a.slot
+	frames(tt)
+	if !tt.HasText("Send") {
+		t.Fatalf("after opening a tab in the same box window, composer is not drawn: texts=%q", tt.Texts())
+	}
+	tt.Type("second tab draft")
+	frames(tt)
+	if !strings.Contains(a.box.text, "second tab draft") {
+		t.Fatalf("typed text after tab switch did not reach box text: %q", a.box.text)
+	}
+
+	a.switchSlot(0, true)
+	frames(tt)
+	if !tt.HasText("Send") || !strings.Contains(a.box.text, "tab zero draft") {
+		t.Fatalf("switching back to first tab lost composer or draft: text=%q texts=%q", a.box.text, tt.Texts())
+	}
+
+	a.switchSlot(tab2, true)
+	frames(tt)
+	if !tt.HasText("Send") || !strings.Contains(a.box.text, "second tab draft") {
+		t.Fatalf("switching to second tab lost composer or its draft: text=%q texts=%q", a.box.text, tt.Texts())
 	}
 }
 

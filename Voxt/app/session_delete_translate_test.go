@@ -16,6 +16,10 @@ func TestDeleteSessionReturnsToSavedTranslation(t *testing.T) {
 			a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
 			sessionsOn(a)
 			a.updateSettings(func(s *settings.Settings) { s.Features.Translate.ShowCard = true })
+			// Beside an open box a Translate card is a temporary guest in the
+			// box's slot; this test needs a translation's own saved session.
+			a.dropBox()
+			a.boxSync()
 			selectNow(t, path, "")
 			startSaying(a, tr, "translate/0", textEditApp, "早上好")
 			tap(a, "translate/0", textEditApp)

@@ -74,23 +74,30 @@ var newBoxNativeWindow = func(options mygo.WindowOptions) boxDropWindow { return
 // newBoxWindow creates the input box's window: an ordinary one, above
 // every window until it takes the front (cardFront), or a panel with
 // options.Panel (boxPanel).
-func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions rewriteBoxActions, options mygo.WindowOptions) boxWindow {
-	options.Content = hudContent(func(context *ui.Context) {
-		state, local := view()
-		scaledCardView(state.scale, func(context *ui.Context) {
-			rewriteBoxView(context, state, actions, local)
-			if actions.drawn != nil {
-				actions.drawn()
-			}
-		})(context)
-	})
+func newBoxWindow(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions, options mygo.WindowOptions) boxWindow {
+	options.Content = hudContent(boxWindowContent(view, actions))
 	options.Vibrancy = mygo.VibrancyHUD
 	options.NonActivating = false // it takes typing; an ordinary window: a click brings VoxtNew in front
 	options.DisableClose = true
 	window := newBoxNativeWindow(options)
-	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions.drop(event.Paths) })
-	window.OnMove(actions.moved)
+	window.OnFileDrop(func(event *mygo.FileDropEvent) { actions().drop(event.Paths) })
+	window.OnMove(func() { actions().moved() })
 	return window
+}
+
+// boxWindowContent builds actions per draw so their slot guard covers only
+// switches made during that draw, not later switches in a kept window.
+func boxWindowContent(view func() (rewriteBoxViewState, *rewriteBoxLocalUI), actions func() rewriteBoxActions) func(*ui.Context) {
+	return func(context *ui.Context) {
+		state, local := view()
+		act := actions()
+		scaledCardView(state.scale, func(context *ui.Context) {
+			rewriteBoxView(context, state, act, local)
+			if act.drawn != nil {
+				act.drawn()
+			}
+		})(context)
+	}
 }
 
 // rewriteBoxView draws the input box from its state, actions and local text.

@@ -17,8 +17,8 @@ package main
 // app's: each press of the Rewrite shortcut on it is a click on it, so it
 // shows above every window at once and VoxtNew comes in front with it
 // once the selection is read (cardFront); the user drags it by its
-// margins, a window manager moves it, and it stays above the user's next
-// app, whose selected text it quotes (rewrite_box_quote.go).
+// margins, a window manager moves it, and the user's next app covers it
+// while the text selected there is still quoted (rewrite_box_quote.go).
 // Closing it gives the front back to the app the user was in
 // (giveFrontBack); an insert activates that app first (deliver).
 // Over another app's full screen, where macOS shows no ordinary window of
@@ -256,7 +256,7 @@ func (a *app) showBox(target proto.App, id string) {
 	a.box.target, a.box.session = target, id
 	a.box.sending, a.box.instruction, a.box.selection = "", "", ""
 	a.box.selectionSuppressed, a.box.automaticImageSuppressed = false, false
-	a.box.typedFollowUp, a.box.ui.face = false, sheetFace{}
+	a.box.typedFollowUp, a.box.ui.face = a.boxTextContent() != "", sheetFace{}
 	a.box.focusText = true
 	a.box.source, a.box.looked = proto.App{}, ""
 	a.boxSync()
@@ -300,13 +300,14 @@ func (a *app) boxCloseCard() {
 // back as it was sent, to change and send again (boxEnded).
 func (a *app) boxStop() {
 	id := a.boxSessionID()
+	s := a.cardSnapshot()
 	switch {
-	case id == "" || a.sess.ID != id || a.sess.State != session.Composing:
-	case a.sess.CanStop():
+	case id == "" || s.ID != id || s.State != session.Composing:
+	case s.CanStop():
 		a.stopLLM()
 	default:
 		a.box.unsent = id
-		a.cancelSession()
+		a.cancelCardSession()
 	}
 }
 

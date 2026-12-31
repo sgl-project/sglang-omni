@@ -576,21 +576,50 @@ func TestRewriteShortcutStartsANewSession(t *testing.T) {
 // Wall 157: with sessions on, the Rewrite shortcut pressed again in the
 // app of the session's card goes on in that session; pressed in another
 // app it is a new session there, with that app's selection (wall 163).
+// An open box keeps its window in both cases and keeps the old tab.
 func TestRewriteShortcutWhileTheCardShows(t *testing.T) {
 	for _, inCardsApp := range []bool{true, false} {
 		t.Run("inCardsApp="+strconv.FormatBool(inCardsApp), func(t *testing.T) {
 			chat := &fakeChat{texts: []string{"one", "two"}}
 			a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
 			sessionsOn(a)
-			first, app := a.slot, textEditApp
+			n := newNativeBoxWindows(t, a)
+			boxNativeSync(a)
+			boxWin := a.box.win
+			w := boxWin.(*fakeBoxDropWindow)
+			madeBefore := len(n.made)
+			first, conv, app := a.slot, a.answer.conv, textEditApp
 			if inCardsApp {
 				app = a.answer.target
 			}
 			rewriteSaid(t, a, tr, app, "shorter", "two")
+			boxNativeSync(a)
+			if !a.box.open || a.box.win != boxWin || w.destroyed || len(n.made) != madeBefore {
+				t.Fatalf("box window closed: open %v sameWin %v destroyed %v made %d (was %d)",
+					a.box.open, a.box.win == boxWin, w.destroyed, len(n.made), madeBefore)
+			}
 			followedUp := len(a.slots) == 1 && a.slot == first && len(a.answer.turns) == 2
 			newSession := len(a.slots) == 2 && a.slot != first && len(a.answer.turns) == 1
 			if inCardsApp && !followedUp || !inCardsApp && !newSession {
 				t.Fatalf("sessions %d, current %d (was %d), turns %d", len(a.slots), a.slot, first, len(a.answer.turns))
+			}
+			if inCardsApp {
+				if a.answer.conv != conv {
+					t.Fatalf("same-app press changed conversation %q (was %q)", a.answer.conv, conv)
+				}
+				return
+			}
+			second, oldIdx := a.slot, a.slotIndex(first)
+			if oldIdx < 0 || a.slots[oldIdx].answer.text != "one" {
+				t.Fatalf("old tab lost: %+v", a.slots)
+			}
+			a.switchSession(first)
+			if a.answer.open == false || a.answer.text != "one" || a.answer.conv != conv || !a.boxAnswered() {
+				t.Fatalf("back on old tab: card %+v, boxAnswered %v", a.answer, a.boxAnswered())
+			}
+			a.switchSession(second)
+			if a.slot != second || a.answer.text != "two" || !a.box.open {
+				t.Fatalf("back on new tab: slot %d card %q box %v", a.slot, a.answer.text, a.box.open)
 			}
 		})
 	}

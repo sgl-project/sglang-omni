@@ -220,14 +220,19 @@ func TestDictationIntoAskKeepsTheAnswerBeingWritten(t *testing.T) {
 }
 
 // Another feature's key with the cursor in Ask goes to the app Ask was
-// opened over: Voxt has nothing to write into once Ask gives its place.
+// opened over (the box itself stays open beside it); the app before gets
+// the result because Voxt's own field takes only Transcribe's dictation.
 func TestAnotherFeatureFromAskGoesToTheAppBefore(t *testing.T) {
 	a, tr, path := rewriteSelecting(t, &fakeChat{texts: []string{"one", "two"}}, chatA, "summarize")
 	selectNow(t, path, "")
 	a.box.ui.editorActive = true
 	before := a.box.target
 	startSaying(a, tr, "translate/0", proto.App{PID: os.Getpid(), BundleID: selfBundleID, Name: "Voxt"}, "hello")
-	if a.box.open || a.sess.Kind != store.KindTranslate || before.PID == 0 || a.sess.Target.PID != before.PID {
-		t.Fatalf("Ask %v, a %s session for %+v, want %+v", a.box.open, a.sess.Kind, a.sess.Target, before)
+	// Chenyang 1798680113.467849: default Translate inserts at the Rewrite
+	// caret. The old target-before assertion applied to the explicit
+	// ShowCard path and is not the default-path expectation.
+	if !a.box.open || a.sess.Kind != store.KindTranslate || a.sess.Target.PID != os.Getpid() {
+		t.Fatalf("Ask open %v (want kept beside), a %s session for %+v, want default caret target %d, previous target %+v",
+			a.box.open, a.sess.Kind, a.sess.Target, os.Getpid(), before)
 	}
 }

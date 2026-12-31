@@ -105,7 +105,7 @@ func (a *app) overlayModeNow() overlayMode {
 		// Translate and Rewrite write over the transcription preview. Do not
 		// close it for a working capsule or a streaming card too early.
 		return ovRecording
-	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
+	case !a.guestBesideBox() && (card || live && (a.writingAnswer() || a.boxWriting())): // the Rewrite card draws the sent turn
 		return ovAnswer
 	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
 		return ovHidden
@@ -325,6 +325,11 @@ func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	}
 	if mode != ovAnswer || a.prefs.Overlay.LiveLines {
 		a.ov.resultLeft.ok = false
+		if (mode == ovRecording || mode == ovWorking) && a.guestBesideBox() && !a.hold.on {
+			if card, ok := a.besideCardFrame(); ok {
+				return a.besidePillFrame(frame, card, a.ov.area)
+			}
+		}
 		return frame
 	}
 	sessionID := a.ov.projection.view.SessionID
