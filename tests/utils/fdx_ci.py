@@ -33,11 +33,11 @@ ENGINE = ENGINES["minicpmo"]
 SERVER_GPU = "0"
 TAU_S = 3.5
 STOP_GAP_MS = 800
-# note (luojiaxuan): three such runs on the CI runner triggered 437 of 450 sessions, stopped after 65 of 90 interruptions and on their own in 22 of 90 silent controls.
-# note (luojiaxuan): each bound is the 1 in 1000 tail of the beta-binomial those counts predict for one run; a model deaf to interruptions stays under the interrupt floor 96% of the time.
+# note (luojiaxuan): eight such runs on the CI runner, five on SGLang 1.0.0 and three on 1.0.1 with no difference between them, triggered 1158 of 1200 sessions, stopped after 159 of 240 interruptions and kept talking in 178 of 240 silent controls.
+# note (luojiaxuan): each bound is the 1 in 1000 tail of the beta-binomial those counts predict for one run; a model deaf to interruptions stays under the interrupt floor 94% of the time.
 MIN_TRIGGERED = 136
-MIN_INTERRUPT_STOPS = 12
-MIN_NO_U2_CONTINUATIONS = 13
+MIN_INTERRUPT_STOPS = 11
+MIN_NO_U2_CONTINUATIONS = 14
 
 
 @dataclass(frozen=True, kw_only=True)
