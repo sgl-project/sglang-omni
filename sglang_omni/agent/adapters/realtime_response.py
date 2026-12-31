@@ -110,7 +110,7 @@ class ResponseDriver:
             await self.coordinator.wait_stream(stream_id)
         except asyncio.CancelledError:
             raise
-        except (RuntimeError, ValueError, KeyError) as exc:
+        except Exception as exc:
             logger.exception(f"Model step failed for session {self.session_id}: {exc}")
             rid = self.active_response_id
             if rid is not None and rid not in self.response_done_ids:
@@ -144,7 +144,14 @@ class ResponseDriver:
             pass
         while not self.stopped:
             output = await queue.get()
-            await self.process_output_event(output)
+            try:
+                await self.process_output_event(output)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(
+                    f"Output pump failed processing event for {self.session_id}; continuing pump"
+                )
 
     async def process_output_event(self, output: OutputEvent) -> None:
         rid = self.active_response_id

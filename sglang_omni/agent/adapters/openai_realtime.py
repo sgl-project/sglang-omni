@@ -196,6 +196,11 @@ class OpenAIRealtimeSessionHandler:
         self.turn_detection = config.turn_detection
         self.driver.voice = config.voice
         self.configured = True
+        silence_ms = config.turn_detection.get("silence_duration_ms")
+        if isinstance(silence_ms, (int, float)) and not isinstance(silence_ms, bool):
+            self.vad.silence_duration_ms = max(int(silence_ms), 100)
+        else:
+            pass
         await self.coordinator.sessions.set_instructions(
             self.session_id, config.instructions
         )
@@ -204,6 +209,11 @@ class OpenAIRealtimeSessionHandler:
         self.coordinator.set_session_schema_validator(
             self.session_id, catalog.error_for
         )
+        configure_tools = getattr(self.coordinator.backend, "configure_tools", None)
+        if callable(configure_tools):
+            await configure_tools(self.session_id, self.tools, self.instructions)
+        else:
+            pass
         await self.emit({"type": "session.updated", "session": config.echo})
 
     async def handle_audio_append(self, message: Mapping[str, object]) -> None:

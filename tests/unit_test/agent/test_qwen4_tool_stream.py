@@ -1,0 +1,223 @@
+# SPDX-License-Identifier: Apache-2.0
+"""CPU tests for Qwen4 control-token stream parser and message builders."""
+
+from __future__ import annotations
+
+import json
+import re
+
+from sglang_omni.agent.adapters.qwen4_tool_stream import (
+    Qwen4StreamParser,
+    StreamTokenIds,
+    ToolParseResult,
+    build_qwen4_messages,
+    normalize_chat_tools,
+)
+from sglang_omni.agent.session import ItemKind, ItemRecord, SessionState
+from sglang_omni.agent.tool_parser import TextSegment, ToolCallSegment
+
+IDS = StreamTokenIds(
+    think_open=1001,
+    think_close=1002,
+    tool_open=1003,
+    tool_close=1004,
+    im_end=1005,
+    endoftext=1006,
+)
+
+TOOL_RE = re.compile(
+    r"<tool_call>\r?\n<function=(?P<name>.*?)>\r?\n"
+    r"(?P<body>.*?)</function>\r?\n</tool_call>",
+    re.DOTALL,
+)
+PARAM_RE = re.compile(
+    r"(?:^|\r?\n)<parameter=(?P<key>.*?)>\r?\n" r"(?P<value>.*?)\r?\n</parameter>",
+    re.DOTALL,
+)
+
+
+def char_decoder(mapping: dict[int, str], ids) -> str:
+    return "".join(mapping.get(int(t), "") for t in ids)
+
+
+def make_stub_parser(mapping: dict[int, str]):
+    def parse(ids) -> list[ToolParseResult]:
+        inner = char_decoder(mapping, ids)
+        raw = "<tool_call>" + inner + "</tool_call>"
+        m = TOOL_RE.fullmatch(raw)
+        if m is None:
+            raise ValueError("invalid tool markup")
+        args: dict[str, object] = {}
+        for p in PARAM_RE.finditer(m.group("body")):
+            val = p.group("value")
+            try:
+                args[p.group("key")] = json.loads(val)
+            except ValueError:
+                args[p.group("key")] = val
+        return [ToolParseResult(name=m.group("name"), arguments=args)]
+
+    return parse
+
+
+def encode_chars(text: str, start_id: int = 100) -> tuple[list[int], dict[int, str]]:
+    ids: list[int] = []
+    mapping: dict[int, str] = {}
+    for idx, ch in enumerate(text):
+        tid = start_id + idx
+        ids.append(tid)
+        mapping[tid] = ch
+    return ids, mapping
+
+
+def test_thinking_skipped_and_tool_call_parsed():
+    think_ids, map_a = encode_chars("Should I click index 3?", start_id=100)
+    body_xml = "\n<function=click>\n<parameter=index>\n3\n</parameter>\n</function>\n"
+    tool_ids, map_b = encode_chars(body_xml, start_id=500)
+    mapping = {**map_a, **map_b}
+
+    parser = Qwen4StreamParser(
+        IDS, lambda ids: char_decoder(mapping, ids), make_stub_parser(mapping), "low"
+    )
+    seq = (
+        think_ids
+        + [IDS.think_close]
+        + [IDS.tool_open]
+        + tool_ids
+        + [IDS.tool_close, IDS.im_end]
+    )
+    out = []
+    for t in seq:
+        out.extend(parser.feed(t))
+    out.extend(parser.finish())
+
+    texts = [s.text for s in out if isinstance(s, TextSegment)]
+    tools = [s for s in out if isinstance(s, ToolCallSegment)]
+    assert "".join(texts) == ""
+    assert len(tools) == 1
+    assert tools[0].name == "click"
+    assert json.loads(tools[0].arguments_json) == {"index": 3}
+    assert parser.reasoning_token_count == len(think_ids)
+    assert parser.invalid_drafts == []
+    assert parser.feed(IDS.tool_open) == []
+
+
+def test_spoken_text_and_off_effort_emits_clean_text():
+    say_ids, mapping = encode_chars("Done, opening Stickies now.", start_id=300)
+    parser = Qwen4StreamParser(
+        IDS, lambda ids: char_decoder(mapping, ids), make_stub_parser(mapping), "off"
+    )
+    out = []
+    for t in [*say_ids, IDS.endoftext, IDS.tool_open]:
+        out.extend(parser.feed(t))
+    joined = "".join(s.text for s in out if isinstance(s, TextSegment))
+    assert joined == "Done, opening Stickies now."
+    assert parser.tool_calls_emitted == 0
+
+
+def test_utf8_split_bytes_emit_no_replacement_char():
+    text = "你好，世界"
+    raw = text.encode("utf-8")
+    byte_map = {b: chr(b) for b in set(raw)}
+    # Custom byte decoder using bytes(...) not char codepoints:
+    parser = Qwen4StreamParser(
+        IDS,
+        lambda ids: bytes(ids).decode("utf-8", errors="replace"),
+        make_stub_parser(byte_map),
+        "off",
+    )
+    out = []
+    for b in raw:
+        out.extend(parser.feed(b))
+    out.extend(parser.finish())
+    joined = "".join(s.text for s in out if isinstance(s, TextSegment))
+    assert joined == text
+    assert "\ufffd" not in joined
+
+
+def test_unclosed_and_malformed_tool_dropped():
+    bad_ids, mapping = encode_chars("\n<bad>\n", start_id=700)
+    parser = Qwen4StreamParser(
+        IDS, lambda ids: char_decoder(mapping, ids), make_stub_parser(mapping), "off"
+    )
+    out = []
+    for t in [IDS.tool_open, *bad_ids, IDS.tool_close, IDS.im_end]:
+        out.extend(parser.feed(t))
+    assert out == []
+    assert len(parser.invalid_drafts) == 1
+
+    parser2 = Qwen4StreamParser(
+        IDS, lambda ids: char_decoder(mapping, ids), make_stub_parser(mapping), "off"
+    )
+    for t in [IDS.tool_open, *bad_ids]:
+        parser2.feed(t)
+    assert parser2.finish() == []
+    assert any("unclosed_tool_body" in d for d in parser2.invalid_drafts)
+
+
+def test_normalize_chat_tools_and_build_messages():
+    tools = normalize_chat_tools(
+        [
+            {
+                "type": "function",
+                "name": "observe",
+                "description": "Observe AX tree",
+                "parameters": {"type": "object", "properties": {}},
+            }
+        ]
+    )
+    assert tools[0]["type"] == "function"
+    assert tools[0]["function"]["name"] == "observe"
+
+    state = SessionState(session_id="s1", instructions="You are CUA.")
+    state.items.append(
+        ItemRecord(
+            item_id="u1", item_type=ItemKind.MESSAGE, role="user", text="Open app"
+        )
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            tool_name="observe",
+            call_id="call_1",
+            arguments_json="{}",
+        )
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="fc2",
+            item_type=ItemKind.FUNCTION_CALL,
+            tool_name="click",
+            call_id="call_2",
+            arguments_json='{"index": 2}',
+        )
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="out2",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="call_2",
+            text="clicked",
+        )
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="out1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="call_1",
+            text="tree",
+        )
+    )
+    msgs = build_qwen4_messages(state)
+    assert msgs[0] == {"role": "system", "content": "You are CUA."}
+    assert msgs[1] == {"role": "user", "content": "Open app"}
+    assert msgs[2]["role"] == "assistant"
+    assert len(msgs[2]["tool_calls"]) == 2
+    assert msgs[3]["role"] == "tool" and msgs[3]["tool_call_id"] == "call_2"
+    assert msgs[4]["tool_call_id"] == "call_1"
+
+    # Deleting out2 simulates fold/delete: message disappears from rebuilt history.
+    state.delete_item("out2")
+    msgs2 = build_qwen4_messages(state)
+    tool_msgs = [m for m in msgs2 if m["role"] == "tool"]
+    assert len(tool_msgs) == 1 and tool_msgs[0]["tool_call_id"] == "call_1"
