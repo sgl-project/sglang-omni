@@ -45,7 +45,7 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	}
 	a.boxSendNow()
 	pumpCoexist(t, a, timers, "Rewrite LLM has started", func() bool {
-		return a.sess.ID != "" && a.sess.State == session.Composing
+		return a.sess.ID != "" && a.sess.State == session.Composing && a.sess.Card
 	})
 	boxNativeSync(a)
 	if w.onTop {
