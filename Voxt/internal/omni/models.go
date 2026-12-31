@@ -22,6 +22,7 @@ const (
 	ASRParakeet     = "asr.parakeet"      // Parakeet TDT 0.6B v3
 	ASRSenseVoice   = "asr.sensevoice"    // SenseVoice Small
 	ASRCohere       = "asr.cohere"        // Cohere Transcribe 03-2026
+	ASRCohere2Nano  = "asr.cohere-2-nano" // Cohere Transcribe 2 Nano
 	ASRNemotron     = "asr.nemotron"      // Nemotron 3.5 ASR streaming 0.6B 8-bit
 	ASRMoss         = "asr.moss"          // MOSS-Transcribe-Diarize
 	ASRXASR         = "asr.xasr"          // X-ASR Zipformer int8 (pure CPU)
@@ -37,6 +38,7 @@ const (
 	kindParakeet   = "parakeet"
 	kindSenseVoice = "sensevoice"
 	kindCohere     = "cohere_transcribe"
+	kindCohere2    = "cohere_transcribe_2"
 	kindNemotron   = "nemotron_asr"
 	kindMoss       = "moss_transcribe_diarize"
 	// mossPlain is MOSS's Instruction; it still writes timestamps (plainText).
@@ -220,7 +222,7 @@ func whisperTuning(chunk float64, maxTokens int) *ASRTuning {
 }
 
 // streamTuning is batchTuning for a model with a realtime API of its own
-// (Nemotron, MOSS): the live text is the socket's, the pieces as Qwen's.
+// (Nemotron, MOSS, Cohere Transcribe 2): the live text is the socket's, the pieces as Qwen's.
 func streamTuning(chunk float64) *ASRTuning {
 	t := batchTuning(chunk, 0)
 	t.Realtime = true
@@ -279,6 +281,10 @@ var specs = []Spec{
 	{
 		ID: ASRCohere, Repo: "beshkenadze/cohere-transcribe-03-2026-mlx-fp16", Revision: "06bbe0d853a93cbbf7c1f40cffccd4c5481459ef",
 		Kind: kindCohere, Binary: "cohere_transcribe_server", Languages: cohereLanguages, ASR: batchTuning(30, 1024),
+	},
+	{
+		ID: ASRCohere2Nano, Repo: "CohereLabs/cohere-transcribe-2.0-nano", Revision: "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+		Kind: kindCohere2, Binary: "cohere2_transcribe_server", Languages: cohereLanguages, ASR: streamTuning(30),
 	},
 	{
 		ID: ASRNemotron, Repo: "mlx-community/nemotron-3.5-asr-streaming-0.6b-8bit", Revision: "7279359e4481b5e9e185a318bd618e429c6d86cd",

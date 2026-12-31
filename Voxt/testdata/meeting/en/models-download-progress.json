@@ -243,6 +243,29 @@
         ]
       },
       {
+        "key": "model-asr.cohere-2-nano",
+        "rows": [
+          {
+            "id": "asr.cohere-2-nano",
+            "kind": "asr",
+            "name": "Cohere Transcribe 2 Nano (bf16)",
+            "default": false,
+            "installed": false,
+            "size_text": "914.0 MB download",
+            "status_text": "Not downloaded",
+            "languages": "14 languages, including Chinese, English, Japanese and Korean",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.cohere-2-nano",
+                "label": "Download",
+                "accessibility_label": "Download Cohere Transcribe 2 Nano (bf16)"
+              }
+            ]
+          }
+        ]
+      },
+      {
         "key": "model-asr.nemotron",
         "rows": [
           {

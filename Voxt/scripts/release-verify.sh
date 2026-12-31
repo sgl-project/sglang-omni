@@ -95,7 +95,7 @@ if ((want_runtimes)); then
   check "the live speaker runtime is inside" test -x "$res/speaker/voxtnew-speaker"
   check "the meeting voice encoder is inside" test -x "$res/omni/bin/meeting_voice_encoder"
   # Voxt 1.x's other speech models' servers (internal/omni Spec.Binary).
-  for s in whisper_server parakeet_server sensevoice_server cohere_transcribe_server nemotron_asr_server moss_transcribe_diarize_server; do
+  for s in whisper_server parakeet_server sensevoice_server cohere_transcribe_server cohere2_transcribe_server nemotron_asr_server moss_transcribe_diarize_server; do
     check "the Omni runtime has $s" test -x "$res/omni/bin/$s"
   done
   check "the Omni server starts from the app (its libraries load)" bash -c "'$server' --model-kind none 2>&1 | grep -q -- '--model-kind must be'"

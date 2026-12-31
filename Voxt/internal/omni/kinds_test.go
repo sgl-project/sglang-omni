@@ -113,14 +113,14 @@ func TestKinds(t *testing.T) {
 		if args := strings.Join(s.launchArgs(true, true), " "); !qwen && args != "--model-kind "+s.Kind {
 			t.Errorf("%s: launch args %q", s.ID, args)
 		}
-		if realtime := s.Kind == kindQwen3ASR || s.Kind == kindNemotron || s.Kind == kindMoss; realtime != s.ASR.Realtime {
+		if realtime := s.Kind == kindQwen3ASR || s.Kind == kindNemotron || s.Kind == kindMoss || s.Kind == kindCohere2; realtime != s.ASR.Realtime {
 			t.Errorf("%s: realtime %v", s.ID, s.ASR.Realtime)
 		}
 	}
 	for _, c := range []struct{ id, code, want string }{
 		{ASRNemotron, "zh-Hans", "zh-CN"}, {ASRNemotron, "en-US", "en"}, {ASRNemotron, "ja", "ja-JP"},
 		{ASRWhisperTurbo, "zh-Hans", "zh"}, {ASRSenseVoice, "yue", "yue"}, {ASRSenseVoice, "fr", ""},
-		{ASRParakeet, "de-DE", "de"}, {ASRParakeet, "zh", ""}, {ASRCohere, "ko", "ko"},
+		{ASRParakeet, "de-DE", "de"}, {ASRParakeet, "zh", ""}, {ASRCohere, "ko", "ko"}, {ASRCohere2Nano, "ko", "ko"},
 	} {
 		if got := again(c.id).languageHint(c.code); got != c.want {
 			t.Errorf("%s: hint for %q = %q, want %q", c.id, c.code, got, c.want)
@@ -433,5 +433,30 @@ func TestMissingServer(t *testing.T) {
 	}
 	if l := f.records("launch"); len(l) != 0 {
 		t.Errorf("launched %+v", l)
+	}
+}
+
+// TestCohere2NanoTranscribe: Cohere Transcribe 2 Nano runs on its own server
+// with a 30 s chunk and the server's default token budget (streamTuning).
+func TestCohere2NanoTranscribe(t *testing.T) {
+	f := newFake(t, omnitest.Opts{Text: "hello"}, withServers(t, "cohere2_transcribe_server"))
+	a := f.asr(t, ASRCohere2Nano)
+	res, err := a.Transcribe(t.Context(), asr.FileRequest{Audio: tone(time.Second, 0.3), Format: "pcm", SampleRate: 16000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text != "hello" {
+		t.Fatalf("text %q, want hello", res.Text)
+	}
+	launches := f.records("launch")
+	if len(launches) != 1 || launches[0].Binary != "cohere2_transcribe_server" {
+		t.Fatalf("launches %+v, want cohere2_transcribe_server", launches)
+	}
+	finals := f.records("final")
+	if len(finals) != 1 {
+		t.Fatalf("finals %+v, want one", finals)
+	}
+	if _, ok := finals[0].Fields["max_new_tokens"]; ok {
+		t.Fatalf("finals %+v, want the server's default token budget", finals)
 	}
 }
