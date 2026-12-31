@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 import requests as requests_lib
 
-from sglang_omni.utils.port_claim import owns_service_port
+from sglang_omni.utils.connection import owns_service_port
 
 logger = logging.getLogger(__name__)
 

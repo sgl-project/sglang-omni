@@ -23,29 +23,6 @@ _CLAIM_DIR_NAME = "sglang-omni-port-claims"
 _HELD_CLAIMS: dict[int, int] = {}
 
 
-def owns_service_port(process_id: int, port: int) -> bool:
-    """Only the launched service or a worker it spawned can satisfy strict readiness."""
-    # The CPU-only CI scripts also import the port allocator without psutil.
-    import psutil
-
-    launcher = psutil.Process(process_id)
-    for process in [launcher, *launcher.children(recursive=True)]:
-        try:
-            listeners = process.net_connections(kind="tcp4")
-        except psutil.NoSuchProcess:
-            continue
-        if any(
-            listener.status == psutil.CONN_LISTEN
-            and listener.laddr.port == port
-            and listener.laddr.ip in ("127.0.0.1", "0.0.0.0")
-            for listener in listeners
-        ):
-            return True
-        else:
-            pass
-    return False
-
-
 def claim_tcp_port(
     base_port: int = NCCL_PORT_BASE,
     span: int = NCCL_PORT_SPAN,

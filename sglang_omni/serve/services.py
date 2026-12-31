@@ -16,8 +16,8 @@ from typing import Literal
 
 from sglang_omni.config.schema import ServiceConfig
 from sglang_omni.utils import gpu_compat
+from sglang_omni.utils.connection import owns_service_port
 from sglang_omni.utils.gpu_memory import narrow_visible_devices
-from sglang_omni.utils.port_claim import owns_service_port
 
 logger = logging.getLogger(__name__)
 
