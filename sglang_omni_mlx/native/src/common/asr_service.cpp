@@ -139,6 +139,8 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
   const CancelFlag cancel = omni_server::NewCancelFlag();
   auto promise = std::make_shared<std::promise<TranscriptionResult>>();
   std::future<TranscriptionResult> future = promise->get_future();
+  // Found before the job is visible, as in Music3.
+  const int client_socket = omni_server::ClientSocket(connection);
   state->worker->Submit(std::move(transcription), cancel,
                         [promise](std::optional<TranscriptionResult> result,
                                   std::exception_ptr error) {
@@ -149,7 +151,6 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
                           }
                         });
   if (!stream) {
-    const int client_socket = omni_server::ClientSocket(connection);
     while (future.wait_for(omni_server::kClientPollInterval) !=
            std::future_status::ready) {
       if (omni_server::ClientLeft(client_socket)) {
