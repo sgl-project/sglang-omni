@@ -1,21 +1,19 @@
-# What changed in Voxt Preview 2.2.1-beta.20261231
+# What changed in Voxt Preview 2.2.1-beta.20261231.1
 
-## Launch from setup
+## Identify the installed build
 
-- Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
-- Silent and sandbox installations leave the app closed. Setup shows an error with a Start menu fallback if Windows cannot launch the app.
-- This rebuild keeps the same release name, download URLs and version. [Run the installer directly](README.md#install-or-upgrade). Setup checks the bundled files. A separate SHA-256 download is optional.
-- Added a regression test for single-click Dictionary navigation in both sidebar layouts and two languages. [Read the Windows results](VERIFICATION.md#dictionary-navigation).
+- Open **Settings > About** to see the Windows Preview build, its UTC build date and commit. Use **Copy build information** when reporting a problem.
+- Open the release for this exact build or go to [feedback #7231](https://github.com/sgl-project/sglang-omni/issues/7231) directly from About.
+- Install directly over either of the first two December 31 builds or an older 725.x preview. The app keeps its existing identity, library and backup behavior.
+- Each new installer gets a unique version, tag, file name, URL and checksum. The first release of a UTC day uses the date, followed by `.1`, `.2` and so on for updates. The tag now identifies the actual [build commit](https://github.com/sgl-project/sglang-omni/commit/2dda7f317b93c22ea394b73ffba3ee50a78bd4d4).
 
-The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) contains the changes. The existing Git tag and GitHub’s automatic source archives still refer to the original revision. See [build instructions](BUILD.md) for the exact checkout and release argument.
+[Installation guide](README.md) · [Build and release rules](BUILD.md) · [Test record](VERIFICATION.md)
 
-## Earlier changes in this beta
+## Earlier December 31 installers
 
-- The wizard, About, Windows installed-app entry and installation receipt now use `2.2.1-beta.20261231`. The original download displayed `2.2.1-preview.725.3`.
-- New builds take the version and asset names from the release tag. A second release on the same day can include a two-digit hour, including a leading zero. The packager stops on invalid or conflicting tags.
-- App identity, library location, credentials, model runtime and file protections are unchanged. Older receipts without a version still work.
-
-[Test the current build](README.md) or [report an issue](https://github.com/sgl-project/sglang-omni/issues/7231).
+- Added the **Launch Voxt Preview after installation** option to the standard wizard and retained silent installation for isolated testing.
+- Added a Dictionary navigation regression test. [See the previous test results](https://github.com/sgl-project/sglang-omni/blob/030f60fef95585b85a528fd3936a64d4921f8514/windows-preview/VERIFICATION.md#dictionary-navigation).
+- Both historical installers under the [previous Windows beta](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) shared the same version. Its tag still points to the earlier source. Use the [historical build instructions](https://github.com/sgl-project/sglang-omni/blob/030f60fef95585b85a528fd3936a64d4921f8514/windows-preview/BUILD.md) to reproduce the replacement.
 
 ## Earlier changes in 725.3
 
