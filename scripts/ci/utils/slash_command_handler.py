@@ -49,7 +49,6 @@ MANAGED_WORKFLOW_NAMES_BY_PATH = {
     ".github/workflows/omni-xpu-ci.yaml": "XPU CI",
     ".github/workflows/omni-npu-ci.yaml": "NPU CI",
     MAC_CI_WORKFLOW_PATH: "Mac CI",
-    ".github/workflows/mac-metal-ci.yaml": "Mac Metal CI",
 }
 MANAGED_RUN_TITLE_PATTERN = re.compile(
     r"\(PR #(?P<pull_number>\d+) @ (?P<head_sha>[0-9a-f]{40})\)$", re.IGNORECASE

@@ -18,7 +18,7 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsMetadata
-from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 from sglang.srt.sampling.sampling_params import SamplingParams
 
@@ -259,6 +259,7 @@ def test_each_verify_row_takes_its_request_length_penalty_and_suppress_set() -> 
 
     bare_runner().apply_speculative_verify_logits(
         logits_output,
+        SimpleNamespace(),
         [verify_request(2.0, None), verify_request(1.0, [suppressed_token_id])],
         rows_per_request,
     )
@@ -571,6 +572,165 @@ def test_a_retracted_request_reprefills_its_prompt_with_its_audio_rows() -> None
     )
 
 
+def prefill_graph_config(backend: str) -> SimpleNamespace:
+    return SimpleNamespace(prefill=SimpleNamespace(backend=backend))
+
+
+@pytest.mark.parametrize("graph_takes_embeds", [True, False])
+def test_an_audio_prefill_hands_its_embeddings_over_without_blocking_graph_replay(
+    graph_takes_embeds: bool,
+) -> None:
+    """SGLang runs a prefill eagerly when its batch carries input_embeds, so with prefill graphs on the embeddings must travel off the batch."""
+    runner = object.__new__(MiniCPMOThinkerModelRunner)
+    torch.manual_seed(0)
+    runner.embed_tokens = torch.nn.Embedding(VOCAB_SIZE, 4)
+    runner.image_token_id, runner.video_token_id, runner.audio_token_id = 90, 91, 92
+    runner.tp_worker = SimpleNamespace(enable_prefill_input_embeds=graph_takes_embeds)
+    audio_request = admitted_thinker_request(
+        MiniCPMOPipelineState(
+            prompt={"input_ids": torch.tensor([10, 92, 92, 11])},
+            mm_inputs={
+                "audio": {"bounds": torch.tensor([[1, 3]]), "cache_key": "clip-0"}
+            },
+            thinker_inputs={"model_inputs": {"audio_embeds": torch.full((2, 4), 99.0)}},
+        )
+    )
+    text_request = SimpleNamespace(omni_model_inputs=None)
+    token_ids = torch.tensor([*audio_request.origin_input_ids, 12, 13])
+    forward_batch = SimpleNamespace(
+        input_ids=token_ids,
+        extend_seq_lens_cpu=[4, 2],
+        extend_prefix_lens_cpu=[0, 0],
+        input_embeds=None,
+        replace_embeds=None,
+    )
+    schedule_batch = SimpleNamespace(
+        reqs=[audio_request, text_request],
+        chunked_req=None,
+        forward_mode=ForwardMode.EXTEND,
+    )
+
+    result = runner.custom_prefill_forward(forward_batch, schedule_batch, [])
+
+    assert result is None, "the shared forward must run, not a custom one"
+    prefill_inputs = get_omni_prefill_inputs(forward_batch)
+    if graph_takes_embeds:
+        assert forward_batch.input_embeds is None
+        input_embeds = prefill_inputs.input_embeds
+    else:
+        assert prefill_inputs is None
+        input_embeds = forward_batch.input_embeds
+    assert torch.equal(input_embeds[1:3], torch.full((2, 4), 99.0))
+    text_rows = torch.tensor([0, 3, 4, 5])
+    assert torch.equal(
+        input_embeds[text_rows], runner.embed_tokens(token_ids[text_rows])
+    )
+
+
+@pytest.mark.parametrize(
+    ("backend", "takes_embeds"), [("breakable", True), ("disabled", False)]
+)
+def test_the_thinker_graph_reserves_an_embedding_input_only_when_it_replays_prefills(
+    monkeypatch: pytest.MonkeyPatch, backend: str, takes_embeds: bool
+) -> None:
+    infrastructure = Mock(side_effect=AssertionError("reached model loading"))
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
+    )
+    server_args = SimpleNamespace(
+        disable_cuda_graph=False,
+        speculative_algorithm=None,
+        cuda_graph_config=prefill_graph_config(backend),
+    )
+
+    with pytest.raises(AssertionError, match="reached model loading"):
+        bootstrap_module.create_thinker_scheduler(server_args)
+
+    assert (
+        infrastructure.call_args.kwargs["enable_prefill_input_embeds"] is takes_embeds
+    )
+
+
+def test_the_thinker_does_not_start_when_its_prefill_graphs_were_not_captured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SGLang can skip the capture and serve eagerly, so a config that asks for prefill graphs checks that it got them."""
+    worker = SimpleNamespace(model_runner=object())
+    attest = Mock(side_effect=RuntimeError("no prefill graph was captured"))
+    monkeypatch.setattr(
+        "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
+        Mock(return_value=(worker, None, None, None, None)),
+    )
+    monkeypatch.setattr(
+        "sglang_omni.utils.cuda_graph_batch_validator.attest_prefill_cuda_graphs",
+        attest,
+    )
+    server_args = SimpleNamespace(
+        disable_cuda_graph=False,
+        speculative_algorithm=None,
+        cuda_graph_config=prefill_graph_config("breakable"),
+    )
+
+    with pytest.raises(RuntimeError, match="no prefill graph was captured"):
+        bootstrap_module.create_thinker_scheduler(
+            server_args, operator_selected_prefill_backend=True
+        )
+
+    attest.assert_called_once_with(worker.model_runner, operator_selected=True)
+
+
+@pytest.mark.parametrize(
+    ("server_args_overrides", "operator_selected"),
+    [({"cuda_graph_backend_prefill": "breakable"}, True), ({}, False)],
+)
+def test_the_thinker_stage_reports_whether_its_config_chose_the_prefill_backend(
+    monkeypatch: pytest.MonkeyPatch,
+    server_args_overrides: dict[str, object],
+    operator_selected: bool,
+) -> None:
+    built: dict[str, object] = {}
+    monkeypatch.setattr(
+        stages_module, "checkpoint_uses_hybrid_backbone", lambda model_path: True
+    )
+    monkeypatch.setattr(
+        stages_module, "build_sglang_server_args", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
+        stages_module, "validate_generation_batch_policy", lambda **kwargs: None
+    )
+    monkeypatch.setattr(
+        stages_module,
+        "resolved_view",
+        lambda server_args: SimpleNamespace(mem_fraction_static=0.5),
+    )
+    monkeypatch.setattr(stages_module, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(
+        stages_module,
+        "create_thinker_scheduler",
+        lambda server_args, gpu_id, **kwargs: built.update(kwargs),
+    )
+
+    stages_module.create_sglang_thinker_executor_from_config(
+        "model", server_args_overrides=server_args_overrides
+    )
+
+    assert built["operator_selected_prefill_backend"] is operator_selected
+
+
 @pytest.mark.parametrize(
     ("mode", "error", "message"),
     [
@@ -582,10 +742,16 @@ def test_thinker_admits_only_static_and_compact_verify_before_model_loading(
     monkeypatch: pytest.MonkeyPatch, mode: str, error: type[Exception], message: str
 ) -> None:
     server_args = SimpleNamespace(
-        disable_cuda_graph=False, speculative_algorithm="DSPARK"
+        disable_cuda_graph=False,
+        speculative_algorithm="DSPARK",
+        cuda_graph_config=prefill_graph_config("disabled"),
     )
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
@@ -613,7 +779,9 @@ def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
     ignores_seed: bool,
 ) -> None:
     server_args = SimpleNamespace(
-        disable_cuda_graph=True, speculative_algorithm=algorithm
+        disable_cuda_graph=True,
+        speculative_algorithm=algorithm,
+        cuda_graph_config=prefill_graph_config("disabled"),
     )
     worker = SimpleNamespace(
         speculative_worker=SimpleNamespace(supports_request_seed=supports_seed)
@@ -627,6 +795,10 @@ def test_bootstrap_advertises_seed_only_for_supported_dspark_worker(
     scheduler = Mock()
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure", infrastructure
@@ -679,10 +851,15 @@ def test_linear_drafts_apply_repetition_penalty_in_verify_on_cuda(
         disable_cuda_graph=True,
         speculative_algorithm=algorithm,
         speculative_eagle_topk=1,
+        cuda_graph_config=prefill_graph_config("disabled"),
     )
     model_config = SimpleNamespace(model_path="model", vocab_size=8)
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
+    )
+    monkeypatch.setattr(
+        "sglang_omni.scheduling.generation_batch_policy.resolved_view",
+        lambda value: value,
     )
     monkeypatch.setattr(
         "sglang_omni.scheduling.bootstrap.create_sglang_infrastructure",
@@ -929,7 +1106,10 @@ def test_speech_verify_capacity_is_checked_before_graph_capture(
         disable_cuda_graph=False,
         speculative_algorithm="DSPARK",
         speculative_eagle_topk=1,
-        cuda_graph_config=SimpleNamespace(decode=SimpleNamespace(max_bs=1, bs=[1])),
+        cuda_graph_config=SimpleNamespace(
+            decode=SimpleNamespace(max_bs=1, bs=[1]),
+            prefill=SimpleNamespace(backend="disabled"),
+        ),
     )
     worker = SimpleNamespace(
         model_runner=SimpleNamespace(

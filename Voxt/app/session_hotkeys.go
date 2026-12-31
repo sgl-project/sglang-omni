@@ -245,6 +245,16 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		returnChord, _ := hotkey.Parse("Return")
 		finish = err == nil && chord.Equal(returnChord)
 	}
+	if feature, _, ok := hotkey.ParseID(e.Binding); ok && feature == hotkey.Rewrite && a.box.open {
+		if a.boxDictationAsk && a.sess.State == session.Recording && (e.Phase != proto.PhaseUp || e.Binding == a.sess.HoldBinding) {
+			a.boxMicOff()
+			return
+		}
+		if e.Phase == proto.PhaseTrigger && a.sess.State == session.Recognizing && a.sess.ID == a.box.session {
+			a.box.sayMore = true // boxEnded
+			return
+		}
+	}
 	phase := a.hotkeyPhase()
 	d := hotkey.Route(e, phase, a.sess.HoldBinding, a.strictFeature(), a.switching(), finish)
 	switch d.Action {
@@ -264,6 +274,13 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.recordTaskCard(d.Feature, hold)
 			return
 		}
+		if d.Feature == hotkey.Rewrite && a.boxAskNext(target, hold) {
+			return
+		}
+		if d.Feature == hotkey.Rewrite && a.box.open && !a.sess.State.Live() && a.boxKeptSpeech() != "" {
+			a.boxSayMore(hold)
+			return
+		}
 		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
 			a.panel.selected = false
 		}
@@ -278,7 +295,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		// A translation on screen is not asked about unless some of it is
 		// selected: its Ask button does that.
 		asks := a.answer.kind == store.KindRewrite || a.boxAnswered() || a.answer.ui.selection != ""
-		if d.Feature == hotkey.Rewrite && asks && (a.inCardApp(target) || a.boxAnswered() && a.boxSelection() != "") && a.followUpWith(hold, "", target) {
+		if d.Feature == hotkey.Rewrite && asks && (a.inCardApp(target) || a.boxAnswered() && a.boxSelection() != "") && a.followUpWith(hold, false, target) {
 			return
 		}
 		kind := store.KindTranscribe
@@ -320,7 +337,7 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if kind == store.KindRewrite {
 			// The Rewrite card with the input box opens with the
 			// microphone; the next press (or the hold's release)
-			// finishes the recording and sends.
+			// finishes the recording.
 			undo := a.freshSession() // session_slots.go
 			if !a.openBox(target, req) && undo != nil {
 				undo() // the card stays where it was
@@ -343,7 +360,13 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		a.startSession(req)
 	case hotkey.Stop:
 		if a.box.open && a.box.session != "" && a.box.session == a.sess.ID {
-			a.boxShortcutSend(target)
+			if e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast { // Return
+				a.boxSend()
+				return
+			}
+			a.boxShortcutStop(target)
+		} else if a.boxDictationAsk && (e.Binding == hotkey.FinishID || e.Binding == hotkey.PasteLast) {
+			a.boxSend()
 		} else {
 			a.stopSession()
 		}

@@ -62,6 +62,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	boxReadPasteboard = func() []byte { return nil } // the pasteboard of the Mac it runs on
 	// Nothing a test does is heard: not the cues, nor a meeting's recording.
 	cueOutput = sounds.Silent{}
 	audio.SetVolume(0)
@@ -449,6 +450,7 @@ var windowsHotkeyExpectation = strings.NewReplacer(
 	"Left ⌥", "Left Alt",
 	"Left ⇧", "Left Shift",
 	"Left ⌃", "Left Ctrl",
+	"(⌘V)", "(Ctrl+V)", // i18n.Keys, not a shortcut of the user's
 	"⌘C", "Win C",
 	"⌘V", "Win V",
 	"⌘K", "Win K",

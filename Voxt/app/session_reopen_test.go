@@ -275,7 +275,7 @@ func TestReopenCardAfterRestart(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "selection")
 		selectNow(t, path, chatA)
 		set, models, tr := fileSetup(t, "decline politely", chat)
-		events := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+		events := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 		a := newSessionAppIn(t, dir, helpertest.Opt("selection-file", path)+","+events, func(s *settings.Settings) { set(s); s.Features.Rewrite.ShowCard = true }, models)
 		a.pump("the card", func() bool { return a.sess.State.Ended() && a.answer.open })
 		slack = a.answer.target

@@ -14,6 +14,10 @@ import (
 // controls: set each frame by sidebarFrame, non-zero beside the icon rail.
 var headerInset float32
 
+// sidebarInset is the room the main sidebar, or its rail, and the divider
+// take beside the page; sidebarFrame sets it each frame.
+var sidebarInset float32
+
 // pageMaxW is the widest a page of one column (pageColumn) reads: wider,
 // the column stays this wide in the middle of the page.
 const pageMaxW = 760 + 2*pagePadX

@@ -177,13 +177,13 @@ func (a *app) closeShell() {
 
 // navigate goes to a router path ("/transcribe"); it does nothing when that
 // page shows already. "/settings/general" opens that section in the content
-// area, "/settings" opens the directory, and any other path closes Settings.
+// area, "/settings" the section shown last, and any other path closes Settings.
 func (a *app) navigate(path string) {
 	if to, ok := movedPaths[path]; ok {
 		path = to
 	}
-	if path == "/settings/" {
-		path = settingsPath
+	if path == settingsPath || path == "/settings/" {
+		path = settingsPath + a.setRouter.Path()
 	}
 	// Vocode's Settings page reopens it, even while its top-level page is off.
 	if !a.prefs.Features.TasksOn && path == tasksPath || path == sglivePath && a.pageHidden(path) {
@@ -202,7 +202,7 @@ func (a *app) navigate(path string) {
 	a.pageShown(path) // pages.go
 }
 
-// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages. Settings' sidebar owns the only way back.
+// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages and in Settings.
 func (a *app) headerBack() (title string, back func()) {
 	path := a.router.Path()
 	if a.settingsOpen {
@@ -361,10 +361,6 @@ func (a *app) view(c *uiContext) {
 	model.Opening = a.openingModel(c.Preferences().ReduceMotion) // opening_controller.go
 	settings := a.settingsDialogModel(now)
 	headerNav.title, headerNav.back = a.headerBack()
-	if a.settingsOpen {
-		headerNav.title = i18n.T("Settings")
-		headerNav.back = func() { a.navigate(settingsPath) }
-	}
 	defer func() { headerNav.title, headerNav.back = "", nil }()
 	shellView(c, model, a, a.shellLocal(), func() {
 		if !a.settingsOpen {

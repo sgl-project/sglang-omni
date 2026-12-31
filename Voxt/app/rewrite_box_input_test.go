@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/imgconv"
 )
 
 // fakeBoxDropWindow is the native window newBoxWindow makes: its drop
@@ -65,7 +65,7 @@ func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {
 	var dropped []string
 	newBoxWindow(
 		func() (rewriteBoxViewState, *rewriteBoxLocalUI) { return rewriteBoxViewState{}, &rewriteBoxLocalUI{} },
-		rewriteBoxActions{drop: func(paths []string) { dropped = paths }},
+		rewriteBoxActions{addFiles: func(paths []string) { dropped = paths }},
 		floatingWindowOptions("Rewrite", boxWinW, boxWinH, nil),
 	)
 	if native.onDrop == nil {
@@ -78,64 +78,33 @@ func TestRewriteBoxWindowAcceptsFileDrops(t *testing.T) {
 	}
 }
 
-func TestRewriteBoxHeldImageKeepsItsCapacity(t *testing.T) {
+// A picture that is still converting keeps its place before later ones, and
+// no number of pictures is too many.
+func TestRewriteBoxHeldImageKeepsItsPlace(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true}
 	gen := a.boxGen
 	first := a.boxReserve()
 	second := a.boxReserve()
-	a.boxConverted(gen, second, boxJPEG(t), "")
+	a.boxConvertedLanding(gen, second, boxLanding{picture: testBoxPicture(boxJPEG(t), "")})
 
 	dir := t.TempDir()
 	var files []string
-	for _, name := range []string{"first.png", "second.png"} {
+	for _, name := range []string{"first.png", "second.png", "third.png"} {
 		name = filepath.Join(dir, name)
 		if err := os.WriteFile(name, boxPNG(t), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		files = append(files, name)
 	}
-	files = append(files, filepath.Join(dir, "unreadable-excess.png"))
-	reserved := a.boxSeq
-	a.boxDrop(files)
-	if got := a.boxSeq - reserved; got != 2 {
-		t.Fatalf("reserved %d more images while one was held, want 2", got)
+	a.boxAddFiles(files, false)
+	if len(a.box.images) != 0 {
+		t.Fatalf("%d pictures landed before the first", len(a.box.images))
 	}
-	a.boxConverted(gen, first, boxJPEG(t), "")
-	if len(a.box.images) != boxMaxImages || a.box.err != "" || !a.box.limit {
-		t.Fatalf("images %d, error %q, limit %v", len(a.box.images), a.box.err, a.box.limit)
-	}
-}
-
-func TestRewriteBoxDropRejectsExcessBeforeConversion(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, images: [][]byte{boxJPEG(t), boxJPEG(t), boxJPEG(t)}}
-	dir := t.TempDir()
-	valid := filepath.Join(dir, "valid.png")
-	if err := os.WriteFile(valid, boxPNG(t), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a.boxDrop([]string{valid, filepath.Join(dir, "missing.png")})
-	if len(a.box.images) != boxMaxImages {
-		t.Fatalf("%d images after the drop", len(a.box.images))
-	}
-	if !a.box.limit || a.box.err != "" {
-		t.Fatalf("the excess file was converted: limit %v, error %q", a.box.limit, a.box.err)
-	}
-}
-
-func TestRewriteBoxPasteRejectsExcessBeforeConversion(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, focusText: true, images: [][]byte{boxJPEG(t), boxJPEG(t), boxJPEG(t), boxJPEG(t)}}
-	tt := hudTester(a.boxView, boxWinW, boxWinH)
-	frames(tt)
-	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Lazy(transfer.PNG, func() ([]byte, error) {
-		return nil, errors.New("the excess image was read")
-	}))))
-	tt.Command("paste")
-	frames(tt)
-	if !a.box.limit || a.box.err != "" || a.boxPending != 0 {
-		t.Fatalf("the excess image was converted: limit %v, error %q, pending %d", a.box.limit, a.box.err, a.boxPending)
+	held := boxJPEGOf(t, 16, 16)
+	a.boxConvertedLanding(gen, first, boxLanding{picture: testBoxPicture(held, "")})
+	if len(a.box.images) != 5 || !bytes.Equal(a.box.images[0], held) || a.box.err != "" {
+		t.Fatalf("images %d, error %q", len(a.box.images), a.box.err)
 	}
 }
 
@@ -158,56 +127,6 @@ func TestRewriteBoxHTMLAndPNGClipboardPastesImage(t *testing.T) {
 	}
 }
 
-func TestRewriteBoxOversizeClipboardDoesNotReadPNG(t *testing.T) {
-	a, fs, _ := newTestApp(t)
-	fs.handlers[proto.MethodClipboardImage] = func(json.RawMessage) (any, error) {
-		return proto.ClipboardImageResult{JPEG: make([]byte, imgconv.MaxFileBytes+1)}, nil
-	}
-	a.box = rewriteBox{open: true, shown: true, focusText: true, images: [][]byte{boxJPEG(t)}}
-	tt := hudTester(a.boxView, boxWinW, boxWinH)
-	frames(tt)
-	read := false
-	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Lazy(transfer.PNG, func() ([]byte, error) {
-		read = true
-		return nil, errors.New("the raw PNG was read")
-	}))))
-	tt.Command("paste")
-	frames(tt)
-	if read {
-		t.Fatal("the oversized clipboard PNG was read before rejection")
-	}
-	if a.box.err != "This image is too large." || a.boxPending != 0 || len(a.box.images) != 1 {
-		t.Fatalf("oversize clipboard image was not rejected or changed the existing input: error %q, pending %d, images %d", a.box.err, a.boxPending, len(a.box.images))
-	}
-}
-
-func TestRewriteBoxRejectedClipboardImageShowsError(t *testing.T) {
-	for _, format := range []transfer.Format{transfer.PNG, transfer.FileList} {
-		t.Run(string(format), func(t *testing.T) {
-			a, fs, _ := newTestApp(t)
-			fs.handlers[proto.MethodClipboardImage] = func(json.RawMessage) (any, error) {
-				return proto.ClipboardImageResult{TooLarge: true}, nil
-			}
-			a.box = rewriteBox{open: true, shown: true, focusText: true, text: "keep me", images: [][]byte{boxJPEG(t)}}
-			tt := hudTester(a.boxView, boxWinW, boxWinH)
-			frames(tt)
-			value := "clipboard"
-			if format == transfer.FileList {
-				value = "file:///Users/me/Desktop/photo.png"
-			}
-			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(format, []byte(value)))))
-			tt.Command("paste")
-			frames(tt)
-			if a.box.err != "This image is too large." || !has(tt, "This image is too large.") {
-				t.Fatalf("rejected clipboard image is silent: box error %q, texts %q", a.box.err, firstTexts(tt))
-			}
-			if a.box.text != "keep me" || len(a.box.images) != 1 || a.boxPending != 0 {
-				t.Fatalf("rejection changed the input: text %q, images %d, pending %d", a.box.text, len(a.box.images), a.boxPending)
-			}
-		})
-	}
-}
-
 func TestRewriteBoxUnreadableClipboardImageShowsError(t *testing.T) {
 	for _, format := range []transfer.Format{transfer.PNG, transfer.FileList} {
 		t.Run(string(format), func(t *testing.T) {
@@ -218,45 +137,20 @@ func TestRewriteBoxUnreadableClipboardImageShowsError(t *testing.T) {
 			a.box = rewriteBox{open: true, shown: true, focusText: true, text: "keep me", images: [][]byte{boxJPEG(t)}}
 			tt := hudTester(a.boxView, boxWinW, boxWinH)
 			frames(tt)
-			value := "clipboard"
+			value, want := "clipboard", "This image could not be read."
 			if format == transfer.FileList {
-				value = "file:///Users/me/Desktop/photo.png"
+				value, want = "file:///Users/me/Desktop/photo.png", "This file could not be read: photo.png"
 			}
 			tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(format, []byte(value)))))
 			tt.Command("paste")
 			frames(tt)
-			if a.box.err != "This image could not be read." || !has(tt, "This image could not be read.") {
+			if a.box.err != want || !has(tt, want) {
 				t.Fatalf("unreadable clipboard image has the wrong error: box error %q, texts %q", a.box.err, firstTexts(tt))
 			}
 			if a.box.text != "keep me" || len(a.box.images) != 1 || a.boxPending != 0 {
 				t.Fatalf("failure changed the input: text %q, images %d, pending %d", a.box.text, len(a.box.images), a.boxPending)
 			}
 		})
-	}
-}
-
-func TestBoxTextTooLarge(t *testing.T) {
-	if boxTextTooLarge("small") {
-		t.Fatal("ordinary text was rejected")
-	}
-	if !boxTextTooLarge(strings.Repeat("x", (32<<20)+1)) {
-		t.Fatal("oversize text was accepted")
-	}
-}
-
-func TestRewriteBoxOversizeTextKeepsExistingInput(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, focusText: true, text: "keep me", images: [][]byte{boxJPEG(t)}}
-	tt := hudTester(a.boxView, boxWinW, boxWinH)
-	frames(tt)
-	tt.SetClipboard(strings.Repeat("x", (32<<20)+1))
-	tt.Command("paste")
-	frames(tt)
-	if a.box.text != "keep me" || len(a.box.images) != 1 {
-		t.Fatalf("oversize text replaced the existing input: text %q, images %d", a.box.text, len(a.box.images))
-	}
-	if a.box.err != "This text is too large." {
-		t.Fatalf("oversize text error %q", a.box.err)
 	}
 }
 
@@ -279,15 +173,22 @@ func TestRewriteBoxClipboardImageFailureShowsError(t *testing.T) {
 }
 
 // TestRewriteBoxPastesCopiedPictures: ⌘V puts a picture in the card from
-// every clipboard the helper reads, not only a PNG. An image file copied
+// every clipboard with one, not only a PNG. An image file copied
 // in Finder is the picture although Finder puts its name there as text
 // (it pasted the name), and a clipboard holding only a JPEG is a picture
-// too (it pasted nothing). Another copied file pastes its name, and a
+// too (it pasted nothing). A copied file the card cannot take pastes its name, and a
 // spreadsheet range's text wins over the picture of itself it brings.
 func TestRewriteBoxPastesCopiedPictures(t *testing.T) {
+	stubBoxPicture(t, func([]byte) ([]byte, error) { return boxJPEG(t), nil })
 	finder := func(name string) transfer.Data {
+		path := filepath.ToSlash(boxTestFiles(t, name)[0])
+		if strings.HasSuffix(name, "HEIC") {
+			if err := os.WriteFile(path, []byte("ftypheic"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return transfer.New(transfer.NewItem(
-			transfer.Bytes(transfer.FileList, []byte("file:///Users/me/Desktop/"+name)),
+			transfer.Bytes(transfer.FileList, []byte("file:///"+strings.TrimPrefix(path, "/"))),
 			transfer.Bytes(transfer.Text, []byte(name)),
 			transfer.Bytes(transfer.PNG, boxPNG(t)), // the file's icon
 		))
@@ -301,7 +202,7 @@ func TestRewriteBoxPastesCopiedPictures(t *testing.T) {
 		{"an image file copied in Finder", finder("photo.png"), true, ""},
 		{"a HEIC file copied in Finder", finder("IMG_0042.HEIC"), true, ""},
 		{"a JPEG alone", transfer.New(transfer.NewItem(transfer.Bytes("image/jpeg", boxJPEG(t)))), true, ""},
-		{"another file copied in Finder", finder("notes.pdf"), false, "notes.pdf"},
+		{"another file copied in Finder", finder("notes.xlsx"), false, "notes.xlsx"},
 		{"a spreadsheet range", transfer.New(transfer.NewItem(
 			transfer.Bytes(transfer.Text, []byte("Q3 revenue")),
 			transfer.Bytes(transfer.PNG, boxPNG(t)),
@@ -320,7 +221,7 @@ func TestRewriteBoxPastesCopiedPictures(t *testing.T) {
 			tt.SetClipboardData(c.clipboard)
 			tt.Command("paste")
 			frames(tt)
-			if got := len(a.box.images) == 1 && asked == 1; got != c.image {
+			if got := len(a.box.images) == 1 && asked == 0; got != c.image {
 				t.Errorf("%d images, the helper asked %d times; want a picture %v", len(a.box.images), asked, c.image)
 			}
 			if got := a.boxTextContent(); got != c.text {

@@ -1,56 +1,35 @@
 package main
 
 import (
-	"strconv"
+	"fmt"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// TestTabHintIsLearnt: the pill's "Tab to switch mode" shows in the first
-// five recordings that can switch, or until two switches, and the count
-// is the settings': a restart does not teach it again.
-func TestTabHintIsLearnt(t *testing.T) {
-	var saved settings.Setup
-	var h tabHintCount
-	see := func(s session.Snapshot) bool {
-		show, recording, switched := h.see(s, saved)
-		if recording {
-			saved.TabHintRecordings++
-		}
-		if switched {
-			saved.TabHintSwitches++
-		}
-		return show
-	}
-	rec := func(id string, kind store.Kind) session.Snapshot {
-		return session.Snapshot{ID: id, Kind: kind, State: session.Recording, Switchable: true}
-	}
-	for i := range 5 {
-		id := "r" + strconv.Itoa(i)
-		if !see(rec(id, store.KindTranscribe)) || !see(rec(id, store.KindTranscribe)) {
-			t.Fatalf("recording %d: no hint", i+1)
+// TestTabHintStays: "Tab to switch mode" shows in every recording that can
+// switch, however many there were and however often the user switched.
+func TestTabHintStays(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	hint := i18n.T("Tab to switch mode")
+	for i := range 8 {
+		for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate, store.KindRewrite} {
+			s := session.Snapshot{ID: fmt.Sprint(i), Kind: kind, State: session.Recording, Switchable: true, Partial: "Meet at three"}
+			snap(a, s)
+			if tt := drawPreview(a); !tt.HasText(hint) {
+				t.Fatalf("recording %d, %s: no hint in %q", i+1, kind, tt.Texts())
+			}
 		}
 	}
-	if see(rec("r5", store.KindTranscribe)) {
-		t.Fatal("the sixth recording still shows the hint")
-	}
-
-	saved, h = settings.Setup{}, tabHintCount{}
-	if !see(rec("s0", store.KindTranscribe)) || !see(rec("s0", store.KindTranslate)) {
-		t.Fatal("one switch hid the hint")
-	}
-	if see(rec("s0", store.KindRewrite)) {
-		t.Fatal("the second switch left the hint")
-	}
-	if saved.TabHintSwitches != 2 || saved.TabHintRecordings != 1 {
-		t.Fatalf("saved %+v", saved)
-	}
-
-	h = tabHintCount{} // a restart: the settings remember
-	if see(rec("after", store.KindTranscribe)) {
-		t.Fatal("the hint came back after a restart")
+	for name, s := range map[string]session.Snapshot{
+		"it cannot switch": {ID: "fixed", Kind: store.KindTranscribe, State: session.Recording},
+		"it is over":       {ID: "over", Kind: store.KindTranscribe, State: session.Recognizing, Switchable: true},
+	} {
+		snap(a, s)
+		if tt := drawPreview(a); tt.HasText(hint) {
+			t.Errorf("the hint shows when %s", name)
+		}
 	}
 }

@@ -194,8 +194,11 @@ def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) 
     return place + (warning if may_repeat else "")
 
 
-def ending_sentence(reason: str, chinese: bool) -> str:
+def ending_sentence(reason: str, chinese: bool, partial: str = "") -> str:
     why_chinese, why, advice_chinese, advice = ENDINGS[reason]
+    if partial:
+        advice_chinese = f"任务未完成，目前的结果：{partial}"
+        advice = f"It is not finished. {partial}"
     return why_chinese + advice_chinese if chinese else f"{why} {advice}"
 
 

@@ -6,11 +6,13 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
 from pydantic import JsonValue
+from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
@@ -20,9 +22,13 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.models.ming3_audio import stages
 from sglang_omni.models.ming3_audio.config import Ming3AudioPipelineConfig
 from sglang_omni.modules.ming_audio.hf_config import Ming3AudioConfig
-from sglang_omni.modules.ming_audio.thinker import Ming3AudioThinker
+from sglang_omni.modules.ming_audio.thinker import (
+    Ming3AudioModelRunner,
+    Ming3AudioThinker,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -152,18 +158,20 @@ def test_dflash_draft_keeps_its_own_architecture(
     write_dflash_checkpoint(draft)
     draft_copies: list[Path] = []
     draft_configs: list[dict[str, JsonValue]] = []
+    requested_overrides: list[dict[str, JsonValue]] = []
 
     class InfrastructureReached(Exception):
         pass
 
     def server_args(
         model_path: str, context_length: int | None, **overrides: JsonValue
-    ) -> dict[str, JsonValue]:
+    ) -> MagicMock:
         # note (wilsonzheng0327): SGLang refuses DFLASH on a CPU device, so record what the stage asks for.
+        requested_overrides.append(overrides)
         draft_copy = Path(str(overrides["speculative_draft_model_path"]))
         draft_copies.append(draft_copy)
         draft_configs.append(json.loads((draft_copy / "config.json").read_text()))
-        return overrides
+        return MagicMock()
 
     infrastructure = Mock(side_effect=InfrastructureReached)
     monkeypatch.setattr(stages, "build_sglang_server_args", server_args)
@@ -187,7 +195,7 @@ def test_dflash_draft_keeps_its_own_architecture(
         stages.create_thinker_executor(
             **resolve_stage_factory_args(pipeline.stage_named("thinker"), pipeline)
         )
-    server_overrides = infrastructure.call_args.args[0]
+    [server_overrides] = requested_overrides
     assert "json_model_override_args" not in server_overrides
     assert server_overrides["speculative_algorithm"] == "DFLASH"
     assert server_overrides["disable_overlap_schedule"] is True
@@ -222,7 +230,7 @@ def test_dflash_admission_refuses_a_seed_the_verify_would_ignore(
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages,
         "create_sglang_infrastructure",
@@ -315,7 +323,7 @@ def test_speculative_thinker_applies_repetition_penalty_in_verify_on_cuda(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
     monkeypatch.setattr(stages.current_platform, "is_cuda", lambda: is_cuda)
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages,
         "create_sglang_infrastructure",
@@ -381,7 +389,7 @@ def test_overlapped_draft_reaches_the_scheduler_with_its_synchronous_threshold(
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     infrastructure = Mock(
         return_value=(
             Mock(gpu_id=0),
@@ -428,3 +436,74 @@ def test_config_names_the_thinker_architecture_not_the_checkpoint_wrapper() -> N
         architectures=["BailingMoeV3AudioForConditionalGeneration"],
     )
     assert config.architectures == ["BailingMoeV3ForCausalLM"]
+
+
+def test_ming3_audio_runner_keeps_dspark_seed_guard_and_scopes_dflash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shared Ming3AudioModelRunner keeps native DSpark guarded while scoping seed support to DFlash."""
+    runner = Ming3AudioModelRunner.__new__(Ming3AudioModelRunner)
+    assert runner.speculative_ignores_request_seed is True
+
+    scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_worker = object()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DSPARK
+    scheduler.model_runner = runner
+    dspark_req = Req(
+        "ming3-asr-dspark",
+        "",
+        [1],
+        SamplingParams(temperature=0.7, sampling_seed=7, max_new_tokens=8),
+    )
+    error = scheduler.speculative_request_error(
+        dspark_req, SGLangARRequestData(req=dspark_req)
+    )
+    assert error is not None and "seed" in error
+
+    write_dflash_checkpoint(tmp_path)
+    monkeypatch.setattr(
+        platforms.current_platform, "get_device", lambda index: "cpu", raising=False
+    )
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
+    monkeypatch.setattr(
+        stages, "get_tokenizer", Mock(return_value=SimpleNamespace(eos_token_id=1))
+    )
+    for supports_seed, expected_ignores in ((True, False), (False, True)):
+        draft_worker = object.__new__(ReducedVocabularyDFlashWorker)
+        monkeypatch.setattr(
+            ReducedVocabularyDFlashWorker,
+            "supports_request_seed",
+            property(lambda self, enabled=supports_seed: enabled),
+        )
+        worker = Mock(gpu_id=0, speculative_worker=draft_worker)
+        monkeypatch.setattr(
+            stages,
+            "create_sglang_infrastructure",
+            Mock(
+                return_value=(
+                    worker,
+                    None,
+                    None,
+                    None,
+                    SimpleNamespace(vocab_size=157184),
+                )
+            ),
+        )
+        scheduler_factory = Mock()
+        monkeypatch.setattr(stages, "OmniScheduler", scheduler_factory)
+        stages.create_thinker_executor(
+            "unused",
+            max_seq_len=8192,
+            enable_async_decode=False,
+            device="cpu",
+            server_args_overrides={
+                "speculative_algorithm": "DFLASH",
+                "speculative_draft_model_path": str(tmp_path),
+            },
+        )
+        assert (
+            scheduler_factory.call_args.kwargs[
+                "model_runner"
+            ].speculative_ignores_request_seed
+            is expected_ignores
+        )

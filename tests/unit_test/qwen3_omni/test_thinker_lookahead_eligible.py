@@ -13,6 +13,8 @@ import types
 import pytest
 import torch
 from sglang.srt.layers.sampler import multinomial_with_seed
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 
 from sglang_omni.model_runner.base import rank_shared_unseeded_sampling_seed
 from sglang_omni.model_runner.thinker_model_runner import ThinkerModelRunner
@@ -119,12 +121,7 @@ def scheduler_request(
 
 def seeded_sampling_info(device: str) -> types.SimpleNamespace:
     return types.SimpleNamespace(
-        sampling_seed=None,
-        rows_with_seed=None,
-        device=device,
-        need_min_p_sampling=False,
-        need_top_p_sampling=False,
-        need_top_k_sampling=False,
+        sampling_seeds=None, facts=SamplingFacts(), device=device
     )
 
 
@@ -144,8 +141,9 @@ def sample_lookahead_seeds(
     thinker_runner.sampling_seed_batch_tensor = None
     forward_batch = types.SimpleNamespace(sampling_info=seeded_sampling_info("cpu"))
     logits_output = types.SimpleNamespace(next_token_logits=None)
-    thinker_runner.sample_lookahead(logits_output, forward_batch, requests)
-    return forward_batch.sampling_info.sampling_seed
+    with get_context().override_server_args(enable_deterministic_inference=False):
+        thinker_runner.sample_lookahead(logits_output, forward_batch, requests)
+    return forward_batch.sampling_info.sampling_seeds
 
 
 def test_sample_lookahead_installs_request_seeds() -> None:
@@ -178,7 +176,7 @@ def test_overlapped_lookahead_steps_draw_the_synchronous_seeded_tokens() -> None
     ) -> torch.Tensor:
         return multinomial_with_seed(
             logits_output.next_token_logits,
-            forward_batch.sampling_info.sampling_seed,
+            forward_batch.sampling_info.sampling_seeds,
             forward_batch.positions,
         ).view(-1)
 
@@ -199,9 +197,10 @@ def test_overlapped_lookahead_steps_draw_the_synchronous_seeded_tokens() -> None
             next_token_ids=None,
             logits_output=types.SimpleNamespace(next_token_logits=logprobs),
         )
-        launch_buffer = thinker_runner.post_decode_launch(
-            result, forward_batch, requests
-        )
+        with get_context().override_server_args(enable_deterministic_inference=False):
+            launch_buffer = thinker_runner.post_decode_launch(
+                result, forward_batch, requests
+            )
         pending_steps.append((launch_buffer, result))
     torch.cuda.synchronize()
     for launch_buffer, result in pending_steps:

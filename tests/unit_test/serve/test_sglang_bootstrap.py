@@ -59,7 +59,7 @@ def test_create_sglang_infrastructure_runs_the_upstream_initialization_phases(
 
         def get_memory_pool(self):
             events.append("get_memory_pool")
-            return "req_pool", "kv_pool"
+            return "req_pool", "kv_pool", "sampling_pool"
 
     monkeypatch.setattr(model_worker_module, "ModelWorker", FakeWorker)
     monkeypatch.setattr(
@@ -171,7 +171,7 @@ def test_before_memory_pool_runs_after_the_weights_and_before_the_pool(
             self.model_runner = FakeRunner()
 
         def get_memory_pool(self):
-            return "req_pool", "kv_pool"
+            return "req_pool", "kv_pool", "sampling_pool"
 
     monkeypatch.setattr(model_worker_module, "ModelWorker", FakeWorker)
     monkeypatch.setattr(
@@ -390,7 +390,7 @@ def test_create_sglang_infrastructure_consumes_scoped_kv_budget(
             self.model_runner = FakeRunner()
 
         def get_memory_pool(self):
-            return "req_pool", "kv_pool"
+            return "req_pool", "kv_pool", "sampling_pool"
 
     monkeypatch.setattr(model_worker_module, "ModelWorker", FakeWorker)
     monkeypatch.setattr(

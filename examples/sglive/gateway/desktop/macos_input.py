@@ -85,6 +85,8 @@ VOXT_MARKER = int.from_bytes(b"VOXT", "big")
 # The same pace as the Windows backend.
 HOVER_S = 0.15
 HOLD_S = 0.08
+FAST_HOVER_S = 0.05
+FAST_HOLD_S = 0.04
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
@@ -252,6 +254,9 @@ async def click(
     double: bool,
     before_press: Callable[[], Awaitable[None]],
     flags: int = 0,
+    *,
+    hover_s: float = HOVER_S,
+    hold_s: float = HOLD_S,
 ) -> None:
     """Move, hover and press. before_press runs after the hover and may raise to leave the button alone."""
     post(
@@ -261,7 +266,7 @@ async def click(
     )
     # Note (Jiaxin Deng): games read input once a frame and drop a press and release that land in the same one. A hover and
     # a held press make the click visible.
-    await asyncio.sleep(HOVER_S)
+    await asyncio.sleep(hover_s)
     await before_press()
 
     def button(kind: int, count: int) -> None:
@@ -275,7 +280,7 @@ async def click(
         for count in range(1, 3 if double else 2):
             button(Q.kCGEventLeftMouseDown, count)
             try:
-                await asyncio.sleep(HOLD_S)
+                await asyncio.sleep(hold_s)
             finally:
                 # A task cancelled during the hold must not leave the button down.
                 button(Q.kCGEventLeftMouseUp, count)

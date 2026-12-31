@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
-from sglang.srt.multimodal.modality import MultimodalInputFormat
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality, MultimodalInputFormat
 
 from sglang_omni.models.fun_asr import encoder_service
 from sglang_omni.models.fun_asr.encoder_service import (
@@ -396,6 +396,26 @@ def test_cache_key_prefers_full_waveform_fingerprint() -> None:
 
     assert model.encode_calls == 2
     assert len(service.cache) == 2
+
+
+def test_timed_out_requests_share_pending_audio_encode() -> None:
+    """A caller timeout let a retry enqueue the same audio before the worker finished."""
+    model = StubModel()
+    release_encoder = threading.Event()
+    model.encode_gate = release_encoder
+    service = make_service(model)
+    service.ENCODE_TIMEOUT_S = 0
+    try:
+        for _ in range(2):
+            with pytest.raises(concurrent.futures.TimeoutError):
+                service.encode_item(make_item(123, 3))
+    finally:
+        release_encoder.set()
+        service.close()
+
+    assert not service.thread.is_alive()
+    assert service.stats()["items"] == 1
+    assert not service.inflight
 
 
 def test_concurrent_identical_requests_encode_once() -> None:

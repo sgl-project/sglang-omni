@@ -46,7 +46,7 @@ type Features struct {
 	TaskCapsule bool `json:"taskCapsule,omitempty"`
 	// Task speaks a task for DeepSeek Harness (the Tasks page): a
 	// Transcribe session whose text waits there for the user to send it.
-	// Tap, double tap or long press. Empty keys (the default) turn it off.
+	// Tap, double tap or long press. Empty keys turn it off.
 	Task Hotkey `json:"task,omitzero"`
 	// TaskDir is the folder tasks work in ("": ~/Voxt Tasks).
 	TaskDir        string    `json:"taskDir,omitempty"`
@@ -96,8 +96,8 @@ type Features struct {
 	// (#3644 FB41).
 	CardSizes map[string]int `json:"cardSizes,omitempty"`
 	// CardFrames are the answer card's sizes by feature, as the user
-	// dragged its edges (wall 145): each overrides that feature's
-	// CardSizes until a size is picked on the feature's page.
+	// dragged its edges (wall 145), and the recording bar's. They have one
+	// width together, except where CardSizes has an entry; each keeps its height.
 	CardFrames map[string]CardFrame `json:"cardFrames,omitempty"`
 }
 

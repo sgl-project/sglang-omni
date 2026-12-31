@@ -30,7 +30,7 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop, norm, only_vocabulary
+from gateway.session.phrases import in_simplified, is_stop, norm, only_vocabulary
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
@@ -131,6 +131,7 @@ class Heard:
     caption: int | None
     # The part before it, when a long speech was cut between the two: these words go on from those.
     before: Heard | None
+    transcript: dict | None = None
     audio: bytes = b""
     since: float = 0.0
     # When its first sound came, by time.monotonic().
@@ -145,6 +146,8 @@ class Heard:
     ahead_check: asyncio.Task[None] | None = None
     # An order read in its words before all of it was judged, and those words, see Routing.route_during_task.
     early: tuple[str, str] | None = None
+    # Every transcript of its beginning, also the ones that partial and early do not keep.
+    readings: set[str] = field(default_factory=set)
     # All of its words so far were judged to be talk.
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
@@ -345,6 +348,7 @@ class Speech:
             )
         )
         heard.job, heard.is_talk, heard.is_lost = self.pending, False, False
+        heard.transcript = None
         self.routed = heard
         asyncio.get_running_loop().call_later(
             HEARD_JOB_LIMIT_S, self.give_up, self.pending
@@ -428,6 +432,7 @@ class Speech:
         )
 
     def read_early(self, part: Heard, verdict: str | None, words: str) -> None:
+        part.readings.add(words)
         # Note (Jiaxin Deng): a later ignore of the growing words clears no order and nothing replaces a stop.
         # Stop, then ignore, then an ignore of all of it sent a form without asking.
         if verdict in ("stop", "change") and not part.has_early_stop:
@@ -452,6 +457,25 @@ class Speech:
             *(doubted for doubted in self.doubted if doubted[0] is not part),
             (part, time.monotonic()),
         ]
+
+    def trust_answer(self, answer: str) -> None:
+        """All of the part is a plain yes: an early order in its first words holds the step only if they were no yes."""
+        part = self.routed
+        answer = norm(in_simplified(answer))
+        if part is None or part.job is not asyncio.current_task() or part.early is None:
+            return
+        elif not all(
+            answer.startswith(norm(in_simplified(words))) for words in part.readings
+        ):
+            # note (Buffett Liu): "先别" or "No" that became a yes later may be what was said, so the user is still asked.
+            # An early change of them held nothing, and the step was sent.
+            self.doubt(part)
+        elif part.has_early_stop:
+            self.doubted = [
+                doubted for doubted in self.doubted if doubted[0] is not part
+            ]
+        else:
+            pass
 
     def in_doubt(self, due: float) -> list[Heard]:
         """The parts that keep back a step due at a time. Words that nobody read do so without a limit."""
@@ -529,7 +553,7 @@ class Speech:
             self.paused_change = True
             executor = self.executor
             executor.may_act.pause()
-            await self.ask_resume_previous_task(unheard_sentence(self.chinese))
+            await self.ask_resume_previous_task(unheard_sentence(self.speaks_chinese()))
             await executor.may_act.wait()
             # Note (Jiaxin Deng): a video went on beside the task, the step was heard out again after the yes, waited
             # 72 s for words that were lost and asked again. The answer is for this step, so what came before it is void.
@@ -607,7 +631,12 @@ class Speech:
         else:
             pass
         if self.may_go_on() and not self.is_held_by_words():
-            self.executor.may_act.set()
+            permission = self.executor.may_act
+            # Note (Zihao Wang): finishing an older transcript cannot release a press held by newer speech.
+            if self.speech and permission.speech is not None:
+                return
+            else:
+                permission.set()
         else:
             pass
 
@@ -799,6 +828,20 @@ class Speech:
             else:
                 held_audio.clear()
 
+    def ignored_speech(self, reason: str) -> dict:
+        event: dict = {"type": "ignored", "text": "", "reason": reason}
+        part = self.routed
+        if (
+            part
+            and part.job is self.pending
+            and part.transcript
+            and not part.transcript["partial"]
+        ):
+            event["discarded_caption_id"] = part.caption
+        else:
+            pass
+        return event
+
     async def discard_speech(self, is_recognizing_discarded: bool) -> None:
         """Forgets what is being said, and, if asked, a finished utterance that has not become a request yet."""
         had_speech = bool(self.speech)
@@ -825,14 +868,15 @@ class Speech:
         is_spoken = is_recognizing_discarded and self.pending_text is None
         if self.pending and (is_partial or is_spoken):
             # A submitted task goes on running.
+            ignored = self.ignored_speech("no_speech") if is_spoken else None
             task, self.pending = self.pending, None
             self.utterance_final = None
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            if is_spoken:
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "no_speech"}
-                )
+            if ignored is not None:
+                await self.broadcast(ignored)
+            else:
+                pass
         self.hear_next()
         self.release()
         if had_speech:
@@ -1021,7 +1065,9 @@ class Speech:
             else:
                 pass
             if is_judged:
-                self.first_words.feed(self.speech, len(self.speech) * seconds)
+                self.first_words.feed(
+                    self.speech, len(self.speech) * seconds, starting=starting
+                )
             else:
                 pass
             utterance = self.speech
@@ -1112,12 +1158,28 @@ class Speech:
                 pass
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
+                part = self.hearing
                 self.end_part(
                     self.last_speech_end,
                     needs_local_asr and spoken_s >= 0.1 and not self.hooks.hears_user,
                 )
                 self.hooks.on_speech_end()
                 self.release()
+                # Only silence ends the sentence. A cut for judging speech during a task does not.
+                if (
+                    part.job is self.pending
+                    and part.text
+                    and part.transcript
+                    and part.transcript["partial"]
+                ):
+                    part.transcript = {
+                        **part.transcript,
+                        "partial": False,
+                        "caption_id": part.caption,
+                    }
+                    await self.broadcast(part.transcript)
+                else:
+                    pass
                 await self.broadcast(
                     {
                         "type": "speech_stopped",

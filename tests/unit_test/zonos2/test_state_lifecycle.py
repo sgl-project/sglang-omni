@@ -95,7 +95,7 @@ def terminal_data(request_id: str = "req-zonos2") -> Zonos2SGLangRequestData:
 def test_length_terminal_releases_pool_row_through_scheduler_result_path(
     monkeypatch,
 ) -> None:
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     request_id = "req-length"

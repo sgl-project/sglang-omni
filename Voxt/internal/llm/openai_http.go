@@ -246,8 +246,16 @@ func (o *OpenAI) chatFailure(r oaResponse) *Error {
 }
 
 // errorDetail pulls the message out of the usual error bodies:
-// {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…}.
+// {"error":{"message":…,"code":…}}, {"error":"…"}, {"message":…}, {"detail":…},
+// or one of them in a list (Gemini). A proxy's web page says nothing.
 func errorDetail(raw []byte) string {
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")) {
+		return ""
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(raw, &list) == nil && len(list) == 1 {
+		raw = list[0]
+	}
 	var v struct {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`

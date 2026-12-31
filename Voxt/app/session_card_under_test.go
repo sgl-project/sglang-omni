@@ -41,7 +41,7 @@ func startSaying(a *sessionApp, tr *fakeTranscriptions, binding string, app prot
 func rewriteSaid(t *testing.T, a *sessionApp, tr *fakeTranscriptions, app proto.App, said, answer string) {
 	t.Helper()
 	startSaying(a, tr, "rewrite/0", app, said)
-	tap(a, "rewrite/0", app)
+	a.boxSend()
 	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == answer })
 }
 
@@ -98,7 +98,7 @@ func TestRewriteElsewhereIsNewConversation(t *testing.T) {
 	if a.answer.open || a.under.open {
 		t.Fatalf("recording: card open=%v under=%v", a.answer.open, a.under.open)
 	}
-	tap(a, "rewrite/0", textEditApp)
+	a.boxSend()
 	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
 	if msgs := chatMessages(chat.requests()[1]); len(msgs) != 2 || a.answer.target.Name != "TextEdit" || len(a.answer.turns) != 1 {
 		t.Fatalf("%d messages (want 2: no Slack turns), card target=%s turns=%d", len(msgs), a.answer.target.Name, len(a.answer.turns))

@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import time
+from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.dots_tts.flow_head import DotsFlowState
@@ -58,7 +59,7 @@ def build_native_request(
     request = Req(
         rid=request_id,
         origin_input_text="",
-        origin_input_ids=list(input_ids),
+        origin_input_ids=array("q", input_ids),
         sampling_params=sampling_parameters,
         eos_token_ids=set(),
         vocab_size=vocabulary_size,

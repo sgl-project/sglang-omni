@@ -17,6 +17,7 @@ type settingsShortcutRowViewState struct {
 	Title          string             `json:"title"`
 	Icon           string             `json:"icon"`
 	KeyText        string             `json:"key_text"`
+	Hint           string             `json:"hint,omitempty"`
 	TriggerText    string             `json:"trigger_text"`
 	Triggered      bool               `json:"triggered,omitempty"` // pressed twice or held, not tapped
 	Trigger        int                `json:"trigger"`
@@ -142,6 +143,20 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 	}
 	row.Trigger, row.Triggers = triggerIndex(trigger), feature == hotkey.Task || slices.Contains(hotkey.Features, feature)
 	row.Triggered = trigger != "" && trigger != settings.TriggerTap
+	if feature == hotkey.Task {
+		switch trigger {
+		case settings.TriggerLong:
+			row.Hint = translator.T("Hold to record a task. Release to finish and review the draft.")
+		case settings.TriggerDouble:
+			if taskStopsWithSingleTap(binding.Keys) {
+				row.Hint = translator.T("Double-tap to record a task. Press once to finish and review the draft.")
+			} else {
+				row.Hint = translator.T("Double-tap to record a task. Double-tap again to finish and review the draft.")
+			}
+		default:
+			row.Hint = translator.T("Press once to record a task. Press again to finish and review the draft.")
+		}
+	}
 	row.TriggerText = uitext.TriggerTextFor(translator, trigger)
 	row.NeedsAccessibility = feature == hotkey.CancelID || hotkey.NeedsTap(*binding)
 	return row

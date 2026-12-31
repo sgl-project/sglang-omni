@@ -90,6 +90,7 @@ def test_the_parts_are_the_text_that_was_typed_at_once(
     "reply",
     [
         "type weather in Pittsburgh\nenter\n",
+        "type " + "1" * model.TEXT_PART_CHARS + ".50\nenter\n",
         'type_json "eggs\\nbread"\nkey Tab\n',
         # Plain type refuses a JSON string, and only its end shows that it is one.
         "type " + json.dumps(FIRST + "\n" + REST) + "\n",
