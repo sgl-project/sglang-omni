@@ -97,18 +97,53 @@ def test_a_request_decodes_audio_and_returns_a_chat_completion(
     assert repeated["choices"] == reply["choices"]
 
 
+def test_null_optional_fields_match_omitted_fields(
+    chat_server: SupervisedServer, chat_body: dict[str, object]
+) -> None:
+    """Clients sending null for unused options used to get HTTP 400."""
+    required = {"messages": chat_body["messages"]}
+    omitted = chat_server.post_chat(required)
+    response = chat_server.post_chat(
+        {
+            **required,
+            "stream": None,
+            "temperature": None,
+            "modalities": None,
+            "model": None,
+            "tools": None,
+            "tool_choice": None,
+            "stop": None,
+            "audio": None,
+            "audios": None,
+            "top_p": None,
+            "top_k": None,
+            "presence_penalty": None,
+            "frequency_penalty": None,
+            "response_format": None,
+        }
+    )
+    assert omitted.status == 200
+    assert response.status == 200
+    expected = omitted.json()
+    reply = response.json()
+    assert reply["model"] == expected["model"]
+    assert reply["choices"] == expected["choices"]
+
+
 @pytest.mark.parametrize(
     ("limits", "requested_tokens", "completion_tokens", "finish_reason"),
     [
         ({"max_tokens": 1}, 1, 1, "length"),
         ({"max_tokens": 5, "max_completion_tokens": 2}, 2, 2, "length"),
+        ({"max_tokens": 64, "max_completion_tokens": None}, 64, 3, "stop"),
+        ({"max_tokens": None}, 256, 3, "stop"),
         ({"max_tokens": 1025}, 1025, 3, "stop"),
     ],
 )
 def test_token_limits_reach_the_generator(
     chat_server: SupervisedServer,
     chat_body: dict[str, object],
-    limits: dict[str, int],
+    limits: dict[str, int | None],
     requested_tokens: int,
     completion_tokens: int,
     finish_reason: str,
@@ -128,10 +163,17 @@ def test_token_limits_reach_the_generator(
     ("field_name", "field_value"),
     [
         ("stream", True),
+        ("stream", "false"),
         ("temperature", 0.7),
+        ("temperature", "0"),
         ("modalities", ["text", "audio"]),
+        ("modalities", "text"),
         ("stop", ["end"]),
+        ("tools", []),
+        ("top_p", 0),
         ("model", "another-model"),
+        ("max_tokens", -1),
+        ("max_tokens", "64"),
         ("max_completion_tokens", 0),
         ("max_completion_tokens", 2**32 + 1),
         ("max_completion_tokens", 1.5),
