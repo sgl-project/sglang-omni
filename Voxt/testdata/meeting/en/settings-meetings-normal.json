@@ -152,7 +152,7 @@
             },
             "second": {
               "id": "meeting/0/second",
-              "label": "Shortcut 1: Start or end a meeting",
+              "label": "Shortcut 1: Meetings",
               "text": "Not set"
             },
             "has_shortcut": false,
