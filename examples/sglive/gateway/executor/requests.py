@@ -58,6 +58,8 @@ class Turn:
 
     id: str
     emit: Callable[[dict], Awaitable[None]]
+    listen_id: int | None = None
+    role: str | None = None
 
 
 TURN: ContextVar[Turn | None] = ContextVar("TURN", default=None)
@@ -109,6 +111,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     finally:
         MODEL_TIMING.reset(token)
         if turn is not None:
+            role = {
+                "listen_prefill": "listen_prefill",
+                "draft": "post_action_draft",
+                "step": turn.role or "formal_executor",
+            }.get(kind, kind)
             await turn.emit(
                 {
                     "type": "model_call",
@@ -123,6 +130,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
+                    **(
+                        {"listen_id": turn.listen_id, "role": role}
+                        if turn.listen_id is not None
+                        else {}
+                    ),
                 }
             )
         else:

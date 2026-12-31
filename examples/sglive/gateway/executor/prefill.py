@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from gateway.config import settings
@@ -57,7 +59,7 @@ def carries_text(line: str) -> bool:
     )
 
 
-def finished(lines: list[str]) -> bool:
+def finished(lines: list[str], *, native: bool = False) -> bool:
     payloads = [sse_payload(line) for line in lines]
     if "[DONE]" not in payloads:
         return False
@@ -73,7 +75,9 @@ def finished(lines: list[str]) -> bool:
         for data in chunks
         for choice in action_choices(data.get("choices", []))
     ]
-    return reasons[-1:] == ["stop"] and not any(data.get("error") for data in chunks)
+    return (
+        reasons[-1:] in (["stop"], ["length"]) if native else reasons[-1:] == ["stop"]
+    ) and not any(data.get("error") for data in chunks)
 
 
 class DraftReply:
@@ -134,6 +138,48 @@ class DraftReply:
                 await asyncio.wait([self.writing])
 
 
+def prefix_request(body: dict) -> dict:
+    """Preserve the executor's token field while limiting speculative generation."""
+    field_name = (
+        "max_completion_tokens" if "max_completion_tokens" in body else "max_tokens"
+    )
+    return {
+        key: value
+        for key, value in body.items()
+        if key not in ("max_tokens", "max_completion_tokens")
+    } | {field_name: 1}
+
+
+async def supports_listen_prefill(
+    client: httpx.AsyncClient, base_url: str, key_variable: str
+) -> bool:
+    """Require explicit SGLang cache and load reporting before speculative requests."""
+    root = urlsplit(base_url)
+    path = root.path.rstrip("/").removesuffix("/v1")
+    server_info = urlunsplit((root.scheme, root.netloc, f"{path}/server_info", "", ""))
+    try:
+        async with asyncio.timeout(2):
+            response = await client.get(
+                server_info,
+                headers=executor_headers(key_variable),
+                extensions={"no_retry": True},
+            )
+            info = response.json() if response.is_success else None
+            if (
+                not isinstance(info, dict)
+                or info.get("disable_radix_cache") is not False
+            ):
+                return False
+            probe = FramePrefill(base_url, client, unused_event, key_variable)
+            return await probe.load_busy(2, no_retry=True, strict=True) is not None
+    except (TimeoutError, httpx.HTTPError, ValueError):
+        return False
+
+
+async def unused_event(event: dict) -> None:
+    pass
+
+
 @dataclass
 class FramePrefill:
     """Sends a screenshot ahead of the step that will read it, when the server has nothing else to do."""
@@ -142,6 +188,7 @@ class FramePrefill:
     client: httpx.AsyncClient
     emit: Callable[[dict], Awaitable[None]]
     key_variable: str = "EXECUTOR_API_KEY"
+    native_listen: bool = False
     inflight: dict[bytes, asyncio.Task] = field(default_factory=dict)
     warmed: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=4)
@@ -198,15 +245,43 @@ class FramePrefill:
         """Whether an SGLang server has other requests; a server that does not report its load counts as idle."""
         return await self.load_busy(LOADS_TIMEOUT_S) is True
 
-    async def load_busy(self, timeout_s: float) -> bool | None:
+    async def load_busy(
+        self, timeout_s: float, *, no_retry: bool = False, strict: bool = False
+    ) -> bool | None:
         """Return the reported load, or None when idle cannot be confirmed."""
         reply = await self.client.get(
             f"{self.base_url}/loads",
             headers=executor_headers(self.key_variable),
             timeout=timeout_s,
+            extensions={"no_retry": True} if no_retry else None,
         )
         try:
             loads = reply.json()["loads"] if reply.is_success else []
+            if strict:
+                if reply.status_code != 200:
+                    return None
+                required = ("num_running_reqs", "num_waiting_reqs", "num_total_tokens")
+                if (
+                    not isinstance(loads, list)
+                    or not loads
+                    or not all(
+                        isinstance(load, dict)
+                        and all(count in load for count in required)
+                        and all(
+                            type(load[count]) is int and load[count] >= 0
+                            for count in LOAD_COUNTS
+                            if count in load
+                        )
+                        for load in loads
+                    )
+                ):
+                    return None
+                return any(
+                    load[count]
+                    for load in loads
+                    for count in LOAD_COUNTS
+                    if count in load
+                )
             if any(load.get(count) for load in loads for count in LOAD_COUNTS):
                 return True
             required = ("num_running_reqs", "num_waiting_reqs", "num_total_tokens")
@@ -235,10 +310,19 @@ class FramePrefill:
         *,
         retry_until: float | None = None,
         origin: str = "post_action",
+        admitted: bool = False,
+        eligible: Callable[[], bool] | None = None,
     ) -> None:
         try:
             # Note (Jiaxin Deng): on a shared server a prefill delays the steps of every session more than it saves.
-            if not is_replacing and await self.busy():
+            if origin == "listen_prefill" and self.native_listen:
+                if (
+                    not admitted
+                    and await self.load_busy(LOADS_TIMEOUT_S, no_retry=True)
+                    is not False
+                ):
+                    return
+            elif not is_replacing and await self.busy():
                 loop = asyncio.get_running_loop()
                 if (
                     retry_until is None
@@ -263,7 +347,7 @@ class FramePrefill:
                     return
             else:
                 pass
-            # Streamed, so closing the connection aborts a cancelled prefill on the server.
+            # Closing the stream cancels the client request; server computation may continue.
             async with (
                 screen_upload(self.emit),
                 (
@@ -276,8 +360,21 @@ class FramePrefill:
                     else nullcontext()
                 ) as call_id,
             ):
+                if eligible is not None and not eligible():
+                    return
                 draft.is_sent = True
                 self.sent += 1
+                if origin == "listen_prefill" and self.native_listen:
+                    await self.emit(
+                        {
+                            "type": "draft_timing",
+                            "origin": origin,
+                            "state": "listen_submitted",
+                            "listen_id": self.listen_id,
+                            "model_call_id": call_id,
+                            "submitted_monotonic_ns": time.monotonic_ns(),
+                        }
+                    )
                 if self.drafts or origin == "listen_prefill":
                     draft.report("sent")
                 async with self.client.stream(
@@ -285,17 +382,51 @@ class FramePrefill:
                     f"{self.base_url}/chat/completions",
                     json=(
                         with_call_id(
-                            body if self.drafts else {**body, "max_tokens": 1},
+                            (
+                                prefix_request(body)
+                                if origin == "listen_prefill" and self.native_listen
+                                else (
+                                    body if self.drafts else {**body, "max_tokens": 1}
+                                )
+                            ),
                             call_id,
                             self.base_url,
                         )
                         if call_id is not None
-                        else {**body, "max_tokens": 1}
+                        else (
+                            prefix_request(body)
+                            if origin == "listen_prefill" and self.native_listen
+                            else {**body, "max_tokens": 1}
+                        )
                     ),
                     headers=executor_headers(self.key_variable),
+                    extensions=(
+                        {"no_retry": True}
+                        if origin == "listen_prefill" and self.native_listen
+                        else None
+                    ),
                 ) as reply:
                     reply.raise_for_status()
                     async for raw in sse_lines(reply):
+                        if self.native_listen and origin == "listen_prefill":
+                            payload = sse_payload(raw)
+                            if payload and payload != "[DONE]":
+                                try:
+                                    data = json.loads(payload)
+                                except ValueError:
+                                    return
+                                if not isinstance(data, dict) or data.get("error"):
+                                    return
+                                choices = data.get("choices", [])
+                                if not isinstance(choices, list) or not all(
+                                    isinstance(choice, dict)
+                                    and (
+                                        choice.get("delta") is None
+                                        or isinstance(choice["delta"], dict)
+                                    )
+                                    for choice in choices
+                                ):
+                                    return
                         draft.add(raw)
                         timing = MODEL_TIMING.get()
                         if timing is not None and carries_text(raw):
@@ -318,7 +449,14 @@ class FramePrefill:
                     "cancelled"
                     if asyncio.current_task().cancelling()
                     else (
-                        "discarded" if draft.error or not draft.is_sent else "completed"
+                        "discarded"
+                        if draft.error
+                        or not draft.is_sent
+                        or (
+                            self.native_listen
+                            and not finished(draft.lines, native=True)
+                        )
+                        else "completed"
                     )
                 )
             # Note (Jiaxin Deng): the server also sends [DONE] after an error or an abort.

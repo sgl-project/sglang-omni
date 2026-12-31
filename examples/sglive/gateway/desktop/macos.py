@@ -74,7 +74,7 @@ from gateway.executor.actions import (
 from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
 from gateway.executor.checks import Unanswered, is_bar_field, listed_at
 from gateway.executor.requests import TURN
-from gateway.executor.screen import ScreenSample
+from gateway.executor.screen import ScreenSample, StreamEvidence
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
 from gateway.executor.targets import CHINESE_ROLES
 from PIL import Image
@@ -359,11 +359,21 @@ def active_displays() -> dict[int, ax.Rectangle]:
 class NativeSample(ScreenSample):
     """Keep the acquired image until a consumer needs JPEG or comparison pixels."""
 
-    def __init__(self, image, acquired_at: float, quality: int, timestamp_kind: str):
+    def __init__(
+        self,
+        image,
+        acquired_at: float,
+        quality: int,
+        timestamp_kind: str,
+        stream_evidence: StreamEvidence | None = None,
+        capture_identity: tuple | None = None,
+    ):
         self.image = image
         self.acquired_at = acquired_at
         self.quality = quality
         self.timestamp_kind = timestamp_kind
+        self.stream_evidence = stream_evidence
+        self.capture_identity = capture_identity
 
     @cached_property
     def comparison_image(self) -> Image.Image:
@@ -525,6 +535,7 @@ def screenshot(
 
     with objc.autorelease_pool():
         image = None
+        evidence = None
         key = None
         if stream is not None:
             if timings is not None:
@@ -543,7 +554,7 @@ def screenshot(
                 0.25, max(0, deadline - time.monotonic()) / 2
             )
             try:
-                image, acquired = stream.frame(
+                image, acquired, evidence = stream.frame(
                     key, discover, not_before, stream_deadline, generation, timings
                 )
             except (RuntimeError, TimeoutError, PlaywrightTimeoutError, objc.error):
@@ -583,9 +594,17 @@ def screenshot(
                     timings["one_shot_ms"] = (time.monotonic() - one_shot) * 1000
             if error or image is None:
                 raise PlaywrightError(f"Screen capture failed: {error}")
-            image_sample = NativeSample(image, acquired, quality, "capture_started")
+            image_sample = NativeSample(
+                image,
+                acquired,
+                quality,
+                "capture_started",
+                capture_identity=(generation, key),
+            )
         else:
-            image_sample = NativeSample(image, acquired, quality, "screen_frame")
+            image_sample = NativeSample(
+                image, acquired, quality, "screen_frame", evidence
+            )
             if timings is not None:
                 timings["capture_source"] = "stream"
         if timings is not None:
@@ -792,6 +811,16 @@ class DesktopPage:
                     }
                 )
             )
+
+    def listen_evidence(self, at: float) -> tuple[StreamEvidence | None, bool]:
+        """Use the last known target without querying the foreground or accessibility."""
+        target = self.last_look[0] if self.last_look else None
+        key = (
+            (target.display_id, target.display, target.image_size)
+            if target is not None and target.generation == self.monitor.generation
+            else None
+        )
+        return self.screen_stream.evidence_at(key, at)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation

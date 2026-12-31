@@ -2177,6 +2177,10 @@ class BrowserActions:
     @asynccontextmanager
     async def prefilling(self, client: httpx.AsyncClient):
         self.capture_generation = None
+        owner = getattr(self, "listen_capture_owner", None)
+        if MACOS and owner is not None:
+            self.capture_generation = owner.take_listen_capture(self.page)
+            self.listen_capture_owner = None
         if self.prefill is not None:
             pass
         elif (

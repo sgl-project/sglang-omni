@@ -11,17 +11,23 @@ import time
 import wave
 from array import array
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
 import httpx
 from gateway.config import settings
+from gateway.executor.browser import NativeObservationInvalidated
 from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
-from gateway.executor.executor import Executor, ScreenPrefill
+from gateway.executor.executor import (
+    NATIVE_LISTEN_LOAD_ATTEMPTS,
+    Executor,
+    ScreenPrefill,
+)
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import is_own_server, model_call, start_turn
+from gateway.executor.requests import TURN, is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
+from gateway.router import is_dictating
 from gateway.session.failures import unheard_sentence
 from gateway.session.options import (
     ASR_MODEL,
@@ -76,6 +82,8 @@ LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125
+LISTEN_STABLE_DWELL_S = 0.350
+LISTEN_STREAM_FRESHNESS_S = 0.100
 
 
 def trace(line: str) -> None:
@@ -152,6 +160,61 @@ class Heard:
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
     is_lost: bool = False
+    # Native prefill belongs to the whole utterance, including any carried parts.
+    listen_mode: Literal["none", "prefill", "ahead"] = "none"
+    listen_screen: ScreenPrefill | None = None
+    listen_job: asyncio.Task | None = None
+    listen_lease: tuple | None = None
+    listen_cutoff: bool = False
+    listen_started_at: float | None = None
+
+    def cutoff_listen(self) -> None:
+        self.listen_cutoff = True
+        if self.listen_screen and self.listen_screen.sent:
+            return
+        self.cancel_listen()
+
+    def cancel_listen(self) -> None:
+        if self.listen_job:
+            self.listen_job.cancel()
+            self.listen_job = None
+        if self.listen_screen:
+            self.listen_screen.close()
+            self.listen_screen = None
+
+    def release_listen(self) -> None:
+        self.listen_cutoff = True
+        self.cancel_listen()
+        lease, self.listen_lease = self.listen_lease, None
+        if lease:
+            page, generation = lease
+            asyncio.create_task(page.stop_capture(generation))
+
+    def take_listen_capture(self, page) -> int | None:
+        lease = self.listen_lease
+        if (
+            not lease
+            or lease[0] is not page
+            or page.screen_stream.generation != lease[1]
+        ):
+            return None
+        self.cutoff_listen()
+        self.listen_lease = None
+        return lease[1]
+
+    def reclaim_listen_capture(self, executor, page) -> None:
+        """Return a live capture to this utterance before replacing its executor."""
+        generation = getattr(executor, "capture_generation", None)
+        if (
+            self.listen_mode == "prefill"
+            and self.listen_lease is None
+            and generation is not None
+            and executor.page is page
+            and page.screen_stream.generation == generation
+        ):
+            self.listen_lease = (page, generation)
+            executor.capture_generation = None
+
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
 
@@ -201,12 +264,15 @@ class Speech:
         "stop" and let it go on their own ignore.
         """
         for part in self.heard:
+            part.release_listen()
             part.drop_ahead()
         self.heard.clear()
 
     def drop_speech(self) -> None:
         """Forget an utterance that is cut off."""
         self.first_words.reset()
+        if self.speech and self.hearing:
+            self.hearing.release_listen()
         # Note (Jiaxin Deng): only of words still being said that no job reads. The job of a part awaits this
         # transcript, and without it would end with no verdict on words that may be a stop.
         if (
@@ -286,6 +352,7 @@ class Speech:
         *,
         keep_transcript: bool = False,
         source: Literal["text", "speech"] | None = None,
+        preserve_listen: Heard | None = None,
     ) -> None:
         """Typing holds the task. Sound holds it only where no router judges the words against a task, see on_mic."""
         self.note_input()
@@ -312,6 +379,12 @@ class Speech:
                 self.paused_change = self.locked_task() is not None
             else:
                 pass
+            if (
+                self.routed
+                and self.routed.job is self.pending
+                and self.routed is not preserve_listen
+            ):
+                self.routed.release_listen()
             self.pending.cancel()
             self.pending = None
             self.pending_text = None
@@ -324,7 +397,13 @@ class Speech:
             pass
         else:
             self.executor.may_act.clear()
-            if MACOS:
+            if MACOS and not (
+                preserve_listen
+                and preserve_listen.listen_lease
+                and preserve_listen.listen_lease[0] is self.tabs.page
+                and preserve_listen.listen_lease[1]
+                == self.tabs.page.screen_stream.generation
+            ):
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
                 pass
@@ -348,6 +427,17 @@ class Speech:
             )
         )
         heard.job, heard.is_talk, heard.is_lost = self.pending, False, False
+
+        def release_finished(job: asyncio.Task) -> None:
+            if heard.job is job and not (
+                job.cancelled()
+                and self.hearing is heard
+                and self.speech
+                and not final.is_set()
+            ):
+                heard.release_listen()
+
+        self.pending.add_done_callback(release_finished)
         heard.transcript = None
         self.routed = heard
         asyncio.get_running_loop().call_later(
@@ -381,6 +471,12 @@ class Speech:
     def end_part(self, since: float, is_heard: bool, *, is_cut: bool = False) -> None:
         """The speech so far is over. The job begun in its last pause may take effect; without one it waits for its turn."""
         part, speech, self.speech = self.hearing, self.speech, []
+        if part:
+            part.cutoff_listen()
+            if not is_heard and not (
+                self.early is not None and self.early is self.pending and not is_cut
+            ):
+                part.release_listen()
         self.preroll.clear()
         has_job = self.early is not None and self.early is self.pending
         if has_job and is_cut:
@@ -656,19 +752,65 @@ class Speech:
         self.paused_change = False
         self.release()
 
-    def open_screen(self) -> None:
-        if (
-            LISTEN_PREFILL
+    def native_listen_idle(self) -> bool:
+        return bool(
+            MACOS
             and self.listen_prefill
             and STYLE == "line"
-            and (not DESKTOP or MACOS)
+            and not self.microphone_held
+            and not self.dictating
+            and not self.hooks.hears_user
+            and not (self.front_delegate_ready and self.front is not None)
+            and not (self.task and not self.task.done())
+            and not (self.pending and not self.pending.done())
+            and not self.heard
+            and not self.waiting
+            and not (self.offer and self.offer[1] > time.monotonic())
+            and not (self.running_stop and not self.running_stop.finished.is_set())
+            and not self.pending_change
+            and not self.held_change
+            and not self.judging
+            and not self.composing
+            and not (self.deferred_delegate and not self.deferred_delegate.done())
+            and not (self.pending_confirm and not self.pending_confirm.done())
+            and self.pending_question is None
+            and self.consumed_speech_reason is None
+        )
+
+    def native_listen_eligible(self, part: Heard) -> bool:
+        return not part.listen_cutoff and self.native_listen_idle()
+
+    def open_native_listen(self, part: Heard) -> bool:
+        if not self.native_listen_eligible(part):
+            return False
+        camera = self.make_executor(True, self.on_executor_event)
+        screen = ScreenPrefill(
+            camera.base_url,
+            self.http,
+            camera.emit,
+            camera.key_variable,
+            camera=camera,
+            native_listen=True,
+        )
+        screen.listen_id = int((part.listen_started_at or part.begun) * 1e9)
+        part.listen_mode = "prefill"
+        part.listen_screen = screen
+        part.listen_lease = (camera.page, camera.page.screen_stream.generation)
+        return True
+
+    def open_screen(self) -> None:
+        if (
+            not MACOS
+            and LISTEN_PREFILL
+            and self.listen_prefill
+            and STYLE == "line"
+            and not DESKTOP
             and not model_profile(VISION_MODEL).anthropic_api
             and is_own_server(VISION_URL)
             and not self.dictating
             and not self.pending_confirm
             and not self.pending_question
         ):
-            # Note (Jiaxin Deng): the same capture as step 0's, since only a frame equal to the byte is reused.
             camera = self.make_executor(True, self.on_executor_event)
             self.screen = ScreenPrefill(
                 camera.base_url,
@@ -678,11 +820,6 @@ class Speech:
                 camera=camera,
                 warmed=deque(maxlen=LISTEN_PREFILL_SENDS),
             )
-            if MACOS:
-                self.screen_capture_lease = (
-                    camera.page,
-                    camera.page.screen_stream.generation,
-                )
 
     def pause_screen(self) -> None:
         if self.screen_task:
@@ -694,11 +831,173 @@ class Speech:
         if self.screen:
             self.screen.close()
             self.screen = None
-        if self.screen_capture_lease is not None:
-            page, generation = self.screen_capture_lease
-            self.screen_capture_lease = None
-            if self.task is None or self.task.done():
-                asyncio.create_task(page.stop_capture(generation))
+
+    def listen_status(self, page, at: float) -> tuple[bool | None, bool | None]:
+        """Report only evidence already confirmed at the requested instant."""
+        if page is None or not hasattr(type(page), "listen_evidence"):
+            return None, None
+        evidence, known = page.listen_evidence(at)
+        if not known:
+            return None, None
+        if evidence is None:
+            return False, False
+        valid = 0 <= at - evidence.confirmed_at <= LISTEN_STREAM_FRESHNESS_S
+        stable = (
+            valid
+            and evidence.acquired_at is not None
+            and evidence.confirmed_at - evidence.acquired_at >= LISTEN_STABLE_DWELL_S
+        )
+        return valid, stable
+
+    async def prefill_native(self, part: Heard, screen: ScreenPrefill) -> None:
+        previous = None
+        previous_target = identity = None
+        candidate_at = None
+        body = None
+        allow_existing = True
+        observed = stable_reported = False
+        try:
+            while self.speech and self.clients and not part.listen_cutoff:
+                if screen.sent or screen.failed:
+                    return
+                if self.silence_s != 0 or not self.native_listen_eligible(part):
+                    await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                    continue
+                if not part.listen_lease:
+                    return
+                page, generation = part.listen_lease
+                if page.screen_stream.generation != generation:
+                    return
+                try:
+                    target = page.foreground()
+                    sample = await page.capture_sample(target, time.monotonic() + 2)
+                    if page.screen_stream.generation != generation:
+                        return
+                    page.check(target)
+                except (NativeObservationInvalidated, PlaywrightError, TimeoutError):
+                    previous = identity = candidate_at = body = None
+                    allow_existing = False
+                    await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                    continue
+                evidence = sample.stream_evidence
+                now = time.monotonic()
+                if sample.timestamp_kind == "screen_frame":
+                    if (
+                        evidence is None
+                        or not 0
+                        <= now - evidence.confirmed_at
+                        <= LISTEN_STREAM_FRESHNESS_S
+                    ):
+                        previous = identity = candidate_at = body = None
+                        allow_existing = False
+                        await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                        continue
+                    source = ("stream", evidence.identity)
+                    confirmed_at = evidence.confirmed_at
+                else:
+                    source = ("one_shot", sample.capture_identity)
+                    confirmed_at = sample.acquired_at
+                if (
+                    previous is None
+                    or target != previous_target
+                    or source != identity
+                    or not sample.same_image(previous)
+                ):
+                    candidate_at = sample.acquired_at if allow_existing else now
+                    body = None
+                allow_existing = False
+                previous, previous_target, identity = sample, target, source
+                started = getattr(part, "listen_started_at", None)
+                if started is not None and not observed:
+                    observed = True
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_observed",
+                            "listen_id": int(started * 1e9),
+                            "observation_ms": (now - started) * 1000,
+                            "source": sample.timestamp_kind,
+                            "evidence_before_onset": sample.acquired_at <= started,
+                        }
+                    )
+                if (
+                    started is not None
+                    and not stable_reported
+                    and confirmed_at - candidate_at >= LISTEN_STABLE_DWELL_S
+                ):
+                    stable_reported = True
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_stable",
+                            "listen_id": int(started * 1e9),
+                            "stability_ms": max(0, now - started) * 1000,
+                            "candidate_before_onset": candidate_at <= started,
+                        }
+                    )
+                if (
+                    confirmed_at - candidate_at >= LISTEN_STABLE_DWELL_S
+                    and self.silence_s == 0
+                    and self.native_listen_eligible(part)
+                ):
+                    screen.camera.image_size = target.image_size
+                    typed, current = self.typed_target, self.input_target
+                    same_window = (
+                        typed is not None
+                        and current is not None
+                        and (typed.pid, typed.window) == (current.pid, current.window)
+                    )
+                    alone = self.may_stand_alone(part.listen_mode) and not (
+                        same_window and is_dictating(self.memory.recent_lines())
+                    )
+                    head = self.look_head([] if alone else None)
+                    if screen.head != head:
+                        body = None
+                        screen.head = head
+                    if body is None:
+                        body = await screen.native_body(sample.data)
+                    if body is None or not self.speech or part.listen_cutoff:
+                        return
+                    if self.silence_s != 0 or not self.native_listen_eligible(part):
+                        continue
+                    await screen.warm_native(
+                        body,
+                        lambda: bool(self.speech)
+                        and self.silence_s == 0
+                        and page.screen_stream.generation == generation
+                        and self.native_listen_eligible(part),
+                    )
+                    if (
+                        screen.sent
+                        or screen.failed
+                        or screen.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
+                    ):
+                        return
+                await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+        except (PlaywrightError, TimeoutError, httpx.HTTPError):
+            return
+        finally:
+            if not screen.sent and getattr(screen, "listen_id", None) is not None:
+                reason = (
+                    "load_failed"
+                    if screen.failed
+                    else (
+                        "load_budget"
+                        if screen.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
+                        else "cutoff" if part.listen_cutoff else "no_submission"
+                    )
+                )
+                await self.broadcast(
+                    {
+                        "type": "draft_timing",
+                        "origin": "listen_prefill",
+                        "state": "listen_skipped",
+                        "listen_id": screen.listen_id,
+                        "reason": reason,
+                    }
+                )
 
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
@@ -906,6 +1205,12 @@ class Speech:
             pass
         if self.microphone_held:
             return
+        if (
+            self.hooks.hears_user
+            and self.hearing
+            and self.hearing.listen_mode == "prefill"
+        ):
+            self.hearing.release_listen()
         seconds = len(pcm) / 2 / MIC_RATE
         rms = level(pcm)
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
@@ -989,6 +1294,20 @@ class Speech:
                 pass
             starting = not self.speech
             if starting:
+                onset = time.monotonic()
+                onset_status = (None, None)
+                onset_target = None
+                if MACOS and self.listen_prefill_requested() and not before:
+                    page = self.tabs.page if self.tabs and self.tabs.pages else None
+                    onset_status = self.listen_status(page, onset)
+                    if (
+                        page is not None
+                        and hasattr(type(page), "listen_evidence")
+                        and page.last_look
+                    ):
+                        onset_target = page.last_look[0]
+                potential = None
+                native_idle = self.native_listen_idle() if MACOS else False
                 start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
                 self.is_tts_interrupted_by_voice = False
@@ -999,7 +1318,21 @@ class Speech:
                     self.note_input()
                 else:
                     lead = self.cut_off_audio()
-                    self.hold(source=None if self.hooks.hears_user else "speech")
+                    if (
+                        MACOS
+                        and lead
+                        and self.routed
+                        and self.routed.job is self.pending
+                    ):
+                        potential = self.routed
+                    self.hold(
+                        source=None if self.hooks.hears_user else "speech",
+                        preserve_listen=potential,
+                    )
+                # note_input has now obtained the normal input target. Never use its
+                # later frames to replace the snapshot taken before the hold.
+                if onset_status[0] is True and onset_target != self.input_target:
+                    onset_status = (None, None)
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.speech_question_id != question_id:
@@ -1016,6 +1349,7 @@ class Speech:
                     self.speech_offer = self.offer
                 else:
                     pass
+                previous_heard = self.hearing
                 self.hearing = Heard(
                     progress=self.current_progress(),
                     confirmation_id=self.confirmation_id,
@@ -1028,7 +1362,90 @@ class Speech:
                 )
                 self.early = None
                 self.close_screen()
-                self.open_screen()
+                if potential and not lead:
+                    potential.release_listen()
+                if MACOS:
+                    continued = before or (
+                        (potential or previous_heard) if lead else None
+                    )
+                    if continued:
+                        self.hearing.listen_started_at = continued.listen_started_at
+                        self.hearing.listen_mode = continued.listen_mode
+                        self.hearing.listen_cutoff = continued.listen_cutoff
+                        if continued is potential:
+                            if continued.listen_screen and continued.listen_screen.sent:
+                                self.hearing.listen_screen, continued.listen_screen = (
+                                    continued.listen_screen,
+                                    None,
+                                )
+                                self.hearing.listen_job, continued.listen_job = (
+                                    continued.listen_job,
+                                    None,
+                                )
+                            lease = continued.listen_lease
+                            if lease and lease[0].screen_stream.generation == lease[1]:
+                                self.hearing.listen_lease, continued.listen_lease = (
+                                    lease,
+                                    None,
+                                )
+                            continued.release_listen()
+                        elif lead and not before:
+                            continued.release_listen()
+                    elif native_idle:
+                        self.hearing.listen_started_at = onset
+                        if self.listen_ahead:
+                            self.listen_ahead.reset()
+                        if self.partials:
+                            self.partials.reset()
+                        if not self.open_native_listen(self.hearing):
+                            self.hearing.listen_mode = (
+                                "ahead" if self.listen_ahead else "none"
+                            )
+                    else:
+                        self.hearing.listen_mode = (
+                            "ahead" if self.listen_ahead else "none"
+                        )
+                else:
+                    self.open_screen()
+                    self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
+                if (
+                    MACOS
+                    and not continued
+                    and (self.listen_prefill_requested() or settings.session_log_dir)
+                ):
+                    part = self.hearing
+                    part.listen_started_at = onset
+                    lease_page = part.listen_lease[0] if part.listen_lease else None
+                    lease_status = (
+                        self.listen_status(lease_page, time.monotonic())
+                        if lease_page is not None
+                        else (False, False)
+                    )
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_started",
+                            "listen_id": int(onset * 1e9),
+                            "onset_monotonic_ns": int(onset * 1e9),
+                            "turn": TURN.get().id if TURN.get() else None,
+                            "eligible": part.listen_mode == "prefill",
+                            "mode": part.listen_mode,
+                            "valid_stream_at_onset": onset_status[0],
+                            "stable_screen_at_onset": onset_status[1],
+                            "valid_stream_at_lease": lease_status[0],
+                            "stable_screen_at_lease": lease_status[1],
+                        }
+                    )
+                if MACOS and self.hearing.listen_started_at is not None:
+                    turn = TURN.get()
+                    if turn is not None:
+                        TURN.set(
+                            replace(
+                                turn,
+                                listen_id=int(self.hearing.listen_started_at * 1e9),
+                            )
+                        )
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 leading_audio = self.held_audio or list(self.preroll)
@@ -1038,6 +1455,12 @@ class Speech:
                 self.start_connecting()
             elif self.pending and (self.early is self.pending or self.hooks.hears_user):
                 # The user kept talking: what was computed from the partial utterance is discarded.
+                if (
+                    self.routed
+                    and self.routed.job is self.pending
+                    and self.routed is not self.hearing
+                ):
+                    self.routed.release_listen()
                 self.pending.cancel()
                 self.pending = None
             else:
@@ -1049,12 +1472,22 @@ class Speech:
                 pass
             self.speech.append(pcm)
             self.speech_generation += 1
+            if (
+                self.hearing
+                and self.hearing.listen_screen
+                and not self.hearing.listen_job
+            ):
+                part = self.hearing
+                if self.native_listen_eligible(part):
+                    part.listen_job = asyncio.create_task(
+                        self.prefill_native(part, part.listen_screen)
+                    )
             if self.screen and not self.screen_task:
                 self.screen_task = asyncio.create_task(self.prefill_screen(self.screen))
             self.silence_s = 0.0
             self.last_speech_end = None
             self.notify_speech_change()
-            if self.partials:
+            if self.partials and (not MACOS or self.hearing.listen_mode == "ahead"):
                 if starting:
                     self.listen_ahead.start_utterance()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
@@ -1117,6 +1550,8 @@ class Speech:
                 or bool(self.task and not self.task.done())
                 or self.consumed_speech_reason is not None
             )
+            if self.silence_s >= VAD_EARLY_S and self.hearing.listen_mode == "prefill":
+                self.hearing.cutoff_listen()
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.hooks.hears_user:
                 # The front heard the words itself: no transcript and no routing.
@@ -1158,6 +1593,7 @@ class Speech:
                 pass
             if self.silence_s >= VAD_SILENCE_S:
                 self.last_speech_end = time.perf_counter() - self.silence_s
+                self.hearing.cutoff_listen()
                 part = self.hearing
                 self.end_part(
                     self.last_speech_end,
@@ -1180,14 +1616,24 @@ class Speech:
                     await self.broadcast(part.transcript)
                 else:
                     pass
-                await self.broadcast(
-                    {
-                        "type": "speech_stopped",
-                        "speech_end_monotonic_ns": time.monotonic_ns()
-                        - int(self.silence_s * 1e9),
-                        "vad_endpoint_ns": time.monotonic_ns(),
-                    }
+                turn = TURN.get()
+                token = (
+                    TURN.set(replace(turn, listen_id=int(part.listen_started_at * 1e9)))
+                    if turn is not None and part.listen_started_at is not None
+                    else None
                 )
+                try:
+                    await self.broadcast(
+                        {
+                            "type": "speech_stopped",
+                            "speech_end_monotonic_ns": time.monotonic_ns()
+                            - int(self.silence_s * 1e9),
+                            "vad_endpoint_ns": time.monotonic_ns(),
+                        }
+                    )
+                finally:
+                    if token is not None:
+                        TURN.reset(token)
             self.notify_speech_change()
 
         front = self.front

@@ -9,15 +9,21 @@ from collections.abc import AsyncIterator, Iterator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import pytest
 from gateway.executor import browser, executor
 from gateway.executor import prefill as executor_prefill
 from gateway.executor import requests as executor_requests
 from gateway.executor import tabs as tabs_module
 from gateway.executor.executor import Executor
-from gateway.executor.prefill import FramePrefill
+from gateway.executor.prefill import (
+    FramePrefill,
+    prefix_request,
+    supports_listen_prefill,
+)
 from gateway.executor.requests import line_body
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.session.gateway import ModelClient
 from PIL import Image
 
 
@@ -531,3 +537,237 @@ class SettleTest(unittest.IsolatedAsyncioTestCase):
             ],
             executor_requests.data_url(jpeg(50)),
         )
+
+
+def test_listen_capability_requires_cache_and_load_reporting() -> None:
+    async def run(cache: bool | None, loads: list) -> tuple[bool, list[str]]:
+        paths = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            paths.append(request.url.path)
+            if request.url.path.endswith("/server_info"):
+                return httpx.Response(200, json={"disable_radix_cache": cache})
+            return httpx.Response(200, json={"loads": loads})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            supported = await supports_listen_prefill(
+                client, "https://example.org/proxy/v1", "EXECUTOR_API_KEY"
+            )
+        return supported, paths
+
+    idle = [{"num_running_reqs": 0, "num_waiting_reqs": 0, "num_total_tokens": 0}]
+    assert asyncio.run(run(False, idle)) == (
+        True,
+        ["/proxy/server_info", "/proxy/v1/loads"],
+    )
+    assert not asyncio.run(run(True, idle))[0]
+    assert not asyncio.run(run(None, idle))[0]
+    assert not asyncio.run(run(False, []))[0]
+    assert not asyncio.run(run(False, [{"num_running_reqs": 1}]))[0]
+    assert prefix_request({"max_completion_tokens": 50}) == {"max_completion_tokens": 1}
+    assert prefix_request({"max_tokens": 50}) == {"max_tokens": 1}
+
+
+@pytest.mark.parametrize(
+    ("status", "stream"),
+    [
+        (500, ""),
+        (200, 'data: {"error":{"message":"model failed"}}\n\ndata: [DONE]\n\n'),
+        (200, "data: invalid-json\n\ndata: [DONE]\n\n"),
+        (200, 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'),
+    ],
+)
+def test_native_listen_does_not_retry_failed_posts(status, stream) -> None:
+    async def run() -> None:
+        posts = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "loads": [
+                            {
+                                "num_running_reqs": 0,
+                                "num_waiting_reqs": 0,
+                                "num_total_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+            posts.append(request)
+            return httpx.Response(status, text=stream)
+
+        async with ModelClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill(
+                "http://localhost/v1", client, AsyncMock(), native_listen=True
+            )
+            await owner.warm_native(body(10), lambda: True)
+            await owner.warm_native(body(20), lambda: True)
+            assert owner.failed and owner.sent == len(posts) == 1
+
+    asyncio.run(run())
+
+
+def test_native_listen_pause_and_admission_deduplicate() -> None:
+    async def run() -> None:
+        loads, posts = [], []
+        idle = {
+            "loads": [
+                {"num_running_reqs": 0, "num_waiting_reqs": 0, "num_total_tokens": 0}
+            ]
+        }
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                loads.append(request)
+                if len(loads) == 1:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "loads": [
+                                {
+                                    "num_running_reqs": 1,
+                                    "num_waiting_reqs": 0,
+                                    "num_total_tokens": 1,
+                                }
+                            ]
+                        },
+                    )
+                return httpx.Response(200, json=idle)
+            posts.append(request)
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill(
+                "http://localhost/v1", client, AsyncMock(), native_listen=True
+            )
+            await owner.warm_native(body(1), lambda: True)
+            await owner.warm_native(body(1), lambda: True)
+            await owner.warm_native(body(1), lambda: True)
+            await owner.warm_native(body(2), lambda: True)
+            await owner.warm_native(body(3), lambda: True)
+            assert len(loads) == 2 and len(posts) == 1 and not owner.failed
+
+    asyncio.run(run())
+
+
+def test_native_listen_rechecks_speech_after_load() -> None:
+    async def run() -> None:
+        probing, idle = asyncio.Event(), asyncio.Event()
+        speaking = True
+        loads, posts = [], []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                loads.append(request)
+                probing.set()
+                await idle.wait()
+                return httpx.Response(
+                    200,
+                    json={
+                        "loads": [
+                            {
+                                "num_running_reqs": 0,
+                                "num_waiting_reqs": 0,
+                                "num_total_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+            posts.append(request)
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill(
+                "http://localhost/v1", client, AsyncMock(), native_listen=True
+            )
+            for _ in range(3):
+                probing.clear()
+                idle.clear()
+                admission = asyncio.create_task(
+                    owner.warm_native(body(1), lambda: speaking)
+                )
+                await probing.wait()
+                speaking = False
+                idle.set()
+                await admission
+                assert not posts and not owner.sent
+                speaking = True
+            assert owner.load_attempts == len(loads) == 3
+            probing.clear()
+            speaking = True
+            await owner.warm_native(body(1), lambda: speaking)
+            await owner.warm_native(body(2), lambda: speaking)
+            assert len(loads) == owner.load_attempts == 4
+            assert len(posts) == owner.sent == 1
+
+    asyncio.run(run())
+
+
+def test_native_listen_prefix_matches_production_request() -> None:
+    from gateway.session.gateway import Gateway
+
+    async def run() -> None:
+        session = Gateway()
+        try:
+            camera = Executor(
+                "http://localhost/v1",
+                "vision",
+                Tabs([MagicMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning="low",
+            )
+            camera.image_size = (128, 80)
+            camera.offers = AsyncMock(return_value=("", "", ""))
+            camera.page_controls = AsyncMock(return_value="")
+            camera.tabs.describe_for_executor = AsyncMock(
+                return_value="Active window: Settings"
+            )
+            owner = executor.ScreenPrefill(
+                camera.base_url,
+                session.http,
+                camera.emit,
+                camera=camera,
+                native_listen=True,
+                head=session.look_head([]),
+            )
+            prefix = await owner.native_body(jpeg(10))
+            actual_camera = Executor(
+                "http://localhost/v1",
+                "vision",
+                Tabs([MagicMock()]),
+                AsyncMock(),
+                AsyncMock(),
+                reasoning="low",
+            )
+            actual_camera.image_size = (128, 80)
+            actual_camera.offers = AsyncMock(return_value=("", "", ""))
+            actual_camera.page_controls = AsyncMock(return_value="")
+            actual_camera.tabs.describe_for_executor = AsyncMock(
+                return_value="Active window: Settings"
+            )
+            task = session.look_task("open settings", alone=True, from_text=True)
+            actual = await actual_camera.step_request(task, [], jpeg(10), controls=[])
+            assert {k: v for k, v in prefix.items() if k != "messages"} == {
+                k: v for k, v in actual.items() if k != "messages"
+            }
+            assert prefix["messages"][:-1] == actual["messages"][:-1]
+            assert (
+                prefix["messages"][-1]["content"][:-1]
+                == actual["messages"][-1]["content"][:-1]
+            )
+            assert actual["messages"][-1]["content"][-1]["text"].startswith(
+                prefix["messages"][-1]["content"][-1]["text"]
+            )
+        finally:
+            await session.http.aclose()
+
+    asyncio.run(run())

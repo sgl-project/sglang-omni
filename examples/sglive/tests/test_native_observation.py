@@ -3,6 +3,7 @@
 import asyncio
 import io
 import sys
+import threading
 import time
 import weakref
 from types import SimpleNamespace
@@ -13,13 +14,71 @@ import pytest
 from gateway.desktop.observation import NativeCapture
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.screen import ScreenSample, comparable_previous
+from gateway.executor.screen import ScreenSample, StreamEvidence, comparable_previous
 from gateway.executor.tabs import Tabs
 from PIL import Image
 
 native_only = pytest.mark.skipif(
     sys.platform != "darwin", reason="PyObjC capture adapter"
 )
+
+
+@native_only
+def test_listen_evidence_uses_only_confirmed_metadata():
+    from gateway.desktop.screen_stream import ScreenStream
+    from gateway.session.speech import Speech
+
+    stream = ScreenStream.__new__(ScreenStream)
+    stream.lock = threading.Lock()
+    stream.condition = threading.Condition()
+    stream.generation = stream.stream_generation = 1
+    stream.starts = 1
+    key = (1, (0, 0, 100, 100), (100, 100))
+    stream.key = (*key, ())
+    output = SimpleNamespace(
+        latest=SimpleNamespace(acquired_at=10.0),
+        latest_idle_at=10.5,
+        discontinuities=0,
+    )
+    stream.output = output
+
+    class Page:
+        def listen_evidence(self, at):
+            return stream.evidence_at(key, at)
+
+    assert Speech.listen_status(None, Page(), 10.5) == (True, True)
+    # A later idle callback cannot prove stability at an earlier onset.
+    assert Speech.listen_status(None, Page(), 10.1) == (None, None)
+    output.latest = SimpleNamespace(acquired_at=10.6)
+    output.latest_idle_at = None
+    assert Speech.listen_status(None, Page(), 10.5) == (None, None)
+    assert Speech.listen_status(None, Page(), 10.6) == (True, False)
+    stream.lock.acquire()
+    try:
+        assert Speech.listen_status(None, Page(), 10.6) == (None, None)
+    finally:
+        stream.lock.release()
+    stream.generation = 2
+    assert Speech.listen_status(None, Page(), 10.6) == (False, False)
+
+    from gateway.desktop.macos import DesktopPage
+
+    page = DesktopPage.__new__(DesktopPage)
+    page.screen_stream = stream
+    page.monitor = SimpleNamespace(generation=3)
+    target = SimpleNamespace(
+        generation=3, display_id=key[0], display=key[1], image_size=key[2]
+    )
+    page.last_look = target, []
+    stream.generation = 1
+    assert Speech.listen_status(None, page, 10.6) == (True, False)
+    page.monitor.generation += 1
+    assert Speech.listen_status(None, page, 10.6) == (None, None)
+    page.monitor.generation = 3
+    stream.key = (2, *key[1:], ())
+    assert Speech.listen_status(None, page, 10.6) == (None, None)
+    stream.output = None
+    assert Speech.listen_status(None, page, 10.6) == (False, False)
 
 
 @native_only
@@ -83,6 +142,9 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     assert timings["materialization_count"] == 1
     assert timings["stream_frame_hit"] == 1
     assert timings["stream_initializations"] == 1
+    output.latest_idle_at = time.monotonic()
+    evidence = capture.frame((1,), discover, 0, deadline, generation)[2]
+    assert evidence.confirmed_at == output.latest_idle_at
     assert capture.frame((1,), discover, 0, deadline, generation)[0] is owned
     assert len(materializations) == 1
     waits = []
@@ -113,14 +175,79 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
             (1,), discover, fence + 1, time.monotonic() + 0.005, generation, timings
         )
     assert len(waits) > count and timings["stream_outcome"] == "miss_waited"
+    output.latest = native.StreamFrame(time.monotonic(), Buffer())
+
+    def replace_during_materialization(buffer):
+        output.latest = native.StreamFrame(time.monotonic(), Buffer())
+        output.latest_idle_at = time.monotonic()
+        return owned
+
+    capture.cgimage = replace_during_materialization
+    assert capture.frame((1,), discover, 0, deadline, generation)[2] is None
     expired = capture.invalidate()
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
     capture.close(expired)
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
+    capture.cgimage = materialize
+    before = capture.frame((1,), discover, 0, deadline, capture.generation)[2]
+    capture.close(capture.generation)
+    after = capture.frame((1,), discover, 0, deadline, capture.generation)[2]
+    assert before.identity != after.identity
     capture.close()
     with pytest.raises(TimeoutError):
         capture.frame((1,), discover, 0, deadline, generation)
-    assert len(discoveries) == 2
+    assert len(discoveries) == 3
+
+
+@native_only
+def test_complete_frame_does_not_inherit_idle_confirmation(monkeypatch):
+    from gateway.desktop import screen_stream as native
+
+    output = native.ScreenOutput.alloc().init()
+    output.condition = native.threading.Condition()
+    output.latest = output.latest_idle_at = None
+    output.status_counts = native.Counter()
+    output.raw_callbacks = output.valid_complete_callbacks = output.discontinuities = 0
+    monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetSampleAttachmentsArray",
+        lambda sample, _: [{native.SC.SCStreamFrameInfoStatus: sample.status}],
+    )
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetPresentationTimeStamp",
+        lambda sample: SimpleNamespace(
+            flags=native.CM.kCMTimeFlags_Valid, seconds=sample.at
+        ),
+    )
+    monkeypatch.setattr(
+        native.CM, "CMTimeGetSeconds", lambda timestamp: timestamp.seconds
+    )
+    monkeypatch.setattr(
+        native.CM, "CMClockGetTime", lambda clock: SimpleNamespace(seconds=10)
+    )
+    monkeypatch.setattr(
+        native.CM, "CMSampleBufferGetImageBuffer", lambda sample: sample
+    )
+    callback = output.stream_didOutputSampleBuffer_ofType_
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusComplete, at=8),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusIdle, at=9),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    assert output.latest_idle_at is not None
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusComplete, at=10),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    assert output.latest_idle_at is None
 
 
 def test_cancelled_capture_cannot_publish():
@@ -446,18 +573,25 @@ def test_duplicate_partial_keeps_speculation():
 
 def test_native_listen_policy_and_hosted_budget(monkeypatch):
     from gateway.executor.prefill import HostedDraft
-    from gateway.session import listen_ahead
-    from gateway.session.gateway import native_listen_policy
+    from gateway.session import gateway, listen_ahead
 
-    assert native_listen_policy(True, True, "http://localhost:8000/v1") == (True, False)
-    assert native_listen_policy(True, False, "https://api.example.com/v1") == (
-        False,
-        False,
-    )
-    assert native_listen_policy(True, True, "https://api.example.com/v1") == (
-        False,
-        True,
-    )
+    policy = gateway.Gateway.__new__(gateway.Gateway)
+    monkeypatch.setattr(gateway, "LISTEN_PREFILL", True)
+    for mode, url, expected in (
+        ("off", "http://localhost:8000/v1", False),
+        ("auto", "http://localhost:8000/v1", True),
+        ("auto", "http://192.168.1.10:8000/v1", False),
+        ("on", "http://192.168.1.10:8000/v1", True),
+        ("auto", "https://api.example.com/v1", False),
+        ("on", "https://api.example.com/v1", True),
+    ):
+        monkeypatch.setattr(
+            gateway,
+            "settings",
+            gateway.settings.model_copy(update={"listen_prefill": mode}),
+        )
+        monkeypatch.setattr(gateway, "VISION_URL", url)
+        assert policy.listen_prefill_requested() is expected
     monkeypatch.setattr(listen_ahead, "MACOS", True)
 
     async def run():
@@ -605,5 +739,616 @@ def test_first_reply_is_independent_of_post_action(monkeypatch, post_action, mat
                     ]
                 )
                 assert reply == "reply " + str(before if post else before + 1)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("supported", "ahead", "mode", "continuation"),
+    [
+        (True, True, "prefill", None),
+        (False, True, "ahead", "segmented"),
+        (False, True, "ahead", "carried"),
+        (False, False, "none", None),
+    ],
+)
+def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode, continuation):
+    from gateway.session import gateway, speech
+
+    monkeypatch.setattr(gateway, "MACOS", True)
+    monkeypatch.setattr(speech, "MACOS", True)
+    monkeypatch.setattr(speech, "STYLE", "line")
+    monkeypatch.setattr(gateway, "STYLE", "line")
+    monkeypatch.setattr(gateway, "LISTEN_AHEAD", ahead)
+    monkeypatch.setattr(gateway, "VISION_URL", "http://localhost:8000/v1")
+    monkeypatch.setattr(gateway, "LISTEN_PREFILL", True)
+    monkeypatch.setattr(
+        gateway, "model_profile", lambda model: SimpleNamespace(anthropic_api=False)
+    )
+    monkeypatch.setattr(
+        gateway, "supports_listen_prefill", AsyncMock(return_value=supported)
+    )
+
+    async def run():
+        session = gateway.Gateway()
+        session.clients.add(Mock())
+        session.hooks = Mock(hears_user=False)
+        session.broadcast = AsyncMock()
+        session.start_connecting = Mock()
+        page = Mock(
+            screen_stream=SimpleNamespace(generation=1), stop_capture=AsyncMock()
+        )
+        session.make_executor = Mock(
+            return_value=SimpleNamespace(
+                page=page,
+                base_url="http://localhost/v1",
+                key_variable="VISION_API_KEY",
+                emit=AsyncMock(),
+            )
+        )
+        session.prefill_native = AsyncMock()
+        session.transcribe = AsyncMock(return_value="")
+        if session.partials:
+            session.partials.feed = Mock(wraps=session.partials.feed)
+        configured = session.listen_ahead, session.partials
+        try:
+            await session.discover_listen_prefill()
+            await session.on_mic(bytes([208, 7]) * 2048)
+            assert session.hearing.listen_mode == mode
+            session.listen_prefill = not supported
+            await session.on_mic(bytes([208, 7]) * 2048)
+            assert session.hearing.listen_mode == mode
+            assert (session.listen_ahead, session.partials) == configured
+            if mode == "prefill":
+                assert not session.partials or not session.partials.feed.called
+            elif mode == "ahead":
+                session.partials.feed.assert_called()
+                previous = session.hearing
+                session.partials.heard_s = 4.0
+                start_utterance = Mock(wraps=session.listen_ahead.start_utterance)
+                session.listen_ahead.start_utterance = start_utterance
+                if continuation == "segmented":
+                    segment_from, segment_seconds = (
+                        speech.SEGMENT_FROM_S,
+                        speech.SEGMENT_S,
+                    )
+                    session.locked_task = Mock(return_value=Mock())
+                    session.note_input = Mock()
+                    session.hear_next = Mock()
+                    monkeypatch.setattr(speech, "SEGMENT_FROM_S", 0.1)
+                    monkeypatch.setattr(speech, "SEGMENT_S", 0.2)
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                    session.locked_task = Mock(return_value=None)
+                    monkeypatch.setattr(speech, "SEGMENT_FROM_S", segment_from)
+                    monkeypatch.setattr(speech, "SEGMENT_S", segment_seconds)
+                else:
+                    session.speech.clear()
+                    session.pending = asyncio.create_task(asyncio.Event().wait())
+                    session.pending_audio = bytes([208, 7]) * 2048
+                    session.pending_text = None
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                assert session.hearing is not previous
+                assert session.hearing.listen_started_at == previous.listen_started_at
+                starts = [
+                    call.args[0]
+                    for call in session.broadcast.await_args_list
+                    if call.args[0].get("state") == "listen_started"
+                ]
+                assert len(starts) == 1
+                assert starts[0]["listen_id"] == int(previous.listen_started_at * 1e9)
+                assert session.hearing.listen_mode == "ahead"
+                start_utterance.assert_called_once()
+                assert session.partials.heard_s == 0.0
+                for _ in range(8):
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                assert 1.0 <= session.partials.heard_s < 1.2
+                await session.partials.job
+                session.transcribe.assert_awaited()
+            if mode == "prefill":
+                from gateway.session import routing
+
+                monkeypatch.setattr(routing, "SPECULATE", False)
+                monkeypatch.setattr(routing, "MACOS", True)
+                monkeypatch.setattr(
+                    routing,
+                    "route_request",
+                    AsyncMock(return_value={"action": "ignore"}),
+                )
+                session.tabs = Tabs([Mock(url="http://site/")])
+                session.transcribe = AsyncMock(return_value="open settings")
+                session.model_answered = AsyncMock()
+                session.screen_for_router = AsyncMock(return_value=None)
+                part = session.hearing
+                for _ in range(8):
+                    await session.on_mic(bytes(4096))
+                await part.job
+                routing.route_request.assert_awaited_once()
+                assert session.listen_ahead is configured[0]
+        finally:
+            session.drop_speech()
+            await session.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("frames", "submission"),
+    [
+        ([(10, 9, 10, 1, "a")], 1),
+        ([(10 + i / 8, 10, 10 + i / 8, 1, "a") for i in range(4)], 4),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1, "a" if i < 2 else "b")
+                for i in range(6)
+            ],
+            6,
+        ),
+        ([(10 + i / 8, 10, 10, 1, "a") for i in range(5)], None),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1 if i < 2 else 2, "a")
+                for i in range(6)
+            ],
+            6,
+        ),
+        ([(10 + i / 8, 10 + i / 8, 10 + i / 8, "one_shot", "a") for i in range(4)], 4),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1 if i < 2 else "one_shot", "a")
+                for i in range(6)
+            ],
+            6,
+        ),
+    ],
+    ids=[
+        "fresh_idle",
+        "cold",
+        "changing",
+        "stale",
+        "discontinuity",
+        "one_shot",
+        "source_change",
+    ],
+)
+def test_native_listen_stability(monkeypatch, frames, submission):
+    from gateway.session import speech
+
+    clock, captured, submitted = [0.0], [], []
+    monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(speech, "LISTEN_PREFILL_PERIOD_S", 0)
+
+    async def run():
+        page = Mock(screen_stream=SimpleNamespace(generation=1))
+        page.foreground.return_value = SimpleNamespace(image_size=(10, 10))
+        target = page.foreground.return_value
+
+        async def capture(target, deadline):
+            if len(captured) == len(frames):
+                session.speech = []
+                raise TimeoutError
+            now, acquired, confirmed, identity, image = frames[len(captured)]
+            clock[0] = now
+            captured.append(image)
+            return SimpleNamespace(
+                acquired_at=acquired,
+                timestamp_kind=(
+                    "capture_started" if identity == "one_shot" else "screen_frame"
+                ),
+                stream_evidence=StreamEvidence((identity,), confirmed),
+                capture_identity=(identity,),
+                data=b"image",
+                image=image,
+                same_image=lambda other: other.image == image,
+            )
+
+        page.capture_sample = capture
+        page.check = Mock()
+        session = SimpleNamespace(
+            speech=[b"speech"],
+            clients=True,
+            silence_s=0,
+            native_listen_eligible=lambda part: True,
+            typed_target=None,
+            input_target=None,
+            may_stand_alone=lambda mode: True,
+            look_head=lambda lines: "",
+        )
+        part = SimpleNamespace(
+            listen_lease=(page, 1), listen_mode="prefill", listen_cutoff=False
+        )
+        screen = SimpleNamespace(
+            camera=SimpleNamespace(),
+            head="",
+            sent=0,
+            failed=False,
+            load_attempts=0,
+            native_body=AsyncMock(return_value={}),
+        )
+
+        async def warm(body, eligible):
+            assert eligible()
+            submitted.append(len(captured))
+            screen.sent = 1
+
+        screen.warm_native = warm
+        await speech.Speech.prefill_native(session, part, screen)
+        assert submitted == ([] if submission is None else [submission])
+        assert screen.native_body.await_count == len(submitted)
+        if submitted:
+            assert screen.camera.image_size == target.image_size
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "final",
+        "resume",
+        "front",
+        "microphone",
+        "handoff",
+        "replan",
+        "new_generation",
+        "before_routing",
+        "carried",
+        "carried_sent",
+        "carried_changed_question",
+        "discard_sent",
+        "segmented",
+        "cutoff_unsent",
+        "cutoff_sent",
+    ],
+)
+def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
+    from gateway.session import speech
+    from gateway.session.gateway import Gateway
+
+    monkeypatch.setattr(speech, "MACOS", True)
+
+    async def run():
+        session = Gateway()
+        session.listen_prefill = True
+        session.clients.add(Mock())
+        session.hooks = Mock(hears_user=False)
+        session.broadcast = AsyncMock()
+        session.start_connecting = Mock()
+        stream = SimpleNamespace(generation=1)
+        stopped = []
+
+        async def finish_stop():
+            pass
+
+        def stop_capture(generation):
+            if generation == stream.generation:
+                stopped.append(generation)
+                stream.generation += 1
+            return finish_stop()
+
+        page = Mock(screen_stream=stream, stop_capture=stop_capture)
+        camera = SimpleNamespace(
+            page=page,
+            base_url="http://localhost/v1",
+            key_variable="VISION_API_KEY",
+            emit=AsyncMock(),
+        )
+        session.make_executor = Mock(return_value=camera)
+        started, cancelled, transcript = (
+            asyncio.Event(),
+            asyncio.Event(),
+            asyncio.Event(),
+        )
+
+        async def prefill(part, screen):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        async def transcribe(audio):
+            await transcript.wait()
+            return ""
+
+        session.prefill_native = prefill
+        session.transcribe = transcribe
+        loud = bytes([208, 7]) * 2048
+        await session.on_mic(loud)
+        part = session.hearing
+        await started.wait()
+        assert part.listen_lease == (page, 1)
+        if outcome in ("cutoff_unsent", "cutoff_sent"):
+            job, screen = part.listen_job, part.listen_screen
+            if outcome == "cutoff_sent":
+                screen.sent = 1
+            await session.on_mic(bytes(4096))
+            assert not part.listen_cutoff
+            await session.on_mic(bytes(4096))
+            assert part.listen_cutoff
+            if outcome == "cutoff_sent":
+                await asyncio.sleep(0)
+                assert not cancelled.is_set() and part.listen_job is job
+            else:
+                await asyncio.gather(job, return_exceptions=True)
+                assert cancelled.is_set()
+            for _ in range(3):
+                await session.on_mic(bytes(4096))
+            if outcome == "cutoff_sent":
+                assert not cancelled.is_set() and part.listen_job is job
+                assert part.take_listen_capture(page) == 1
+            part.release_listen()
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set()
+            assert stopped == ([] if outcome == "cutoff_sent" else [1])
+            transcript.set()
+            if session.pending:
+                await asyncio.gather(session.pending, return_exceptions=True)
+        elif outcome in ("handoff", "replan"):
+            executor = Executor("", "test", Tabs([page]), AsyncMock(), AsyncMock())
+            executor.listen_capture_owner = part
+            monkeypatch.setattr("gateway.executor.browser.MACOS", True)
+            monkeypatch.setattr("gateway.executor.browser.DRAFT_STEPS", False)
+            async with executor.prefilling(session.http):
+                assert executor.capture_generation == 1
+                assert part.listen_lease is None
+                if outcome == "replan":
+                    part.reclaim_listen_capture(executor, page)
+                    assert part.listen_lease == (page, 1)
+                    assert executor.capture_generation is None
+                else:
+                    part.release_listen()
+                assert not stopped
+            if outcome == "replan":
+                assert not stopped
+                replacement = Executor(
+                    "", "test", Tabs([page]), AsyncMock(), AsyncMock()
+                )
+                replacement.listen_capture_owner = part
+                async with replacement.prefilling(session.http):
+                    assert replacement.capture_generation == 1
+                    assert part.listen_lease is None
+            assert stopped == [1]
+        elif outcome == "segmented":
+            screen, job = part.listen_screen, part.listen_job
+            screen.sent = 1
+            monkeypatch.setattr(speech, "SEGMENT_FROM_S", 0.1)
+            monkeypatch.setattr(speech, "SEGMENT_S", 0.2)
+            session.locked_task = Mock(return_value=Mock())
+            session.note_input = Mock()
+            session.hear_next = Mock()
+            await session.on_mic(loud)
+            await session.on_mic(loud)
+            assert session.hearing.before is part
+            assert part in session.heard
+            assert part.listen_screen is screen and part.listen_job is job
+            assert part.listen_lease == (page, 1)
+            assert session.hearing.listen_screen is None
+            session.drop_heard()
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set() and stopped == [1]
+            session.drop_speech()
+        elif outcome == "discard_sent":
+            job = part.listen_job
+            part.listen_screen.sent = 1
+            for _ in range(2):
+                await session.on_mic(bytes(4096))
+            session.hold(source="text")
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set() and stopped == [1]
+            session.drop_speech()
+            assert stopped == [1]
+        elif outcome in ("carried", "carried_sent", "carried_changed_question"):
+            screen, prefill_job = part.listen_screen, part.listen_job
+            if outcome != "carried":
+                screen.sent = 1
+            for _ in range(5):
+                await session.on_mic(bytes(4096))
+            if outcome == "carried":
+                await cancelled.wait()
+            job = part.job
+            if outcome == "carried_changed_question":
+                session.current_question_id = Mock(return_value=999)
+            elif outcome == "carried_sent":
+                session.tabs = Tabs([page])
+                session.executor = SimpleNamespace(may_act=Mock())
+            await session.on_mic(loud)
+            owner = session.hearing
+            await asyncio.gather(job, return_exceptions=True)
+            if outcome == "carried_sent":
+                assert (
+                    owner.lead
+                    and owner.listen_mode == "prefill"
+                    and owner.listen_cutoff
+                )
+                assert owner.listen_screen is screen and owner.listen_job is prefill_job
+                assert owner.listen_lease == (page, 1)
+                assert (
+                    part.listen_screen is part.listen_job is part.listen_lease is None
+                )
+                assert not cancelled.is_set() and not stopped
+                assert owner.take_listen_capture(page) == 1
+            else:
+                assert owner.listen_screen is owner.listen_job is None
+                assert bool(owner.lead) is (outcome == "carried")
+                assert stopped == ([] if outcome == "carried" else [1])
+            session.drop_speech()
+            await asyncio.gather(prefill_job, return_exceptions=True)
+            assert cancelled.is_set()
+            if outcome == "carried_sent":
+                assert not stopped
+            else:
+                assert stopped == [1]
+        elif outcome == "before_routing":
+            final = asyncio.Event()
+            final.set()
+            part.audio = loud
+            session.hear(part, final)
+            job = session.pending
+            session.speech.clear()
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+            assert stopped == [1]
+        elif outcome == "microphone":
+            await session.hold_microphone(True)
+            assert stopped == [1]
+        else:
+            if outcome == "front":
+                session.hooks.hears_user = True
+            if outcome == "new_generation":
+                stream.generation = 2
+                await speech.Speech.prefill_native(session, part, part.listen_screen)
+                page.foreground.assert_not_called()
+            for _ in range(8 if outcome == "front" else 5):
+                await session.on_mic(bytes(4096))
+            await asyncio.wait_for(cancelled.wait(), 2)
+            if outcome == "resume":
+                await session.on_mic(loud)
+                assert part.listen_cutoff and part.listen_job is None
+            for _ in range(8):
+                await session.on_mic(bytes(4096))
+            transcript.set()
+            pending = session.pending
+            if pending:
+                await asyncio.gather(pending, return_exceptions=True)
+            if outcome == "new_generation":
+                assert not stopped and stream.generation == 2
+            else:
+                assert stopped == [1]
+        await session.http.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["active", "pending", "queued", "confirmation", "dictation", "late_discovery"],
+)
+def test_native_listen_does_not_start_for_ineligible_speech(monkeypatch, state):
+    from gateway.session import speech
+    from gateway.session.gateway import Gateway
+
+    monkeypatch.setattr(speech, "MACOS", True)
+
+    async def run():
+        session = Gateway()
+        session.listen_prefill = state != "late_discovery"
+        session.clients.add(Mock())
+        session.hooks = Mock(hears_user=False)
+        session.broadcast = AsyncMock()
+        session.start_connecting = Mock()
+        session.make_executor = Mock()
+        blocker = asyncio.create_task(asyncio.Event().wait())
+        try:
+            if state == "active":
+                session.task = blocker
+            elif state == "pending":
+                session.pending = blocker
+            elif state == "queued":
+                session.heard.append(Mock())
+            elif state == "confirmation":
+                session.pending_confirm = blocker
+            elif state == "dictation":
+                session.dictating = True
+            loud = bytes([208, 7]) * 2048
+            await session.on_mic(loud)
+            session.listen_prefill = True
+            await session.on_mic(loud)
+            session.make_executor.assert_not_called()
+            assert session.hearing.listen_lease is None
+        finally:
+            blocker.cancel()
+            await asyncio.gather(blocker, return_exceptions=True)
+            session.heard.clear()
+            session.drop_speech()
+            await session.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_listen_capability_recovers_once_after_vision_answers(monkeypatch):
+    from gateway.session import gateway
+
+    async def run():
+        session = gateway.Gateway()
+        session.listen_prefill_eligible = Mock(return_value=True)
+        session.broadcast = AsyncMock()
+        probe = AsyncMock(side_effect=[False, True])
+        monkeypatch.setattr(gateway, "supports_listen_prefill", probe)
+        discovery = asyncio.create_task(
+            session.discover_listen_prefill(wait_for_ready=True)
+        )
+        try:
+            await asyncio.sleep(0)
+            assert probe.await_count == 1 and not session.listen_prefill
+            await session.model_answered("router", is_warm=True)
+            await session.model_answered("executor")
+            await asyncio.sleep(0)
+            assert probe.await_count == 1
+            await session.model_answered("executor", is_warm=True)
+            await asyncio.wait_for(discovery, 1)
+            assert session.listen_prefill and probe.await_count == 2
+            await session.model_answered("executor", is_warm=True)
+            assert probe.await_count == 2
+        finally:
+            discovery.cancel()
+            await asyncio.gather(discovery, return_exceptions=True)
+            await session.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_listen_qualification_links_speech_end_and_action(monkeypatch, tmp_path):
+    import json
+    from dataclasses import replace
+
+    from gateway.executor.requests import TURN, model_call
+    from gateway.session import gateway, speech
+
+    log = tmp_path / "session.jsonl"
+    monkeypatch.setattr(gateway, "SESSION_LOG", log)
+    monkeypatch.setattr(gateway, "DESKTOP", True)
+    monkeypatch.setattr(gateway, "DUMP_DIR", None)
+    settings = gateway.settings.model_copy(update={"session_log_dir": str(tmp_path)})
+    monkeypatch.setattr(gateway, "settings", settings)
+    monkeypatch.setattr(speech, "settings", settings)
+    monkeypatch.setattr(speech, "MACOS", True)
+    monkeypatch.setattr(speech, "DESKTOP", False)
+
+    async def run():
+        session = gateway.Gateway()
+        session.hooks = Mock(hears_user=False)
+        session.start_connecting = Mock()
+        session.handle_utterance = AsyncMock()
+        try:
+            await session.on_mic(bytes([208, 7]) * 2048)
+            part = session.hearing
+            listen_id = int(part.listen_started_at * 1e9)
+            turn = TURN.get()
+            # A different ambient turn must not steal the endpoint's ownership.
+            TURN.set(replace(turn, listen_id=listen_id + 1))
+            for _ in range(8):
+                await session.on_mic(bytes(4096))
+            TURN.set(replace(turn, listen_id=listen_id))
+            async with model_call("step"):
+                pass
+            action = {
+                "type": "action",
+                "status": "completed",
+                "native_dispatch": {"os_dispatch_ns": time.monotonic_ns()},
+                "dispatch_completed_ns": time.monotonic_ns(),
+            }
+            await session.broadcast(action)
+            assert "listen_id" not in action
+            await asyncio.sleep(0)
+            records = [
+                json.loads(line.split(" ", 1)[1])
+                for line in log.read_text().splitlines()
+            ]
+            for kind in ("speech_stopped", "model_call", "action"):
+                assert any(
+                    e["type"] == kind and e["listen_id"] == listen_id for e in records
+                )
+        finally:
+            await session.http.aclose()
 
     asyncio.run(run())

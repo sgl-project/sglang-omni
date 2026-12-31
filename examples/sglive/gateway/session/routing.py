@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import anthropic
 import httpx
@@ -25,6 +25,7 @@ from gateway.executor.checks import SpeechChanged, SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import (
+    TURN,
     executor_headers,
     model_call,
     request_options_kwargs,
@@ -557,13 +558,19 @@ class Routing:
                 self.release()
 
     def make_executor(
-        self, vision: bool, emit: Emit, confirm: Confirm | None = None
+        self,
+        vision: bool,
+        emit: Emit,
+        confirm: Confirm | None = None,
+        *,
+        listen_part=None,
     ) -> Executor:
         separate = vision and VISION_URL != EXECUTOR_URL
 
         async def owned_emit(event: dict) -> None:
             # A reply can end the task, be declined or only say something, without an action.
             if vision and event["type"] in REPLY_EVENTS:
+                self.vision_answered.set()
                 await self.model_answered("executor")
             else:
                 pass
@@ -599,6 +606,7 @@ class Routing:
 
         async def ask(question: str) -> str:
             if vision:
+                self.vision_answered.set()
                 await self.model_answered("executor")
             else:
                 pass
@@ -633,6 +641,8 @@ class Routing:
         else:
             speech = None
 
+        if MACOS and vision and listen_part is not None:
+            executor.listen_capture_owner = listen_part
         executor.hear_out, executor.hears_words = self.hear_out, self.hears_words
         if self.native_controls_active and self.page_top is not None:
             executor.show_pen, executor.page_top = self.show_pen, self.page_top
@@ -680,9 +690,15 @@ class Routing:
         executor: Executor | None = None,
         draft=None,
         click_count: tuple[int, int] | None = None,
+        listen_part=None,
     ) -> None:
         if self.pending is not asyncio.current_task():
             raise asyncio.CancelledError
+        if self.hearing and self.hearing.listen_mode == "prefill":
+            if self.hearing is listen_part and vision:
+                self.hearing.cutoff_listen()
+            else:
+                self.hearing.release_listen()
         self.cancel_held_change()
         self.cancel_question()
         self.speakers.begin_task(
@@ -695,7 +711,9 @@ class Routing:
                 raise asyncio.CancelledError
             else:
                 self.record_cut_off(self.memory, old)
-        if self.listen_ahead:
+        if self.listen_ahead and (
+            not MACOS or listen_part is None or listen_part.listen_mode == "ahead"
+        ):
             self.listen_ahead.reset(keep=draft)
         if self.is_same_conversation():
             if self.offer is not None and self.offer is not self.speech_offer:
@@ -717,7 +735,11 @@ class Routing:
         self.speech_end, self.last_action_t = since, None
         self.delegate_received_at = None
         previous_executor = self.executor
-        self.executor = executor or self.make_executor(vision, self.on_executor_event)
+        self.executor = executor or self.make_executor(
+            vision,
+            self.on_executor_event,
+            **({"listen_part": listen_part} if listen_part is not None else {}),
+        )
         if previous_executor is not None and previous_executor is not self.executor:
             previous_executor.is_superseded = True
         else:
@@ -815,6 +837,9 @@ class Routing:
             start_turn(self.broadcast, request_id)
         else:
             pass
+        turn = TURN.get()
+        if turn is not None and heard and heard.listen_started_at is not None:
+            TURN.set(replace(turn, listen_id=int(heard.listen_started_at * 1e9)))
         VOICE.set([])
         is_recognizing = isinstance(utterance, bytes)
         # Beside the recognizer, which takes longer. A sound that leads with an earlier one can hold two voices.
@@ -927,6 +952,7 @@ class Routing:
                     question_id=question_id,
                     from_text=from_text,
                     answer_only=answer_only,
+                    listen_part=heard if not from_text else None,
                 )
             elif self.pending is asyncio.current_task():
                 await final.wait()
@@ -1071,6 +1097,8 @@ class Routing:
                     pass
             else:
                 pass
+            if heard is not None and not (self.hearing is heard and self.speech):
+                heard.release_listen()
             if self.pending is asyncio.current_task() and final.is_set():
                 if self.held_change is None:
                     await self.ask_resume_previous_task()
@@ -1426,6 +1454,7 @@ class Routing:
         question_id: int | None = None,
         from_text: bool = False,
         answer_only: bool = False,
+        listen_part=None,
     ) -> None:
         recovery = self.pending_question if self.resume_question else None
         stopping = is_stop(text)
@@ -1836,9 +1865,16 @@ class Routing:
                 pass
             recent = self.memory.recent_lines()
             # note (XXXXRT666): The dictation prompt does not ask whether to leave out earlier requests.
-            may_stand_alone = self.may_stand_alone() and not (
-                is_same_window and is_dictating(recent)
+            ahead = (
+                self.listen_ahead
+                if not MACOS
+                or listen_part is None
+                or listen_part.listen_mode == "ahead"
+                else None
             )
+            may_stand_alone = self.may_stand_alone(
+                listen_part.listen_mode if MACOS and listen_part is not None else None
+            ) and not (is_same_window and is_dictating(recent))
             executor = run = None
             speculation = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
@@ -1846,7 +1882,7 @@ class Routing:
             if (
                 SPECULATE
                 and not CLIENT
-                and not (MACOS and self.listen_ahead)
+                and not (MACOS and ahead)
                 and progress is None
                 and instant(text) is None
                 and not is_busy
@@ -1861,11 +1897,15 @@ class Routing:
                         await adopted.wait()
                     await self.on_executor_event(event)
 
-                executor = self.make_executor(True, emit)
+                executor = self.make_executor(
+                    True,
+                    emit,
+                    **({"listen_part": listen_part} if listen_part is not None else {}),
+                )
                 executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
-                if self.listen_ahead:
+                if ahead:
                     executor.drafted = asyncio.get_running_loop().create_future()
                 speculation = executor.speculation = Speculation(self.speculation)
                 # The session is read now: once the request is adopted, it has the request too.
@@ -1875,6 +1915,9 @@ class Routing:
                 )
 
                 async def speculate(heard: str = text) -> object:
+                    turn = TURN.get()
+                    if turn is not None and turn.listen_id is not None:
+                        TURN.set(replace(turn, role="speculative"))
                     if polishing:
                         words = await polishing
                         return await executor.run(
@@ -1932,8 +1975,8 @@ class Routing:
                 draft = None
                 try:
                     # Note (Zihao Wang): accepting a draft skips the router, which alone can choose progress.
-                    if self.listen_ahead and locked is None:
-                        draft, route = await self.listen_ahead.route(text, routing)
+                    if ahead and locked is None:
+                        draft, route = await ahead.route(text, routing)
                     else:
                         route = await routing
                 except httpx.HTTPError as exc:
@@ -2298,6 +2341,9 @@ class Routing:
                     (DESKTOP and self.tabs.page.foreground() != planned_on)
                     or (look and may_stand_alone and not alone)
                 ):
+                    # The replacement can reuse this utterance's live stream.
+                    if MACOS and look and listen_part is not None:
+                        listen_part.reclaim_listen_capture(executor, self.tabs.page)
                     executor.stopped.set()
                     run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
@@ -2346,6 +2392,7 @@ class Routing:
                         executor=executor if look else None,
                         draft=draft,
                         click_count=route.get("click_count") if look else None,
+                        listen_part=listen_part,
                     )
                     if look:
                         self.task_words = [*earlier, text]
@@ -2404,7 +2451,15 @@ class Routing:
                         else:
                             pass
 
-                    executor = self.make_executor(True, emit_candidate)
+                    executor = self.make_executor(
+                        True,
+                        emit_candidate,
+                        **(
+                            {"listen_part": listen_part}
+                            if listen_part is not None
+                            else {}
+                        ),
+                    )
                     executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
@@ -2507,8 +2562,8 @@ class Routing:
 
                 if look:
                     if not staged:
-                        if draft is not None and self.listen_ahead is not None:
-                            note = await self.listen_ahead.perform(
+                        if draft is not None and ahead is not None:
+                            note = await ahead.perform(
                                 self.executor, draft, settle=not run
                             )
                             task += note
@@ -2591,8 +2646,21 @@ class Routing:
                         executor.stopped.set()
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
+                if speculation is not None:
+                    turn = TURN.get()
+                    if turn is not None and turn.listen_id is not None:
+                        await self.broadcast(
+                            {
+                                "type": "draft_timing",
+                                "origin": "listen_prefill",
+                                "state": "speculative_decision",
+                                "listen_id": turn.listen_id,
+                                "turn": turn.id,
+                                "decision": speculation.outcome,
+                            }
+                        )
 
-    def may_stand_alone(self) -> bool:
+    def may_stand_alone(self, listen_mode: str | None = None) -> bool:
         """Whether the router's word counts on whether the next request needs the earlier ones; otherwise it is given them."""
         is_busy = self.task is not None and not self.task.done()
         # LISTEN_AHEAD can start a request before the router has answered.
@@ -2600,7 +2668,11 @@ class Routing:
             self.memory.is_settled
             and not is_busy
             and self.held_change is None
-            and self.listen_ahead is None
+            and (
+                self.listen_ahead is None
+                if listen_mode is None
+                else listen_mode != "ahead"
+            )
         )
 
     @staticmethod

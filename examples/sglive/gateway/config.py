@@ -96,6 +96,11 @@ class Settings(BaseModel):
     vision_model: str = option(
         "", "models", "screenshot executor model (default: --executor-model)"
     )
+    listen_prefill: Literal["off", "auto", "on"] = option(
+        "off",
+        "models",
+        "send screen images during speech before task submission; auto requires a supported loopback endpoint",
+    )
     vision_reasoning: str | None = option(
         None, "models", "reasoning_effort of the screenshot executor, for example low"
     )
