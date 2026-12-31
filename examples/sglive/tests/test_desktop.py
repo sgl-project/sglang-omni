@@ -6212,6 +6212,47 @@ def test_typing_keeps_the_field_checked_before_dispatch(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
+@pytest.mark.parametrize("has_focus", [True, False])
+@pytest.mark.parametrize("text, is_pasted", [("lemonade", False), ("柠檬水", True)])
+def test_text_for_the_iphone_is_typed_key_by_key(
+    quartz_page: tuple[macos.DesktopPage, macos.Target, list[str | float]],
+    monkeypatch: pytest.MonkeyPatch,
+    has_focus: bool,
+    text: str,
+    is_pasted: bool,
+) -> None:
+    """The search box of the phone never got "lemonade" right. Text without keys, such as Chinese, is still pasted."""
+    page, target, events = quartz_page
+    paste = MagicMock()
+    paste.return_value.__enter__.return_value.use_unicode = False
+    monkeypatch.setattr(ax, "Paste", paste)
+    monkeypatch.setattr(ax, "wait_for_paste", AsyncMock())
+    monkeypatch.setattr(macos, "bundle_id", lambda pid: "com.apple.ScreenContinuity")
+    if has_focus:
+        monkeypatch.setattr(ax, "focus", lambda pid: "phone")
+        asyncio.run(
+            page.act(
+                target,
+                {"action": "type", "text": text},
+                expected_text_focus="phone",
+            )
+        )
+    else:
+        monkeypatch.setattr(ax, "hides_focus", lambda pid: True)
+        monkeypatch.setattr(macos, "is_electron", lambda pid: False)
+        page.typing_target = target
+        page.typing_deadline = time.monotonic() + 60
+        with pytest.raises(macos.Unanswered):
+            asyncio.run(
+                page.act(
+                    target, {"action": "type", "text": text}, expected_text_focus=None
+                )
+            )
+    assert paste.called == is_pasted
+    assert events.count("key") == (1 if is_pasted else len(text))
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop input")
 @pytest.mark.parametrize(
     "change, error",
     [

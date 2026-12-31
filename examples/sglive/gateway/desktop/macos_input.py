@@ -219,6 +219,49 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
             post(event)
 
 
+def has_keys(text: str) -> bool:
+    """Whether every character of a text is on the ANSI keyboard."""
+    return all(
+        character == " " or character in SHIFTED_KEYS or character.lower() in KEYS
+        for character in text
+    )
+
+
+def press_character(character: str) -> None:
+    """Press the key of a character as a person does, with Shift down around it."""
+    if character == " ":
+        name = "space"
+    else:
+        name = SHIFTED_KEYS.get(character, character.lower())
+    # Note (Wenxiang Lyu): the iPhone gets the keys one by one, so Shift is a key of its own here and not only a flag.
+    shift = MODIFIER_KEY_CODES[Q.kCGEventFlagMaskShift]
+    if name != character and character != " ":
+        presses = [
+            (shift, True, Q.kCGEventFlagMaskShift),
+            (KEYS[name], True, Q.kCGEventFlagMaskShift),
+            (KEYS[name], False, Q.kCGEventFlagMaskShift),
+            (shift, False, 0),
+        ]
+    else:
+        presses = [(KEYS[name], True, 0), (KEYS[name], False, 0)]
+    for key_code, is_down, flags in presses:
+        event = Q.CGEventCreateKeyboardEvent(None, key_code, is_down)
+        Q.CGEventSetFlags(event, flags)
+        post(event)
+
+
+async def type_keys(text: str, check: Callable[[], None]) -> None:
+    """Type by the places of the keys, for an app that passes on the keys and not their text. See type_characters for the chunks."""
+    for start in range(0, len(text), 16):
+        if start:
+            await asyncio.sleep(TYPE_CHUNK_SLEEP_S)
+        else:
+            pass
+        check()
+        for character in text[start : start + 16]:
+            press_character(character)
+
+
 async def type_characters(text: str, check: Callable[[], None] | None = None) -> None:
     """Type in small chunks, yielding so a queued Stop can run between them."""
     if "\n" in text or "\r" in text:
