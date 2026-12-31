@@ -10,7 +10,7 @@ import torch.nn.functional as F
 
 from sglang_omni.models.glm_tts import dit
 from sglang_omni.models.glm_tts.constants import SPEECH_TOKEN_COUNT
-from sglang_omni.models.glm_tts.flow import GlmTtsFlow
+from sglang_omni.models.glm_tts.flow import FLOW_STEPS, GlmTtsFlow
 from sglang_omni.modules.hift.generator import HiFTGenerator
 
 
@@ -114,3 +114,22 @@ def test_rotary_embedding_only_rotates_first_head() -> None:
     torch.testing.assert_close(
         rotated[..., :4], torch.tensor([[[-1.0, 0.0, -3.0, 2.0]]])
     )
+
+
+def test_cfg_uses_one_paired_forward_per_step(flow: GlmTtsFlow) -> None:
+    with patch.object(
+        flow.estimator, "forward", wraps=flow.estimator.forward
+    ) as forward:
+        flow.predict_mel(
+            torch.tensor([1]), torch.tensor([0]), torch.ones(2, 80), torch.ones(192)
+        )
+    assert forward.call_count == FLOW_STEPS
+    for call in forward.call_args_list:
+        features, times, speakers, *_ = call.args
+        assert times.shape == (2,)
+        torch.testing.assert_close(features[0, :, :80], features[1, :, :80])
+        torch.testing.assert_close(features[0, :, 160:], features[1, :, 160:])
+        assert features[0, :2, 80:160].eq(1).all()
+        assert features[1, :, 80:160].eq(0).all()
+        assert speakers[0].norm().isclose(torch.tensor(1.0))
+        assert speakers[1].eq(0).all()

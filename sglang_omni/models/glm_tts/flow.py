@@ -125,31 +125,24 @@ class GlmTtsFlow:
         mel_conditioning = torch.zeros_like(x)
         mel_conditioning[0, :prompt_frames] = prompt_mel
         speaker = F.normalize(speaker_embedding.to(x).unsqueeze(0), dim=1)
-        silent_speaker = torch.zeros_like(speaker)
+        speakers = torch.cat((speaker, torch.zeros_like(speaker)))
         features = self.estimator.text_emb_layer(tokens.unsqueeze(0), frame_count)
         conditioned_features = torch.cat((mel_conditioning, features), dim=-1)
         unconditioned_features = torch.cat(
             (torch.zeros_like(mel_conditioning), features), dim=-1
         )
+        conditioning = torch.cat((conditioned_features, unconditioned_features))
         cosine, sine = self.estimator.rotary_embed(frame_count)
         times = torch.linspace(0, 1, FLOW_STEPS + 1, device=self.device, dtype=x.dtype)
         times = 1 - torch.cos(times * 0.5 * torch.pi)
         for timestep, dt in zip(times[:-1], times.diff()):
-            # note (Haoyang Ping): Keep the reference batch shape because small mel differences can shift the vocoder's harmonic phase.
-            conditioned = self.estimator(
-                torch.cat((x, conditioned_features), dim=-1),
-                timestep[None],
-                speaker,
+            conditioned, unconditioned = self.estimator(
+                torch.cat((torch.cat((x, x)), conditioning), dim=-1),
+                timestep.expand(speakers.size(0)),
+                speakers,
                 cosine,
                 sine,
-            )
-            unconditioned = self.estimator(
-                torch.cat((x, unconditioned_features), dim=-1),
-                timestep[None],
-                silent_speaker,
-                cosine,
-                sine,
-            )
+            ).chunk(2)
             x = x + dt * ((1 + GUIDANCE) * conditioned - GUIDANCE * unconditioned)
         return x[:, prompt_frames:].transpose(1, 2)
 
