@@ -116,6 +116,12 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
             "trust_remote_code": False,
             "dtype": dtype,
         }
+        # The Ascend chunk GDN operator requires a bfloat16 SSM state while the
+        # checkpoint declares float32.
+        if current_platform.is_npu():
+            defaults["mamba_ssm_dtype"] = "bfloat16"
+        else:
+            pass
         # note (Codex): Derive the default bucket list from the operator's per-phase cap.
         cap = self.server_args_overrides.get("cuda_graph_max_bs_decode")
         if isinstance(cap, int):

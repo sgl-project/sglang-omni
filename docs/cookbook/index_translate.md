@@ -186,4 +186,6 @@ sgl-omni serve \
 
 The example keeps decode and breakable prefill graphs enabled with `attention_backend: ascend`.
 
+On NPU the pipeline requests `mamba_ssm_dtype: bfloat16` (the checkpoint declares float32; CUDA keeps it), because the Ascend chunk GDN operator only accepts a BF16 SSM state. Pass `--translate.engine.mamba_ssm_dtype` to override it. GDN extend layers inside the prefill graph run eagerly because SGLang's GDN prefill-graph extend path requires CUDA; the other layers stay in the graph.
+
 The 2B and 9B checkpoints have been run on one Ascend 910_9362; the FP8 and Echo packages have not been run on NPU.
