@@ -11,7 +11,10 @@ from safetensors.torch import save_file
 from transformers import WhisperConfig, WhisperFeatureExtractor
 from transformers.models.whisper.modeling_whisper import WhisperEncoderLayer
 
-from sglang_omni.models.glm_tts.reference import GlmTtsReference
+from sglang_omni.models.glm_tts.reference import (
+    GlmTtsReference,
+    resolve_speaker_checkpoint,
+)
 
 
 @pytest.fixture
@@ -117,3 +120,32 @@ def test_nonfinite_speaker_embedding(reference: GlmTtsReference) -> None:
     reference.speaker.run.return_value = [np.full((1, 192), np.nan, dtype=np.float32)]
     with pytest.raises(ValueError, match="nonfinite reference features"):
         reference.encode(torch.zeros(1280), 16000)
+
+
+@torch.inference_mode()
+def test_reference_cache_isolates_requests(reference: GlmTtsReference) -> None:
+    waveform = torch.zeros(1200)
+    _, _, speaker = reference.encode(waveform, 16000)
+    speaker.zero_()
+    _, _, fresh = reference.encode(waveform.clone(), 16000)
+    assert fresh.eq(2).all()
+    reference.speaker.run.assert_called_once()
+    reference.encode(waveform, 24000)
+    reference.encode(waveform.view(2, -1), 12000)
+    reference.encode(waveform + 0.1, 16000)
+    assert reference.speaker.run.call_count == 4
+    assert reference.service.stats()["hits"] == 1
+    assert reference.service.stats()["bytes"] > 0
+
+
+def test_downloaded_speaker_checkpoint_must_match(tmp_path: Path) -> None:
+    checkpoint = tmp_path / "campplus.onnx"
+    checkpoint.write_bytes(b"truncated")
+    with patch(
+        "sglang_omni.models.glm_tts.reference.hf_hub_download",
+        return_value=str(checkpoint),
+    ) as download:
+        with pytest.raises(ValueError, match="SHA-256"):
+            resolve_speaker_checkpoint(str(tmp_path))
+    assert download.call_args.kwargs["filename"] == "campplus.onnx"
+    assert len(download.call_args.kwargs["revision"]) == 40

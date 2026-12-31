@@ -212,13 +212,6 @@ def test_reject_tensor_parallel_generation() -> None:
         GlmTtsPipelineConfig(model_path="test", stages=stages)
 
 
-def test_missing_speaker_checkpoint_has_setup_instructions(tmp_path: Path) -> None:
-    with pytest.raises(
-        FileNotFoundError, match=r"campplus.onnx.*docs/cookbook/glm_tts.md"
-    ):
-        GlmTtsReference(str(tmp_path), torch.device("cpu"))
-
-
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

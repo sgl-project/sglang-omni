@@ -4,19 +4,25 @@
 # Copyright (c) 2025 Zhipu AI Inc (authors: CogAudio Group Members)
 """GLM-TTS reference speech conditioning for the language and acoustic models."""
 
+import hashlib
 from pathlib import Path
 
 import onnxruntime
 import torch
 import torch.nn.functional as F
 import torchaudio
+from huggingface_hub import hf_hub_download
 from librosa.filters import mel
 from safetensors import safe_open
 from torch import nn
 from transformers import WhisperConfig, WhisperFeatureExtractor
 from transformers.models.whisper.modeling_whisper import WhisperEncoderLayer
 
-from sglang_omni.utils.audio import resample_kernel_elements
+from sglang_omni.scheduling.reference_encoder import (
+    KeyedReferenceEncodeHook,
+    ReferenceEncodeService,
+)
+from sglang_omni.utils.audio import cached_resample, resample_kernel_elements
 
 MAX_RESAMPLE_KERNEL_ELEMENTS = 1 << 20
 # note (Haoyang Ping): CAM++ needs three filterbank frames for finite statistics, one 25 ms window and two 10 ms shifts.
@@ -88,19 +94,43 @@ class WhisperVQEncoder(nn.Module):
         return distances.argmin(dim=1)
 
 
-class GlmTtsReference:
+ReferenceInput = tuple[torch.Tensor, int]
+ReferenceFeatures = tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+
+
+def resolve_speaker_checkpoint(model_dir: str) -> Path:
+    local = Path(model_dir) / "frontend" / "campplus.onnx"
+    if local.is_file():
+        return local
+    else:
+        checkpoint = Path(
+            hf_hub_download(
+                repo_id="FunAudioLLM/CosyVoice2-0.5B",
+                filename="campplus.onnx",
+                revision="eec1ae6c79877dbd9379285cf8789c9e0879293d",
+            )
+        )
+    with checkpoint.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != "a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73":
+        raise ValueError("Unexpected SHA-256 for downloaded campplus.onnx")
+    else:
+        return checkpoint
+
+
+class GlmTtsReference(
+    KeyedReferenceEncodeHook[ReferenceInput, ReferenceFeatures, ReferenceFeatures]
+):
     """Extract speech tokens, 24 kHz prompt mel frames and a raw CAM++ speaker embedding."""
 
     def __init__(self, model_dir: str, device: torch.device) -> None:
-        speaker_checkpoint = Path(model_dir) / "frontend" / "campplus.onnx"
-        if not speaker_checkpoint.is_file():
-            raise FileNotFoundError(
-                f"GLM-TTS requires {speaker_checkpoint}. Download frontend/campplus.onnx "
-                "from the GLM-TTS release into the local model directory. "
-                "See docs/cookbook/glm_tts.md for the URL and SHA-256."
-            )
-        else:
-            pass
+        speaker_checkpoint = resolve_speaker_checkpoint(model_dir)
+        self.model_id = model_dir
+        self.model_revision = ""
+        self.encoder_id = "glm_tts_whisper_vq_campplus"
+        self.encoder_config_hash = "v1"
+        self.artifact_kind = "prompt_codes_mel_speaker"
+        self.service = ReferenceEncodeService(self)
         self.device: torch.device = device
         tokenizer_dir = Path(model_dir) / "speech_tokenizer"
         self.encoder: WhisperVQEncoder = WhisperVQEncoder(tokenizer_dir, device)
@@ -158,12 +188,29 @@ class GlmTtsReference:
             )
         else:
             pass
-        waveform = waveform.to(device=self.device, dtype=torch.float32)
-        # note (Haoyang Ping): Whisper uses the first channel, while the acoustic model and speaker encoder use the channel mean.
-        resample_16khz = torchaudio.transforms.Resample(sample_rate, 16000).to(
-            self.device
+        return self.service.get_or_encode(
+            (waveform.to("cpu", torch.float32).contiguous(), sample_rate)
         )
-        speech_16khz = resample_16khz(waveform[0])
+
+    def input_key(self, item: ReferenceInput) -> str:
+        waveform, rate = item
+        digest = hashlib.sha256(waveform.numpy()).hexdigest()
+        return f"{rate}:{waveform.size(0)}:{digest}"
+
+    def store_artifact(self, artifact: ReferenceFeatures) -> ReferenceFeatures:
+        codes, frames, speaker = artifact
+        return codes.cpu(), frames.cpu(), speaker.cpu()
+
+    def load_artifact(self, stored: ReferenceFeatures) -> ReferenceFeatures:
+        codes, frames, speaker = stored
+        return codes.clone(), frames.clone(), speaker.clone()
+
+    @torch.inference_mode()
+    def encode_one(self, item: ReferenceInput) -> ReferenceFeatures:
+        waveform, sample_rate = item
+        waveform = waveform.to(self.device)
+        # note (Haoyang Ping): Whisper uses the first channel, while the acoustic model and speaker encoder use the channel mean.
+        speech_16khz = cached_resample(waveform[0], sample_rate, 16000, None)
         features = self.extractor(
             speech_16khz.cpu().numpy(),
             sampling_rate=16000,
@@ -180,10 +227,8 @@ class GlmTtsReference:
             speaker_16khz = speech_16khz
         else:
             mono = waveform.mean(dim=0)
-            speaker_16khz = resample_16khz(mono)
-        audio_24khz = torchaudio.transforms.Resample(sample_rate, 24000).to(
-            self.device
-        )(mono)
+            speaker_16khz = cached_resample(mono, sample_rate, 16000, None)
+        audio_24khz = cached_resample(mono, sample_rate, 24000, None)
         spectrum = torch.stft(
             F.pad(audio_24khz[None], (720, 720), mode="reflect"),
             n_fft=1920,

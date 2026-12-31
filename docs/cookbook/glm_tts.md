@@ -4,7 +4,7 @@ Serve [GLM-TTS](https://huggingface.co/zai-org/GLM-TTS) on one CUDA GPU. Send a 
 
 ## Prepare the checkpoint
 
-Install SGLang-Omni [from source](../get_started/installation.md#from-source) using a checkout that includes GLM-TTS. From the repository root, download the Llama, WhisperVQ, text tokenizer, flow and HiFT weights. The CAM++ speaker encoder ships separately in the [GLM-TTS source release](https://github.com/zai-org/GLM-TTS/tree/4b944f4be7b6c55454751715081f4dc83992897a/frontend). Install it alongside the snapshot and verify its checksum before starting the server.
+Install SGLang-Omni [from source](../get_started/installation.md#from-source) using a checkout that includes GLM-TTS. From the repository root, download the Llama, WhisperVQ, text tokenizer, flow and HiFT weights. If the local CAM++ file is missing, the server downloads the matching speaker encoder from a pinned FunAudioLLM/CosyVoice2-0.5B revision and verifies its SHA-256. For offline use, the CAM++ speaker encoder ships separately in the [GLM-TTS source release](https://github.com/zai-org/GLM-TTS/tree/4b944f4be7b6c55454751715081f4dc83992897a/frontend). Install it alongside the snapshot and verify its checksum before starting the server.
 
 ```bash
 hf download zai-org/GLM-TTS \
@@ -58,6 +58,7 @@ Path("speech.wav").write_bytes(response.content)
 
 ## Request limits
 
+- Repeated references use a process-local cache of audio features (up to 256 entries or 64 MiB). The transcript and target are encoded separately for every request.
 - Provide one transcribed clip using `ref_audio` and `ref_text`, or one `references` entry with `audio` and `text`. The pipeline needs the original audio for both the speaker embedding and the acoustic prompt.
 - Reference audio must last between 45 milliseconds and 30 seconds. For stereo audio the speech tokenizer uses the first channel, while the speaker encoder and acoustic model use the channel mean.
 - Write the transcript and target as spoken sentences. Spell out numbers and abbreviations, and split long passages into separate requests. Each request accepts up to 64 target text tokens after normalization, excluding the reference transcript. Longer targets return HTTP 400 instead of risking a truncated waveform. The frontend handles punctuation and whitespace, without phoneme hints or a text normalization service.
