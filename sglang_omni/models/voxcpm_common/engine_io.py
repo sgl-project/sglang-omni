@@ -509,7 +509,13 @@ def make_voxcpm_scheduler_adapters(
             len(tokenizer.encode(state.target_text)),
             int(kwargs["max_new_tokens"]),
         )
-        kwargs["max_new_tokens"] = max_new_tokens
+        if kwargs.get("min_len", 0) >= max_new_tokens:
+            raise ValueError(
+                "VoxCPM min_len must be below the effective max_new_tokens "
+                f"({max_new_tokens}) after applying the target text length cap"
+            )
+        else:
+            kwargs["max_new_tokens"] = max_new_tokens
         max_model_len = int(config_value(config, "max_position_embeddings", 32768))
         validate_prompt_length(int(input_ids.shape[0]), max_new_tokens, max_model_len)
         sampling = SamplingParams(

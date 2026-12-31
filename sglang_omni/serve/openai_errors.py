@@ -126,6 +126,7 @@ _BAD_REQUEST_PATTERNS = (
     ),
     re.compile(r"^ref_continuation requires VoxCPM2, reference audio and ref_text$"),
     re.compile(r"^VoxCPM min_len must be >= 0 and below max_new_tokens$"),
+    re.compile(r"^VoxCPM min_len must be below the effective max_new_tokens \(\d+\)"),
     re.compile(r"^VoxCPM inference_timesteps plus one must fit in int64$"),
     re.compile(
         r"^VoxCPM (?:temperature|cfg_value) must be non-negative and finite in FP32$"

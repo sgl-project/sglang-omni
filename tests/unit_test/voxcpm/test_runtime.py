@@ -45,6 +45,7 @@ from sglang_omni.models.voxcpm_common.model_runner import (
     VoxCPMModelRunner,
 )
 from sglang_omni.models.voxcpm_common.payload_types import VoxCPMState
+from sglang_omni.models.voxcpm_common.request_builders import build_generation_kwargs
 from sglang_omni.models.voxcpm_common.state_pool import VoxCPMRequestStatePool
 from sglang_omni.models.voxcpm_common.streaming_vae import BatchedStreamingVAEDecoder
 from sglang_omni.proto import OmniRequest, StagePayload
@@ -259,6 +260,48 @@ def test_request_admission_honors_checkpoint_context() -> None:
     )
     with pytest.raises(ValueError, match="exceeds model context"):
         request_builder(payload)
+
+
+@pytest.mark.parametrize(
+    ("maximum_patches", "minimum_stop_patch_index", "expected_maximum_patches"),
+    [(40, 20, None), (40, 16, None), (40, 15, 16), (1, None, 1), (2, None, 2)],
+)
+def test_request_admission_checks_min_len_against_effective_generation_cap(
+    tokenizer: MagicMock,
+    maximum_patches: int,
+    minimum_stop_patch_index: int | None,
+    expected_maximum_patches: int | None,
+) -> None:
+    """Short text could lower the patch cap below an accepted minimum."""
+    tokenizer.encode.return_value = [7]
+    model = nn.Linear(1, 1)
+    model.model = SimpleNamespace(patch_size=2, feat_dim=2)
+    request_builder, _ = engine_io.make_voxcpm_scheduler_adapters(
+        model=model,
+        tokenizer=tokenizer,
+        vae=None,
+        variant="voxcpm",
+        reset_request=Mock(),
+    )
+    generation_kwargs = build_generation_kwargs(
+        {"max_new_tokens": maximum_patches, "min_len": minimum_stop_patch_index},
+        tts_params={},
+        variant="voxcpm",
+    )
+    payload = StagePayload(
+        request_id="short-text",
+        request=OmniRequest(inputs={}),
+        data={"target_text": "Hi", "generation_kwargs": generation_kwargs},
+    )
+    if expected_maximum_patches is None:
+        with pytest.raises(
+            ValueError, match=r"effective max_new_tokens \(16\)"
+        ) as error:
+            request_builder(payload)
+        assert generation_error_status_code(error.value) == 400
+    else:
+        request = request_builder(payload)
+        assert request.max_new_tokens == expected_maximum_patches
 
 
 class StubTokenizer:
