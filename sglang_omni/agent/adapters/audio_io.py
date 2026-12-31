@@ -103,8 +103,15 @@ class EnergyVoiceActivityDetector:
                 else:
                     self.silence_frames += 1
                 if self.silence_frames * self.frame_ms >= self.silence_duration_ms:
-                    end_ms = round(self.last_voice_sample * 1000 / self.sample_rate_hz)
-                    duration_ms = end_ms - self.speech_start_ms
+                    # audio_end_ms is the segment end position in the input stream
+                    # (including the trailing silence window), matching OpenAI GA
+                    # semantics and Bench receipt coverage checks. Voiced length
+                    # is still used for min_speech_ms noise filtering.
+                    end_ms = round(self.total_samples * 1000 / self.sample_rate_hz)
+                    voiced_ms = (
+                        round(self.last_voice_sample * 1000 / self.sample_rate_hz)
+                        - self.speech_start_ms
+                    )
                     segment = (
                         VadSegment(
                             item_id=self.active_item_id,
@@ -112,7 +119,7 @@ class EnergyVoiceActivityDetector:
                             end_ms=end_ms,
                             pcm_bytes=bytes(self.segment_buffer),
                         )
-                        if duration_ms >= self.min_speech_ms
+                        if voiced_ms >= self.min_speech_ms
                         else None
                     )
                     events.append(
