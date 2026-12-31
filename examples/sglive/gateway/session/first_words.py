@@ -36,7 +36,8 @@ CORRECTION = re.compile(
 ADDRESSEE = rf"(?:{OWN_NAME}[,， ]*)?"
 PAUSE = r"(?:先?(?:等等|等一下|停一下)|wait\b)[,，、 ]*"
 OBJECTION = re.compile(
-    rf"{ADDRESSEE}{PAUSE}(?:不对|说错了|错了|(?:that(?:['’]s| is) )?(?:wrong|not right))",
+    rf"{ADDRESSEE}(?:它写错了|错了[,，、 ]*错了|"
+    rf"{PAUSE}(?:不对|说错了|错了|(?:that(?:['’]s| is) )?(?:wrong|not right)))",
     re.IGNORECASE,
 )
 REFUSAL = re.compile(
@@ -51,6 +52,7 @@ def revisions(text: str) -> list[str]:
         part.rstrip(" .!?。！？")
         for part in sentences(in_simplified(text))
         if CORRECTION.search(part.rstrip(" ?？"))
+        or OBJECTION.fullmatch(part.strip(" .!?。！？"))
     ]
 
 

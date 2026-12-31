@@ -178,6 +178,8 @@ def listening_task(
     ("words", "correction"),
     [
         ("Lunch is ready", False),
+        ("它怎么又点错了", False),
+        ("Look, it missed the heart again", False),
         ("Saturday instead", True),
         ("Change it to Saturday", True),
         ("把日期改到周六", True),
@@ -461,6 +463,10 @@ def test_a_second_phrase_can_correct_an_update_before_the_look(
         ("小助手，先別付款", True, False),
         ("Please don't pay yet.", True, False),
         ("小助手，等一下，不对！", True, False),
+        ("小助手，错了，错了！", True, False),
+        ("小王，它写错了。", False, False),
+        ("他说“错了错了”。", False, False),
+        ("它写错了，改成周六。", False, False),
         ("Wait, that’s wrong.", True, False),
         ("等等，不对，改成周六。", False, False),
         ("小王，等等，不对。", False, False),
@@ -520,7 +526,14 @@ def test_a_spoken_refusal_blocks_a_later_payment(
 
 
 @pytest.mark.parametrize(
-    "words", ["等等，不对。", "wait, don't send it", "Wait don't send it."]
+    "words",
+    [
+        "等等，不对。",
+        "它写错了",
+        "错了错了",
+        "wait, don't send it",
+        "Wait don't send it.",
+    ],
 )
 def test_retain_none_cannot_authorize_a_send_after_an_objection(
     monkeypatch: pytest.MonkeyPatch, words: str
