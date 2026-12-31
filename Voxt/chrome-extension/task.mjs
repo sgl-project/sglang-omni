@@ -61,8 +61,10 @@ export function makeTasks(api, wait = { step: 100, load: 10000 }) {
         let page = s.pages.get(origin);
         if (page) {
             page.asked = false;
+            const { version } = page;
             await tabOf(s, origin, page);
             if (paused(s)) throw Error('paused');
+            if (page.version !== version) throw Error('changed'); // they took it over and gave it back meanwhile
             await api.tabs.update(page.id, { url });
         } else {
             s.pages.set(origin, page = { version: 0 });
