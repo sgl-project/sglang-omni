@@ -7,6 +7,8 @@ package main
 // where they are, and the size saved for the card when it lets go.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -116,18 +118,49 @@ func (a *app) setCardFrame(key string, frame settings.CardFrame) {
 }
 
 func (a *app) saveCardFrame(key string, frame settings.CardFrame, changedWidth bool) {
+	// Taken now: updateSettings runs this again on another goroutine.
+	kind := key
+	if key == recordingSizeKey {
+		kind = string(a.sess.Kind) // the bar is this feature's now
+	}
 	a.updateSettings(func(s *settings.Settings) {
 		if s.Features.CardFrames == nil {
 			s.Features.CardFrames = map[string]settings.CardFrame{}
 		}
-		if key == "task" && s.Features.SessionsOn && !changedWidth {
-			frame.W = s.Features.CardFrames[key].W
+		frames := s.Features.CardFrames
+		voice := slices.Contains(voiceSizeKeys, key)
+		if w := frames[key].W; !changedWidth && (w > 0 || key == recordingSizeKey) {
+			frame.W = w // the bar's own width follows its text until it is dragged
 		}
-		s.Features.CardFrames[key] = frame
-		if changedWidth && key == "task" && s.Features.SessionsOn {
-			rewrite := s.Features.CardFrames[string(store.KindRewrite)]
-			rewrite.W = frame.W
-			s.Features.CardFrames[string(store.KindRewrite)] = rewrite
+		if !changedWidth || !voice && key != "task" {
+			frames[key] = frame
+			return
+		}
+		set := func(key string, w int) {
+			saved := frames[key]
+			saved.W = w
+			frames[key] = saved
+		}
+		rewrite := string(store.KindRewrite)
+		switch {
+		case key == "task":
+			frames[key] = frame
+			if s.Features.SessionsOn && ownSize(s.Features, rewrite) {
+				set(rewrite, frame.W)
+			}
+		case ownSize(s.Features, kind):
+			frames[key] = settings.CardFrame{W: frames[key].W, H: frame.H}
+			set(kind, frame.W)
+		default:
+			frames[key] = frame
+			for _, other := range voiceSizeKeys {
+				if _, ok := frames[other]; ok && !ownSize(s.Features, other) {
+					set(other, frame.W)
+				}
+			}
+			if frames["task"].W > 0 && s.Features.SessionsOn {
+				set("task", frame.W)
+			}
 		}
 	})
 }

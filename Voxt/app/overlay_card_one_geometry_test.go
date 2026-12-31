@@ -100,14 +100,13 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 									t.Fatal("no frames")
 								}
 								wantContentWidth := layout.LinesW
-								if savedRecording {
-									wantContentWidth = 605
-								}
-								if step > 0 {
-									wantContentWidth = layout.CardSizes[step].Width(ovTestArea, a.prefs.Overlay.Margin)
-								}
-								if dragged {
+								switch {
+								case dragged && (step > 0 || kind == store.KindTranscribe || !savedRecording):
 									wantContentWidth = 700
+								case step > 0: // a picked size is the feature's own
+									wantContentWidth = layout.CardSizes[step].Width(ovTestArea, a.prefs.Overlay.Margin)
+								case savedRecording: // one width for the three
+									wantContentWidth = 605
 								}
 								wantWidth := wantContentWidth + 2*layout.Pad
 								first := frames[0]
@@ -118,10 +117,10 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 										break
 									}
 								}
-								// A one-line preview without a saved recording frame has its
+								// A one-line preview without a saved width has its
 								// own content-driven width; it still has to keep that width
 								// through the answer instead of resizing to the card default.
-								checkConfiguredWidth := liveLines || step > 0 || dragged
+								checkConfiguredWidth := liveLines || step > 0 || dragged || savedRecording
 								for i, frame := range frames {
 									if checkConfiguredWidth && (answerStart < 0 || i < answerStart) && frame.width != wantWidth {
 										t.Errorf("%s used window width %d, want %d from the card's size setting; all frames: %+v", frame.step, frame.width, wantWidth, frames)
@@ -144,10 +143,9 @@ func TestCardGeometryHasOneWidthSource(t *testing.T) {
 }
 
 // TestRewriteBoxUsesOneWidthSource covers the real Rewrite window, which is
-// not the session overlay used by the matrix above. With no Rewrite size or
-// drag of its own, it must use the recording preview's saved width (605), or
-// its never-dragged live-lines width (layout.LinesW), just like the Transcribe
-// and Translate answers.
+// not the session overlay used by the matrix above. It must use the recording
+// preview's saved width (605), or its never-dragged live-lines width
+// (layout.LinesW), just like the Transcribe and Translate answers.
 func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -159,7 +157,7 @@ func TestRewriteBoxUsesOneWidthSource(t *testing.T) {
 		{name: "default-uses-recording-width", recording: 605, want: 605},
 		{name: "large-uses-card-size", step: 2, recording: 605, want: 760},
 		{name: "never-dragged-uses-recording-default", want: layout.LinesW},
-		{name: "explicit-drag-still-wins", recording: 605, dragged: 440, want: 440},
+		{name: "an-older-width-of-its-own-is-not-used", recording: 605, dragged: 440, want: 605},
 	} {
 		for _, liveLines := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/live-lines-%t", test.name, liveLines), func(t *testing.T) {
