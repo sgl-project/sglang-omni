@@ -1281,6 +1281,14 @@ def create_sglang_thinker_executor_from_config(
         sampling_backend="flashinfer" if current_platform.is_cuda() else "pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
     overrides["tp_size"] = tp_size
     if execution_mode == "session":
         overrides["enable_streaming_session"] = True
@@ -1523,6 +1531,14 @@ def create_talker_ar_executor_from_config(
             TALKER_PREFILL_CUDA_GRAPH_MAX_TOKENS
         ),
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
 
     # A platform may decline the default above; the caller's setting still wins.
     stated_disable = "disable_cuda_graph" in (server_args_overrides or {})

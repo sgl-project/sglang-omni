@@ -414,6 +414,14 @@ def create_sglang_talker_executor_from_config(
             prefill_graph_max_tokens
         ),
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
     # checkpoint's outer config reports the thinker's hybrid text backbone.
@@ -689,6 +697,14 @@ def create_sglang_thinker_executor_from_config(
         chunked_prefill_size=8192,
         sampling_backend="pytorch",
     )
+    if "context_length" in overrides:
+        context_length = overrides.pop("context_length")
+        if context_length is not None:
+            max_seq_len = int(context_length)
+        else:
+            pass
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     if checkpoint_uses_hybrid_backbone(model_path):
         if (server_args_overrides or {}).get("disable_radix_cache") is False:
