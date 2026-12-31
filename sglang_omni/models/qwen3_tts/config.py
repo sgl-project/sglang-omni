@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, TypedDict
 
@@ -62,6 +63,7 @@ class Qwen3TTSStageFactoryKwargs(TypedDict, total=False):
     max_in_flight: int | None
     codec_state_slots: int | None
     shares_engine_speech_tokenizer: bool
+    prewarm_flashinfer_sampling: bool
 
 
 class Qwen3TTSPipelineConfig(PipelineConfig):
@@ -179,6 +181,17 @@ class Qwen3TTSPipelineConfig(PipelineConfig):
             )
             kwargs["max_in_flight"] = max_in_flight
             kwargs["codec_state_slots"] = max_in_flight
+            engine_server_overrides = engine_settings.get("server_args_overrides")
+            sampling_backend = (
+                engine_server_overrides.get("sampling_backend")
+                if isinstance(engine_server_overrides, Mapping)
+                else None
+            )
+            kwargs["prewarm_flashinfer_sampling"] = (
+                vocoder_process == engine_process
+                and current_platform.is_cuda()
+                and (sampling_backend is None or sampling_backend == "flashinfer")
+            )
         else:
             pass
         # The vocoder captures its decode graphs during the asynchronous decode

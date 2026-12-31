@@ -3364,6 +3364,7 @@ def test_qwen3_tts_config_starts_a_declining_platform_decoding_synchronously(
         "max_in_flight": max_in_flight,
         "codec_state_slots": max_in_flight,
         "shares_engine_speech_tokenizer": True,
+        "prewarm_flashinfer_sampling": qwen3_tts_config.current_platform.is_cuda(),
     }
     assert config.stage_factory_kwargs("tts_engine") == {"shares_vocoder_process": True}
 
@@ -3384,6 +3385,7 @@ def test_qwen3_tts_config_leaves_a_measured_platform_alone(
         "max_in_flight": max_in_flight,
         "codec_state_slots": max_in_flight,
         "shares_engine_speech_tokenizer": True,
+        "prewarm_flashinfer_sampling": qwen3_tts_config.current_platform.is_cuda(),
     }
     assert config.stage_factory_kwargs("tts_engine") == {"shares_vocoder_process": True}
 

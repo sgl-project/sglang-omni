@@ -13,11 +13,39 @@ from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_pena
 from sglang.srt.utils import DynamicGradMode
 
 from sglang_omni.platforms import current_platform
+from sglang_omni.sampling.flashinfer_prewarm import (
+    defer_flashinfer_sampling_load,
+    is_flashinfer_sampling_load_deferred,
+    register_deferred_flashinfer_load,
+    start_flashinfer_sampling_prewarm,
+    wait_flashinfer_sampling_prewarm,
+)
 
 if current_platform.is_cuda():
     from flashinfer.sampling import top_k_top_p_sampling_from_probs
 else:
     pass
+
+
+def warm_flashinfer_sampling_module(device: torch.device, vocab_size: int) -> None:
+    """Trigger FlashInfer sampling module load without advancing default CUDA RNG."""
+
+    # note (0xtoward): deferred load runs after worker seeding, so preserve default RNG state.
+    saved_rng_state = (
+        torch.cuda.get_rng_state(device) if device.type == "cuda" else None
+    )
+    try:
+        top_k_top_p_sampling_from_probs(
+            probs=torch.full((1, vocab_size), 1 / vocab_size, device=device),
+            top_k=1,
+            top_p=1.0,
+            filter_apply_order="joint",
+        )
+    finally:
+        if saved_rng_state is not None:
+            torch.cuda.set_rng_state(saved_rng_state, device)
+        else:
+            pass
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -63,14 +91,26 @@ def compile_sampler_functions(forms: SamplerCompileForms) -> None:
             else:
                 pass
     if forms.should_load_flashinfer_sampling:
-        # note (ratish): the first call builds or loads FlashInfer's sampling module.
-        top_k_top_p_sampling_from_probs(
-            probs=torch.full(
-                (1, forms.vocab_size), 1 / forms.vocab_size, device=forms.device
-            ),
-            top_k=1,
-            top_p=1.0,
-            filter_apply_order="joint",
-        )
+        if is_flashinfer_sampling_load_deferred():
+            start_flashinfer_sampling_prewarm()
+            device = forms.device
+            vocab_size = forms.vocab_size
+            register_deferred_flashinfer_load(
+                lambda: warm_flashinfer_sampling_module(device, vocab_size),
+                wait_flashinfer_sampling_prewarm,
+            )
+        else:
+            wait_flashinfer_sampling_prewarm()
+            # note (ratish): the first call builds or loads FlashInfer's sampling module.
+            warm_flashinfer_sampling_module(forms.device, forms.vocab_size)
     else:
         pass
+
+
+__all__ = [
+    "SamplerCompileForms",
+    "compile_sampler_functions",
+    "defer_flashinfer_sampling_load",
+    "start_flashinfer_sampling_prewarm",
+    "wait_flashinfer_sampling_prewarm",
+]

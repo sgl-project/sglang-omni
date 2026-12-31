@@ -44,6 +44,7 @@ from sglang_omni.models.weight_loader import load_weights_by_prefix
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.admin import ADMIN_MODEL_INFO
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.sampling.flashinfer_prewarm import start_flashinfer_sampling_prewarm
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.checkpoint import resolve_checkpoint as _resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
@@ -488,6 +489,7 @@ def create_vocoder_executor(
     suppress_bootstrap_max_streams: int = 24,
     max_in_flight: int | None,
     shares_engine_speech_tokenizer: bool,
+    prewarm_flashinfer_sampling: bool = False,
 ) -> Qwen3TTSStreamingVocoderScheduler:
     device = str(resolve_concrete_device(device, gpu_id))
     # note (luojiaxuan): the graph and compile switches follow the decoder
@@ -598,6 +600,10 @@ def create_vocoder_executor(
     # note (ratish): Factory construction completes before the stage process
     # publishes readiness, so CUDA capture cannot overlap request-time GPU work
     # from colocated stages.
+    if prewarm_flashinfer_sampling and torch.device(device).type == "cuda":
+        start_flashinfer_sampling_prewarm()
+    else:
+        pass
     if torch.device(device).type == "npu":
         # note (cocoa): Internal-format convolutions use aclop, which cannot be captured.
         previous_internal_format = torch_npu._C._npu_getOption(
