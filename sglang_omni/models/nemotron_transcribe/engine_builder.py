@@ -342,6 +342,10 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
             raise ValueError(
                 "Nemotron Transcribe on CPU cannot verify the MTP draft; leave speculative_algorithm unset."
             )
+        elif server_args.enable_mixed_chunk:
+            raise ValueError(
+                "Nemotron Transcribe on CPU does not support mixed prefill and decode batches; leave enable_mixed_chunk off."
+            )
         else:
             pass
         super().validate_before_infrastructure(server_args)
