@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 31, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit 5ed8715a22d7. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6106 at commit b1de38b7d116. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -344,6 +345,7 @@
 <li class="toctree-l2"><a class="reference internal" href="moss_transcribe_diarize.html">MOSS-Transcribe-Diarize</a></li>
 <li class="toctree-l2"><a class="reference internal" href="moss_tts.html">MOSS-TTS</a></li>
 <li class="toctree-l2"><a class="reference internal" href="moss_tts_local.html">MOSS-TTS-Local</a></li>
+<li class="toctree-l2"><a class="reference internal" href="moss_speech.html">MOSS-Speech</a></li>
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="companies/qwen.html">Qwen</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -873,7 +875,7 @@
 <section id="how-a-session-behaves">
 <h2>How a session behaves<a class="headerlink" href="#how-a-session-behaves" title="Link to this heading">#</a></h2>
 <ul class="simple">
-<li><p><strong>Taking the turn.</strong> A 20 ms energy detector finds the user’s speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply’s first clause second and the thought last: the thought’s prefill waits at most <code class="docutils literal notranslate"><span class="pre">thought_yield</span></code> seconds while the others are waiting or running, so the reply speaks before the thought is read.</p></li>
+<li><p><strong>Taking the turn.</strong> A 20 ms energy detector finds the user’s speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.7, 0.6, 0.5, 0.35, 0.25 or 0.15 at that point; 2.0 s of silence releases it whatever the model says. These are the values of the released Sophon-Realtime v2 package. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply’s first clause second and the thought last: the thought’s prefill waits at most <code class="docutils literal notranslate"><span class="pre">thought_yield</span></code> seconds while the others are waiting or running, so the reply speaks before the thought is read.</p></li>
 <li><p><strong>Barge-in.</strong> 450 ms of the user’s voice over a playing reply stops it; shorter sounds are ignored. If the user goes on within 2 s after the turn was taken, the reply is withdrawn and the next one hears both parts of the utterance. Audio is sent ahead of playback; a client that sets <code class="docutils literal notranslate"><span class="pre">session.sglang.priority_output_control</span></code> to <code class="docutils literal notranslate"><span class="pre">true</span></code> also gets <code class="docutils literal notranslate"><span class="pre">sglang.output.stop</span></code> for a stopped reply or say, and the audio still queued for it is dropped. <code class="docutils literal notranslate"><span class="pre">response.cancel</span></code> stops the reply or say that is speaking; <code class="docutils literal notranslate"><span class="pre">input_audio_buffer.clear</span></code> drops the utterance whose turn has not been taken yet.</p></li>
 <li><p><strong>Thinking while speaking.</strong> The thinker starts with the reply. The speaker writes ahead of the listener by at most 1.2 s of speech. A clause that states an answer, a verdict or a number before the thought is complete is not said yet: the speaker first says a short lead-in it writes itself (“Let me …”), then waits at most 3 s for the thought.</p></li>
 <li><p><strong>Tools.</strong> With <code class="docutils literal notranslate"><span class="pre">tools</span></code> in the session, the thinker may call them. The call goes to the client as <code class="docutils literal notranslate"><span class="pre">response.function_call_arguments.done</span></code> and closes the response; the client answers with a <code class="docutils literal notranslate"><span class="pre">function_call_output</span></code> item, and the answer comes as a new response. The speaker never reads a call aloud (its instructions leave out the sentences that name a tool or its parameters) and does not claim a result before it has arrived. A tool round writes its call without a thought first (<code class="docutils literal notranslate"><span class="pre">tool_thinking</span></code>); if it then answers in words and calls nothing, it is asked once more with a thought, so a round that needs one still gets it. The call goes out as soon as every declared parameter is written, and a decided call takes the turn once the user has been quiet 300 ms, so a command such as “stop”, which the turn question may read as a pause, does not wait for the fallback. The functions a client may declare are set per deployment (<code class="docutils literal notranslate"><span class="pre">--duplex.tool_names</span></code>).</p></li>
@@ -905,42 +907,46 @@
 <td><p><code class="docutils literal notranslate"><span class="pre">3</span></code> asks the six-option turn question, which adds “only the conditions so far” and “talking to someone else”.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">turn_question_language</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">auto</span></code> asks the turn question in the conversation’s language; <code class="docutils literal notranslate"><span class="pre">zh</span></code> or <code class="docutils literal notranslate"><span class="pre">en</span></code> fixes it. The 27B is more decisive with <code class="docutils literal notranslate"><span class="pre">zh</span></code>, whatever the conversation’s language.</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">zh</span></code></p></td>
+<td><p>The 27B is more decisive when the turn question is asked in Chinese, whatever the conversation’s language; <code class="docutils literal notranslate"><span class="pre">auto</span></code> asks it in the conversation’s language, <code class="docutils literal notranslate"><span class="pre">en</span></code> in English.</p></td>
 </tr>
 <tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">turn_checks</span></code>, <code class="docutils literal notranslate"><span class="pre">turn_thresholds</span></code></p></td>
 <td><p>see above</p></td>
 <td><p>Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">fallback</span></code>, <code class="docutils literal notranslate"><span class="pre">barge_ms</span></code>, <code class="docutils literal notranslate"><span class="pre">merge_t</span></code></p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">1.4</span></code>, <code class="docutils literal notranslate"><span class="pre">450</span></code>, <code class="docutils literal notranslate"><span class="pre">2.0</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">2.0</span></code>, <code class="docutils literal notranslate"><span class="pre">450</span></code>, <code class="docutils literal notranslate"><span class="pre">2.0</span></code></p></td>
 <td><p>Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user’s voice merges the reply back.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">side_gate</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">long_hold</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">0.0</span></code></p></td>
+<td><p>Seconds the first sound waits after an utterance of 6 s or more, so that a user who goes on withdraws the reply unheard. The released package uses <code class="docutils literal notranslate"><span class="pre">0.5</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">side_gate</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>With the six-option question: backchannels and side talk neither stop a reply nor get answered, and a reply they cut goes on.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">think_budget</span></code>, <code class="docutils literal notranslate"><span class="pre">lead</span></code>, <code class="docutils literal notranslate"><span class="pre">hold_max</span></code>, <code class="docutils literal notranslate"><span class="pre">end_max</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">think_budget</span></code>, <code class="docutils literal notranslate"><span class="pre">lead</span></code>, <code class="docutils literal notranslate"><span class="pre">hold_max</span></code>, <code class="docutils literal notranslate"><span class="pre">end_max</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">1600</span></code>, <code class="docutils literal notranslate"><span class="pre">1.2</span></code>, <code class="docutils literal notranslate"><span class="pre">3.0</span></code>, <code class="docutils literal notranslate"><span class="pre">8.0</span></code></p></td>
 <td><p>Thought tokens; speech written ahead; the longest waits for the thought.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">thought_yield</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">thought_yield</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.6</span></code></p></td>
 <td><p>Seconds the thought’s prefill lets the turn question and the speaker’s first clause go first; <code class="docutils literal notranslate"><span class="pre">0</span></code> admits them together.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tool_thinking</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tool_thinking</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code>: every tool round thinks before it writes its call. <code class="docutils literal notranslate"><span class="pre">false</span></code>: it thinks only when the round without a thought called nothing.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">first_min_words</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">first_min_words</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">6</span></code></p></td>
 <td><p>Words the first clause needs before it ends at a clause mark; <code class="docutils literal notranslate"><span class="pre">2</span></code> lets a short acknowledgment (“On it.”) be said at once.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tool_names</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tool_names</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;delegate&quot;]</span></code></p></td>
 <td><p>The functions a client may declare as tools.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">max_sessions</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">max_sessions</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">8</span></code></p></td>
 <td><p>Concurrent sessions.</p></td>
 </tr>
@@ -954,12 +960,10 @@
 <p><a class="reference external" href="../../examples/sglive"><span class="xref myst">SGLive</span></a> runs on this server with Sophon as its voice and its brain: Sophon hears the user and decides by calling <code class="docutils literal notranslate"><span class="pre">computer_task</span></code>, <code class="docutils literal notranslate"><span class="pre">stop_task</span></code> and <code class="docutils literal notranslate"><span class="pre">answer_confirmation</span></code>, and the same server reads the screen for the executor. Declare the three tools at deployment:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-v2-29B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--duplex.tool_names<span class="w"> </span><span class="s1">'["computer_task", "stop_task", "answer_confirmation"]'</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--duplex.first_min_words<span class="w"> </span><span class="m">2</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--duplex.turn_thresholds<span class="w"> </span><span class="s1">'[0.7, 0.6, 0.5, 0.35, 0.25, 0.15]'</span><span class="w"> </span>--duplex.turn_question_language<span class="w"> </span>zh<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span>--duplex.fallback<span class="w"> </span><span class="m">2</span>.0<span class="w"> </span>--duplex.merge_t<span class="w"> </span><span class="m">0</span><span class="w"> </span>...
+<span class="w">  </span>--duplex.first_min_words<span class="w"> </span><span class="m">2</span><span class="w"> </span>--duplex.merge_t<span class="w"> </span><span class="m">0</span><span class="w"> </span>...
 </pre></div>
 </div>
-<p><code class="docutils literal notranslate"><span class="pre">first_min_words</span> <span class="pre">2</span></code> lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive’s instructions ask. The turn options on the last two lines are the ones the SGLive timings of this integration were measured with: they take the turn a little sooner than the defaults (<code class="docutils literal notranslate"><span class="pre">turn_thresholds</span></code>), ask the turn question in Chinese whatever the user speaks (<code class="docutils literal notranslate"><span class="pre">turn_question_language</span></code>), leave a turn the model keeps open 2 s of silence before the fallback takes it (<code class="docutils literal notranslate"><span class="pre">fallback</span></code>), and merge a reply back into the utterance the user resumes by how little of it was sent, not by time (<code class="docutils literal notranslate"><span class="pre">merge_t</span> <span class="pre">0</span></code>). They are optional; the defaults work too.</p>
+<p><code class="docutils literal notranslate"><span class="pre">first_min_words</span> <span class="pre">2</span></code> lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive’s instructions ask. <code class="docutils literal notranslate"><span class="pre">merge_t</span> <span class="pre">0</span></code> merges a reply back into the utterance the user resumes by how little of it was sent, not by time. The SGLive timings of this integration were measured with these two options and the default turn options. Both are optional.</p>
 <p>The gateway sets <code class="docutils literal notranslate"><span class="pre">session.sglang.engine.silent_tools</span></code> to <code class="docutils literal notranslate"><span class="pre">[&quot;computer_task&quot;,</span> <span class="pre">&quot;stop_task&quot;,</span> <span class="pre">&quot;answer_confirmation&quot;]</span></code> and says their answers, the confirmation question and the task’s outcome itself with <code class="docutils literal notranslate"><span class="pre">sglang.say</span></code>; it reports what the executor did by updating the session’s <code class="docutils literal notranslate"><span class="pre">instructions</span></code>. The executor posts screenshots to <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/v1/chat/completions</span></code> with <code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;]</span></code>; the model name is not checked, so <code class="docutils literal notranslate"><span class="pre">sophon-v2-executor</span></code>, the name of the hosted engine, works as is.</p>
 </section>
 <section id="thinker-and-talker-options">
@@ -1088,7 +1092,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Dec 31, 2026.
   <br/>
 </p>
   </div>
