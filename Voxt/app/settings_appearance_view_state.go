@@ -32,10 +32,15 @@ type settingsAppearanceViewState struct {
 	CardTint       string `json:"card_tint,omitempty"`
 	Palette        string `json:"palette"`
 	DefaultPalette string `json:"default_palette"`
+
+	CardMaterial        int      `json:"card_material"`
+	CardMaterialOptions []string `json:"card_material_options"`
+	CardMaterialValues  []string `json:"card_material_values"`
 }
 
 // themeOrder is settings.Themes in the picker's order.
 var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
+var cardMaterialOrder = []string{settings.CardMaterialFrosted, settings.CardMaterialOpaque}
 
 var scaleLabels = []string{"90%", "100%", "110%", "125%"}
 
@@ -93,5 +98,7 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 		Sidebar:      sidebar,
 		Features:     sidebarFeatureStates(translator, features),
 		CardTint:     appearance.CardTint, Palette: appearance.Palette, DefaultPalette: settings.DefaultPalette,
+		CardMaterial: max(0, slices.Index(cardMaterialOrder, appearance.CardMaterial)), CardMaterialOptions: []string{translator.T("Frosted"), translator.T("Opaque")},
+		CardMaterialValues: slices.Clone(cardMaterialOrder),
 	}
 }

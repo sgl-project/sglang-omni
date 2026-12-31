@@ -504,6 +504,7 @@ func (f *fakeBoxWindow) Show()                                 {}
 func (f *fakeBoxWindow) Focus()                                {}
 func (f *fakeBoxWindow) Hide()                                 { f.hidden = true }
 func (f *fakeBoxWindow) Destroy()                              { f.destroyed = true }
+func (f *fakeBoxWindow) SetVibrancy(mygo.Vibrancy)             {}
 func (f *fakeBoxWindow) SetVibrancyStyle(s mygo.VibrancyStyle) { f.style = s }
 
 // TestRewriteBoxCloseClosesWindow: Esc drops the box's state, but the

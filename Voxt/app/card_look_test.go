@@ -71,44 +71,48 @@ func assertCardLookPixel(t *testing.T, img *image.RGBA, look cardLook, alpha flo
 // TestSessionCardsShareOneFaceLook drives every session card through its real
 // view and compares the painted face with the one shared overlay material.
 func TestSessionCardsShareOneFaceLook(t *testing.T) {
-	for _, look := range cardLooks {
-		for _, reduced := range []bool{false, true} {
-			name := fmt.Sprintf("%s/reduce-transparency=%v", look.name, reduced)
-			t.Run(name, func(t *testing.T) {
-				a, _, _ := newTestApp(t)
-				look.set(a)
-				alpha := look.alpha()
-				if reduced {
-					alpha = 1
-				}
-				for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+	for _, material := range []string{settings.CardMaterialFrosted, settings.CardMaterialOpaque} {
+		for _, look := range cardLooks {
+			for _, reduced := range []bool{false, true} {
+				name := fmt.Sprintf("%s/%s/reduce-transparency=%v", material, look.name, reduced)
+				t.Run(name, func(t *testing.T) {
 					a, _, _ := newTestApp(t)
 					look.set(a)
-					snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
-						Result: "A finished answer with enough text to paint a complete result card."})
-					tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
-					setCardLookPreferences(tt, reduced)
-					frames(tt)
-					assertCardLookPixel(t, tt.Image(), look, alpha, string(kind))
-				}
+					a.prefs.Appearance.CardMaterial = material
+					alpha := look.alpha()
+					if material == settings.CardMaterialOpaque || reduced {
+						alpha = 1
+					}
+					for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+						a, _, _ := newTestApp(t)
+						look.set(a)
+						a.prefs.Appearance.CardMaterial = material
+						snap(a, session.Snapshot{ID: "look-" + string(kind), Kind: kind, State: session.Done, Card: true,
+							Result: "A finished answer with enough text to paint a complete result card."})
+						tt := hudTester(a.overlayView, a.ov.w+2*layout.Pad, a.ov.h+2*layout.Pad)
+						setCardLookPreferences(tt, reduced)
+						frames(tt)
+						assertCardLookPixel(t, tt.Image(), look, alpha, string(kind))
+					}
 
-				a.box = rewriteBox{open: true, shown: true, session: "look-box"}
-				snap(a, session.Snapshot{ID: "look-box", Kind: store.KindRewrite, State: session.Recording,
-					Selection: "the selected text"})
-				box := hudTester(a.boxView, boxWinW, boxWinH)
-				setCardLookPreferences(box, reduced)
-				frames(box)
-				assertCardLookPixel(t, box.Image(), look, alpha, "rewrite")
+					a.box = rewriteBox{open: true, shown: true, session: "look-box"}
+					snap(a, session.Snapshot{ID: "look-box", Kind: store.KindRewrite, State: session.Recording,
+						Selection: "the selected text"})
+					box := hudTester(a.boxView, boxWinW, boxWinH)
+					setCardLookPreferences(box, reduced)
+					frames(box)
+					assertCardLookPixel(t, box.Image(), look, alpha, "rewrite")
 
-				state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
-					Card: &taskViewState{ID: "look-task", Title: "Task result", Give: "A finished task answer."}}
-				panel := hudTester(func(c *ui.Context) {
-					taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
-				}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
-				setCardLookPreferences(panel, reduced)
-				frames(panel)
-				assertCardLookPixel(t, panel.Image(), look, alpha, "vocode")
-			})
+					state := taskPanelViewState{Open: true, Width: panelCardW, Height: panelCardH,
+						Card: &taskViewState{ID: "look-task", Title: "Task result", Give: "A finished task answer."}}
+					panel := hudTester(func(c *ui.Context) {
+						taskPanelView(c, &state, a, &a.tasksUI, a.taskPanelLook())
+					}, panelCardW+2*layout.Pad, panelCardH+2*layout.Pad)
+					setCardLookPreferences(panel, reduced)
+					frames(panel)
+					assertCardLookPixel(t, panel.Image(), look, alpha, "vocode")
+				})
+			}
 		}
 	}
 }

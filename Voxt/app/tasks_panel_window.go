@@ -190,7 +190,7 @@ func (a *app) syncTaskPanel() {
 
 func (a *app) taskPanelLook() taskPanelLook {
 	return taskPanelLook{Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
-		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
+		Alpha: sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
 }
 
 func (a *app) panelFace() (int, int) {

@@ -15,6 +15,7 @@ import (
 
 type settingsAppearanceLocalUI struct {
 	theme           int
+	cardMaterial    int
 	scale           int
 	font            int
 	reduceMotion    bool
@@ -37,6 +38,11 @@ func appearanceSettings(c *ui.Context, state settingsAppearanceViewState, action
 			i18n.T("Buttons, switches and links"), state.Palette, state.DefaultPalette, actions.setPaletteColor)
 		paletteSettings(c, state, alpha, &local.cardEditorOpen, &local.colorEditorOpen, i18n.T("Card tint"),
 			i18n.T("Tints floating cards only"), state.CardTint, "", actions.setCardTint)
+		settingRow(c, "card-material", i18n.T("Card material"), i18n.T("Opaque or frosted session cards"), func() {
+			if segmented(c.Key("card-material-seg"), &local.cardMaterial, state.CardMaterialOptions...).Label(i18n.T("Card material")).Changed() {
+				actions.setCardMaterial(state.CardMaterialValues[local.cardMaterial])
+			}
+		})
 		settingRow(c, "motion", i18n.T("Reduce motion"), i18n.T("Also follows the system setting"), func() {
 			if toggle(c.Key("motion-switch"), &local.reduceMotion).Label(i18n.T("Reduce motion")).Changed() {
 				actions.setReduceMotion(local.reduceMotion)

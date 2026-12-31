@@ -15,6 +15,7 @@ type settingsGeneralActions interface {
 
 type settingsAppearanceActions interface {
 	setTheme(theme string)
+	setCardMaterial(material string)
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)

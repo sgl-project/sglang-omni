@@ -10,10 +10,11 @@ import (
 // meetingAskWindow is the window of the card that offers to record a
 // detected meeting, and what it shows.
 type meetingAskWindow struct {
-	win    *mygo.Window
-	shown  bool
-	view   meetingAskViewState
-	locale string // the language view was written in
+	win      *mygo.Window
+	shown    bool
+	view     meetingAskViewState
+	locale   string // the language view was written in
+	material mygo.Vibrancy
 }
 
 // syncMeetingAsk shows the card as its state says, or hides it. The
@@ -39,13 +40,19 @@ func (a *app) syncMeetingAsk() {
 			a.meetingAskViewNow,
 			a,
 			func() meetingOverlayFaceStyle {
-				return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
+				return meetingOverlayFaceStyle{alpha: sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, dark: a.prefs.Overlay.Dark}
 			},
 		)
 		opts := floatingWindowOptions("Voxt meeting detected", frame.Width, frame.Height, content)
 		opts.HoverWhileInactive = true // its buttons light up while another app is in front
-		opts.Vibrancy = mygo.VibrancyHUD
+		opts.Vibrancy = sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+		a.ask.material = opts.Vibrancy
 		a.ask.win = mygo.NewWindow(opts)
+	}
+	material := sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	if material != a.ask.material {
+		a.ask.win.SetVibrancy(material)
+		a.ask.material = material
 	}
 	blur := floatingVibrancyStyle(meetingCardRadius, a.prefs.Overlay.Dark)
 	blur.Bottom = float64(frame.Height - layout.Pad - meetingAskFaceH) // the menu draws its own
@@ -85,5 +92,6 @@ func (a *app) destroyMeetingAsk() {
 	if a.ask.win != nil {
 		a.ask.win.Destroy()
 		a.ask.win, a.ask.shown = nil, false
+		a.ask.material = mygo.VibrancyNone
 	}
 }

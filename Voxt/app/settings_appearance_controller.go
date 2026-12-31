@@ -16,6 +16,10 @@ func (a *app) setTheme(theme string) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.Theme = theme })
 }
 
+func (a *app) setCardMaterial(material string) {
+	a.updateSettings(func(current *settings.Settings) { current.Appearance.CardMaterial = material })
+}
+
 func (a *app) setInterfaceScale(scale float64) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
 }

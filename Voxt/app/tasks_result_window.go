@@ -24,6 +24,7 @@ type taskResultNotice struct {
 	remaining  time.Duration
 	deadline   time.Time
 	generation uint64
+	material   mygo.Vibrancy
 }
 
 func (a *app) addTaskResult(item *taskItem) {
@@ -211,12 +212,19 @@ func (a *app) drawTaskResults() {
 	}
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
-			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, cardTint: a.prefs.Appearance.CardTint, dark: a.prefs.Overlay.Dark, scale: a.prefs.Appearance.Scale}
+			return meetingOverlayFaceStyle{alpha: sessionCardAlpha(a.prefs.Appearance.CardMaterial, a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, cardTint: a.prefs.Appearance.CardTint, dark: a.prefs.Overlay.Dark, scale: a.prefs.Appearance.Scale}
 		})
 		scaled := scaledCardFrame(frame, scale)
 		opts := floatingWindowOptions("Voxt", scaled.Width, scaled.Height, content)
 		opts.HoverWhileInactive = true
+		opts.Vibrancy = sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+		n.material = opts.Vibrancy
 		n.win = mygo.NewWindow(opts)
+	}
+	material := sessionCardVibrancy(a.prefs.Appearance.CardMaterial)
+	if material != n.material {
+		n.win.SetVibrancy(material)
+		n.material = material
 	}
 	if resize {
 		n.win.SetContentBounds(scaledCardFrame(frame, scale))

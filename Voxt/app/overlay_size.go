@@ -168,6 +168,7 @@ func noticeText(text string) ovSized { return ovSized{text, layout.NoticeSize, 0
 type sessionOverlayLayoutStyle struct {
 	Position     string  `json:"position"`
 	Opacity      float64 `json:"opacity"`
+	Opaque       bool    `json:"opaque,omitempty"`
 	Radius       float64 `json:"radius"`
 	Margin       float64 `json:"margin"`
 	ShowTime     bool    `json:"show_time"`
@@ -212,6 +213,9 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 		ShowTime:    input.Overlay.ShowTime, LiveLines: input.Overlay.LiveLines, Top: input.Overlay.Position == "top", DarkFace: input.Overlay.Dark, BlackFace: input.Overlay.Black,
 		Reveal: input.Reveal, Measured: input.Measured, Exact: true,
 		LiveID: input.Memory.LiveID, LiveWidth: input.Memory.LiveWidth, LiveHeight: input.Memory.LiveHeight, LiveFaceW: input.Memory.LiveFaceW, StreamHeight: input.Memory.StreamHeight,
+	}
+	if input.Overlay.Opaque {
+		model.Alpha = 1
 	}
 	if model.LiveID != state.SessionID {
 		input.Memory.LiveHeight, model.LiveHeight = 0, 0
