@@ -1,10 +1,12 @@
-# Test Voxt Preview 2.2.1-preview.725.3 on Windows x64
+# Test Voxt Preview 2.2.1-beta.20261231 on Windows x64
 
-[Download the installer (621.84 MiB)](https://github.com/fcranzhou/sglang-omni/releases/download/voxt-windows-v2.2.1-preview.725.3/Voxt-2.2.1-preview.725.3-windows-amd64-setup.exe) · [Checksum](https://github.com/fcranzhou/sglang-omni/releases/download/voxt-windows-v2.2.1-preview.725.3/Voxt-2.2.1-preview.725.3-windows-amd64-setup.exe.sha256) · [Release notes](CHANGELOG.md) · [Test results](VERIFICATION.md) · [Build from source](BUILD.md)
+[Download the installer (621.84 MiB)](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [Checksum](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) · [Release notes](CHANGELOG.md) · [Test results](VERIFICATION.md) · [Build from source](BUILD.md)
 
 This community preview belongs to [PR #7052](https://github.com/sgl-project/sglang-omni/pull/7052). It installs beside Voxt with separate settings, credentials and history. If you are testing [PR #7110](https://github.com/sgl-project/sglang-omni/pull/7110), use a build of that PR and report its commit separately.
 
-**Upgrading from 725.1 or 725.2?** Quit Voxt Preview and its local model services. Run the new installer in the default folder. You can go straight from 725.1 to 725.3, including after the five-file code 21 error. Leave the old installation in place. [How the backup works](#update-or-remove)
+**Already downloaded this release?** The original installer showed `2.2.1-preview.725.3` in About. Download both files again and use the new checksum below. The links and filenames are unchanged. The replacement uses the [build commit `aa7c4f829`](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b). GitHub’s automatic source archives still correspond to the original tag.
+
+**Upgrading from 725.1, 725.2 or 725.3?** Back up your Preview library and quit Preview and its local model services. Install directly into the default folder. Leave the old installation and any generated files in place. [How the backup works](#update-or-remove)
 
 ## Verify and install
 
@@ -13,16 +15,16 @@ The installer is **unsigned**. Windows may show “Unknown publisher”. Check t
 Save both files in one folder. Open PowerShell there and run the following check. Stop if it fails.
 
 ```powershell
-$file = 'Voxt-2.2.1-preview.725.3-windows-amd64-setup.exe'
-$expected = 'e8b79fb5937fd3dfa2f8adc807230d4b47de2f56641a0b4cbf940127fe99e8ba'
-$record = (Get-Content -LiteralPath "$file.sha256" -Raw -ErrorAction Stop).Trim()
-$actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
-if ($record -ne "$expected  $file" -or $actual -ne $expected) { throw 'SHA-256 mismatch' }
+$file = 'voxt-win-v2.2.1-beta.20261231.exe'
+$expected = 'bf0e761b80d29200236c71f1d0a4584765c7243148343d000ef1f69c5a8c7a14'
+$record = Get-Content -LiteralPath "$file.sha256" -Raw -ErrorAction Stop
+$actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+if ($record -cne "$expected  $file`n" -or $actual -cne $expected) { throw 'SHA-256 mismatch' }
 'OK'
 ```
 
 1. Save your work and quit all running versions of Voxt to avoid shortcut conflicts.
-2. Run the installer. Keep the default folder `%LOCALAPPDATA%\Programs\Voxt Preview`. Open **Voxt Preview** from Start and check **About** for `2.2.1-preview.725.3`.
+2. Run the installer. Keep the default folder `%LOCALAPPDATA%\Programs\Voxt Preview`. Open **Voxt Preview** from Start and check **About** for `2.2.1-beta.20261231`.
 3. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
 4. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
 
@@ -36,7 +38,7 @@ Pick one row and use disposable content. A single reproducible problem is useful
 
 | Area | Steps | Expected result |
 | --- | --- | --- |
-| Upgrade | From 725.1 or 725.2, install 725.3 directly. Open a saved test item and check a setting you changed. | About shows 725.3 and the item and setting are intact. Only affected 725.1 installations get a [backup](#update-or-remove). |
+| Upgrade | Run this installer directly over 725.1, 725.2 or 725.3. Open a saved test item and check a setting you changed. | About shows `2.2.1-beta.20261231` and the item and setting are intact. Only affected 725.1 installations get a [backup](#update-or-remove). |
 | Floating cards | Try 90%, 100%, 110% and 125% scaling. Open a card, drag it, then change the scale. | The initial card is centered. The moved card stays reachable, with clickable controls. |
 | Settings | In English, open **Settings > Languages**. Type `m` in **Find in settings**. Note the total and choose **Speech models**. | The selected heading and first model row appear together without scrolling. The total stays the same for an unchanged query and model list. |
 | Repeat navigation | Select **Back to Settings** and click the highlighted **Languages** row again. Repeat with the query cleared. | Languages reopens on the first click. Arrow keys can still move to another row. |
@@ -51,10 +53,10 @@ For Cohere, select a language explicitly when testing non-English speech. Some t
 
 ## Send feedback
 
-[Leave a comment on PR #7052](https://github.com/sgl-project/sglang-omni/pull/7052#issuecomment-new). Copy the template below. Remove names, file paths, tokens, private text and recordings. Include screenshots only after redaction.
+[Post feedback in #7231](https://github.com/sgl-project/sglang-omni/issues/7231#issuecomment-new). Copy the template below. Remove names, file paths, tokens, private text and recordings. Include screenshots only after redaction.
 
 ```text
-Build                 2.2.1-preview.725.3
+Build                 2.2.1-beta.20261231
 Windows version
 GPU, driver and display scale
 Speech model and backend (CPU, CUDA or service)
@@ -69,7 +71,7 @@ Frequency             __ out of __ attempts
 
 ## Update or remove
 
-**If 725.2 stopped with code 21**, quit Preview and run 725.3 over the existing installation. Keep your usual library backup. You do not need to uninstall Preview, edit the receipt or move any files to handle the five generated modules.
+**If 725.2 stopped with code 21**, quit Preview and run this installer over the existing installation. Keep your usual library backup. You do not need to uninstall Preview, edit the receipt or move any files to handle the five generated modules.
 
 The published 725.1 build could write five Python files when SGLive first loaded Windows UI Automation. The new installer checks the original receipt, all listed file hashes, and the names and structure of those five modules. It prepares the replacement before moving the whole generated folder into a new backup.
 
@@ -79,7 +81,7 @@ The published 725.1 build could write five Python files when SGLive first loaded
 
 This folder contains the original generated files only. It is separate from your Preview library. The new runtime uses an empty package marker and generates bindings in memory. Reinstalling or removing Preview leaves the backup alone.
 
-- **No backup appeared.** This is expected on a fresh install, an unaffected 725.1 install or an upgrade from 725.2.
+- **No backup appeared.** This is expected on a fresh install, an unaffected 725.1 install or an upgrade from 725.2 or 725.3.
 - **Unexpected or changed files.** If setup still stops with code 21 or 22, leave the directory intact. A partial set, an unrelated file, a link or a modified program needs separate investigation. [Report the previous version and error](#send-feedback) without sharing your files or personal paths.
 - **Files in use.** For code 23, quit Preview and its model services, then retry.
 

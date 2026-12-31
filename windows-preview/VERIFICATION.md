@@ -1,71 +1,57 @@
-# Verification record for Windows x64 preview 725.3
+# Windows verification for Voxt Preview 2.2.1-beta.20261231
 
-[Unsigned installer](https://github.com/fcranzhou/sglang-omni/releases/download/voxt-windows-v2.2.1-preview.725.3/Voxt-2.2.1-preview.725.3-windows-amd64-setup.exe) · [Checksum](https://github.com/fcranzhou/sglang-omni/releases/download/voxt-windows-v2.2.1-preview.725.3/Voxt-2.2.1-preview.725.3-windows-amd64-setup.exe.sha256) · [Tester guide](README.md) · [Build instructions](BUILD.md)
+[Installer](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [SHA-256 file](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) · [Build commit](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b) · [Previous 725.3 tests](https://github.com/fcranzhou/sglang-omni/blob/cbf6c72702c987fe620513f3342031d966450b8c/windows-preview/VERIFICATION.md)
 
-The tests used isolated installations and synthetic data on one Windows x64 machine on 31 December 2026. The [725.2 record](https://github.com/fcranzhou/sglang-omni/blob/a413c8b7af4cf6c7806b3f87f0833ae07edc10a8/windows-preview/VERIFICATION.md) covers the earlier UI, speech and SGLive checks. This release focuses on upgrades.
+The replacement was tested on one Windows x64 machine, build 26300. All 15 installation directories were disposable and separate from the installed user copy. The original [Git tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) remains at `cbf6c72702c987fe620513f3342031d966450b8c`. GitHub’s automatic source archives still contain that revision. Build the replacement from `aa7c4f829165d96059d89941dc3f1c07288c340b` using the [exact tag argument](BUILD.md#release-names).
 
-## Reproducing code 21
+## Installation and data checks
 
-Two installations of the published 725.1 package each matched all 6,804 receipt entries. One path contained spaces and Chinese characters. Loading `gateway.desktop.uia` through each bundled interpreter generated exactly five files in `app\sglive\Lib\site-packages\comtypes\gen`.
+| Independent starting point | Visible wizard | Silent | Result |
+| --- | ---: | ---: | --- |
+| Clean installation | 1 | 3 | All four passed. No legacy backup appeared. |
+| 725.1 with five real generated files | 1 | 3 | All four upgraded directly. Each saved five originals. |
+| 725.1 with the five files and an unrelated test note | 0 | 1 | Code 21 preserved the entire installation, note and library. Removing only the test note let the upgrade complete. |
+| 725.2 | 0 | 3 | All three upgraded directly without backups. |
+| 725.3 | 0 | 3 | All three upgraded directly without backups. One also returned to the previous installer and upgraded again. |
 
-- `__init__.py`
-- `stdole.py`
-- `UIAutomationClient.py`
-- `_00020430_0000_0000_C000_000000000046_0_2_0.py`
-- `_944DE083_8FB8_45CF_BCB7_C477ACB2F897_0_1_0.py`
+The 13 silent cases passed a same-version reinstall. None made a duplicate backup. The release installer matched all 5,388 file hashes in every case. The receipt carried the new version and Preview ID. No staging directory remained. Loading Windows UI Automation with the bundled Python left only the empty package marker. The packaged gateway preflight passed.
 
-The 725.2 installer returned **21 in both cases**. The old app, all five modules and the test data remained intact. The library reopened in each case. Four module hashes varied even across imports at the same path. The generated output includes unordered symbol lists and timestamps from Windows type libraries.
+Each upgrade began with a synthetic library exported and imported through the older application. Five files per installation matched byte for byte before the first reopen, including the saved export and the library kept before import. All 11 libraries reopened with the expected dictionary entry and dark theme. The additional rollback in one 725.3 case also preserved the synthetic files in both directions.
 
-## What the installer checks
+Five installations of 725.1 generated their own modules by importing Windows UI Automation. All 25 original modules in their adjacent backups matched by name and SHA-256. No generated file was carried into the replacement app.
 
-The [installer](../Voxt/scripts/preview-installer/legacy.go) accepts this exception only during an upgrade. It validates the install mode, then compares the complete receipt with the published 725.1 sandbox receipt after normalizing only the mode field. Its SHA-256 is `8bf5b95ccac55280c3fe03ebda2b3525dd8249a9cfe0a123e2bb566ec6771ac4`. It independently verifies the listed files. It checks the exact location and five names, regular file type, link count, size and generated text markers.
+## Visible Windows checks
 
-Setup stages the new package and moves the legacy directory into a fresh sibling backup. The generated files never enter the new runtime or the list of files to remove. Setup checks them again after moving them. The old application must still pass the original receipt checks before removal. [Reproduction steps](BUILD.md#reproduce-the-7251-upgrade) and [recovery guidance](README.md#update-or-remove) are available separately.
+Both wizards ran with a sandbox destination. The welcome, progress and completion pages all displayed `2.2.1-beta.20261231`. Settings > Diagnostics & About displayed `Voxt 2.2.1-beta.20261231` in both the clean and the upgraded app. The latter displayed the test term and dark theme when opened with a copy of the upgraded synthetic library. Both test windows exited normally.
 
-## Results for the final installer
+The installer, app and uninstaller showed the full version in FileVersion and ProductVersion. Their fixed numeric fields were `2.2.1.0`. The helper carried the new internal version and has no separate Windows version resource.
 
-| Starting point | Observed behavior |
-| --- | --- |
-| Two affected 725.1 installs previously rejected by 725.2 | The 725.3 installer returned 0 on both unchanged installations. |
-| Two more independent 725.1 installs with freshly generated bindings | Both upgrades returned 0. Across the four cases, two paths included Chinese characters and spaces. |
-| A fifth affected 725.1 install with an extra private test file | Setup returned 21 and preserved the files. Removing only the injected file allowed the same installer to finish in 29.922 seconds. All five generated modules remained in place until setup backed them up. |
-| Clean 725.1 and 725.2 installs | Both upgrades passed, in 29.031 and 27.079 seconds respectively. Neither created a backup. |
-| Fresh 725.3 install | Setup finished in 17.047 seconds without creating a backup. |
+Sandbox setup skips registration. A separate NSIS check ran the same 13 shortcut and registration instructions against a temporary HKCU branch and a private shortcut directory. DisplayVersion, name, location, icon, both uninstall commands, URL protocol and shortcut target all matched. The test removed its registry branch. The user's existing 725.3 executable, registration and Start shortcut remained unchanged.
 
-The four direct upgrades took 32.750, 33.000, 31.890 and 31.969 seconds on the test machine. No generated files were moved by hand. The five affected installations preserved all 25 modules byte for byte. Each backup held exactly the original five names and file contents. The 5,388 installed files, including the uninstaller, matched the receipt. Reinstallation produced no second backup.
+## Build checks
 
-All eight cases passed reinstall and uninstall. Across those cases, 32 complete manifest checks verified 5,388 files each. Sixteen imports of the UI Automation adapter left no new modules on disk. There were no leftover `.incoming` or `.previous` directories. Uninstalling preserved each backup.
-
-## Test data and recovery
-
-- Each case used a source database, an export, a second database that received the import, a pre-import backup and a marker file. The fresh install received its data after setup. All 24 before-and-after comparisons across setup, refusal and removal matched byte for byte for all five files.
-- The application itself wrote to the receiving database during each of 16 library reopens. Each subsequent installer check used the post-open snapshot. The expected dictionary entry was present, the replaced entry was absent, and the dark theme and pre-import backup were intact.
-- After uninstall, another clean 725.3 installation imported a copy of each retained export into a new profile. All eight libraries reopened with the expected entry and theme. The eight original data sets remained unchanged. The extra installation was then removed.
-
-## Automated checks
-
-- On Windows, `go test -count=5 ./scripts/preview-installer` passed all six top-level tests in each round. `go vet ./scripts/preview-installer` passed. The [focused app checks](BUILD.md#check-the-result) passed three rounds of 21 tests with no skips.
-- The guard returned 21 for an extra private file, a missing module, a lookalike module, a directory junction and a hard link. A changed tracked file returned 22 and a locked module returned 23. Removing each injected fault let validation proceed. A deliberately invalid payload checksum returned 24 without replacing the app.
-- The staged SGLive directory contained 3,078 files. All 80 gateway files matched source. The package contained 5,387 files before the uninstaller. The installer and checksum passed the [verification command](README.md#verify-and-install) in Windows PowerShell 5.1 and PowerShell 7.6.9.
-
-On macOS the installer package passed ten runs and five shuffled runs with the race detector. `go vet` passed for macOS and Windows amd64, and the Windows test binary cross-compiled. In separate temporary copies, disabling recognition made `TestLegacyUpgrade` fail, removing restoration made `TestLegacyRollback` fail and omitting the hard-link check made `TestLegacyRefusesUnrelatedFiles/hard_link` fail. Applicable pre-commit hooks passed for the revised files.
+- Three packaging tests covered the Windows tag, optional two-digit hour, invalid dates, conflicts, missing tags and the separate Preview identity.
+- Six installer tests ran five times each. The 25 focused app tests ran three times each with `voxt_preview`. All 105 top-level executions passed without skips. The installer also passed Go vet.
+- The first local pre-commit run failed because child processes lost empty Git configuration values. The offline rerun omitted the injected command-line overrides for that process only. Applicable checks passed.
+- Windows PowerShell 5.1 and PowerShell 7 both verified the exact installer filename, digest and checksum record.
 
 ## Untested
 
-The Windows installer ran in silent sandbox mode. Automated tests exercise both receipt modes. The interactive installer, Start menu, registry changes, a real personal profile, forced power loss, other Windows machines and a full regression of speech and desktop features remain untested for this build. The earlier branch-wide formatting and file mode findings remain open in the [draft checklist](https://github.com/sgl-project/sglang-omni/pull/7052#contributor-checklist).
+The replacement did not register itself in the real Start menu or overwrite the user's existing installation. The temporary registration check cannot prove normal Start menu discovery or launching from Start. No personal library, microphone, live service, speech model, other computer, forced power loss or full regression suite was used. These results cover installation and version consistency.
 
 ## Reference values
 
 | Item | Value |
 | --- | --- |
-| Installer size | 652,044,542 bytes |
-| Installer SHA-256 | `e8b79fb5937fd3dfa2f8adc807230d4b47de2f56641a0b4cbf940127fe99e8ba` |
-| Checksum file SHA-256 | `1c72fb99ce2b45706794cb28261e90713956cda3a8eb1a4f699a8c6e4ffcc1ab` |
-| App SHA-256 | `0e5fd2ac66054a90b32f2cd954dd1ac1d5db341051d46fc0a197c57b37fdb7dc` |
-| Helper SHA-256 | `309c208584a23dac59cfc25771ff2ef54122c25969aeb5d00557c3780164cf23` |
-| Sandbox receipt SHA-256 | `ad6e00995bc9faff606c33b5c266cd384e2329ae38effa1fec26993389062eec` |
-| Tested [source](https://github.com/fcranzhou/sglang-omni/commit/48cd00bd74d890b5452e4eb9ff5682163f0e80e5) | `48cd00bd74d890b5452e4eb9ff5682163f0e80e5` |
-| Source tree before the packaging patch | `2811be4a9ec5d1418ce1b98493828b7beb272319` |
+| Installer | 652,044,524 bytes |
+| Installer SHA-256 | `bf0e761b80d29200236c71f1d0a4584765c7243148343d000ef1f69c5a8c7a14` |
+| Checksum file | 100 bytes |
+| Checksum file SHA-256 | `11d4bae559ed49d140425b4ad1cef3efc1b2e8e1cd521da220e70fe42a3ad683` |
+| Previous installer SHA-256 | `e8b79fb5937fd3dfa2f8adc807230d4b47de2f56641a0b4cbf940127fe99e8ba` |
+| Application SHA-256 | `d76212acc91ff23c3131d9d2b70fbe5d1fe3bc01a225e789d4a9112adde17bfa` |
+| Helper SHA-256 | `56d0b4a33065770933bbdc5a1992b88e84dbd3bf3c2a9e61e1be2f49cb730f97` |
+| Sandbox receipt SHA-256 | `9bebcf118fdccf73811599ab963edc31bad305b37756c772e3adf2847963187a` |
+| Source tree before compression | `cf691bd1ee1447a1de1829337f514e23b5ed3fc5` |
 | Compression patch SHA-256 | `cbbc5cef5d3691977560d6f2020a6d701a168175218e19debf128193f16203be` |
 
 [Tester guide](README.md) · [Changes](CHANGELOG.md) · [Build instructions](BUILD.md)

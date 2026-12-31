@@ -1,6 +1,14 @@
-# What changed in Voxt Preview 2.2.1-preview.725.3
+# What changed in Voxt Preview 2.2.1-beta.20261231
 
-## Changes since 725.2
+## Replacement installer
+
+- The wizard, About, Windows installed-app entry and new installation receipt now use `2.2.1-beta.20261231`. The release filenames and download links stay the same. Download the installer and its checksum together again if About shows `2.2.1-preview.725.3`.
+- New builds take the version and asset names from the release tag. A second release on the same day can include a two-digit hour, including a leading zero. The packager stops on invalid or conflicting tags.
+- App identity, library location, credentials, model runtime and file protections are unchanged. Older receipts without a version still work.
+
+The [build commit `aa7c4f829`](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b) contains the changes. The existing Git tag and GitHub’s automatic source archives still refer to the original revision. See [build instructions](BUILD.md) for the exact checkout and release argument.
+
+## Earlier changes in 725.3
 
 - **Direct upgrade from 725.1.** SGLive could leave five generated Python modules outside the installation receipt. After checking the original installation and the complete set of modules, 725.3 saves the folder in a unique [backup beside Preview](README.md#update-or-remove). You can run setup again after code 21 without moving those files yourself.
 - **Recovery.** Setup stages the new files first. If it cannot activate the replacement after moving the modules, it attempts to restore the generated folder and the previous app. It still stops for unrelated files, changed program bytes and incomplete sets.
