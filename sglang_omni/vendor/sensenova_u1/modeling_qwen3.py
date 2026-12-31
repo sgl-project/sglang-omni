@@ -1,6 +1,7 @@
 # Modified for SGLang; see this directory's README.md for upstream source.
 
 import copy
+import os
 from typing import Callable, Optional, Union
 
 import torch
@@ -35,6 +36,10 @@ try:
 except ImportError:  # pragma: no cover - exercised only in CPU-only / no-flash envs
     flash_attn_func = None  # type: ignore
     _HAS_FLASH_ATTN = False
+
+
+USE_NPU_FUSED_ROPE = os.getenv("SGLANG_SENSENOVA_NPU_FUSED_ROPE") == "1"
+NPU_ROTARY_MUL_BATCH_HEAD_LIMIT = 1000
 
 
 def npu_fia_available() -> bool:
@@ -375,8 +380,10 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     Returns:
         `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
     """
-    if (
-        q.is_cuda
+    use_cuda = q.is_cuda
+    use_npu = USE_NPU_FUSED_ROPE and q.device.type == "npu"
+    can_fuse = (
+        (use_cuda or use_npu)
         and q.dtype is torch.bfloat16
         and k.dtype is torch.bfloat16
         and cos.dtype is torch.bfloat16
@@ -388,13 +395,14 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
         and q.ndim == k.ndim == 4
         and q.numel() > 0
         and k.numel() > 0
-        # Shorter sequences stay eager, which measured faster than the kernel's layout copies.
-        and q.shape[2] >= 128
+        # For short CUDA sequences the layout copies cost more than the kernel saves.
+        and (use_npu or q.shape[2] >= 128)
         and q.shape[0] == k.shape[0]
         and q.shape[2:] == k.shape[2:]
         and q.shape[-1] in (32, 64)
         and cos.shape == sin.shape == (q.shape[0], q.shape[2], q.shape[3])
-    ):
+    )
+    if can_fuse and use_cuda:
         from sglang.kernels.ops.diffusion.rope.rope_rotate_half_bitexact import (
             fused_rope_rotate_half_bitexact,
         )
@@ -411,12 +419,29 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
             k.transpose(1, 2).contiguous(), cos_rows, sin_rows
         )
         return q_embed.transpose(1, 2), k_embed.transpose(1, 2)
-
-    cos = cos.unsqueeze(unsqueeze_dim)
-    sin = sin.unsqueeze(unsqueeze_dim)
-    q_embed = (q * cos) + (rotate_half(q) * sin)
-    k_embed = (k * cos) + (rotate_half(k) * sin)
-    return q_embed, k_embed
+    elif (
+        can_fuse
+        and use_npu
+        and max(q.shape[0], q.shape[1], k.shape[1]) < NPU_ROTARY_MUL_BATCH_HEAD_LIMIT
+        and hasattr(torch.ops.npu, "npu_rotary_mul")
+    ):
+        # BSND restores the normalized time heads as a view. Only the sliced
+        # spatial heads need a contiguous copy for the Ascend kernel.
+        cos_bsnd = cos.unsqueeze(2)
+        sin_bsnd = sin.unsqueeze(2)
+        q_embed = torch.ops.npu.npu_rotary_mul(
+            q.transpose(1, 2).contiguous(), cos_bsnd, sin_bsnd, rotary_mode="half"
+        )
+        k_embed = torch.ops.npu.npu_rotary_mul(
+            k.transpose(1, 2).contiguous(), cos_bsnd, sin_bsnd, rotary_mode="half"
+        )
+        return q_embed.transpose(1, 2), k_embed.transpose(1, 2)
+    else:
+        cos = cos.unsqueeze(unsqueeze_dim)
+        sin = sin.unsqueeze(unsqueeze_dim)
+        q_embed = (q * cos) + (rotate_half(q) * sin)
+        k_embed = (k * cos) + (rotate_half(k) * sin)
+        return q_embed, k_embed
 
 
 def repeat_kv(hidden_states: torch.Tensor, n_rep: int) -> torch.Tensor:

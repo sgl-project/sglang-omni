@@ -84,6 +84,8 @@ On CUDA, the worker enables expandable segments unless `PYTORCH_CUDA_ALLOC_CONF`
 
 On Ascend, `sgl-omni` sets `PYTORCH_NPU_ALLOC_CONF=expandable_segments:True` before starting the worker if both `PYTORCH_NPU_ALLOC_CONF` and `PYTORCH_ALLOC_CONF` are unset. `torch_npu 2.10.0.post6` ignores `PYTORCH_ALLOC_CONF`. If you have set it, run `unset PYTORCH_ALLOC_CONF` and use `PYTORCH_NPU_ALLOC_CONF` to configure the allocator. To opt out, set `PYTORCH_NPU_ALLOC_CONF=expandable_segments:False` before launch.
 
+To try fused RoPE on Ascend, set `SGLANG_SENSENOVA_NPU_FUSED_ROPE=1` before starting the worker. This opt-in path uses `npu_rotary_mul` for eligible BF16 inputs. Unsupported shapes and runtimes without the operator use eager RoPE. Rounding can differ from eager execution.
+
 ## Cache-DiT
 
 Cache-DiT reuses the output of the middle decoder layers on denoising steps where that output barely changes, trading some image quality for speed. It is off by default and covers both text-to-image and editing. Only the denoising steps go through the cache; the prompt and reference prefix pass always runs every layer.
