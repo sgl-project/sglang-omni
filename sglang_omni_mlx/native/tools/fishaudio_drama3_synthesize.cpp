@@ -201,15 +201,10 @@ int Run(int argc, char **argv) {
         throw UsageError(error.what());
       }
     } else {
-      std::vector<float> samples =
-          omni_common::DecodeWav(ReadFile(path), fish_dac::kSampleRate);
-      if (!std::all_of(samples.begin(), samples.end(),
-                       [](float sample) { return std::isfinite(sample); })) {
-        throw UsageError(path + " must hold finite samples");
-      } else {
-      }
       references.push_back(
-          {reference_texts[index], std::move(samples), std::nullopt});
+          {reference_texts[index],
+           omni_common::DecodeWav(ReadFile(path), fish_dac::kSampleRate),
+           std::nullopt});
     }
   }
   std::shared_ptr<fishaudio_drama3::Voice> voice;

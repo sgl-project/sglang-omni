@@ -168,6 +168,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        # The microphone opens without echo cancellation from now on.
+        self.raw_microphone = False
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None

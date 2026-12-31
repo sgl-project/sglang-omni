@@ -49,7 +49,14 @@ ControlMessage = (
 
 def serialize_message(msg: ControlMessage) -> bytes:
     """Serialize a message to bytes."""
-    return msgpack.packb(msg.to_dict(), use_bin_type=True)
+    data = msg.to_dict()
+    try:
+        return msgpack.packb(data, use_bin_type=True)
+    except OverflowError as exc:
+        if isinstance(msg, SubmitMessage):
+            raise ValueError("Request integer exceeds the MessagePack range") from exc
+        else:
+            raise
 
 
 def deserialize_message(data: bytes | memoryview) -> ControlMessage:

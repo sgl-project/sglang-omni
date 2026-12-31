@@ -4,7 +4,7 @@ W=${WORK_DIR:?set WORK_DIR to the folder with venv/, src/sglang-omni, models/ an
 # Note (Jiaxin Deng): LLM_PYTHON may point at an sglang >= 1.0.1 env: 1.0.0 gets no prefix hits on screenshot requests,
 # and the omni venv must stay on its pinned sglang for the ASR.
 LLM_PY=${LLM_PYTHON:-$V/bin/python}
-# Note (Jiaxin Deng): drafting with the MTP head is measured on sglang 1.0.1 only, and the default venv has 1.0.0.
+# Note (Jiaxin Deng): drafting with the MTP head is measured on sglang 1.0.1 only, in the env LLM_PYTHON points at.
 LLM_SPEC=; [ -n "$LLM_PYTHON" ] && LLM_SPEC="--speculative-algorithm EAGLE --speculative-num-steps 3 --speculative-eagle-topk 1 --speculative-num-draft-tokens 4 --max-running-requests 16"
 # Note (Yanchuan Tang): sglang 1.0.1 at its default level 2 can drop the cached system prompt after a step on an unchanged
 # screen (sgl-project/sglang#55741, fixed after 1.0.1); level 3 keeps it.

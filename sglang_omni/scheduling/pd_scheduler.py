@@ -13,7 +13,9 @@ from typing import Callable
 from uuid import uuid4
 
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import FINISH_ABORT, Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import Scheduler as _Upstream
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
@@ -25,6 +27,7 @@ from sglang.srt.mem_cache.allocator.swa import (
     SWATokenToKVPoolAllocator,
 )
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
+from sglang.srt.runtime_context import get_context
 
 from sglang_omni.comm import KVPageTransfer
 from sglang_omni.scheduling.message import OutgoingMessage, put_messages
@@ -318,6 +321,14 @@ class OmniDecodeScheduler(PDKVLifecycle):
         self.pd_lifecycle_lock = threading.RLock()
         self.pd_state_restorer = state_restorer
         self.emit_transferred_token = emit_transferred_token
+        get_context().override(
+            "sglang_omni.pd_decode",
+            disaggregation_mode=DisaggregationMode.DECODE.value,
+            disaggregation_decode_retraction_backup="none",
+            disaggregation_decode_first_token_stream=(
+                "admission" if emit_transferred_token else "first_decode"
+            ),
+        )
         super().__init__(*args, **kwargs)
         validate_pd_runtime(self)
         serialize_kv_allocator(
@@ -392,6 +403,11 @@ class OmniDecodeScheduler(PDKVLifecycle):
 
     def initial_disaggregation_mode(self):
         return DisaggregationMode.DECODE
+
+    def event_loop_async_decode(self) -> None:
+        # note (ratish): an admission reuses a row only after the held step, an order it takes between these two streams; the loop launches on its own stream.
+        self.schedule_stream = self.forward_stream = self.device_module.current_stream()
+        super().event_loop_async_decode()
 
     def get_next_batch_to_run(self):
         with self.pd_lifecycle_lock:
@@ -504,8 +520,13 @@ class OmniDecodeScheduler(PDKVLifecycle):
                 )
             except Exception as error:
                 logger.exception(f"PD first-token stream failed for {request.rid}")
+                was_finished = request.finished()
                 request.finish_outside_step(FINISH_ABORT(str(error)))
-                self.release_request_kv_cache(request)
+                if was_finished:
+                    # note (ratish): a request that finished on this token was released before the stream.
+                    pass
+                else:
+                    self.release_request_kv_cache(request)
                 self.emit_model_path_end_once(request.rid, status="error")
                 self.close_completed_request(request)
                 self.emit_request_error(request.rid, error)

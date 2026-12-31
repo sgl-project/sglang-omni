@@ -247,7 +247,12 @@ class Trial(Gateway):
             )
         else:
             return
-        self.events.append(Event(now_ms(), kind, detail))
+        at_ms = now_ms()
+        self.events.append(Event(at_ms, kind, detail))
+        if kind == "done" and event.get("answer"):
+            self.events.append(Event(at_ms, "done_answer", str(event["answer"])))
+        else:
+            pass
 
     async def stop(
         self, reason: str, since: float | None = None, *, typed_stop: str | None = None
@@ -326,8 +331,10 @@ async def measure(
                     await trial.play(audio)
             except TimeoutError:
                 trial.events.append(Event(now_ms(), "timeout"))
-        observations, checked_at_end = await page.evaluate(
-            """[changes, document.querySelectorAll(':checked').length]"""
+        observations, checked_items = await page.evaluate(
+            """[changes, [...document.querySelectorAll('input')].flatMap(
+                (box, i) => box.checked ? [i + 1] : []
+            )]"""
         )
         for stamp_ms, checked in observations:
             trial.events.append(Event(stamp_ms + offset_ms, "change", str(checked)))
@@ -336,7 +343,8 @@ async def measure(
             math.ceil((round_trip_ms / 2 + CLOCK_RESOLUTION_MS) * 100) / 100
         )
         return {
-            "checked_at_end": checked_at_end,
+            "checked_at_end": len(checked_items),
+            "checked_items_at_end": checked_items,
             "asr_delay_ms": asr_delay_ms,
             "click_delay_ms": click_delay_ms,
             **report(trial.events, clock_error_ms),
@@ -389,8 +397,10 @@ async def main() -> None:
     with patched_all(
         "session",
         EXECUTOR_URL=endpoint,
+        DECISION_URL=endpoint,
         VISION_URL=endpoint,
         EXECUTOR_MODEL=arguments.model,
+        DECISION_MODEL=arguments.model,
         VISION_MODEL=arguments.model,
         ASR_URL=arguments.asr_url.rstrip("/"),
         ASR_MODEL=arguments.asr_model,

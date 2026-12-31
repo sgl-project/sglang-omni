@@ -13,6 +13,7 @@ from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import Protocol
 
+from sglang_omni.config.schema import PipelineConfig, stage_process_name
 from sglang_omni.utils.gpu_memory import (
     get_device_handle,
     parse_cuda_visible_devices,
@@ -290,6 +291,25 @@ def compute_thread_defaults(
         }
     else:
         return {}
+
+
+def compute_process_thread_defaults(
+    config: PipelineConfig,
+    stage_name: str,
+    model_stages: Container[str],
+    platform: ThreadBudgetPlatform,
+    pools: int = CPU_NODE_POOLS,
+) -> dict[str, str]:
+    """The OpenMP default of compute_thread_defaults, unless a stage of the same process sets OMP_NUM_THREADS."""
+    process_name = stage_process_name(config.stage_named(stage_name))
+    if any(
+        "OMP_NUM_THREADS" in stage.env
+        for stage in config.stages
+        if stage_process_name(stage) == process_name
+    ):
+        return {}
+    else:
+        return compute_thread_defaults(stage_name, model_stages, platform, pools)
 
 
 def automatic_video_decode_threads(worker_count: int) -> int:
