@@ -387,9 +387,12 @@ def create_executor(
     dtype: str,
     device: str | None = None,
     gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[TranslationRequest]:
-    return DubbingEngine().build(
+    return DubbingEngine(tp_rank=tp_rank, nccl_port=nccl_port).build(
         (
             str(resolve_index_package(model_path, server_args_overrides))
             if server_args_overrides and server_args_overrides.get("revision")
@@ -398,5 +401,5 @@ def create_executor(
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,
-        server_args_overrides=server_args_overrides,
+        server_args_overrides={**(server_args_overrides or {}), "tp_size": tp_size},
     )

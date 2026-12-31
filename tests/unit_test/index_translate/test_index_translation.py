@@ -377,6 +377,14 @@ def test_bundled_mtp_layer_becomes_the_draft(tmp_path: Path) -> None:
     assert engine.infra_kwargs() == {
         "supports_speculative_decoding": True,
         "enable_async_decode": True,
+        "tp_rank": 0,
+        "nccl_port": None,
+    }
+    assert TranslationEngine(tp_rank=1, nccl_port=2345).infra_kwargs() == {
+        "supports_speculative_decoding": False,
+        "enable_async_decode": False,
+        "tp_rank": 1,
+        "nccl_port": 2345,
     }
 
 

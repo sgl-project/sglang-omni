@@ -1,0 +1,12 @@
+config_cls: IndexTranslatePipelineConfig
+model_path: IndexTeam/Index-Translate-omni-35B
+
+stages:
+  translate:
+    gpu: [0, 1]
+    tp_size: 2
+    factory:
+      dtype: bfloat16
+    engine:
+      attention_backend: ascend
+      enable_torch_compile: false

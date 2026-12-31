@@ -184,8 +184,8 @@ sgl-omni serve \
   --port 8000
 ```
 
-The example keeps decode and breakable prefill graphs enabled with `attention_backend: ascend`.
+The example keeps decode and breakable prefill graphs enabled with `attention_backend: ascend`. With `stages.translate.tp_size > 1` it exports `TASK_QUEUE_ENABLE=0`, because CANN 9.1 corrupts the host heap when per-stream task queues and HCCL graph capture run together. Startup rejects TP>1 graph runs without it or with `ASCEND_LAUNCH_BLOCKING=1`.
 
 On NPU the pipeline requests `mamba_ssm_dtype: bfloat16` (the checkpoint declares float32; CUDA keeps it), because the Ascend chunk GDN operator only accepts a BF16 SSM state. Pass `--translate.engine.mamba_ssm_dtype` to override it. GDN extend layers inside the prefill graph run eagerly because SGLang's GDN prefill-graph extend path requires CUDA; the other layers stay in the graph.
 
-The 2B and 9B checkpoints have been run on one Ascend 910_9362; the FP8 and Echo packages have not been run on NPU.
+The 2B and 9B checkpoints have been run on one Ascend 910_9362; 35B runs with `tp_size: 2` on two chips (see `examples/configs/index_translate_35b_npu.yaml`). The FP8 and Echo packages have not been run on NPU.

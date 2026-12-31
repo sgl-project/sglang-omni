@@ -2,6 +2,7 @@
 """Build a single shared SGLang decoder for translation and transcription."""
 
 import json
+import os
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -71,6 +72,10 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
     use_2b_decode_defaults = False
     prefill_batch_size = MAX_PREFILL_REQUESTS
     decode_coalesce_ms = 0.0
+
+    def __init__(self, *, tp_rank: int = 0, nccl_port: int | None = None) -> None:
+        self.tp_rank = tp_rank
+        self.nccl_port = nccl_port
 
     def resolve_checkpoint(self, model_path: str) -> str:
         self.root = resolve_index_package(model_path)
@@ -217,11 +222,38 @@ class TranslationEngine(AsrEngineBuilder[TranslationRequest]):
         return {
             "supports_speculative_decoding": self.uses_draft,
             "enable_async_decode": self.uses_draft,
+            "tp_rank": self.tp_rank,
+            "nccl_port": self.nccl_port,
         }
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         super().validate_before_infrastructure(server_args)
         resolved = resolved_view(server_args)
+        if (
+            current_platform.is_npu()
+            and resolved.tp_size > 1
+            and (
+                resolved.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+                or resolved.cuda_graph_config.prefill.backend
+                != CudaGraphBackend.DISABLED
+            )
+        ):
+            # CANN 9.1 corrupts the host heap when per-stream task queues and
+            # HCCL graph capture run together, so TP>1 graphs run without a
+            # host task queue.
+            if (
+                os.environ.get("TASK_QUEUE_ENABLE", "1") != "0"
+                or os.environ.get("ASCEND_LAUNCH_BLOCKING") == "1"
+            ):
+                raise ValueError(
+                    f"{self.model_name} NPU graphs with tp_size>1 require "
+                    "TASK_QUEUE_ENABLE=0 and ASCEND_LAUNCH_BLOCKING unset or 0 "
+                    "before starting the server"
+                )
+            else:
+                pass
+        else:
+            pass
         if not resolved.disable_radix_cache or resolved.chunked_prefill_size > 0:
             raise ValueError(
                 "Index-Translate requires a full, uncached multimodal prefill"
@@ -473,9 +505,12 @@ def create_executor(
     dtype: str,
     device: str | None = None,
     gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[TranslationRequest]:
-    return TranslationEngine().build(
+    return TranslationEngine(tp_rank=tp_rank, nccl_port=nccl_port).build(
         (
             str(resolve_index_package(model_path, server_args_overrides))
             if server_args_overrides and server_args_overrides.get("revision")
@@ -484,5 +519,5 @@ def create_executor(
         device=device,
         gpu_id=gpu_id,
         dtype=dtype,
-        server_args_overrides=server_args_overrides,
+        server_args_overrides={**(server_args_overrides or {}), "tp_size": tp_size},
     )
