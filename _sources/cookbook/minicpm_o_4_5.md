@@ -149,6 +149,15 @@ The output must not be blank and holds at most 3000 characters. The model reads 
 
 A client may declare the function in `session.tools` along with its other settings, as OpenAI Realtime clients do: `{"type": "function", "name": "delegate", "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}}`. The session calls `delegate` whether the client declares it or not, and refuses any other function and any `tool_choice` but `auto`, since the model alone decides when it hands off a task.
 
+## Audio encoder CUDA graphs
+
+On CUDA, the text and speech variants capture the audio encoder as CUDA graphs at startup and replay them for each batch. The default batch limit gives 24 graphs, about 0.5 GiB of GPU memory and 3 to 4 seconds of startup. A batch without a matching graph runs the eager encoder. The full-duplex session variant does not use these graphs. To run the encoder eagerly:
+
+```bash
+sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000 \
+  --audio_encoder.factory.enable_encoder_cuda_graph false
+```
+
 ## Speculative decoding
 
 On one CUDA GPU, the Thinker serves with its multimodal [DSpark draft](https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm) by default, at the revision `sglang_omni/speculative/draft_registry.py` pins, in the text and speech variants launched from `openbmb/MiniCPM-o-4_5`. The full-duplex session variant serves no draft. To serve without it:
