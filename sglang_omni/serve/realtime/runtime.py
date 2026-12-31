@@ -45,6 +45,8 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.host_load import report_host_load
+from sglang_omni.serve.realtime.lateness import UnitLatenessMonitor
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     OutputEvent,
@@ -174,6 +176,16 @@ class SessionRuntime:
         self.is_admitting: bool = False
         self.is_unit_in_flight: bool = False
         self.output_buffer = OutputBuffer(limits)
+        self.lateness = (
+            UnitLatenessMonitor(
+                self.session_id,
+                unit_ms=capabilities.native_unit_ms,
+                sample_rate_hz=capabilities.input_sample_rate_hz,
+            )
+            if capabilities.reports_unit_lateness
+            else None
+        )
+        self.host_load_task: asyncio.Task[None] | None = None
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
         self.close_task: asyncio.Task[None] | None = None
@@ -364,6 +376,14 @@ class SessionRuntime:
                 else:
                     pass
                 self.adapter = adapter
+                if self.lateness is not None:
+                    self.lateness.max_unanswered_units = adapter.max_unanswered_units
+                    if adapter.max_unanswered_units > 1:
+                        adapter.unit_answered = self.note_unit_answered
+                    else:
+                        pass
+                else:
+                    pass
                 if self.close_task is not None:
                     # Note (Junnan Li): Admission cleanup belongs to the closing owner; do not publish OPEN here.
                     return
@@ -510,6 +530,10 @@ class SessionRuntime:
             self.pending_pcm.extend(pcm)
             self.accepted_samples += len(pcm) // self.bytes_per_sample
             self.next_append_sequence += 1
+            if self.lateness is not None:
+                self.lateness.input_accepted(self.accepted_samples, time.monotonic())
+            else:
+                pass
             pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
                 pending_bytes_before + len(pcm)
@@ -615,7 +639,7 @@ class SessionRuntime:
                 else:
                     kept_inputs.append(pending_input)
             self.pending_ordered_inputs = kept_inputs
-            await self.adapter.cancel()
+            await self.adapter.cancel_at_input(self.accepted_samples)
             self.mark_activity()
 
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
@@ -1017,6 +1041,12 @@ class SessionRuntime:
                 else:
                     pass
                 self.processing_unit.set(unit)
+                if self.lateness is not None:
+                    self.lateness.unit_started(
+                        unit.start_sample + unit.real_samples, time.monotonic()
+                    )
+                else:
+                    pass
                 try:
                     consumption = (
                         0
@@ -1026,6 +1056,10 @@ class SessionRuntime:
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
+                if self.adapter.max_unanswered_units == 1:
+                    self.note_unit_answered()
+                else:
+                    pass
                 if isinstance(consumption, tuple):
                     consumed_samples, discarded_samples = consumption
                 else:
@@ -1167,8 +1201,34 @@ class SessionRuntime:
             pass
         await asyncio.shield(self.close_task)
 
+    def note_unit_answered(self) -> None:
+        if self.lateness is None or self.close_task is not None:
+            return
+        else:
+            self.lateness.unit_answered(
+                time.monotonic(), queued_output_bytes=self.output_buffer.queued_bytes
+            )
+        if self.lateness.is_behind and (
+            self.host_load_task is None or self.host_load_task.done()
+        ):
+            self.host_load_task = asyncio.create_task(
+                report_host_load(self.session_id, lambda: self.lateness.is_behind)
+            )
+        else:
+            pass
+
     async def run_close(self, reason: str, event_id: str | None = None) -> None:
         self.close_reason = reason
+        if self.lateness is not None:
+            logger.info(
+                f"Realtime session {self.session_id} pace: {self.lateness.summary()}"
+            )
+            if self.host_load_task is not None:
+                self.host_load_task.cancel()
+            else:
+                pass
+        else:
+            pass
         # Note (Junnan Li): Set CLOSING under the command lock, then release it: adapter
         # teardown can run a VAD callback that must observe CLOSING.
         async with self.command_lock:

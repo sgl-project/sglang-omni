@@ -205,6 +205,7 @@ class Questions:
                     "id": question_id,
                 }
             )
+            await self.hooks.on_question(text)
             answer = await pending
             # The task stood still while it waited, so the time that doubted words hold a send starts now.
             for part in [part for part, since in self.doubted if since >= asked_at]:

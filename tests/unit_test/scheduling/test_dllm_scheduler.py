@@ -482,12 +482,14 @@ def test_cfg_chunked_admission_rolls_back_and_retries(
 def test_dllm_releases_finished_step_before_idle(
     chunked_scheduler: DllmScheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The idle scheduler kept the finished request and its input and output tensors alive."""
+    """Completed steps kept tensors alive during offload and requests alive while idle."""
     scheduler = chunked_scheduler
     scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
     scheduler.waiting_queue.pop()
     request = weakref.ref(scheduler.waiting_queue[0])
     tensors: list[weakref.ReferenceType[torch.Tensor]] = []
+    worker_tensors: weakref.WeakSet[torch.Tensor] = weakref.WeakSet()
+    post_step = scheduler.post_step
 
     def generate(
         forward_batch: SimpleNamespace, *, batch: ScheduleBatch
@@ -498,8 +500,13 @@ def test_dllm_releases_finished_step_before_idle(
         else:
             pass
         tokens = torch.arange(scheduler.dllm_config.block_size)
+        worker_tensors.update([forward_batch.positions, tokens])
         tensors.extend([weakref.ref(forward_batch.input_ids), weakref.ref(tokens)])
         return GenerationBatchResult(next_token_ids=tokens)
+
+    def check_handoff(batch: ScheduleBatch) -> None:
+        post_step(batch)
+        assert not worker_tensors
 
     def idle(seconds: float) -> None:
         assert len(tensors) == 2
@@ -513,8 +520,11 @@ def test_dllm_releases_finished_step_before_idle(
     monkeypatch.setattr(
         dllm_scheduler_module.DllmForwardBatch,
         "init_new",
-        lambda batch, *args, **kwargs: SimpleNamespace(input_ids=batch.input_ids),
+        lambda batch, *args, **kwargs: SimpleNamespace(
+            input_ids=batch.input_ids, positions=torch.arange(batch.input_ids.numel())
+        ),
     )
+    monkeypatch.setattr(scheduler, "post_step", check_handoff)
     monkeypatch.setattr(dllm_scheduler_module, "time", SimpleNamespace(sleep=idle))
     with get_context().override_server_args(page_size=1, max_prefill_tokens=64):
         scheduler.start()

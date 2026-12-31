@@ -248,6 +248,12 @@ def build_sglang_thinker_request(
         )
     elif beam_width > 1 and bool(params.get("return_logprob")):
         raise ValueError("beam_width > 1 does not support logprobs")
+    elif (
+        beam_width > 1
+        and bool(params.get("enable_thinking"))
+        and bool(params.get("thinking_budget"))
+    ):
+        raise ValueError("beam_width > 1 does not support thinking_budget")
     else:
         pass
     temperature = params.get("temperature", 0.0 if beam_width > 1 else 1.0)
@@ -424,6 +430,7 @@ def make_thinker_scheduler_adapters(
     vocab_size: int,
     stage_name: str = THINKER_STAGE,
     canvas_mrope: bool = False,
+    has_draft: bool = False,
 ) -> tuple[
     Callable[[StagePayload], SGLangARRequestData],
     Callable[[SGLangARRequestData], StagePayload],
@@ -431,6 +438,18 @@ def make_thinker_scheduler_adapters(
     """Build model-specific StagePayload <-> scheduler adapters for thinker."""
 
     def request_builder(payload: StagePayload) -> SGLangARRequestData:
+        params = payload.request.params or {}
+        if (
+            has_draft
+            and params.get("enable_thinking")
+            and params.get("thinking_budget")
+        ):
+            # note (wilsonzheng0327): a drafted step is sampled before the tokens of the step before it are counted.
+            raise ValueError(
+                "Speculative decoding does not support thinking_budget. Unset it for this request, or serve without a draft."
+            )
+        else:
+            pass
         state = MiniCPMOPipelineState.from_dict(payload.data)
         req_data = build_sglang_thinker_request(
             state,
