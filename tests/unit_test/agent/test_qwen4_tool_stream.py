@@ -261,3 +261,64 @@ def test_interleaved_message_after_tool_output_rejoins_assistant_turn():
     assert msgs[2]["content"] == "Looking now."
     assert msgs[2]["tool_calls"][0]["function"]["name"] == "observe"
     assert msgs[3]["content"] == "AX TREE"
+
+
+def test_validate_and_normalize_tool_calls():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import validate_parsed_tool_calls
+
+    schemas = {
+        "observe": {
+            "type": "object",
+            "properties": {"max_depth": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+        "element_action": {
+            "type": "object",
+            "properties": {
+                "observation_id": {"type": "string"},
+                "element_id": {"type": "integer"},
+                "action": {"type": "string"},
+            },
+            "required": ["observation_id", "element_id", "action"],
+            "additionalProperties": False,
+        },
+    }
+    # Wrapper {"observe": {"max_depth": 3}} unwrapped -> valid
+    valid, err = validate_parsed_tool_calls(
+        [("observe", {"observe": {"max_depth": 3}})], schemas
+    )
+    assert err is None
+    assert valid == [("observe", '{"max_depth": 3}')]
+
+    # Alias element -> element_id
+    valid2, err2 = validate_parsed_tool_calls(
+        [("element_action", {"observation_id": "o1", "element": 4, "action": "press"})],
+        schemas,
+    )
+    assert err2 is None
+    assert '"element_id": 4' in valid2[0][1]
+
+    # Still-invalid extra property -> error message contains schema hint
+    _bad, err3 = validate_parsed_tool_calls(
+        [
+            (
+                "element_action",
+                {
+                    "observation_id": "o1",
+                    "element_id": 4,
+                    "action": "press",
+                    "extra": 1,
+                },
+            )
+        ],
+        schemas,
+    )
+    assert (
+        err3 is not None
+        and "failed validation" in err3
+        and "Exact parameter schema" in err3
+    )
+
+    # Unknown tool -> error lists valid tool names
+    _bad2, err4 = validate_parsed_tool_calls([("bogus_tool", {})], schemas)
+    assert err4 is not None and "Unknown tool" in err4 and "observe" in err4

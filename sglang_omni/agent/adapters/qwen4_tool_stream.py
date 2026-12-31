@@ -9,12 +9,14 @@ splits inside BPE pieces and never leaks thinking text into TTS or tool drafts.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
 from sglang_omni.agent.session import ItemKind, SessionState
 from sglang_omni.agent.tool_parser import StreamSegment, TextSegment, ToolCallSegment
+from sglang_omni.agent.validation import validate_json_value
 
 REPLACEMENT_CHAR = "\ufffd"
 VALID_ROLES = frozenset({"user", "assistant", "system", "tool"})
@@ -154,6 +156,107 @@ def build_qwen4_messages(
             pass
     flush_assistant_turn()
     return messages
+
+
+def normalize_tool_arguments(
+    tool_name: str,
+    arguments: Mapping[str, object],
+    schema: Mapping[str, object],
+) -> dict[str, object]:
+    """Normalize safe structural slips before JSON schema validation."""
+    args = {str(k): v for k, v in arguments.items()}
+    for _ in range(2):
+        unwrapped: dict[str, object] | None = None
+        val_named = args[tool_name] if len(args) == 1 and tool_name in args else None
+        val_args = args.get("arguments") if set(args.keys()) == {"arguments"} else None
+        if isinstance(val_named, Mapping):
+            unwrapped = {str(k): v for k, v in val_named.items()}
+        elif isinstance(val_args, Mapping):
+            unwrapped = {str(k): v for k, v in val_args.items()}
+        else:
+            pass
+        if unwrapped is not None:
+            args = unwrapped
+        else:
+            break
+
+    props_raw = schema.get("properties")
+    props: dict[str, object] = (
+        {str(k): v for k, v in props_raw.items()}
+        if isinstance(props_raw, Mapping)
+        else {}
+    )
+    if (
+        "element_id" in props
+        and "element_id" not in args
+        and "element" in args
+        and isinstance(args["element"], int)
+        and not isinstance(args["element"], bool)
+    ):
+        args["element_id"] = args.pop("element")
+    else:
+        pass
+    return args
+
+
+def validate_parsed_tool_calls(
+    calls: Sequence[tuple[str, dict[str, object]]],
+    schemas: Mapping[str, Mapping[str, object]],
+) -> tuple[list[tuple[str, str]], str | None]:
+    """Validate and serialize tool calls; return compact retry hint on error."""
+    if not calls:
+        return [], None
+    else:
+        pass
+    validated: list[tuple[str, str]] = []
+    for name, raw_args in calls:
+        schema = schemas.get(name)
+        if schema is None:
+            hint_schema = json.dumps(
+                {k: schemas[k].get("type") for k in list(schemas)[:25]},
+                ensure_ascii=False,
+            )
+            return [], (
+                f"Unknown tool {name!r}. Valid tool names include: "
+                f"{', '.join(sorted(schemas)[:24])}. Hint: {hint_schema[:400]}"
+            )
+        else:
+            pass
+        norm_args = normalize_tool_arguments(name, raw_args, schema)
+        err = validate_json_value(norm_args, schema, "$", 0)
+        if err is not None:
+            compact_schema = json.dumps(schema, ensure_ascii=False)
+            if len(compact_schema) > 1100:
+                compact_schema = compact_schema[:1100] + "..."
+            else:
+                pass
+            return [], (
+                f"Tool {name} arguments {json.dumps(raw_args, ensure_ascii=False)[:300]} "
+                f"failed validation: {err}. Exact parameter schema for {name}: "
+                f"{compact_schema}"
+            )
+        else:
+            pass
+        validated.append((name, json.dumps(norm_args, ensure_ascii=False)))
+    return validated, None
+
+
+SENTENCE_SPLIT_RE = re.compile(r"[^.!?\n]+[.!?]+(?:\s+|$)|[^\n]+\n|[^.!?\n]+$")
+
+
+def sentence_chunks(text: str) -> list[str]:
+    return [m.group(0) for m in SENTENCE_SPLIT_RE.finditer(text) if m.group(0).strip()]
+
+
+def build_retry_feedback(error_text: str) -> str:
+    return (
+        "INTERNAL VALIDATION FEEDBACK (not spoken by user): Your previous tool call "
+        "was rejected before dispatch and did not execute.\n"
+        f"Reason: {error_text}\n"
+        "Re-emit exactly one valid <tool_call> block now using the exact parameter names "
+        "and types from the schema. Do not wrap parameters inside the tool name. "
+        "Output ONLY the corrected <tool_call> block with no spoken text."
+    )
 
 
 @dataclass(frozen=True, kw_only=True)

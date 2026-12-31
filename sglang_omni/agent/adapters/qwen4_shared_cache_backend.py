@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -30,12 +31,15 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
     StreamTokenIds,
     ToolParseResult,
     build_qwen4_messages,
+    build_retry_feedback,
     normalize_chat_tools,
+    sentence_chunks,
+    validate_parsed_tool_calls,
 )
 from sglang_omni.agent.adapters.shared_cache_backend import SharedCacheAgentBackend
 from sglang_omni.agent.backend import AgentStreamSink
 from sglang_omni.agent.session import SessionState
-from sglang_omni.agent.tool_parser import TextSegment, ToolCallSegment
+from sglang_omni.agent.tool_parser import ToolCallSegment
 from sglang_omni.scheduling.shared_cache_async_frontend import SharedCacheAsyncLLM
 from sglang_omni.scheduling.shared_cache_scheduler import (
     SharedCacheBlock,
@@ -48,11 +52,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-1. Control macOS ONLY by emitting <tool_call> blocks. NEVER describe an action in speech instead of calling its tool in the same response.
-2. Use ONLY exact tool names from <tools>. There is no click or open_app tool: to press a button or menu item use element_action with action="press", observation_id, and element_id from the latest observe output.
-3. Always call observe first and re-observe after UI changes. Always pass fresh observation_id and element_id values copied exactly from the latest observe result.
-4. Be fast and silent while acting: when emitting a tool call, output ONLY the tool call block (no spoken preface, no explanation text). Speak in short English (one sentence max) ONLY when the user explicitly asks you to say something aloud or answer a question.
-5. When the task goal is achieved, call finish_task promptly. If you need to confirm completion aloud, keep it to one short sentence and call finish_task."""
+1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use ONLY exact tool names from <tools> and pass arguments directly as <parameter=arg_name> entries (never nest them under a parameter named after the tool).
+2. AX4 snapshots start with "# AX4 BEGIN {JSON}" whose header has observation_id, followed by nodes "- [id] AXRole ...". To act on an element use element_action with observation_id (string), element_id (integer from [id]), and action (e.g. "press" or "set_value" with value). After any action IDs are consumed: use the fresh snapshot returned by the action tool or call observe again before next element_id action.
+3. To open or focus a macOS app, use activate_app with its bundle_id (e.g. com.apple.Stickies for Stickies). For pixel actions click requires screen_id, x, y from element bounds. type_text types into the currently focused control (focus an element first if needed).
+4. Be silent and fast while acting: when emitting a tool call, output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English (one sentence) ONLY when answering a question the user asked you to answer by voice. Note the say tool text is not heard by the user.
+5. Once the goal is achieved, call finish_task promptly."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -164,6 +168,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         )
         self.chat_tools: list[dict[str, object]] = []
         self.allowed_tool_names: set[str] = set()
+        self.tool_schemas: dict[str, dict[str, object]] = {}
+        self.max_internal_retries = 2
         self.cua_system_addendum = CUA_SYSTEM_ADDENDUM
         self.extra_instructions = ""
         self.snapshot_provider: SnapshotProvider | None = None
@@ -177,6 +183,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "invalid_drafts": 0,
             "stale_skips": 0,
             "tool_names_normalized": 0,
+            "internal_schema_retries": 0,
+            "schema_rejected_after_retries": 0,
         }
 
     def normalize_tool_name(self, raw_name: str) -> str:
@@ -208,6 +216,18 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         instructions: str,
     ) -> None:
         self.chat_tools = normalize_chat_tools(tools)
+        self.tool_schemas = {}
+        for entry in tools:
+            name = entry.get("name")
+            params = entry.get("parameters")
+            if isinstance(name, str) and name:
+                self.tool_schemas[name] = (
+                    dict(params)
+                    if isinstance(params, dict)
+                    else {"type": "object", "properties": {}}
+                )
+            else:
+                pass
         self.allowed_tool_names = {
             str(t.get("name"))
             for t in tools
@@ -373,35 +393,148 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             if prior_branch_blocks
             else await self.llm.create_block()
         )
-        blocks = [*root_blocks, out_block]
-        self.view_blocks[view_id] = blocks
+        decode_blocks = [*root_blocks, out_block]
+        self.view_blocks[view_id] = decode_blocks
         self.track_block(out_block, session_id)
 
-        prompt_out = await asyncio.wait_for(
-            asyncio.shield(
-                self.llm.prefill_block(
-                    self.gen_prompt_ids,
-                    cache_view=SharedCacheView(root_blocks),
-                    write_to=out_block,
-                    return_logits=True,
-                )
-            ),
-            timeout=120.0,
-        )
-        if prompt_out.logits is None:
-            raise RuntimeError("Generation prompt prefill returned no logits")
-        else:
-            pass
+        last_feedback = ""
+        total_steps = 0
+        emitted_actions_this_turn = 0
+        emitted_text_parts: list[str] = []
+        last_invalid_count = 0
 
+        for attempt in range(self.max_internal_retries + 1):
+            if attempt == 0:
+                prompt_out = await asyncio.wait_for(
+                    asyncio.shield(
+                        self.llm.prefill_block(
+                            self.gen_prompt_ids,
+                            cache_view=SharedCacheView(root_blocks),
+                            write_to=out_block,
+                            return_logits=True,
+                        )
+                    ),
+                    timeout=120.0,
+                )
+                logits = prompt_out.logits
+            else:
+                fb_ids = list(
+                    self.encoder.render_tokens(
+                        [{"role": "user", "content": last_feedback}],
+                        tools=None,
+                        add_generation_prompt=True,
+                        reasoning_effort=self.reasoning_effort,
+                    )
+                )
+                fb_block = await self.llm.create_block()
+                fb_out = await asyncio.wait_for(
+                    asyncio.shield(
+                        self.llm.prefill_block(
+                            fb_ids,
+                            cache_view=SharedCacheView(decode_blocks),
+                            write_to=fb_block,
+                            return_logits=True,
+                        )
+                    ),
+                    timeout=120.0,
+                )
+                decode_blocks = [*decode_blocks, fb_block]
+                self.view_blocks[view_id] = decode_blocks
+                self.track_block(fb_block, session_id)
+                logits = fb_out.logits
+
+            if logits is None:
+                raise RuntimeError("Generation prefill returned no logits")
+            else:
+                pass
+
+            parser, raw_calls, steps = await self.run_decode_attempt(
+                decode_blocks, out_block, logits
+            )
+            total_steps += steps
+            last_invalid_count = len(parser.invalid_drafts)
+            self.stats["invalid_drafts"] += last_invalid_count
+
+            clean_calls = [(self.normalize_tool_name(n), args) for n, args in raw_calls]
+            validated: list[tuple[str, str]] = []
+            err: str | None = None
+            if clean_calls:
+                validated, err = validate_parsed_tool_calls(
+                    clean_calls, self.tool_schemas
+                )
+            else:
+                pass
+            if not validated and err is None and parser.invalid_drafts:
+                err = "Malformed tool call: " + parser.invalid_drafts[0]
+            else:
+                pass
+
+            full_text = "".join(parser.text_parts).strip()
+            if validated:
+                if full_text:
+                    emitted_text_parts.append(full_text)
+                    await sink.emit_text(full_text, epoch)
+                else:
+                    pass
+                for v_name, v_args_json in validated:
+                    self.stats["actions_emitted"] += 1
+                    emitted_actions_this_turn += 1
+                    await sink.emit_action(
+                        v_name,
+                        v_args_json,
+                        f"act_{uuid4().hex}",
+                        f"call_{uuid4().hex}",
+                        epoch,
+                    )
+                break
+            elif not raw_calls and not parser.invalid_drafts:
+                for chunk in sentence_chunks(full_text):
+                    emitted_text_parts.append(chunk)
+                    await sink.emit_text(chunk, epoch)
+                break
+            else:
+                last_feedback = build_retry_feedback(
+                    err or "Unknown tool draft validation failure"
+                )
+                if attempt < self.max_internal_retries:
+                    self.stats["internal_schema_retries"] += 1
+                    logger.warning(
+                        f"[Qwen4Retry] session={session_id} attempt={attempt + 1} "
+                        f"retrying invalid draft: {(err or '')[:180]}"
+                    )
+                    continue
+                else:
+                    self.stats["schema_rejected_after_retries"] += 1
+                    logger.warning(
+                        f"[Qwen4Retry] giving up after retries session={session_id}: "
+                        f"{(err or '')[:200]}"
+                    )
+                    break
+
+        self.stats["turns_generated"] += 1
+        logger.info(
+            f"[Qwen4Turn] session={session_id} epoch={epoch} steps={total_steps} "
+            f"actions={emitted_actions_this_turn} "
+            f"invalid_drafts={last_invalid_count} "
+            f"text={''.join(emitted_text_parts)[:240]!r}"
+        )
+
+    async def run_decode_attempt(
+        self,
+        decode_blocks: list[SharedCacheBlock],
+        out_block: SharedCacheBlock,
+        logits: object,
+    ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
         parser = Qwen4StreamParser(
             self.control_ids,
             self.decode_ids,
             self.parse_tool_tokens,
             reasoning_effort=self.reasoning_effort,
         )
+        raw_calls: list[tuple[str, dict[str, object]]] = []
         tok = int(
             await self.llm.sample(
-                prompt_out.logits,
+                logits,
                 temperature=self.sampling_params.temperature,
                 top_p=self.sampling_params.top_p,
                 top_k=self.sampling_params.top_k,
@@ -409,24 +542,21 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         )
         steps = 0
         ctx = SharedCacheContext(
-            cache_view=SharedCacheView(blocks), output_block=out_block
+            cache_view=SharedCacheView(decode_blocks), output_block=out_block
         )
         while steps < self.max_new_tokens and tok not in self.stop_token_ids:
             steps += 1
             self.stats["tokens_decoded"] += 1
             for seg in parser.feed(tok):
-                if isinstance(seg, TextSegment):
-                    await sink.emit_text(seg.text, epoch)
-                elif isinstance(seg, ToolCallSegment):
-                    self.stats["actions_emitted"] += 1
-                    clean_name = self.normalize_tool_name(seg.name)
-                    await sink.emit_action(
-                        clean_name,
-                        seg.arguments_json,
-                        f"act_{uuid4().hex}",
-                        f"call_{uuid4().hex}",
-                        epoch,
-                    )
+                if isinstance(seg, ToolCallSegment):
+                    try:
+                        decoded_args = json.loads(seg.arguments_json)
+                    except json.JSONDecodeError:
+                        decoded_args = {}
+                    if isinstance(decoded_args, dict):
+                        raw_calls.append((seg.name, decoded_args))
+                    else:
+                        pass
                 else:
                     pass
             if parser.done:
@@ -445,20 +575,13 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     timeout=60.0,
                 )
             )
-
         for seg in parser.finish():
-            if isinstance(seg, TextSegment):
-                await sink.emit_text(seg.text, epoch)
+            if isinstance(seg, ToolCallSegment):
+                decoded_args = json.loads(seg.arguments_json)
+                if isinstance(decoded_args, dict):
+                    raw_calls.append((seg.name, decoded_args))
+                else:
+                    pass
             else:
                 pass
-        self.stats["invalid_drafts"] += len(parser.invalid_drafts)
-        self.stats["turns_generated"] += 1
-        full_text = "".join(parser.text_parts)
-        logger.info(
-            f"[Qwen4Turn] session={session_id} epoch={epoch} steps={steps} "
-            f"reasoning_tokens={parser.reasoning_token_count} "
-            f"actions={parser.tool_calls_emitted} "
-            f"invalid_drafts={len(parser.invalid_drafts)} "
-            f"text={full_text[:240]!r} "
-            f"invalid_preview={parser.invalid_drafts[:2]!r}"
-        )
+        return parser, raw_calls, steps
