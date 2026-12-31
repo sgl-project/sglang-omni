@@ -63,6 +63,8 @@ type sessionState struct {
 	// Detached answers finish into history without taking over the voice panel.
 	detachedAnswers map[string]bool
 	boxDictationID  string
+	boxDictationAsk bool // the dictation into the box is the next instruction (boxAskNext)
+	boxAskSend      bool // and the user has sent it: it goes when all of it is heard
 	// answer is the answer card: open while a result waits there.
 	answer answerCard
 	// box is Rewrite's card with the input box (rewrite_box.go): the
@@ -84,6 +86,7 @@ type sessionState struct {
 	// due), boxHeld keeping one whose earlier numbers still convert.
 	boxSeq, boxNext int
 	boxHeld         map[int]boxLanding
+	boxReads        map[int]*boxRead // the inputs being read, by their boxSeq
 	// under is the card a new session took the place of: it comes back
 	// when that session leaves no card (resurface, #4013).
 	under answerCard
@@ -234,6 +237,7 @@ func (a *app) openSessions() {
 		BoxInput:          a.boxShare.load,
 		BoxAutoSuppressed: func() (bool, bool) { return a.boxShare.automaticSuppressed() },
 		BoxReview:         a.boxShare.waitForReview,
+		BoxSent:           a.boxShare.takeSend,
 		Resolve:           resolve,
 		ResolveASR:        resolveASR,
 		ResolveLLM:        resolveLLM,
@@ -320,12 +324,18 @@ func (a *app) sessionChanged(s session.Snapshot) {
 				a.box.selection = s.Selection
 			}
 			if s.Spoken != "" {
+				if a.box.instruction == "" {
+					a.box.held = "" // it is on its way
+				}
 				a.box.instruction = s.Spoken
 			}
 		}
 		if s.ID == a.box.sending && s.ImagePreviewKind == "window" && len(s.ImagePreview) > 0 &&
 			(was.ID != s.ID || was.ImagePreviewKind != "window" || len(was.ImagePreview) == 0) {
 			a.box.shown = true
+		}
+		if a.box.sent == nil && a.boxSent() {
+			a.boxTakeTurn() // what comes into the composer from now on is the next turn's
 		}
 		a.boxSync() // the box's lines follow its session
 	}
@@ -361,8 +371,13 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		return
 	}
 	if s.ID != "" && s.ID == a.boxDictationID {
-		a.boxDictationID = ""
-		if s.State == session.Done && s.Result != "" && a.box.open {
+		ask, send := a.boxDictationAsk, a.boxAskSend
+		a.boxDictationID, a.boxDictationAsk, a.boxAskSend = "", false, false
+		switch {
+		case s.State != session.Done || !a.box.open: // lost or cancelled speech sends nothing: what is typed waits
+		case ask:
+			a.boxAskHeard(s.Result, send)
+		case s.Result != "":
 			a.insertBoxDictation(s.Result)
 		}
 	}
@@ -422,8 +437,8 @@ func (a *app) sessionEnded(s session.Snapshot) {
 	}
 	quiet := a.boxEnded(s)
 	back := a.resurface()
-	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task {
-		a.followUp = "" // a follow-up that ended without an answer: the card keeps the last one
+	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task && a.box.instruction == "" && a.box.held == "" {
+		a.followUp = "" // a follow-up that ended with nothing to ask again: the card keeps the last answer
 	}
 	if s.Note && s.State == session.Done && s.Result != "" {
 		a.loadNotes() // notes_page.go: the page shows it

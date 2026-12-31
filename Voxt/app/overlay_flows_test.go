@@ -148,7 +148,11 @@ func overlayFlows() []ovFlowCase {
 	long := "We are moving the release to Thursday, to finish the onboarding and the history page first, and then the translation card."
 	two := func(t *testing.T, opts string, kind, said string, chat *fakeChat, set func(*settings.Settings)) *ovFlow {
 		s, keys, _ := fileSetup(t, said, chat)
-		ev := script(t, hotkeyLine(0, kind+"/0", proto.PhaseTrigger), hotkeyLine(500, kind+"/0", proto.PhaseTrigger))
+		stop := kind + "/0"
+		if kind == "rewrite" {
+			stop = "finish" // Return sends
+		}
+		ev := script(t, hotkeyLine(0, kind+"/0", proto.PhaseTrigger), hotkeyLine(500, stop, proto.PhaseTrigger))
 		a := newSessionApp(t, opts+ev, func(st *settings.Settings) {
 			s(st)
 			flowSettings(st)
@@ -206,7 +210,7 @@ func overlayFlows() []ovFlowCase {
 		{"follow-up", func(t *testing.T) *ovFlow {
 			chat := &fakeChat{texts: []string{`{"title":"Release","content":"` + long + `"}`, "Thursday: onboarding, history, then the card."}, delay: 150 * time.Millisecond}
 			s, keys, tr := fileSetup(t, "write that the release moves to thursday", chat)
-			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 			a := newSessionApp(t, ev, func(st *settings.Settings) { s(st); flowSettings(st) }, keys)
 			a.pump("the answer", func() bool { return a.sess.State.Ended() })
 			f := &ovFlow{a: a}
@@ -218,7 +222,7 @@ func overlayFlows() []ovFlowCase {
 				return a.sess.ID != first && a.sess.State == session.Recording && !a.sess.HeardAt.Before(a.sess.StartedAt)
 			})
 			time.Sleep(400 * time.Millisecond)
-			a.stopSession() // Done
+			a.boxSend() // Done
 			f.run("the follow-up's end", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
 			f.run("settle", func() bool { return true })
 			return f

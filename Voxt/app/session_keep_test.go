@@ -36,7 +36,7 @@ func rewriteScript(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "selection")
 	selectNow(t, path, chatA)
-	return helpertest.Opt("selection-file", path) + "," + script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	return helpertest.Opt("selection-file", path) + "," + script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 }
 
 // savedDoc is the store's sessions document, "" when there is none.
@@ -134,7 +134,7 @@ func TestSessionsSurviveRestart(t *testing.T) {
 		t.Fatalf("Continue did nothing: %+v", a.answer)
 	}
 	a.pump("the follow-up's audio", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-	a.stopSession()
+	a.boxSend()
 	a.pump("the follow-up's answer", func() bool { return a.sess.State.Ended() && a.answer.text == "three" })
 	if len(a.answer.turns) != 2 {
 		t.Fatalf("follow-up: %d turns", len(a.answer.turns))

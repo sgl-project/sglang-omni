@@ -10,9 +10,9 @@ struct ClipboardImage {
 
     static func read(_ p: ClipboardImageParams, from clipboard: PasteClipboard) async -> ClipboardImageResult {
         let source = await onMain { Self.source(from: clipboard) }
-        let result = await ClipboardPicture.image(types: source.types, file: source.file,
-                                                  maxSide: screenSide(p.maxSide), dataForType: source.data)
-        return ClipboardImageResult(jpeg: result.image.flatMap(ScreenWindow.jpeg), tooLarge: result.tooLarge ? true : nil)
+        let image = await ClipboardPicture.image(types: source.types, file: source.file,
+                                                 maxSide: screenSide(p.maxSide), dataForType: source.data)
+        return ClipboardImageResult(jpeg: image.flatMap(ScreenWindow.jpeg))
     }
 
     @MainActor private static func source(from clipboard: PasteClipboard) -> ClipboardImage {
