@@ -543,14 +543,22 @@ SUBMITS = (
 TEXT_INPUTS = (
     "input:not([type=checkbox]):not([type=radio]):not([type=reset]):not([type=button])"
 )
+# The controls from which Enter submits their form in Chromium: a select, and every input but a plain button, a reset
+# button and the color and file kinds, which open a picker. A text area and an editable region take the line break.
+# A select that shows one line does so on macOS; elsewhere Enter opens its list.
+# Only from a field that takes text is the first submit button the one: when it is disabled, nothing is pressed. The
+# other controls press the first one that is not disabled, and without one their Enter does not submit.
+ENTER_SUBMITS = "input:not([type=reset]):not([type=button]):not([type=color]):not([type=file]),select"
 # Note (Shichang Liao): Enter in a field uses the first associated submit button in tree order, even outside the form.
 PRESS_TARGET_JS = (
     f"{PRESSED_JS}{BUTTON_LABEL_JS}const pressTarget=(e,enter,click)=>{{const submits='{SUBMITS}';"
     "if(click)e=buttonLabel(e)?.control||e;"
-    f"const field=enter&&e?.matches('{TEXT_INPUTS}')&&!e.matches(submits);"
-    "const form=field||e?.matches(submits)?e.form:null;"
-    "const target=field&&form?[...form.getRootNode().querySelectorAll(submits)]"
-    f".find(control=>control.form===form):up(e,'{BUTTONS}')||made(e);"
+    f"const field=enter&&e?.matches('{ENTER_SUBMITS}')&&!e.matches(submits);"
+    "const text=field&&/^(text|search|email|url|tel|password|number)$/.test(e.type);"
+    "const first=field&&e.form?[...e.form.getRootNode().querySelectorAll(submits)]"
+    ".find(control=>control.form===e.form&&(text||!control.matches(':disabled'))):null;"
+    "const form=text||first||e?.matches(submits)?e.form:null;"
+    f"const target=field&&form?first:up(e,'{BUTTONS}')||made(e);"
     "return {target,form}};"
 )
 # Whether the field is an input that the page says searches: of a search kind, or in a form that names GET as its method.
