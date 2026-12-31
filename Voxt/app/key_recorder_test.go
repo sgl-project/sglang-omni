@@ -10,7 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // shortcutsTester is Settings → Shortcuts; later holds what is due later.
@@ -37,13 +39,13 @@ func noteKeys(a *app) string { return a.lib.settings.Get().Features.Note.Keys }
 // A click records in place; free keys are saved and leave the recorder.
 func TestKeyRecorder(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Save a note Type shortcut…") {
 		t.Fatalf("not recording: %+v, %q", a.keyRec, tt.Texts())
 	}
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
 	frames(tt)
-	if noteKeys(a) != "Control+Shift+Command+K" || a.keyRec.ID != "" || !hasExact(tt, "⌃⇧⌘K") {
+	if noteKeys(a) != "Control+Shift+Command+K" || a.keyRec.ID != "" || !hasExact(tt, uitext.HotkeyText("Control+Shift+Command+K")) {
 		t.Fatalf("saved %q, %+v", noteKeys(a), a.keyRec)
 	}
 }
@@ -55,15 +57,15 @@ func TestKeyRecorderRefuses(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerDouble}}
 	})
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	for _, press := range []struct {
 		mods ui.Modifiers
 		key  ui.Key
 		says string
 	}{
 		{ui.Ctrl | ui.Alt, ui.KeyT, "Used by Translate"}, // pressed twice, but a key is one feature's
-		{ui.Super, ui.KeySpace, "Used by macOS"},
-		{0, ui.KeyA, "Add ⌃, ⌥, ⇧ or ⌘"},
+		{ui.Super, ui.KeySpace, "Used by " + uitext.SystemName()},
+		{0, ui.KeyA, i18n.Platform("Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win")},
 		{0, ui.KeyContextMenu, "Can’t use that key"},
 	} {
 		tt.Key(press.mods, press.key)
@@ -89,7 +91,7 @@ func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
 	conflictPeers(t, a)
 	a.scPrompt = nil
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
 	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, "Used by Auralink") {
@@ -106,7 +108,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		"another key": func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Second keys and press style") },
 	} {
 		a, tt, later := shortcutsTester(t)
-		clickControl(t, tt, "Save a note Right ⌘")
+		clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 		leave(a, tt, later)
 		frames(tt)
 		if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote {
@@ -114,7 +116,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		}
 	}
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
 	if noteKeys(a) != "" || a.keyRec.ID != "" || !hasExact(tt, "Not set") {
@@ -170,7 +172,7 @@ func TestKeyRecorderHelper(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	frames(tt)
 	if got := strings.Join(calls, " "); got != "pause record record resume" || noteKeys(a) != "RightOption+Space" {
 		t.Errorf("calls %q, saved %q", got, noteKeys(a))
@@ -187,7 +189,7 @@ func TestTranscribeMouseButton(t *testing.T) {
 	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Transcribe Right ⌥")
+	clickControl(t, tt, "Transcribe "+uitext.HotkeyText(settings.DefaultTranscribe))
 	frames(tt)
 	if b, _ := json.Marshal(a.hotkeyPlan().Bindings[0]); string(b) != `{"id":"transcribe/0","modifiers":{},"button":3,"behavior":"tap"}` {
 		t.Errorf("sent the helper %s", b)
@@ -223,7 +225,7 @@ func TestKeyRecorderNoAccessibility(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Save a note "+uitext.HotkeyText(settings.DefaultNote))
 	tt.Key(ui.Alt, ui.KeySpace)
 	frames(tt)
 	if noteKeys(a) != "Option+Space" {

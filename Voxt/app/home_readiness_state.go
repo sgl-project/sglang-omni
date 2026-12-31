@@ -56,10 +56,10 @@ func buildHomeReadinessList(translator *i18n.Translator, features settings.Featu
 		out = append(out, homeReadinessViewState{Key: "home-mic", Title: translator.T("Microphone"), OK: true, Text: translator.T("Allowed")})
 	case input.Microphone == permission.NotDetermined:
 		out = append(out, homeReadinessViewState{Key: "home-mic", Title: translator.T("Microphone"), Kind: "info",
-			Text: translator.T("macOS asks for the microphone the first time you record."), Action: translator.T("Ask now"), Fix: homeFixMicrophone})
+			Text: i18n.PlatformFor(translator, "macOS asks for the microphone the first time you record.", "Check microphone access in Windows Settings before recording."), Action: translator.T("Ask now"), Fix: homeFixMicrophone})
 	default:
 		out = append(out, homeReadinessViewState{Key: "home-mic", Title: translator.T("Microphone"), Kind: "error",
-			Text: translator.T("Voxt does not have microphone access. Allow it in System Settings."), Action: translator.T("Open Permissions"), Fix: homeFixPermissions})
+			Text: i18n.PlatformFor(translator, "Voxt does not have microphone access. Allow it in System Settings.", "Voxt cannot access the microphone. Allow desktop apps to use it in Windows Settings."), Action: translator.T("Open Permissions"), Fix: homeFixPermissions})
 	}
 	switch {
 	case !input.PermissionsChecked:

@@ -1,5 +1,5 @@
 {"to":"helper","msg":{"id":"c20","method":"textio.focus"}}
-{"to":"app","msg":{"id":"c20","result":{"pid":812,"app":{"pid":812,"bundleId":"com.tinyspeck.slackmacgap","name":"Slack"},"role":"AXTextArea","editable":true,"selection":{"location":12,"length":5},"valueLength":40}}}
+{"to":"app","msg":{"id":"c20","result":{"pid":812,"app":{"pid":812,"bundleId":"com.tinyspeck.slackmacgap","name":"Slack"},"role":"AXTextArea","editable":true,"selection":{"location":12,"length":5,"field":"opaque-field"},"valueLength":40}}}
 {"to":"helper","msg":{"id":"c21","method":"textio.focus"}}
 {"to":"app","msg":{"id":"c21","result":{"pid":530,"app":{"pid":530,"bundleId":"com.apple.finder","name":"Finder"},"editable":false,"valueLength":0,"error":"no focused element"}}}
 {"to":"helper","msg":{"id":"c29","method":"textio.focus"}}

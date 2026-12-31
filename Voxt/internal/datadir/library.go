@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
@@ -60,7 +61,7 @@ func StageImport(ctx context.Context, dataDir, src string, importKeys bool) erro
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tmp, err := os.MkdirTemp(dataDir, ".voxt-stage-")
+	tmp, err := privatefile.TempDir(dataDir, ".voxt-stage-")
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *
 	if err := standalone(ctx, db, nil); err != nil {
 		return err
 	}
-	tmp, err := os.MkdirTemp(dir, ".voxt-preserve-")
+	tmp, err := privatefile.TempDir(dir, ".voxt-preserve-")
 	if err != nil {
 		return err
 	}
@@ -195,6 +196,9 @@ func replaceLibrary(ctx context.Context, dir, staged string, want []byte, keys *
 		return err
 	}
 	if err := standalone(ctx, db, nil); err != nil {
+		return err
+	}
+	if err := privatefile.Seal(snap); err != nil {
 		return err
 	}
 	before := filepath.Join(dir, BeforeImport)

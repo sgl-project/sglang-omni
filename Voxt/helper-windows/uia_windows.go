@@ -150,6 +150,8 @@ func readField(element *comObject) fieldReading {
 	}
 	pattern, err := currentPattern(element, patternText, &interfaceTextPattern)
 	if err != nil {
+		// The initial binding and every pre-insertion check use this same path.
+		reading.selection = classicEditSelection(element, reading.value)
 		return reading
 	}
 	defer pattern.release()
@@ -254,6 +256,14 @@ func focusResult(automation *comObject) (proto.FocusResult, error) {
 	if err != nil {
 		return proto.FocusResult{}, err
 	}
+	// An element a program serves itself, as Voxt's own cards do, can say
+	// no process: it is the front window's, whose process Go compares
+	// with its own to bring the session's app back before a paste.
+	if identity.processID == 0 {
+		if front, frontErr := frontmostApp(); frontErr == nil {
+			identity.processID = front.PID
+		}
+	}
 	app := appForProcess(uint32(identity.processID))
 	result := proto.FocusResult{
 		PID:      identity.processID,
@@ -272,7 +282,8 @@ func focusResult(automation *comObject) (proto.FocusResult, error) {
 		result.ValueLength = reading.text.length
 	}
 	if reading.selection.available {
-		result.Selection = &proto.TextRange{Location: reading.selection.location, Length: reading.selection.length}
+		result.Selection = &proto.TextRange{Location: reading.selection.location, Length: reading.selection.length,
+			Field: fieldToken(element, identity, reading.selection)}
 	}
 	return result, nil
 }

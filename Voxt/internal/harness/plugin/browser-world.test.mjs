@@ -48,7 +48,9 @@ test('a step touches only the read it belongs to', () => {
 
 test('shadow roots, frames, controls without a role and long lists are seen in a real page', { skip: process.env.VOXT_TEST_CHROME !== '1', timeout: 60000 }, async t => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-world-test-'))), original = process.env.HOME;
+    const userProfile = process.env.USERPROFILE;
     process.env.HOME = home;
+    process.env.USERPROFILE = home; // os.homedir on Windows
     const server = createServer((req, res) => {
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
         const frame = req.url.slice(1);
@@ -76,6 +78,8 @@ test('shadow roots, frames, controls without a role and long lists are seen in a
         server.closeAllConnections();
         server.close();
         process.env.HOME = original;
+        if (userProfile === undefined) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = userProfile;
         rmSync(home, { recursive: true, force: true, maxRetries: 3 });
     });
     const base = 'http://127.0.0.1:' + server.address().port + '/', signal = AbortSignal.timeout(50000);

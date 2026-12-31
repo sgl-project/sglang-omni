@@ -45,7 +45,8 @@ type sgliveBar struct {
 		gone        chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
-		startNotice int // the starting notice's sequence; 0: none
+		runErr      error // the cause of a restartable failure, for a change of language
+		startNotice int   // the starting notice's sequence; 0: none
 	}
 	sgliveEdits  []func(*settings.SGLive)
 	sgliveSave   <-chan struct{} // closed when the last edit has been written
@@ -146,6 +147,7 @@ func (a *app) openSGLive(mic bool) {
 				if start == b.start {
 					stop()
 					b.process = nil
+					b.runErr = err
 					a.sgliveStopped(sgliveTroubleOf(err))
 				}
 			})
@@ -369,7 +371,33 @@ func (a *app) clearSGLiveStartNotice() {
 	a.bar.startNotice = 0
 }
 
+// refreshSGLiveText updates the existing notice without restarting its timer.
+// The page keeps the problem after the notice disappears.
+func (a *app) refreshSGLiveText() {
+	b, n := &a.bar, a.notice
+	if trouble := sgliveTroubleOf(b.runErr); trouble != nil {
+		b.view.Problem = trouble.text
+	}
+	if n == nil {
+		return
+	}
+	text := n.text
+	switch {
+	case n.seq == b.startNotice && n.info:
+		text = i18n.T("SGLive is starting…")
+	case n.action == actionSGLiveAgain && b.view.Action == actionSGLiveAgain:
+		text = b.view.Problem
+	}
+	if n.text != text {
+		n.text = text
+		a.overlayRestyle()
+	}
+}
+
 func (a *app) showSGLive(view sgliveView) {
+	if view.Action != actionSGLiveAgain {
+		a.bar.runErr = nil
+	}
 	if was := a.bar.view; was != view {
 		a.bar.view = view
 		a.buildTrayMenu()

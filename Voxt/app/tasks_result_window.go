@@ -194,16 +194,21 @@ func (a *app) drawTaskResults() {
 		return
 	}
 	area := a.overlayArea()
+	scale := a.prefs.Appearance.Scale
 	if n.frame.Width > 0 && a.overlayNative() {
-		area = mygo.Screen.DisplayMatching(n.frame).WorkArea
+		area = mygo.Screen.DisplayMatching(scaledCardFrame(n.frame, n.scale)).WorkArea
 	}
-	frame := taskResultFrame(area, len(n.rows))
+	frame := taskResultFrame(overlayLayoutArea(area, scale), len(n.rows))
 	// Keep the current stack where it was dragged until all rows go away.
 	if n.frame.Width > 0 {
 		frame.X, frame.Y = n.frame.X, n.frame.Y
-		frame = a.onScreen(frame, area)
+	} else {
+		// The 16-DIP inset belongs to the screen, outside the scaled content.
+		pad := scaledCardFrame(mygo.Rectangle{Width: layout.Pad}, scale).Width
+		frame.X = area.X + area.Width - 16 + pad - scaledCardFrame(frame, scale).Width
+		frame.Y = area.Y + 16 - pad
 	}
-	scale := a.prefs.Appearance.Scale
+	frame = a.onScreen(frame, area)
 	resize := n.frame != frame || n.scale != scale
 	n.frame, n.scale = frame, scale
 	if !a.overlayNative() {

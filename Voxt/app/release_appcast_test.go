@@ -118,6 +118,9 @@ func TestVoxt2FeedChannels(t *testing.T) {
 // release the installed apps resolve their feed to, as MyGo patch 0021
 // does, and fails when that is not the release just published.
 func TestVoxt2FeedOffers(t *testing.T) {
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("feed-offers reads the releases with jq, which is not installed here")
+	}
 	releases := `[
 		{"tag_name": "voxt-v2.1.3-beta.20261122.102", "draft": false, "prerelease": true},
 		{"tag_name": "v0.3.0", "draft": false, "prerelease": false},

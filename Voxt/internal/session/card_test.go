@@ -8,6 +8,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -106,6 +107,11 @@ func TestShowCard(t *testing.T) {
 					}
 					s.Features.Transcribe.Enhance = true
 				})
+				if tc.sel != "" {
+					// A Windows replacement must identify the selected field,
+					// even when the fake selection reader supplied the text.
+					h.text.focus.Selection = &proto.TextRange{Length: len([]rune(tc.sel)), Field: "slack-edit"}
+				}
 				id, err := h.m.Start(StartRequest{Kind: tc.kind, Target: slack, Previous: tc.previous})
 				if err != nil {
 					t.Fatal(err)

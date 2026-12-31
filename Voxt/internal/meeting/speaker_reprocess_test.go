@@ -293,3 +293,30 @@ func TestReprocessSavesShiftedSpeakerNames(t *testing.T) {
 		t.Fatalf("retranscribed rows: %+v", rows)
 	}
 }
+
+// TestContinueProcessingKeepsLiveSpeakers: Continue processing on a meeting
+// whose final pass failed lost the speakers labelled while it recorded (a
+// Windows meeting with live labels came back as one "Others" block), where
+// the first pass keeps them.
+func TestContinueProcessingKeepsLiveSpeakers(t *testing.T) {
+	ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 4, []string{"local"}, []string{"new first", "new second"})
+	cfg.Settings = func() settings.Meeting { return settings.Meeting{LiveSpeakers: true} }
+	live := []store.MeetingSegment{
+		{MeetingSeq: mt.Seq, Source: store.SegmentSystem, Speaker: "s1", EndMS: 2000, Text: "first", Final: true},
+		{MeetingSeq: mt.Seq, Idx: 1, Source: store.SegmentSystem, Speaker: "s2", StartMS: 2000, EndMS: 4000, Text: "second", Final: true},
+	}
+	if err := repo.AppendSegments(ctx, mt.Seq, live); err != nil {
+		t.Fatal(err)
+	}
+	mt.Status = store.MeetingInterrupted
+	if err := repo.UpdateMeeting(ctx, mt); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewManager(cfg).Reprocess(ctx, mt.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := repo.Meeting(ctx, mt.ID)
+	if remote := labeledSystemTrack(rows); err != nil || len(remote) != 2 || remote[0].Speaker != "s1" || remote[1].Speaker != "s2" {
+		t.Fatalf("rows %+v, err %v: want the live speakers s1 and s2", rows, err)
+	}
+}

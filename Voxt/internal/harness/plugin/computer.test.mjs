@@ -38,7 +38,8 @@ test('only fixed control actions; field contents stay literal', async () => {
 
 test('missing component, timeout and cancellation reject only the current call', async (t) => {
     const path = await stub(t, 'process.stdin.resume();');
-    const run = (cli, timeout, signal) => start([cli], timeout).run('test', 'Test', () => false, signal);
+    // Node runs the stub, as Electron runs the CLI script: also where a script cannot run itself.
+    const run = (cli, timeout, signal) => start([process.execPath, cli], timeout).run('test', 'Test', () => false, signal);
     await assert.rejects(run(path + '.missing', 2000, new AbortController().signal), /unavailable/);
     await assert.rejects(run(path, 50, new AbortController().signal), /unavailable/);
     const controller = new AbortController();
@@ -70,7 +71,7 @@ test('forward only explicit app consent, never a persistent grant', async (t) =>
       if ([42,43].includes(msg.id) && msg.result) send({id,result:{content:[{type:'text',text:msg.result.content?.decision ?? msg.result.action}]}});
     });`,
     );
-    const client = start([path]);
+    const client = start([process.execPath, path]);
     t.after(() => client.close());
     for (const allow of [false, true]) {
         let asks = 0;

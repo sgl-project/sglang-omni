@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,9 @@ func TestTaskTextKeepsCode(t *testing.T) {
 	if got := taskText("I read [a.txt](</private/x y/a.txt>) and wrote [b.txt](/tmp/b.txt)."); got != "I read a.txt and wrote b.txt." {
 		t.Errorf("links: %q", got)
 	}
+	if got := taskText(`I read [a.txt](<C:\Users\u\x y\a.txt>) and wrote [b.txt](C:/w/b.txt).`); got != "I read a.txt and wrote b.txt." {
+		t.Errorf("Windows paths: %q", got)
+	}
 }
 
 // TestTaskStates: each state in a word and a tone; an answer gives
@@ -87,7 +91,7 @@ func TestTasksFailuresInWords(t *testing.T) {
 		{harness.ReasonPath, "x", "Voxt blocked this change because the file path was unclear. Ask the task to use the full path without . or .. components.", ""},
 		{harness.ReasonVersion, "x", "Voxt could not save the original file. This edit was blocked.", taskFixContinue},
 		{harness.ReasonStop, "x", "Voxt could not confirm that all background processes stopped.", ""},
-		{harness.ReasonInstall, "x", "DeepSeek Harness is not on this Mac yet.", taskFixSetup},
+		{harness.ReasonInstall, "x", i18n.Platform("DeepSeek Harness is not on this Mac yet.", "DeepSeek Harness is not on this PC yet."), taskFixSetup},
 		{harness.ReasonKey, "x", "DeepSeek did not accept the API key.", taskFixKey},
 		{harness.ReasonBalance, "x", "The DeepSeek account has no balance left.", taskFixTopUp},
 		{harness.ReasonNetwork, "x", "Could not reach DeepSeek. Check the network.", taskFixContinue},
@@ -173,7 +177,7 @@ func TestTaskStepText(t *testing.T) {
 	for _, tt := range []struct{ tool, detail, want string }{
 		{"bash", "ls -la", "Runs ls -la"},
 		{"read", "/home/me/Voxt Tasks/notes/a.txt", "Reads notes/a.txt"},
-		{"write", "/home/me/Desktop/b.txt", "Writes ~/Desktop/b.txt"},
+		{"write", "/home/me/Desktop/b.txt", "Writes " + filepath.FromSlash("~/Desktop/b.txt")}, // the system's separators
 		{"edit", "c.txt", "Edits c.txt"},
 		{"apply_patch", `{"patch":"…"}`, "Edits files"},
 		{"grep", "TODO", "Looks for TODO"},
@@ -203,11 +207,13 @@ func TestTaskStepText(t *testing.T) {
 // patch and a write where files are run have no limits, and say so.
 func TestTaskAskWarns(t *testing.T) {
 	dir := t.TempDir()
-	script, plain := filepath.Join(dir, "run.sh"), filepath.Join(dir, "notes.txt")
+	script, plain := filepath.Join(dir, map[bool]string{false: "run.sh", true: "run.ps1"}[runtime.GOOS == "windows"]), filepath.Join(dir, "notes.txt")
 	if os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755) != nil || os.WriteFile(plain, []byte("x"), 0o644) != nil {
 		t.Fatal("no files")
 	}
-	in := taskStateInput{Dir: "/w", Home: "/Users/u"}
+	// A Windows path has its drive; slashes keep it plain in JSON.
+	drive := map[bool]string{true: "C:"}[runtime.GOOS == "windows"]
+	in := taskStateInput{Dir: filepath.FromSlash(drive + "/w"), Home: filepath.FromSlash(drive + "/Users/u")}
 	build := func(tool, input string) taskAskViewState {
 		ask := harness.Ask{ID: "1", Step: harness.Step{Tool: tool, Input: input}}
 		item := &taskItem{dir: in.Dir, snap: harness.Snapshot{Asks: []harness.Ask{ask}}}
@@ -220,17 +226,17 @@ func TestTaskAskWarns(t *testing.T) {
 		tool, args string
 		warns      bool
 	}{
-		{"write", `"file_path":"/Users/u/Documents/a.txt","content":"x"`, false},
-		{"edit", `"file_path":"/Users/u/notes/b.md","new_string":"y"`, false},
-		{"write", `"file_path":"` + plain + `","content":"x"`, false},
+		{"write", `"file_path":"` + drive + `/Users/u/Documents/a.txt","content":"x"`, false},
+		{"edit", `"file_path":"` + drive + `/Users/u/notes/b.md","new_string":"y"`, false},
+		{"write", `"file_path":"` + filepath.ToSlash(plain) + `","content":"x"`, false},
 		{"bash", `"command":"cp a ~/b"`, true},
 		{"apply_patch", `"patch":"*** a"`, true},
-		{"write", `"file_path":"/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
-		{"edit", `"file_path":"/Users/u/.ssh/config","new_string":"x"`, true},
-		{"write", `"file_path":"/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
-		{"write", `"file_path":"/Users/u/go/bin/check","content":"x"`, true},
-		{"write", `"file_path":"/Users/u/.local/bin/run","content":"x"`, true},
-		{"write", `"file_path":"` + script + `","content":"x"`, true}, // already runnable
+		{"write", `"file_path":"` + drive + `/Users/u/Library/LaunchAgents/x.plist","content":"x"`, true},
+		{"edit", `"file_path":"` + drive + `/Users/u/.ssh/config","new_string":"x"`, true},
+		{"write", `"file_path":"` + drive + `/Users/u/code/.git/hooks/pre-commit","content":"x"`, true},
+		{"write", `"file_path":"` + drive + `/Users/u/go/bin/check","content":"x"`, true},
+		{"write", `"file_path":"` + drive + `/Users/u/.local/bin/run","content":"x"`, true},
+		{"write", `"file_path":"` + filepath.ToSlash(script) + `","content":"x"`, true}, // already runnable
 	} {
 		if got := build(c.tool, "{"+c.args+`,"sandbox_permissions":"danger-full-access"}`); (got.Warning != "") != c.warns {
 			t.Errorf("%s %s: warning %q", c.tool, c.args, got.Warning)
@@ -240,7 +246,7 @@ func TestTaskAskWarns(t *testing.T) {
 	if got := build("bash", "{\"command\":\"echo \u202egnp.exe\\nrm -rf x\u200b\"}"); !strings.Contains(got.Command, "echo \\u{202e}gnp.exe\nrm -rf x\\u{200b}") {
 		t.Errorf("the command: %q", got.Command)
 	}
-	if got := build("write", `{"file_path":"/Users/u/Documents/a.txt","content":"one\ntwo"}`); got.Sentence != "It wants to write a.txt" || got.Where != "Outside the task folder: ~/Documents" || len(got.Preview) != 1 || got.Preview[0].Text != "one\ntwo" {
+	if got := build("write", `{"file_path":"`+drive+`/Users/u/Documents/a.txt","content":"one\ntwo"}`); got.Sentence != "It wants to write a.txt" || got.Where != "Outside the task folder: "+filepath.FromSlash("~/Documents") || len(got.Preview) != 1 || got.Preview[0].Text != "one\ntwo" {
 		t.Errorf("a write: %+v", got)
 	}
 }
@@ -259,13 +265,24 @@ func TestTaskRunsPathSpellings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(home, ".zshrc"), filepath.Join(docs, "notes.txt")); err != nil {
+	cases := map[string]bool{
+		"../.zshrc": true, filepath.Join(home, ".ZSHRC"): true, filepath.Join(docs, "report.md"): false, "report.md": false,
+	}
+	if runtime.GOOS == "windows" {
+		cases[filepath.Join(os.Getenv("SystemRoot"), "System32", "drivers", "etc", "hosts")] = true
+		cases[filepath.Join(home, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "x.lnk")] = true
+		cases[filepath.Join(home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")] = true
+	} else {
+		cases["/private/etc/hosts"], cases["/library/LaunchDaemons/x.plist"] = true, true
+	}
+	// A link elsewhere to ~/.zshrc is ~/.zshrc: Windows makes one only
+	// with the symbolic link privilege.
+	if err := os.Symlink(filepath.Join(home, ".zshrc"), filepath.Join(docs, "notes.txt")); err == nil {
+		cases[filepath.Join(docs, "notes.txt")] = true
+	} else if runtime.GOOS != "windows" {
 		t.Fatal(err)
 	}
-	for path, runs := range map[string]bool{
-		"/private/etc/hosts": true, "../.zshrc": true, filepath.Join(docs, "notes.txt"): true, "/library/LaunchDaemons/x.plist": true,
-		filepath.Join(home, ".ZSHRC"): true, filepath.Join(docs, "report.md"): false, "report.md": false,
-	} {
+	for path, runs := range cases {
 		if got := taskRunsPath(path, tasks, home); got != runs {
 			t.Errorf("%s: runs %v, want %v", path, got, runs)
 		}
@@ -493,10 +510,18 @@ func TestTaskComputerSetting(t *testing.T) {
 	}
 	tt.SetSize(windowWidth, 1700)
 	click(t, tt, "Vocode settings")
-	if err := tt.ClickControl("Control Mac apps and browsers"); err != nil {
+	if err := tt.ClickControl(i18n.Platform("Control Mac apps and browsers", "Control Windows apps and browsers")); err != nil {
 		t.Fatal(err)
 	}
 	frames(tt)
+	if runtime.GOOS == "windows" {
+		// Windows asks for no permission to control apps, and has no
+		// Chrome of the user's for tasks.
+		if has(tt, "Request permissions in order") || has(tt, "Open Accessibility") || has(tt, "Use my Chrome (for developers)") || !has(tt, "Isolated Chrome opens") {
+			t.Fatalf("Windows settings: %v", tt.Texts())
+		}
+		return
+	}
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
 	}

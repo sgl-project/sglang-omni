@@ -10,7 +10,7 @@ import (
 func TestPendingPermissionIdentity(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
+		p := testProcess(&out)
 		s := New(Config{ID: "main"})
 		s.snap.State = Working
 		s.used("main", "one", "bash", `{"command":"pwd"}`, true)
@@ -51,7 +51,7 @@ func TestPendingPermissionIdentity(t *testing.T) {
 func TestComputerConsentBoundToCall(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		var out bytes.Buffer
-		p := &process{conn: newConn(&out)}
+		p := testProcess(&out)
 		s := New(Config{Computer: enabled, ID: "main"})
 		s.snap.State = Working
 		s.used("main", "one", "voxt_computer", `{"app":"com.apple.Safari","action":"read"}`, true)

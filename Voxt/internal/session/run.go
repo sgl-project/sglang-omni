@@ -416,20 +416,6 @@ func (r *run) main() {
 	}
 }
 
-// finishOpts say how a result is delivered: card, when set, sends it to
-// the answer card without trying to insert it (the reason it shows
-// there); replace replaces the selection, only in the app it was made in
-// (deliver.Request.Replace).
-type finishOpts struct {
-	card    deliver.Reason
-	replace bool
-	over    string // the text replace goes over, for the card's quote ("": unknown)
-	// overAt is where that selection was (nil: unknown); readOnly: the
-	// selection takes no text, the card's main action is Copy.
-	overAt   *proto.TextRange
-	readOnly bool
-}
-
 // finish delivers result (unless it is a try, a task or empty; a note's is
 // saved), keeps the history entry and ends the session.
 func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
@@ -448,7 +434,8 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 	case o.card != "":
 		dres.Reason = o.card
 		r.m.update(r, func(s *Snapshot) {
-			s.Result, s.Card, s.Replace, s.Over, s.OverAt, s.ReadOnly = result, true, o.replace, o.over, o.overAt, o.readOnly
+			s.Result, s.Card = result, true
+			o.bindCard(s)
 		})
 	default:
 		if r.kindNow() == store.KindTranscribe {
@@ -510,6 +497,9 @@ func (r *run) finish(st State, problem *Problem, result string, o finishOpts) {
 		// A text that did not go in shows in the card, whatever the
 		// feature's setting: it has nowhere else to be read.
 		s.Card = result != "" && !r.req.Try && !r.req.Task && !r.req.Composer && !dres.Inserted && !noted
+		if s.Card {
+			o.bindCard(s)
+		}
 		s.Delivery = dres.Reason
 		s.Timings.Deliver, s.Timings.Total = dres.Elapsed, total
 	}, func(s Snapshot) { r.keep(s, store.StatusDone) })

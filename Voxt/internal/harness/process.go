@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +23,7 @@ import (
 // The plugin uses private APIs for interrupting a running turn.
 //
 //go:embed plugin/index.mjs plugin/originals.mjs plugin/approval.mjs plugin/known.mjs plugin/computer.mjs
-//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/browser-world.js plugin/marker.mjs
+//go:embed plugin/browser-extension.mjs plugin/browser.mjs plugin/browser-page.mjs plugin/browser-pipe.mjs plugin/browser-profile.mjs plugin/browser-world.js plugin/marker.mjs plugin/system-env.mjs
 var plugin embed.FS
 
 const (
@@ -98,7 +96,7 @@ func (s *Session) open() error {
 	})
 	// The SDK can finish initialization even if a plugin failed to load.
 	// Check before resuming a conversation or sending any user text.
-	if err == nil && runtime.GOOS == "darwin" {
+	if err == nil && protectsFiles {
 		if reply, e := p.plugin(2*time.Second, "privacy", "", ""); e != nil || !reply.OK {
 			err = errors.New("task file protection is unavailable")
 		}
@@ -164,10 +162,17 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	}
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(dir)
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 			return nil, ErrNotInstalled
 		}
 		return nil, err
+	}
+	if err := adopt(cmd); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		forget(cmd.Process.Pid)
+		_ = os.RemoveAll(dir)
+		return nil, fmt.Errorf("start DeepSeek Harness: %w", err)
 	}
 	p := &process{conn: newConn(stdin), cmd: cmd, stdin: stdin, dir: dir, exited: make(chan struct{})}
 	var pipes sync.WaitGroup
@@ -195,19 +200,27 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	return p, nil
 }
 
+// pluginConn is a connection to the plugin: a Unix socket, or a named pipe
+// on Windows.
+type pluginConn interface {
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
+	SetReadDeadline(time.Time) error
+}
+
 // pluginDir makes a folder only this user reads, with the plugin and the
-// patch that loads it. Its path is short: a socket's holds 104 bytes.
+// patch that loads it (pluginTemp).
 func pluginDir(cfg Config) (dir, patch string, err error) {
 	if (cfg.BaseURL == "") != (cfg.Model == "") {
 		return "", "", errors.New("incomplete task model")
 	}
-	if dir, err = os.MkdirTemp("/tmp", "dsh-"); err != nil {
+	if dir, err = pluginTemp(); err != nil {
 		return "", "", err
 	}
 	if dir, err = filepath.EvalSymlinks(dir); err != nil {
 		return "", "", err
 	}
-	if runtime.GOOS == "darwin" {
+	if protectsFiles {
 		if err := writePrivatePaths(dir); err != nil {
 			return dir, patch, err
 		}
@@ -231,7 +244,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 		}
 	}
 	patch = filepath.Join(dir, "patch.yml")
-	yml := "- insert:\n    - id: voxt-host\n      name: " + filepath.Join(dir, "index.mjs") + "\n      config: {socket: " + filepath.Join(dir, "s") + ", home: " + string(originals) + "}\n"
+	yml := "- insert:\n    - id: voxt-host\n      name: " + yamlText(filepath.Join(dir, "index.mjs")) + "\n      config: {socket: " + yamlText(socketPath(dir)) + ", home: " + string(originals) + "}\n"
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		labels, err := json.Marshal(cfg.BrowserLabels)
 		if err != nil {
@@ -242,7 +255,7 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	}
 	// Keep the user's global skill catalog out of task prompts. Project
 	// skills still resolve from the task folder.
-	yml += "- id: skill-filesystem\n  config: {agentsHome: " + dir + "}\n"
+	yml += "- id: skill-filesystem\n  config: {agentsHome: " + yamlText(dir) + "}\n"
 	if cfg.BaseURL != "" {
 		// The SDK profile already mounts llm-pi-ai. Add only this process's
 		// route. JSON quoting keeps the address and model inert in YAML.
@@ -259,8 +272,16 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	return dir, patch, os.WriteFile(patch, []byte(yml), 0o600)
 }
 
-// needed is what stays of the environment when it is Bare.
-var needed = []string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
+// yamlText is a path in the patch, JSON-quoted as the route below is: a
+// Windows path's colon and backslashes stay text in YAML.
+func yamlText(path string) string {
+	quoted, _ := json.Marshal(path)
+	return string(quoted)
+}
+
+// needed is what stays of the environment when it is Bare, with what the
+// system needs (systemEnv).
+var needed = append([]string{"PATH", "HOME", "LANG", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, systemEnv...)
 
 // environ is the environment of dsh: its home, what it may do, and
 // Homebrew's commands, which an app opened from the Finder does not have
@@ -283,14 +304,14 @@ func environ(cfg Config) []string {
 		})
 	}
 	env = append(env, cfg.Env...)
-	path := "/usr/bin:/bin:/usr/sbin:/sbin"
+	path := defaultPath
 	for _, kv := range env {
-		if value, ok := strings.CutPrefix(kv, "PATH="); ok {
+		if name, value, _ := strings.Cut(kv, "="); strings.EqualFold(name, "PATH") {
 			path = value
 		}
 	}
 	// The last one of a name counts.
-	return append(env, "PATH="+path+":/opt/homebrew/bin:/usr/local/bin", "DSH_HOME="+cfg.Home, "DSH_PERMISSION_MODE="+mode)
+	return append(env, "PATH="+path+morePath, "DSH_HOME="+cfg.Home, "DSH_PERMISSION_MODE="+mode)
 }
 
 // status is the plugin's answer.
@@ -321,7 +342,7 @@ func (p *process) send(wait time.Duration, message map[string]string) (status, e
 	if method == "cancel" {
 		wait = min(wait, 1250*time.Millisecond)
 	}
-	c, err := net.DialTimeout("unix", filepath.Join(p.dir, "s"), wait)
+	c, err := dialPlugin(socketPath(p.dir), wait, p.cmd.Process.Pid)
 	if err != nil {
 		return answer, err
 	}
@@ -375,6 +396,7 @@ func (p *process) close() {
 	if p.existing != nil {
 		_ = p.stopServices(nil, time.Now().Add(closeWait))
 	}
+	forget(p.cmd.Process.Pid)
 }
 
 // Before a hung runtime exits, remember its known workers while their

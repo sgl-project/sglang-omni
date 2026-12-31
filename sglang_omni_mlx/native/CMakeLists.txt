@@ -108,6 +108,7 @@ add_library(common STATIC
   src/common/layers.cpp
   src/common/nemo_features.cpp
   src/common/npz.cpp
+  src/common/process_exit.cpp
   src/common/previewed_realtime.cpp
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
@@ -319,15 +320,12 @@ set_target_properties(moss_transcribe_diarize_server moss_transcribe moss_model_
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
   INSTALL_RPATH "${OMNI_LOADER_PATH}")
 install(TARGETS moss_transcribe_diarize_server moss_transcribe RUNTIME DESTINATION bin)
-# Note (Jiaxin Deng): the voiceprint encoder checks its pipes with POSIX isatty.
-if(NOT WIN32)
-  add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
-  target_link_libraries(meeting_voice_encoder PRIVATE common)
-  set_target_properties(meeting_voice_encoder PROPERTIES
-    BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
-    INSTALL_RPATH "${OMNI_LOADER_PATH}")
-  install(TARGETS meeting_voice_encoder RUNTIME DESTINATION bin)
-endif()
+add_executable(meeting_voice_encoder tools/meeting_voice_encoder.cpp)
+target_link_libraries(meeting_voice_encoder PRIVATE common)
+set_target_properties(meeting_voice_encoder PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}"
+  INSTALL_RPATH "${OMNI_LOADER_PATH}")
+install(TARGETS meeting_voice_encoder RUNTIME DESTINATION bin)
 # Note (Dayuxiaoshui): Nemotron 3.5 ASR streaming on Sortformer's NeMo front end
 # and Qwen3-ASR's checkpoint loading, with its own server and parity tool.
 add_library(nemotron_asr STATIC src/nemotron/nemotron_model.cpp src/nemotron/nemotron_transcriber.cpp

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -162,13 +163,13 @@ func TestTaskApprovalSeparateFromSend(t *testing.T) {
 	}
 	r.key(0, ui.KeyEnter)
 	item := r.a.tasks.items[0]
-	item.dir = r.a.homeDir + "/Documents/Tasks"
+	item.dir = filepath.Join(r.a.homeDir, "Documents", "Tasks")
 	r.change(item, func(s *harness.Snapshot) {
 		s.State = harness.Asking
 		s.Asks = []harness.Ask{{ID: "file", Step: harness.Step{Tool: "write", Input: `{"file_path":"../notes.txt"}`}}}
 	})
 	allow, found := r.tt.Find("Allow once")
-	if !found || allow.X+allow.W >= send.X || !r.has("~/Documents") {
+	if !found || allow.X+allow.W >= send.X || !r.has(filepath.Join("~", "Documents")) {
 		t.Fatalf("approval: send=%+v allow=%+v %q", send, allow, r.tt.Texts())
 	}
 }

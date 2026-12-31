@@ -132,6 +132,15 @@ func (a *app) saveCardFrame(key string, frame settings.CardFrame, changedWidth b
 	})
 }
 
+// The opposite edge stays at its screen position. Apply the difference
+// between the two actual window widths or heights, including rounding.
+func (r cardResize) scaledResize(frame mygo.Rectangle, scale float64) mygo.Rectangle {
+	r.from = scaledCardFrame(r.from, scale)
+	placed := r.resizedFrame(scaledCardFrame(frame, scale))
+	frame.X, frame.Y = placed.X, placed.Y
+	return frame
+}
+
 // resizedFrame keeps the edges a resize does not hold where they were
 // when it began.
 func (r cardResize) resizedFrame(frame mygo.Rectangle) mygo.Rectangle {

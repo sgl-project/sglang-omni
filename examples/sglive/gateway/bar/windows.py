@@ -17,6 +17,7 @@ from tkinter import font as tkinter_font
 from tkinter import ttk
 
 from gateway.bar.annotate import draw_annotations
+from gateway.bar.appearance import bar_font_name, bar_scale
 from gateway.bar.colors import COLORS
 from gateway.bar.image import (
     BUTTON_LEFT,
@@ -42,6 +43,8 @@ from gateway.bar.state import (
     GAP,
     INPUT_LINES,
     INPUT_WIDTH,
+    LIMIT_NOTICE_SECONDS,
+    MAX_TEXT_CHARACTERS,
     SCREEN_MARGIN,
     TEXT_SIZE,
     WIDTH,
@@ -62,6 +65,7 @@ from gateway.bar.state import (
     is_inside,
     reply_view,
     start_reading,
+    text_limit_message,
 )
 from PIL import Image, ImageFont
 
@@ -90,6 +94,13 @@ AC_SRC_ALPHA = 1
 SCROLLER_STYLE = "Input.Vertical.TScrollbar"
 LABEL_FONTS = ("consolab.ttf", "consola.ttf", "lucon.ttf")
 BODY_FONTS = ("msyh.ttc", "segoeui.ttf", "arial.ttf")
+# Pillow draws without a system fallback cascade. Prefer a Chinese family
+# when installed, including NSimSun (the fixed pitch face in simsun.ttc).
+READING_FONTS = {
+    "system": ("Microsoft YaHei UI", BODY_FONTS),
+    "serif": ("SimSun", ("simsun.ttc", "msyh.ttc", "georgia.ttf", *BODY_FONTS[1:])),
+    "mono": ("NSimSun", ("simsun.ttc", "msyh.ttc", "consola.ttf", "lucon.ttf")),
+}
 EDGE_CURSORS = {
     (-1, 0): "size_we",
     (1, 0): "size_we",
@@ -140,10 +151,13 @@ shcore.GetDpiForMonitor.argtypes = [
     ctypes.POINTER(wintypes.UINT),
     ctypes.POINTER(wintypes.UINT),
 ]
-user32.GetAncestor.restype, user32.GetAncestor.argtypes = wintypes.HWND, [
+user32.GetAncestor.restype, user32.GetAncestor.argtypes = (
     wintypes.HWND,
-    wintypes.UINT,
-]
+    [
+        wintypes.HWND,
+        wintypes.UINT,
+    ],
+)
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
@@ -185,6 +199,8 @@ user32.UpdateLayeredWindow.argtypes = [
 def load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
     for name in candidates:
         try:
+            if name == "simsun.ttc" and bar_font_name(sys.argv, "system") == "mono":
+                return ImageFont.truetype(name, size, index=1)
             return ImageFont.truetype(name, size)
         except OSError:
             pass
@@ -415,6 +431,45 @@ class TextBox:
         )
 
 
+def finish_composition(hwnd: int, *, commit: bool) -> bool:
+    """The first Return or Escape belongs to the input method, as on macOS.
+
+    Ask only for the length and number of candidates, never their contents.
+    Only consult the text widget that received this key.
+    """
+    imm = ctypes.windll.imm32
+    dword = wintypes.DWORD
+    imm.ImmGetContext.argtypes = [wintypes.HWND]
+    imm.ImmGetContext.restype = wintypes.HANDLE
+    imm.ImmReleaseContext.argtypes = [wintypes.HWND, wintypes.HANDLE]
+    imm.ImmGetCompositionStringW.argtypes = [
+        wintypes.HANDLE,
+        dword,
+        ctypes.c_void_p,
+        dword,
+    ]
+    imm.ImmGetCompositionStringW.restype = wintypes.LONG
+    imm.ImmGetCandidateListCountW.argtypes = [wintypes.HANDLE, ctypes.POINTER(dword)]
+    imm.ImmNotifyIME.argtypes = [wintypes.HANDLE, dword, dword, dword]
+    context = imm.ImmGetContext(hwnd)
+    if not context:
+        return False
+    try:
+        gcs_compstr, ni_compositionstr = 8, 0x15
+        cps_complete, cps_cancel = 1, 4
+        size = imm.ImmGetCompositionStringW(context, gcs_compstr, None, 0)
+        count = dword()
+        imm.ImmGetCandidateListCountW(context, ctypes.byref(count))
+        if size <= 0 and not count.value:
+            return False
+        imm.ImmNotifyIME(
+            context, ni_compositionstr, cps_complete if commit else cps_cancel, 0
+        )
+        return True
+    finally:
+        imm.ImmReleaseContext(hwnd, context)
+
+
 class TextField:
     """A text field over the status line, in a window of its own, as a picture cannot hold one. It has the keyboard only while it is open.
 
@@ -431,7 +486,9 @@ class TextField:
         # A negative size is in pixels, so it follows the scaling of the bar and not that of Tk.
         self.font = tkinter_font.Font(
             root=self.window,
-            family="Microsoft YaHei UI",
+            family=READING_FONTS.get(
+                bar_font_name(sys.argv, "system"), READING_FONTS["system"]
+            )[0],
             size=-round(TEXT_SIZE * scale),
         )
         self.entry = tkinter.Text(
@@ -485,6 +542,7 @@ class TextField:
         )
         self.entry.configure(yscrollcommand=self.scroller.set)
         self.changed: Callable[[], None] = lambda: None
+        self.limit: Callable[[bool], None] = lambda active: None
         self.fitted: tuple[object, ...] | None = None
         self.size = 0, 0
         self.window.update_idletasks()
@@ -494,7 +552,7 @@ class TextField:
         self.return_to: int | None = None
         self.escape_stops = True
         self.entry.bind("<Return>", self.submit)
-        self.entry.bind("<Escape>", lambda event: self.stop())
+        self.entry.bind("<Escape>", self.escape)
         self.entry.bind("<<Modified>>", self.note_change)
         self.entry.bind("<FocusOut>", lambda event: self.close(submit=False))
 
@@ -502,8 +560,14 @@ class TextField:
         return self.entry.get("1.0", "end-1c")
 
     def submit(self, event: tkinter.Event) -> str:
-        self.close(submit=True)
+        if not finish_composition(self.entry.winfo_id(), commit=True):
+            self.close(submit=True)
         # Otherwise the key also adds a line to the text.
+        return "break"
+
+    def escape(self, event: tkinter.Event) -> str:
+        if not finish_composition(self.entry.winfo_id(), commit=False):
+            self.stop()
         return "break"
 
     def note_change(self, event: tkinter.Event) -> None:
@@ -566,6 +630,7 @@ class TextField:
     def open(self, question_id: int | None) -> None:
         # The gateway holds the task while the user types.
         send_command("compose")
+        self.limit(False)
         self.is_open = True
         self.question_id = question_id
         self.return_to = user32.GetForegroundWindow()
@@ -598,7 +663,9 @@ class TextField:
             # The user has left for another window, which keeps the keyboard.
             pass
         self.window.withdraw()
-        if submit and text:
+        too_long = submit and len(text) > MAX_TEXT_CHARACTERS
+        self.limit(too_long)
+        if submit and text and not too_long:
             self.entry.delete("1.0", "end")
             self.entry.edit_reset()
             if self.question_id is None:
@@ -629,15 +696,18 @@ def main() -> None:
         ctypes.byref(dots),
         ctypes.byref(wintypes.UINT()),
     )
-    scale = dots.value / 96
+    scale = (dots.value or 96) / 96 * bar_scale(sys.argv)
     width = capsule_width = usual_width = round(WIDTH * scale)
     height = round((CARD_HEIGHT + GAP + BAR_HEIGHT) * scale)
     middle = work_area.left + (work_area.right - work_area.left - width) // 2
     left = capsule_left = middle
     top = work_area.bottom - height - round(MARGIN * scale)
+    _, reading = READING_FONTS.get(
+        bar_font_name(sys.argv, "system"), READING_FONTS["system"]
+    )
     fonts = BarFonts(
         label=load_font(LABEL_FONTS, round(11 * scale)),
-        body=load_font(BODY_FONTS, round(TEXT_SIZE * scale)),
+        body=load_font(reading, round(TEXT_SIZE * scale)),
     )
     root = tkinter.Tk()
     panel = PictureWindow(
@@ -733,6 +803,11 @@ def main() -> None:
     pressed_cross: int | None = None
     drawn_capsule = 0.0
     reply_timer = ReplyTimer(sys.argv)
+    limit_until = 0.0
+
+    def set_limit_notice(active: bool) -> None:
+        nonlocal limit_until
+        limit_until = time.monotonic() + LIMIT_NOTICE_SECONDS if active else 0.0
 
     def fit_capsule() -> None:
         """Gives the capsule the room of the request, or of what the user types."""
@@ -772,6 +847,8 @@ def main() -> None:
             fit_capsule()
             box.room = screen[2], max_height / scale - GAP - capsule_points
             view = box.lay_out(current)
+            if limit_until and not view.confirming and view.connected:
+                view = replace(view, brief=text_limit_message(view.chinese))
         else:
             view = current
         width = box.layout.width if box.layout is not None else capsule_width
@@ -1079,6 +1156,7 @@ def main() -> None:
 
     if has_controls:
         field.changed = redraw
+        field.limit = set_limit_notice
         send_message({"type": "bar_process", "id": os.getpid()})
         root.bind("<ButtonPress-1>", press)
         root.bind("<B1-Motion>", drag)
@@ -1202,7 +1280,7 @@ def main() -> None:
             pass
 
     def refresh() -> None:
-        nonlocal phase, received, current, pressed_at
+        nonlocal phase, received, current, pressed_at, limit_until
         hand_back()
         latest = None
         ack_ids = []
@@ -1253,6 +1331,14 @@ def main() -> None:
             current = view if is_new else current
         else:
             pass
+        if limit_until and (
+            time.monotonic() >= limit_until
+            or current is None
+            or current.confirming
+            or not current.connected
+        ):
+            limit_until = 0.0
+            is_new = current is not None
         # An idle wave stands still, so the window is left alone until the view changes.
         if is_new:
             redraw()

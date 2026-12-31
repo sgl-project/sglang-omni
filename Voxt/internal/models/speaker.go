@@ -14,3 +14,26 @@ var nemotron3Model = Model{
 		{"monolithic/v2/Nemotron3Diarizer_fast.mlmodelc/weights/weight.bin", 198560128, "5efb213341eb1d772d662d852a9a9cf9f45372a599862e16035880742c491967", true},
 	},
 }
+
+// Streaming Sortformer 4spk v2.1, which the native runtime serves on CUDA
+// (sglang_omni_mlx/native/src/sortformer): Windows's live speaker model,
+// where Core ML does not run. Its pin is the native CI's (models.json).
+var sortformerModel = Model{
+	ID: SpeakerSortformer, Name: "Streaming Sortformer 4spk v2.1 (fp16)", Kind: Speaker, Runtime: Omni,
+	Family: "sortformer", Quant: "fp16",
+	Repo: "mlx-community/diar_streaming_sortformer_4spk-v2.1-fp16", Revision: "e23e6404bd9859e93edbf94a740eb1c7fc58f12e",
+	Files: []File{
+		{"config.json", 1702, "17c9f943bed07b0593f2b8dca01e0be6a418053becc6148b01ecabdff9cbd84d", false},
+		{"model.safetensors", 236108132, "3b60b8df29e59a8abaf8061ceeeae6e9284a68fbcd2e762c68f5e058bfceebfa", true},
+	},
+}
+
+// LiveSpeakerModel is the model that labels a meeting's speakers as they
+// speak on goos: Sortformer on the native runtime on Windows, Nemotron 3
+// on Core ML elsewhere.
+func LiveSpeakerModel(goos string) string {
+	if goos == "windows" {
+		return SpeakerSortformer
+	}
+	return SpeakerDiarization
+}

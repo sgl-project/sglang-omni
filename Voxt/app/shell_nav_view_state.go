@@ -71,7 +71,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 	state := navViewState{
 		Current:          input.Current,
 		Settings:         navPageViewState{Path: settingsPath, Title: pageTitleFor(translator, settingsPath), Keys: "⌘,"},
-		SettingsSelected: input.SettingsOpen,
+		SettingsSelected: input.SettingsOpen || input.Current == settingsPath,
 		NoticesCount:     input.Notices,
 		RailChosen:       input.Appearance.Rail || input.Appearance.RailChosen,
 		Rail:             input.Appearance.Rail,
@@ -112,7 +112,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 			group.Pages = append(group.Pages, navPageViewState{
 				Path:     p.path,
 				Title:    pageTitleFor(translator, p.path),
-				Keys:     pageKeys(p.path),
+				Keys:     i18n.Keys(pageKeys(p.path)),
 				Badge:    input.Badges[p.path],
 				Selected: !input.SettingsOpen && input.Current == p.path,
 			})

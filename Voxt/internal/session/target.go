@@ -78,6 +78,8 @@ func (r *run) selectedAtStart() (editable, readOnly bool) {
 	}
 	select {
 	case <-done:
+	case <-r.ctx.Done():
+		return false, false
 	case <-time.After(startFocusWait):
 		return false, false
 	}
@@ -135,4 +137,24 @@ func (r *run) confirmReplace(o *finishOpts) {
 	if o.replace && o.card == "" && r.kindNow() != store.KindRewrite {
 		o.card = deliver.ReasonReplace
 	}
+}
+
+// finishOpts say how a result is delivered: card, when set, sends it to
+// the answer card without trying to insert it (the reason it shows
+// there); replace replaces the selection, only in the app it was made in
+// (deliver.Request.Replace).
+type finishOpts struct {
+	card    deliver.Reason
+	replace bool
+	over    string // the text replace goes over, for the card's quote ("": unknown)
+	// overAt is where that selection was (nil: unknown); readOnly: the
+	// selection takes no text, the card's main action is Copy.
+	overAt   *proto.TextRange
+	readOnly bool
+}
+
+// A failed automatic replacement may be retried from the card. Preserve
+// the original binding even when the first paste never ran.
+func (o finishOpts) bindCard(s *Snapshot) {
+	s.Replace, s.Over, s.OverAt, s.ReadOnly = o.replace, o.over, o.overAt, o.readOnly
 }

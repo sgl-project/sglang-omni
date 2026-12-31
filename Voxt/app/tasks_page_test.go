@@ -168,7 +168,7 @@ func change(a *app, item *taskItem, edit func(*harness.Snapshot)) {
 // answer ends item's turn with result.
 func answer(a *app, item *taskItem, result string) {
 	change(a, item, func(s *harness.Snapshot) {
-		s.State, s.Result, s.Ended, s.Asks = harness.Waiting, result, time.Now(), nil
+		s.State, s.Result, s.Ended, s.Asks = harness.Waiting, result, endedNow(), nil
 	})
 }
 
@@ -345,13 +345,13 @@ func TestTasksPageBackup(t *testing.T) {
 func TestTasksPageAsksFirst(t *testing.T) {
 	a, tt, runs := newTasksApp(t)
 	click(t, tt, "Vocode settings")
-	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, "~/Voxt Tasks") {
+	if a.shownPath() != tasksSettingsPath || a.prefs.Features.TaskPermission != settings.TaskAutomatic || !has(tt, filepath.Join("~", "Voxt Tasks")) {
 		t.Fatalf("Vocode settings shows %s, %q", a.shownPath(), tt.Texts())
 	}
 	checkTaskPresets(t, a, tt)
 	a.navigate(tasksPath)
 	frames(tt)
-	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !hasExact(tt, "Task folder: ~/Voxt Tasks") {
+	if a.prefs.Features.TaskPermission != settings.TaskAutomatic || !hasExact(tt, "Task folder: "+filepath.Join("~", "Voxt Tasks")) {
 		t.Fatalf("the switch: %+v, %q", a.prefs.Features, tt.Texts())
 	}
 	item := send(t, a, tt, "write a file")

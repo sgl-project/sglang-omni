@@ -76,6 +76,8 @@ type windowsHotkeys struct {
 	physicalModifiers map[modifierMask]bool
 	timer             *time.Timer
 	recording         *windowsHotkeyRecording
+	pauseGate         hotkeyPauseGate // hotkey.pause (hotkey_pause_windows.go)
+	keysHeld          func() bool     // tests replace it
 	recordGeneration  uint64
 	events            int
 	maxCallbackMicros float64
@@ -95,6 +97,7 @@ func newWindowsHotkeys(server *helperServer) *windowsHotkeys {
 		physicalModifiers: make(map[modifierMask]bool),
 		outgoing:          make(chan proto.HotkeyEventParams, 256),
 		done:              make(chan struct{}),
+		keysHeld:          keysHeldNow,
 	}
 	manager.keyboardCallback = syscall.NewCallback(manager.keyboardHookCallback)
 	manager.mouseCallback = syscall.NewCallback(manager.mouseHookCallback)
@@ -142,6 +145,9 @@ func (manager *windowsHotkeys) configureOnThread(config recognizerConfig) {
 	} else {
 		manager.installOnThread()
 		manager.armTimer()
+		if manager.pauseGate.paused {
+			manager.unregisterBindings() // still recording a shortcut
+		}
 	}
 	if manager.recording != nil && !manager.ensureRecordingHooks() {
 		manager.finishRecording(hotkeyRecordOutcome{err: deniedRecordError()})
@@ -153,24 +159,7 @@ func (manager *windowsHotkeys) configureOnThread(config recognizerConfig) {
 
 func (manager *windowsHotkeys) installOnThread() {
 	manager.lastError = ""
-	nextID := 1
-	needsKeyboard := manager.recognizer.config.hasModifierChords() || manager.recognizer.config.cancel != nil
-	for index := range manager.recognizer.config.bindings {
-		binding := &manager.recognizer.config.bindings[index]
-		if !eligibleForRegisteredHotkey(binding) {
-			needsKeyboard = true
-			continue
-		}
-		modifiers := registeredModifierFlags(binding.Modifiers)
-		result, _, callErr := procRegisterHotKey.Call(0, uintptr(nextID), uintptr(modifiers|hotkeyModifierNoRepeat), uintptr(binding.virtualKey))
-		if result == 0 {
-			needsKeyboard = true
-			manager.lastError = fmt.Sprintf("RegisterHotKey for %s failed: %v; using the low-level hook", binding.ID, callErr)
-			continue
-		}
-		manager.registered[nextID] = binding.ID
-		nextID++
-	}
+	needsKeyboard := manager.registerBindings() || manager.recognizer.config.hasModifierChords() || manager.recognizer.config.cancel != nil
 	if needsKeyboard {
 		module, _, _ := procGetModuleHandle.Call(0)
 		hook, _, callErr := procSetWindowsHookEx.Call(hotkeyKeyboardLL, manager.keyboardCallback, module, 0)
@@ -190,15 +179,73 @@ func (manager *windowsHotkeys) installOnThread() {
 	}
 }
 
+// registerBindings has Windows hold the shortcuts it can for the helper
+// (RegisterHotKey), and reports whether some need the keyboard hook.
+func (manager *windowsHotkeys) registerBindings() (needsKeyboard bool) {
+	nextID := 1
+	for index := range manager.recognizer.config.bindings {
+		binding := &manager.recognizer.config.bindings[index]
+		if !eligibleForRegisteredHotkey(binding) {
+			needsKeyboard = true
+			continue
+		}
+		if err := registerHotKey(nextID, int(registeredModifierFlags(binding.Modifiers)|hotkeyModifierNoRepeat), binding.virtualKey); err != nil {
+			needsKeyboard = true
+			manager.lastError = fmt.Sprintf("RegisterHotKey for %s failed: %v; using the low-level hook", binding.ID, err)
+			continue
+		}
+		manager.registered[nextID] = binding.ID
+		nextID++
+	}
+	return needsKeyboard
+}
+
+// unregisterBindings gives Windows back what registerBindings had it hold.
+func (manager *windowsHotkeys) unregisterBindings() {
+	for id := range manager.registered {
+		unregisterHotKey(id)
+	}
+	manager.registered = make(map[int]string)
+}
+
+// registerHotKey and unregisterHotKey are RegisterHotKey's; tests replace them.
+var (
+	registerHotKey = func(id, modifiers int, virtualKey uint16) error {
+		if result, _, err := procRegisterHotKey.Call(0, uintptr(id), uintptr(modifiers), uintptr(virtualKey)); result == 0 {
+			return err
+		}
+		return nil
+	}
+	unregisterHotKey = func(id int) { procUnregisterHotKey.Call(0, uintptr(id)) }
+)
+
+// hookAgainOnThread puts the hooks before those of other programs. Windows asks the
+// newest hook first, and SGLive must not see a shortcut that Voxt swallows.
+func (manager *windowsHotkeys) hookAgainOnThread() {
+	for _, hook := range []struct {
+		handle   *uintptr
+		kind     int
+		callback uintptr
+	}{{&manager.keyboardHook, hotkeyKeyboardLL, manager.keyboardCallback}, {&manager.mouseHook, hotkeyMouseLL, manager.mouseCallback}} {
+		if *hook.handle == 0 {
+			continue
+		}
+		newest, err := setLowLevelHook(hook.kind, hook.callback)
+		if err != nil {
+			manager.lastError = err.Error()
+			continue
+		}
+		procUnhookWindowsHookEx.Call(*hook.handle)
+		*hook.handle = newest
+	}
+}
+
 func (manager *windowsHotkeys) uninstallOnThread() {
 	if manager.timer != nil {
 		manager.timer.Stop()
 		manager.timer = nil
 	}
-	for id := range manager.registered {
-		procUnregisterHotKey.Call(0, uintptr(id))
-	}
-	manager.registered = make(map[int]string)
+	manager.unregisterBindings()
 	if manager.keyboardHook != 0 {
 		procUnhookWindowsHookEx.Call(manager.keyboardHook)
 		manager.keyboardHook = 0
@@ -271,7 +318,7 @@ func registeredModifierFlags(modifiers map[string]string) uint32 {
 }
 
 func (manager *windowsHotkeys) registeredHotkey(id int) {
-	if manager.recording != nil {
+	if manager.recording != nil || manager.pauseGate.paused {
 		return
 	}
 	bindingID, found := manager.registered[id]
@@ -282,6 +329,10 @@ func (manager *windowsHotkeys) registeredHotkey(id int) {
 	for index := range manager.recognizer.config.bindings {
 		binding := &manager.recognizer.config.bindings[index]
 		if binding.ID == bindingID {
+			// Note (Jiaxin Deng): Windows does not say who pressed a registered shortcut.
+			if manager.server.follow.pressed[binding.virtualKey] {
+				return
+			}
 			manager.queueEvents([]hotkeyFired{fire(binding, proto.PhaseTrigger, 0, manager.nowMS())})
 			return
 		}
@@ -310,7 +361,7 @@ func (manager *windowsHotkeys) keyboardHookCallback(code int32, message uintptr,
 	}
 	data := (*lowLevelKeyboardData)(dataPointer)
 	manager.events++
-	if data.extraInfo == helperInputMarker {
+	if skipsShortcuts(data.extraInfo) {
 		return manager.callNext(code, message, dataPointer)
 	}
 	virtualKey := uint16(data.virtualKey)
@@ -328,6 +379,9 @@ func (manager *windowsHotkeys) keyboardHookCallback(code int32, message uintptr,
 			return 1
 		}
 		return manager.callNext(code, message, dataPointer)
+	}
+	if manager.pauseGate.paused {
+		return manager.callNext(code, message, dataPointer) // a shortcut is being recorded: nothing fires
 	}
 	var result recognizerResult
 	if modifier, isModifier := modifierForVirtualKey(virtualKey); isModifier {
@@ -373,7 +427,7 @@ func (manager *windowsHotkeys) mouseHookCallback(code int32, message uintptr, da
 		return manager.callNext(code, message, dataPointer)
 	}
 	data := (*lowLevelMouseData)(dataPointer)
-	if data.extraInfo == helperInputMarker {
+	if skipsShortcuts(data.extraInfo) {
 		return manager.callNext(code, message, dataPointer)
 	}
 	press, down, up, ok := mousePress(message, data.mouseData)
@@ -388,6 +442,9 @@ func (manager *windowsHotkeys) mouseHookCallback(code int32, message uintptr, da
 		if recorded.swallow {
 			return 1
 		}
+		return manager.callNext(code, message, dataPointer)
+	}
+	if manager.pauseGate.paused {
 		return manager.callNext(code, message, dataPointer)
 	}
 	var result recognizerResult
@@ -483,6 +540,5 @@ func (manager *windowsHotkeys) nowMS() float64 {
 }
 
 func (manager *windowsHotkeys) callNext(code int32, message uintptr, data unsafe.Pointer) uintptr {
-	result, _, _ := procCallNextHookEx.Call(0, uintptr(code), message, uintptr(data))
-	return result
+	return callNextHook(code, message, data)
 }

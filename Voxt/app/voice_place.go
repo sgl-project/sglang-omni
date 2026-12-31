@@ -43,7 +43,7 @@ func (a *app) screenArea(display mygo.Display) mygo.Rectangle {
 // voiceAnchor is the panel's place in area, and whether its card opens up.
 func (a *app) voiceAnchor(area mygo.Rectangle) (layout.Anchor, bool) {
 	if a.hold.on {
-		return layout.AnchorOf(a.hold.frame, a.hold.up), a.hold.up
+		return layout.AnchorOf(a.voiceAnchorFrame(a.hold.frame), a.hold.up), a.hold.up
 	}
 	at := layout.DefaultAnchor(area, a.prefs.Overlay)
 	if place, ok := a.prefs.Panel.Place(a.screens[area]); ok {
@@ -52,10 +52,27 @@ func (a *app) voiceAnchor(area mygo.Rectangle) (layout.Anchor, bool) {
 	return at, at.OpensUp(area)
 }
 
+// Layout anchors use screen DIPs with a fixed Pad around the visible face.
+// A floating window instead scales its shadow along with the content. Give
+// AnchorOf, Settle and Frame the same face on both sides of a drag or resize.
+func (a *app) voiceAnchorFrame(frame mygo.Rectangle) mygo.Rectangle {
+	scale := a.prefs.Appearance.Scale
+	frame = scaledCardFrame(frame, scale)
+	extra := scaledCardFrame(mygo.Rectangle{Width: layout.Pad}, scale).Width - layout.Pad
+	frame.X += extra
+	frame.Y += extra
+	frame.Width -= 2 * extra
+	frame.Height -= 2 * extra
+	return frame
+}
+
 // voiceFrame is the window's frame for a face of w by h in area.
 func (a *app) voiceFrame(area mygo.Rectangle, w, h int) mygo.Rectangle {
 	at, up := a.voiceAnchor(area)
-	frame := at.Frame(up, w, h)
+	frame := mygo.Rectangle{Width: w + 2*layout.Pad, Height: h + 2*layout.Pad}
+	anchor := a.voiceAnchorFrame(frame)
+	placed := at.Frame(up, anchor.Width-2*layout.Pad, anchor.Height-2*layout.Pad)
+	frame.X, frame.Y = placed.X-anchor.X, placed.Y-anchor.Y
 	if a.hold.on {
 		return frame
 	}
@@ -83,10 +100,17 @@ func (a *app) onScreen(frame, area mygo.Rectangle) mygo.Rectangle {
 	// Card frames are stored in card units; their native windows are larger or
 	// smaller by Appearance.Scale. Clamp the native frame, then keep the logical
 	// position (scaledCardFrame leaves positions unchanged).
-	scaled := scaledCardFrame(frame, a.prefs.Appearance.Scale)
-	scaled.X = min(max(scaled.X, area.X-layout.Pad), area.X+area.Width-scaled.Width+layout.Pad)
-	scaled.Y = min(max(scaled.Y, area.Y-layout.Pad), area.Y+area.Height-scaled.Height+layout.Pad)
-	frame.X, frame.Y = scaled.X, scaled.Y
+	scale := a.prefs.Appearance.Scale
+	scaled := scaledCardFrame(frame, scale)
+	pad := scaledCardFrame(mygo.Rectangle{Width: layout.Pad}, scale).Width
+	clamp := func(at, size, start, room int) int {
+		// Keep the usual shadow allowance where possible. On very small
+		// screens the full scaled shadow can extend beyond the work area.
+		allow := min(pad, max(layout.Pad, (size-room+1)/2))
+		return min(max(at, start-allow), start+room-size+allow)
+	}
+	frame.X = clamp(frame.X, scaled.Width, area.X, area.Width)
+	frame.Y = clamp(frame.Y, scaled.Height, area.Y, area.Height)
 	return frame
 }
 
@@ -140,7 +164,7 @@ func (a *app) keepVoicePlace(frame, area mygo.Rectangle, up, drag bool) {
 	if area.Width <= 0 || area.Height <= 0 {
 		return
 	}
-	at := layout.Settle(area, a.onScreen(frame, area), up)
+	at := layout.Settle(area, a.voiceAnchorFrame(a.onScreen(frame, area)), up)
 	if centre := float64(area.X) + float64(area.Width)/2; drag && math.Abs(at.X-centre) <= voiceSnap {
 		at.X = centre
 	}

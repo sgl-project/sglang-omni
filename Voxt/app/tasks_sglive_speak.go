@@ -1,12 +1,11 @@
 package main
 
-// With VOXTNEW_SGLIVE_SPEAK=1, macOS reads the answer of an SGLive task aloud
+// With VOXTNEW_SGLIVE_SPEAK=1, the system reads the answer of an SGLive task aloud
 // (docs/sglive.md).
 
 import (
 	"context"
 	"log"
-	"os/exec"
 	"strings"
 	"unicode"
 
@@ -51,12 +50,6 @@ func (a *app) silenceAnswer() {
 		a.hush()
 		a.hush = nil
 	}
-}
-
-func sayAloud(ctx context.Context, text string) error {
-	cmd := exec.CommandContext(ctx, "/usr/bin/say", sayArgs(text)...)
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
 }
 
 // sayArgs picks the voice: an English system voice skips Chinese text.

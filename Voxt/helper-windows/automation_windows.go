@@ -42,8 +42,6 @@ const (
 	textPatternEndpointStart      = 0
 	textPatternEndpointEnd        = 1
 	treeScopeDescendants          = 4
-	clipboardCantOpen             = 0x800401d0
-	clipboardCantClose            = 0x800401d4
 	peekSentMessage               = 0x00400000
 	queueSendMessage              = 0x0040
 	maxFieldTextUnits             = 200000

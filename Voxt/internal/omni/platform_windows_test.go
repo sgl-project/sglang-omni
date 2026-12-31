@@ -147,13 +147,14 @@ func sameFile(t *testing.T, a, b string) bool {
 }
 
 // TestRunsOnWindows: Windows offers the speech recognition servers it
-// builds, but for the Whisper checkpoints that need a language hint there.
+// builds, every Whisper checkpoint included: without a language each
+// detects one (whisper_transcriber's DetectLanguage).
 func TestRunsOnWindows(t *testing.T) {
 	for id, want := range map[string]bool{
 		models.ASRAccurate: true, models.ASRFast: true, models.VADSilero: true,
 		models.ASRParakeet: true, models.ASRSenseVoice: true, models.ASRCohere: true,
 		models.ASRNemotron: true, models.ASRMoss: true, models.ASRXASR: true, models.ASRWhisperTurbo: true,
-		models.ASRWhisperLarge: false, models.ASRWhisperSmall: false,
+		models.ASRWhisperLarge: true, models.ASRWhisperSmall: true,
 		"llm.fast": true, // not omni's to say
 	} {
 		if got := Runs(id); got != want {

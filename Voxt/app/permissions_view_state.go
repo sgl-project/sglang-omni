@@ -57,6 +57,9 @@ type permissionsViewState struct {
 	Accessibility     permissionRowViewState `json:"accessibility"`
 	SystemAudio       permissionRowViewState `json:"system_audio"`
 	SpeechRecognition permissionRowViewState `json:"speech_recognition"`
+	// SpeechHidden: this computer has no System dictation (the helper does
+	// not answer speech.recognize), so the row would ask for nothing.
+	SpeechHidden bool `json:"speech_hidden,omitempty"`
 	// ScreenRecording is nil where Voxt cannot take a window's picture.
 	ScreenRecording *permissionRowViewState `json:"screen_recording,omitempty"`
 }
@@ -65,6 +68,7 @@ type permissionsStateInput struct {
 	Microphone        permission.State
 	Accessibility     bool
 	SpeechRecognition permission.State
+	NoDictation       bool   // the ready helper has no speech.recognize (Windows)
 	SystemAudio       string // settings.Setup.SystemAudio
 	CanRecordScreen   bool   // the helper takes a window's picture
 	ScreenRecording   bool
@@ -90,7 +94,8 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 			Status: accessibilityText, Allowed: input.Accessibility, Known: true,
 			Open: !input.Accessibility,
 		},
-		SystemAudio: systemAudioPermission(translator, input.SystemAudio, input.Checking),
+		SystemAudio:  systemAudioPermission(translator, input.SystemAudio, input.Checking),
+		SpeechHidden: input.NoDictation,
 		SpeechRecognition: permissionRowViewState{
 			PermissionID: proto.PermissionSpeechRecognition, SettingsURL: privacySpeech,
 			Status: speechText, Allowed: speechAllowed, Known: true,
@@ -118,8 +123,14 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 // tell, the row says Voxt asked and leaves System Settings as the way.
 // checking: the test runs now, and the row keeps what it said until then.
 func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
+	return systemAudioPermissionOn(runtime.GOOS, translator, found, checking)
+}
+
+func systemAudioPermissionOn(platform string, translator *i18n.Translator, found string, checking bool) permissionRowViewState {
 	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
-	if runtime.GOOS == "windows" { // needs no permission
+	if platform == "windows" { // WASAPI loopback does not require a macOS privacy prompt.
+		row.SettingsURL = ""
+		row.Checking = false
 		found = proto.PermGranted
 	}
 	switch found {

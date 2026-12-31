@@ -11,12 +11,14 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // taskFileLink is a Markdown link to a file by its whole path, which
-// Harness writes for a file it names: [notes.txt](</a/long/path/notes.txt>).
-// Not one right after a word: ops[op](/a) is code.
-var taskFileLink = regexp.MustCompile(`(^|[^\w)\]])\[([^\]\n]+)\]\((?:</[^>\n]*>|/[^)\s]*)\)`)
+// Harness writes for a file it names: [notes.txt](</a/long/path/notes.txt>),
+// or (<C:\path\notes.txt>) on Windows. Not one right after a word:
+// ops[op](/a) is code.
+var taskFileLink = regexp.MustCompile(`(^|[^\w)\]])\[([^\]\n]+)\]\((?:<(?:/|[A-Za-z]:[\\/])[^>\n]*>|(?:/|[A-Za-z]:[\\/])[^)\s]*)\)`)
 
 // taskText is what Harness said as the card shows it and Copy and Insert
 // give it: word for word. Harness is asked for plain text, so what looks
@@ -71,7 +73,7 @@ func taskAnswer(s string) taskAnswerViewState {
 // taskStepWords says what a step does as a person would: a command by
 // what Harness said it is for; approval requests show the full command separately.
 func taskStepWords(translator *i18n.Translator, step harness.Step, dir, home string) string {
-	if step.Tool != "bash" {
+	if !harness.ShellTool(step.Tool) {
 		return taskStepText(translator, step, dir, home)
 	}
 	if d := oneLine(stepArgs(step).Description); d != "" {
@@ -116,7 +118,7 @@ func taskStepText(translator *i18n.Translator, step harness.Step, dir, home stri
 	case !named:
 	case step.Tool == screenTool:
 		return detail
-	case step.Tool == "bash":
+	case harness.ShellTool(step.Tool):
 		return translator.T("Runs %s", detail)
 	case step.Tool == "read" || step.Tool == "read_image":
 		return translator.T("Reads %s", detail)
@@ -158,12 +160,7 @@ func taskCount(n int) string {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // homeShort is path from the home folder, as ~/…
-func homeShort(path, home string) string {
-	if rest, ok := strings.CutPrefix(path, home+"/"); ok && home != "" {
-		return "~/" + rest
-	}
-	return path
-}
+func homeShort(path, home string) string { return uitext.ShortPathAt(path, home) }
 
 // plainText spells out the control and format characters of s (the
 // right-to-left marks, zero-width characters), but for line breaks.

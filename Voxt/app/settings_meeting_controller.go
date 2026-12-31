@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -53,6 +54,10 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	state := buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
 		SpokenAuto: session.MainLanguage(a.prefs, i18n.Locale()), Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ANE: a.meetingANEInput(), ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
 	})
+	enabled := a.voiceModel.Load() != nil
+	if enabled || (!meeting.NoFinalPass && a.meetingMTDReady()) {
+		state.VoiceMatching = &enabled
+	}
 	state.Shortcuts = buildFeatureShortcutsViewState(i18n.CurrentTranslator(), featureShortcutStateInput{
 		Feature: hotkey.Meeting, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
@@ -119,7 +124,7 @@ func (a *app) setMeetingSpeakers(when string) {
 // downloadMeetingSpeakerModel fetches the model Tell speakers apart needs, or
 // takes the copy another app has.
 func (a *app) downloadMeetingSpeakerModel() {
-	id := meetingSpeakerModelID(a.prefs.Features.Meeting)
+	id := meetingSpeakerModelID(runtime.GOOS, a.prefs.Features.Meeting)
 	a.speakersWanted = id
 	if a.modelStatus[id].OnDisk {
 		a.useModel(id)

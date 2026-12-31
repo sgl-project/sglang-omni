@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -39,7 +40,7 @@ const KeysKey = "keys:portable"
 // ReadPortable reads src, a library file, on a copy: opening a database
 // writes beside it, and src may be in a folder the app may only read.
 func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
-	dir, err := os.MkdirTemp("", "voxt-read-")
+	dir, err := privatefile.TempDir("", "voxt-read-")
 	if err != nil {
 		return PortableLibrary{}, err
 	}
@@ -95,7 +96,7 @@ func ReadPortable(ctx context.Context, src string) (PortableLibrary, error) {
 // default settings but lib's portable ones, its terms and its snippets.
 // It needs no sqlite3 command, so the iOS app can write one too.
 func WritePortable(ctx context.Context, lib PortableLibrary, dst string) error {
-	dir, err := os.MkdirTemp("", "voxt-write-")
+	dir, err := privatefile.TempDir("", "voxt-write-")
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,7 @@ repos:
       - id: check-symlinks
       - id: destroyed-symlinks
       - id: trailing-whitespace
-        exclude: (^Voxt/third_party/|^Voxt/internal/lang/.*\.tsv$)
+        exclude: (^Voxt/third_party/|^Voxt/internal/lang/.*\.tsv$|\.patch$)
       - id: end-of-file-fixer
         exclude: (^Voxt/third_party/)
       - id: check-yaml

@@ -1,12 +1,9 @@
-//go:build !windows
-
 package harness
 
 import (
 	"context"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -88,7 +85,7 @@ func TestShutdownWithLiveCommand(t *testing.T) {
 	if n := s.Snapshot(); n.State != Stopped || n.Background != 0 || len(n.Asks) != 0 {
 		t.Fatalf("bad final state: %+v", n)
 	}
-	if syscall.Kill(pid, 0) != syscall.ESRCH || p.left() {
+	if running(pid) || p.left() {
 		t.Error("service or command still running")
 	}
 }

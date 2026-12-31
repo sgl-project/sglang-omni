@@ -100,6 +100,10 @@ func TestSetModeRecoveryAfterVoiceMemo(t *testing.T) {
 					t.Fatalf("after retry: %+v, system captures %d", got, r.sys.running())
 				}
 			}
+			// It ends, closing its recordings: Windows removes no open file.
+			if err := r.m.Finish(ctx, id); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -286,6 +290,10 @@ func TestResumeRestartsEveryTrackTranscription(t *testing.T) {
 			waitLive()
 			if got := r.m.Current(); got.Mode != mode || got.State != meeting.StateRecording {
 				t.Fatalf("after Resume: mode %s, state %s", got.Mode, got.State)
+			}
+			// It ends, closing its recordings: Windows removes no open file.
+			if err := r.m.Finish(ctx, id); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

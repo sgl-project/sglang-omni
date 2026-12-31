@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"testing"
 	"time"
 
@@ -206,7 +207,7 @@ func TestTaskPanelStopControl(t *testing.T) {
 	r.tt.Move(b.X+b.W/2, b.Y+b.H/2)
 	frames(r.tt)
 	r.tt.Advance(time.Second)
-	if !hasExact(r.tt, withKeys("Stop task", "⌘ .")) {
+	if !hasExact(r.tt, withKeys("Stop task", i18n.Platform("⌘ .", "Ctrl ."))) {
 		t.Fatalf("missing shortcut hint: %q", r.tt.Texts())
 	}
 	run := (*r.runs)[0]

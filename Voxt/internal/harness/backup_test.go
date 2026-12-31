@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -24,7 +22,7 @@ func TestApprovedEditBackup(t *testing.T) {
 			}
 			versions := filepath.Join(s.cfg.Home, "Versions")
 			if tc.blocked {
-				if err := os.Symlink(filepath.Dir(orig), versions); err != nil {
+				if err := symlink(t, filepath.Dir(orig), versions); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -191,7 +189,7 @@ func TestVersionPaths(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("outside"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(secret, filepath.Join(s.cfg.Dir, "link")); err != nil {
+	if err := symlink(t, secret, filepath.Join(s.cfg.Dir, "link")); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"link", "../private", secret, "."} {
@@ -202,7 +200,7 @@ func TestVersionPaths(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.cfg.Home, "Versions"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(s.cfg.Home, "Versions", "valid")); err != nil {
+	if err := symlink(t, outside, filepath.Join(s.cfg.Home, "Versions", "valid")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VersionDir(s.cfg.Home, "valid"); err == nil {
@@ -218,7 +216,7 @@ func TestApprovedPathCannotRedirectBackup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(outside, filepath.Join(cfg.Dir, "link")); err != nil {
+	if err := symlink(t, outside, filepath.Join(cfg.Dir, "link")); err != nil {
 		t.Fatal(err)
 	}
 	for _, confined := range []bool{true, false} {

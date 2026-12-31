@@ -23,6 +23,7 @@
 
 #include "common/http.h"
 #include "common/layers.h"
+#include "common/process_exit.h"
 
 namespace omni_server {
 
@@ -222,7 +223,7 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     arguments = ParseArguments(argc, argv, kinds);
   } catch (const std::exception &error) {
     std::cerr << argv[0] << ": " << error.what() << "\n";
-    return 2;
+    return omni_common::EndProcess(2);
   }
   StopSignal stop;
 #ifdef _WIN32
@@ -274,7 +275,7 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
       } else {
         std::cerr << "model load failed: " << error.what() << "\n";
       }
-      std::_Exit(1);
+      std::_Exit(omni_common::EndProcess(1));
     }
   });
   // Note (Jiaxin Deng): a stop before the model is ready ends the process at
@@ -286,7 +287,7 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
         Emit({{"event", "stopped"}});
       } else {
       }
-      std::_Exit(0);
+      std::_Exit(omni_common::EndProcess(0));
     } else {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -316,7 +317,7 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     } else {
       std::cerr << "cannot listen on " << listening << "\n";
     }
-    return 1;
+    return omni_common::EndProcess(1);
   } else {
   }
   // Note (Jiaxin Deng): port 0 lets the system pick a free port at bind time.
@@ -351,7 +352,7 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     Emit({{"event", "stopped"}});
   } else {
   }
-  std::_Exit(0);
+  std::_Exit(omni_common::EndProcess(0));
 }
 
 } // namespace omni_server

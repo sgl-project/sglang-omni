@@ -17,26 +17,28 @@ func TestDictionaryHeaderFitsWithWideSidebar(t *testing.T) {
 		s.Appearance.SidebarWidth = settings.MaxSidebarWidth
 		s.Appearance.Scale = 1.25
 	})
+	seedTerms(t, a) // the header's buttons show once the dictionary has words
 	a.navigate("/dictionary")
+	a.loadDict()
 	frames(tt)
 
-	for _, label := range []string{"More actions", "Add term"} {
+	for _, label := range []string{"More actions", "Add a word"} {
 		r, ok := tt.Find(label)
 		if !ok || r.W <= 0 || r.X+r.W > windowMinWidth {
 			t.Errorf("%s is outside the window: %+v (found %v)", label, r, ok)
 		}
 	}
-	click(t, tt, "More actions")
+	clickControl(t, tt, "More actions")
 	frames(tt)
-	for _, label := range []string{"Use the dictionary", "Scan history…"} {
+	for _, label := range []string{"Import…", "Export as CSV…"} {
 		if !slices.Contains(tt.Menu(), label) {
 			t.Errorf("the menu lacks %q: %q", label, tt.Menu())
 		}
 	}
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
-	click(t, tt, "Add term")
+	click(t, tt, "Add a word")
 	if !a.dictUI.editOpen {
-		t.Error("Add term did not open the editor")
+		t.Error("Add a word did not open the editor")
 	}
 }

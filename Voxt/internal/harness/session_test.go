@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -14,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -264,9 +261,9 @@ func TestStopOfADshThatHangs(t *testing.T) {
 	}
 	say(t, s, "work")
 	until(t, s, "working", working)
-	_ = syscall.Kill(p.cmd.Process.Pid, syscall.SIGSTOP)
+	pause(t, p.cmd.Process.Pid)
 	stopsInTime(t, s)
-	if syscall.Kill(p.cmd.Process.Pid, 0) == nil || !s.InUse() {
+	if running(p.cmd.Process.Pid) || !s.InUse() {
 		t.Error("expected only the earlier service to survive the hung runtime")
 	}
 	say(t, s, "hello")
@@ -282,7 +279,7 @@ func TestRequestThatIsNotTaken(t *testing.T) {
 		s := fake(t)
 		say(t, s, "serve")
 		was, p := until(t, s, "at rest", rested), s.p
-		_ = syscall.Kill(p.cmd.Process.Pid, syscall.SIGSTOP)
+		pause(t, p.cmd.Process.Pid)
 		if stop {
 			say(t, s, "work")
 			for asked := 0; asked == 0; runtime.Gosched() {
@@ -299,9 +296,9 @@ func TestRequestThatIsNotTaken(t *testing.T) {
 			}
 			s.wait(func() { s.startWait = startWait })
 		}
-		if syscall.Kill(p.cmd.Process.Pid, 0) == nil || p.left() != stop {
+		if running(p.cmd.Process.Pid) || p.left() != stop {
 			t.Errorf("stop %v: wrong surviving process set", stop)
-			_ = syscall.Kill(p.cmd.Process.Pid, syscall.SIGCONT)
+			resume(t, p.cmd.Process.Pid)
 		}
 		say(t, s, "recall")
 		if now := until(t, s, "at rest", rested); now.State != Waiting || now.ID != was.ID || strings.Contains(now.Result, "work\n") {
@@ -497,7 +494,7 @@ func TestRetryBeforeDshHasTheConversation(t *testing.T) {
 				t.Fatal(err)
 			}
 		case "not taken":
-			_ = syscall.Kill(p.cmd.Process.Pid, syscall.SIGSTOP)
+			pause(t, p.cmd.Process.Pid)
 			s.startWait = 300 * time.Millisecond
 			say(t, s, "hello")
 		}
@@ -649,7 +646,7 @@ func TestStopClosesOnlyThisTurnsService(t *testing.T) {
 		say(t, s, "serve "+kind)
 		now := until(t, s, "second service", working)
 		pid, err := strconv.Atoi(now.Said[0].Text)
-		if err != nil || pid <= 1 || syscall.Kill(pid, 0) != nil {
+		if err != nil || pid <= 1 || !running(pid) {
 			t.Fatal("second service missing")
 		}
 		if kind == "supervised" {
@@ -663,7 +660,7 @@ func TestStopClosesOnlyThisTurnsService(t *testing.T) {
 			})
 		}
 		s.Stop()
-		if got := until(t, s, "stopped", rested); got.State != Stopped || !got.StoppedProcesses || syscall.Kill(pid, 0) == nil {
+		if got := until(t, s, "stopped", rested); got.State != Stopped || !got.StoppedProcesses || running(pid) {
 			t.Errorf("after stop: state %s, service %d still alive or stop unconfirmed", got.State, pid)
 		}
 		if !s.InUse() {

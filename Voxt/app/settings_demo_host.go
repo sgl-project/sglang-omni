@@ -241,6 +241,9 @@ func (host *meetingDemoHost) setMeetingASR(speechModelID string) {
 func (host *meetingDemoHost) setMeetingLanguage(code string) {
 	host.record("setMeetingLanguage %s", code)
 }
+func (host *meetingDemoHost) setVoiceMatching(enabled bool) {
+	host.record("setVoiceMatching %t", enabled)
+}
 func (host *meetingDemoHost) downloadMeetingSpeakerModel() {
 	host.record("downloadMeetingSpeakerModel")
 }

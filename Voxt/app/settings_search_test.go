@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -15,20 +16,20 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 	a.navigate("/settings/general")
 	frames(tt)
 	for _, c := range []struct{ locale, query, want string }{
-		{"en", "Dock", "Show Voxt in"},
+		{"en", dockWord, "Show Voxt in"},
 		{"en", "Setup", "Setup guide"},
-		{"zh-Hans", "Dock", "Voxt 显示在"},
-		{"zh-Hans", "dock", "Voxt 显示在"},
-		{"zh-Hans", "程序坞", "Voxt 显示在"},
-		{"zh-Hans", "菜单栏", "Voxt 显示在"},
+		{"zh-Hans", zhDockWord, "Voxt 显示在"},
+		{"zh-Hans", strings.ToLower(zhDockWord), "Voxt 显示在"},
+		{"zh-Hans", i18n.Platform("程序坞", "任务栏"), "Voxt 显示在"},
+		{"zh-Hans", i18n.Platform("菜单栏", "托盘"), "Voxt 显示在"},
 	} {
 		i18n.SetLocale(c.locale)
-		a.settingsForm.search = c.query
+		a.settingsForm.search = platformText(c.query)
 		if !has(tt, c.want) {
 			t.Errorf("%s %q: no %q in %q", c.locale, c.query, c.want, tt.Texts())
 		}
 	}
-	a.settingsForm.search = "Dock"
+	a.settingsForm.search = zhDockWord
 	if has(tt, "登录时打开") {
 		t.Errorf(`zh-Hans "Dock" shows rows that do not match: %q`, tt.Texts())
 	}
@@ -98,3 +99,12 @@ func TestSettingsSearchFindsOtherSections(t *testing.T) {
 		t.Errorf("General search in Chinese does not find Permissions' screen-recording row: %q", tt.Texts())
 	}
 }
+
+// dockWord is what the user calls where Voxt shows besides the menu bar:
+// the Dock on macOS, the taskbar on Windows.
+var dockWord = i18n.Platform("Dock", "Taskbar")
+
+// zhDockWord is dockWord as a Chinese user types it: "Dock" on macOS, whose
+// Chinese name is rarely used, and 任务栏 on Windows, where "taskbar" also
+// names the General section in its search words.
+var zhDockWord = i18n.Platform("Dock", "任务栏")

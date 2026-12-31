@@ -25,12 +25,14 @@ asr/soniox asr
 compose lang
 compose snippet
 datadir core
+datadir privatefile
 datadir settings
 datadir snippet
 datadir store
 datadir store/sqlitestore
 deliver helper/proto
 dict store
+dictapi historyapi
 dictation asr
 dictation helper/proto
 dictation local
@@ -43,10 +45,12 @@ harness appbundle
 harness chromebridge
 harness foldersnap
 harness trust
+harness/harnesstest harness
 helper core
 helper helper/proto
 helper/helpertest helper/proto
 helper/helpertest/cmd/fakehelper helper/helpertest
+historyapi privatefile
 historyapi store
 hotkey helper/proto
 hotkey settings
@@ -72,6 +76,7 @@ notify core
 omni asr
 omni lang
 omni macx
+omni speaker
 omni vad
 outmute helper/proto
 overlay/ink overlay/layout
@@ -152,6 +157,7 @@ transfer datadir
 transfer dict
 transfer hotkey
 transfer llm
+transfer privatefile
 transfer providers
 transfer settings
 transfer snippet

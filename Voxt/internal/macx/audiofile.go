@@ -7,11 +7,10 @@ import (
 	"path/filepath"
 )
 
-// ErrNoAudioFile is returned off macOS: only macOS reads and writes audio files here.
-var ErrNoAudioFile = errors.New("macx: audio files need macOS")
+// ErrNoAudioFile means the system audio codecs are unavailable.
+var ErrNoAudioFile = errors.New("system audio codecs unavailable")
 
-// EncodeAAC transcodes the WAV file wav to an M4A (AAC) file at out, with
-// afconvert at an average bit rate; cancelling ctx stops afconvert.
+// EncodeAAC transcodes the WAV file to M4A (AAC) with the system codecs.
 func EncodeAAC(ctx context.Context, wav, out string) error {
 	// A relative name starting with "-" would be an option to afconvert.
 	wav, err := filepath.Abs(wav)
@@ -24,11 +23,11 @@ func EncodeAAC(ctx context.Context, wav, out string) error {
 	return encodeAAC(ctx, wav, out)
 }
 
-// AudioFile decodes an audio file macOS can read (ExtAudioFile) as mono
-// samples at the file's own rate. It is a MyGo audio.Decoder, not safe for
+// AudioFile streams mono samples from ExtAudioFile or Media Foundation.
+// It is a MyGo audio.Decoder, not safe for
 // concurrent use.
 type AudioFile struct {
-	ref     uintptr
+	ref     audioRef
 	rate    int
 	length  int64
 	scratch []int16
@@ -78,7 +77,8 @@ func ReadAudioFile(path string) ([]byte, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	pcm := make([]byte, 0, 2*max(f.length, 0))
+	// A duration in a media container is a hint, not an allocation request.
+	pcm := make([]byte, 0, 2*min(max(f.length, 0), 8<<20))
 	chunk := make([]int16, 64*1024)
 	for {
 		n, err := f.read(chunk)

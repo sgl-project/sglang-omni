@@ -1,4 +1,5 @@
 {
+  "Without a language hint, Cohere defaults to English.": "未指定语种时，Cohere 默认按英语转录",
   "%s also use this model, so its files (%s) stay on this Mac.": "%s 也在使用这个模型，文件（%s）会保留在这台 Mac 上",
   "%s also use this model, so its files (%s) stay on this PC.": "%s 也在使用这个模型，文件（%s）会保留在这台电脑上",
   "%s also uses this model, so its files (%s) stay on this Mac.": "%s 也在使用这个模型，文件（%s）会保留在这台 Mac 上",

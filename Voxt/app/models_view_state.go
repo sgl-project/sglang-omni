@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -64,6 +65,15 @@ type modelRowViewState struct {
 	Progress   *modelProgressViewState `json:"progress,omitempty"`
 	Error      *modelErrorViewState    `json:"error,omitempty"`
 	Draft      *modelDraftViewState    `json:"draft,omitempty"`
+}
+
+// detailHint is a localized caption for the expanded row. Derive it for
+// both live rows and existing saved demo rows without changing their format.
+func (row modelRowViewState) detailHint() string {
+	if runtime.GOOS == "windows" && row.ID == models.ASRCohere {
+		return i18n.T("Without a language hint, Cohere defaults to English.")
+	}
+	return ""
 }
 
 type modelCardViewState struct {

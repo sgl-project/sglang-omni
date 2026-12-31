@@ -110,14 +110,46 @@ def test_the_capsule_on_windows_grows_around_the_field_and_back(
     bar.run(script)
 
 
-@pytest.fixture
-def windows_field() -> Iterator[bar_windows.TextField]:
+@pytest.fixture(scope="module")
+def windows_root() -> Iterator[tkinter.Tk]:
+    # The Windows bar has one Tk interpreter. Repeatedly loading Tcl and
+    # its themes in the same process can fail before the field is built.
     root = tkinter.Tk()
-    # Nothing comes up on the screen of whoever runs this.
-    root.withdraw()
-    field = bar_windows.TextField(root, 1.0)
-    yield field
-    root.destroy()
+    try:
+        root.withdraw()
+        yield root
+    finally:
+        root.destroy()
+
+
+@pytest.fixture
+def windows_field(windows_root: tkinter.Tk) -> Iterator[bar_windows.TextField]:
+    field = bar_windows.TextField(windows_root, 1.0)
+    try:
+        yield field
+    finally:
+        field.window.destroy()
+        windows_root.update_idletasks()
+
+
+@ON_WINDOWS
+def test_windows_fields_do_not_share_text_or_undo_history(
+    windows_root: tkinter.Tk,
+) -> None:
+    for text in (SHORT, ENGLISH, CHINESE):
+        field = bar_windows.TextField(windows_root, 1.0)
+        try:
+            assert not field.text()
+            assert not field.entry.edit_modified()
+            field.entry.insert("1.0", text)
+            field.entry.edit_separator()
+            assert field.text() == text
+            field.entry.edit_undo()
+            assert not field.text()
+        finally:
+            field.window.destroy()
+        windows_root.update_idletasks()
+        assert not windows_root.winfo_children()
 
 
 def fitted(field: bar_windows.TextField, text: str) -> tuple[int, int]:

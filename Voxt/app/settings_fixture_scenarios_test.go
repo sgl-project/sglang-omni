@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/hehehai/actnowkit/registry"
@@ -16,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 const (
@@ -243,7 +245,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	} {
 		speakers := newMeetingSettingsFixtureScenario(speaker.name)
 		speakers.meetingSettings.Meeting.LiveSpeakers = true
-		speakers.meetingSettings.ANE.Status = map[string]models.Status{models.SpeakerDiarization: speaker.status}
+		speakers.meetingSettings.ANE.Status = map[string]models.Status{models.LiveSpeakerModel(runtime.GOOS): speaker.status}
 		scenarios = append(scenarios, speakers)
 	}
 	customCorrection := newMeetingSettingsFixtureScenario("meeting-settings-custom-style")
@@ -261,7 +263,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scenarios = append(scenarios,
 		meetingFixtureScenario{
 			name: "key-recorder-set", kind: "key-recorder",
-			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: "Right ⌘"},
+			keyRecorder: keyButtonViewState{ID: "note/0", Label: "Notes", Text: uitext.HotkeyTextFor(i18n.NewTranslator("en"), "RightCommand")},
 		},
 		meetingFixtureScenario{
 			name: "key-recorder-window", kind: "key-recorder",

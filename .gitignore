@@ -75,3 +75,7 @@ target/
 # CPU installer lock/backup
 .pyproject.cpu.lock
 .pyproject.cpu.bak
+
+# Generated Windows preview installers and checksums
+/releases/Voxt-*-preview.*-windows-amd64-setup.exe
+/releases/Voxt-*-preview.*-windows-amd64-setup.exe.sha256

@@ -1,7 +1,7 @@
 """Checks that an SGLive runtime for Windows works where it is. scripts/build-sglive-windows.sh runs it with its Python.
 
-Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It opens no window
-and no microphone, reads no screen and hooks no key: stand-ins take the place of what does.
+Everything that --desktop needs loads, and the gateway starts, says so, and ends with its input. It shows no window,
+opens no microphone, reads no screen and hooks no key. Stand-ins take the place of what does.
 """
 
 import json
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tkinter
 from pathlib import Path
 
 UNUSED = "http://127.0.0.1:9/v1"
@@ -23,7 +22,21 @@ NEEDED = ("SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 LOAD = """
 from gateway import config
 config.settings = config.from_command_line(["--desktop", "--no-status-bar"])
-import gateway.server, gateway.desktop.windows, gateway.desktop.uia, gateway.bar.windows
+import tkinter
+import gateway.server, gateway.desktop.windows, gateway.desktop.uia
+from gateway.bar.windows import TextField
+
+# Tcl alone and the presence of tk.tcl do not exercise Tk's theme scripts.
+root = tkinter.Tk()
+try:
+    root.withdraw()
+    field = TextField(root, 1.0)
+    field.entry.insert("1.0", "Windows input")
+    root.update_idletasks()
+    if field.text() != "Windows input":
+        raise RuntimeError("the Windows bar lost its input")
+finally:
+    root.destroy()
 """
 DESKTOP = """
 import sys
@@ -32,11 +45,19 @@ config.settings = config.from_command_line()
 from gateway import server
 class Listener:
     def stop(self): pass
+class StandInBar:
+    is_open = True
+    process = type("Child", (), {"poll": lambda self: None, "pid": 0})()
+    async def lock_pointer(self): return 1
+    def unlock_pointer(self, number): assert number == 1
+    def send(self, event): pass
+    def close(self): self.is_open = False
 class Page:
     def __init__(self, *arguments): pass
     def initial_pointer(self): return {}
 server.on_physical_input = lambda callback: (Listener(),)
 server.DesktopPage = Page
+server.gateway.start_bar = lambda: setattr(server.gateway, "bar", StandInBar())
 sys.exit(supervised.run())
 """
 
@@ -91,12 +112,11 @@ def read_line(gateway: subprocess.Popen[bytes]) -> str:
 
 
 def main() -> None:
+    gen = Path(sys.prefix, "Lib/site-packages/comtypes/gen")
+    marker = gen / "__init__.py"
+    if not marker.is_file() or marker.stat().st_size:
+        sys.exit("missing or nonempty comtypes package marker")
     subprocess.run(command("-c", LOAD), env=environment(), check=True)
-    # Opening a window is what loads these scripts, so a missing one shows only here.
-    interpreter = tkinter.Tcl()
-    scripts = Path(interpreter.eval("info library")).with_name(f"tk{tkinter.TkVersion}")
-    if not (scripts / "tk.tcl").is_file():
-        sys.exit(f"the bar has no Tk scripts in {scripts}")
     for package in Path(sys.prefix, "Lib/site-packages").glob("*.dist-info"):
         if not any(
             re.search(r"licen[cs]e|copying", path.name, re.IGNORECASE)
@@ -106,6 +126,22 @@ def main() -> None:
             sys.exit(f"{package.name} has no licence")
     start_and_end("-m", "gateway", "--client-screen")
     start_and_end("-c", DESKTOP, "--desktop", "--no-status-bar")
+    # Keep the app's exact mode in the packaging check. A client-screen
+    # gateway alone cannot catch a refused native client or failed handshake.
+    start_and_end(
+        "-c",
+        DESKTOP,
+        "--desktop",
+        "--native-client",
+        "--executor-notes",
+        "--large-bar",
+        "--bar-font",
+        "mono",
+        "--bar-theme",
+        "black",
+    )
+    if set(gen.iterdir()) != {marker} or marker.stat().st_size:
+        sys.exit("loading UI Automation modified the installed runtime")
 
 
 if __name__ == "__main__":

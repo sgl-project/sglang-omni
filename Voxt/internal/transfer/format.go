@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
@@ -409,18 +410,23 @@ func WriteFile(path string, doc Document, password []byte) error {
 }
 
 func atomicWrite(path string, b []byte) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".voxt-write-")
+	stage, err := privatefile.TempDir(filepath.Dir(path), ".voxt-write-")
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err != nil {
-			if e := os.Remove(f.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
-				err = errors.Join(err, e)
-			}
+		if e := os.RemoveAll(stage); e != nil {
+			err = errors.Join(err, e)
 		}
 	}()
-	if _, err = f.Write(b); err == nil {
+	f, err := os.OpenFile(filepath.Join(stage, "settings"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err = privatefile.Seal(f.Name()); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	if e := f.Close(); err == nil {

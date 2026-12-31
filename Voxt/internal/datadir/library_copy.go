@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store/sqlitestore"
 )
 
@@ -51,7 +52,7 @@ func checkedLibraryCopy(ctx context.Context, src, candidate string) error {
 	if err := checkSideFiles(src); err != nil {
 		return err
 	}
-	if err := os.Chmod(candidate, 0600); err != nil {
+	if err := privatefile.Seal(candidate); err != nil {
 		return err
 	}
 	_, err = sqlitestore.CheckFile(ctx, candidate)

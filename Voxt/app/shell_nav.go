@@ -177,7 +177,7 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 	ic := navIcon(p.Path)
 	tip := p.Title
 	if p.Keys != "" {
-		tip += " (" + i18n.Keys(p.Keys) + ")"
+		tip += " (" + p.Keys + ")"
 	}
 	if p.Path != settingsPath {
 		railButton(c, "rail"+p.Path, ic, tok(c.Theme()).Text70, p.Title, tip, p.Selected, p.Badge, func() { actions.navigate(p.Path) })

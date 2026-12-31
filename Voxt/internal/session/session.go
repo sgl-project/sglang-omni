@@ -487,6 +487,9 @@ type StartRequest struct {
 	// or reading the selection: a retry from the answer card, or the
 	// same text into another language.
 	Text *TextInput
+	// RetryOver is the original card's field and selection, never
+	// the control under the cursor when a failed answer is retried.
+	RetryOver *proto.TextRange
 	// Box marks a Rewrite session as the input box's: the box's typed
 	// text and pictures come from Config.BoxInput when the answer is
 	// asked for. The pictures are the user's own: they always go to the

@@ -323,7 +323,7 @@ func (a *app) boxFrame() mygo.Rectangle {
 	w, h := a.boxFace()
 	frame := a.voiceFrame(a.box.area, w, h)
 	if a.box.resize.edges != 0 {
-		return a.box.resize.resizedFrame(frame) // on the screen once let go
+		return a.box.resize.scaledResize(frame, a.prefs.Appearance.Scale) // on the screen once let go
 	}
 	return frame
 }
@@ -352,20 +352,21 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 // boxFace is the card's size: the one being dragged to, the one the user
 // gave Rewrite's card, or Rewrite's card size.
 func (a *app) boxFace() (int, int) {
+	area := overlayLayoutArea(a.box.area, a.prefs.Appearance.Scale)
 	w := a.boxSizeW()
 	if a.box.resize.edges != 0 {
 		w = a.box.resize.frame.W
 	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
-		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
+		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, area, a.prefs.Overlay.Margin)
 	}
 	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
-		w = a.sessionWidth(a.box.area)
+		w = a.sessionWidth(area)
 	}
 	h := a.boxFitHeight()
 	if a.sharedSessionFace() {
-		h = a.sessionHeight(a.box.area)
+		h = a.sessionHeight(area)
 	}
-	return fitSessionFace(w, h, a.box.area)
+	return fitSessionFace(w, h, area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no
@@ -375,7 +376,7 @@ func (a *app) boxFitHeight() int {
 	if a.box.fitH == 0 {
 		return boxFaceH
 	}
-	most := min(boxFaceMaxH, a.voiceRoom(a.box.area)-layout.Pad)
+	most := min(boxFaceMaxH, cardUnits(a.voiceRoom(a.box.area), a.prefs.Appearance.Scale)-layout.Pad)
 	return min(max(a.box.fitH, boxFaceMinH), max(most, boxFaceMinH))
 }
 
@@ -409,7 +410,7 @@ func (a *app) boxSizeW() int {
 	card := sessionCardViewState{
 		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,
 	}
-	return sessionCardConfiguredWidth(&card, a.box.area, a.prefs.Overlay.Margin)
+	return sessionCardConfiguredWidth(&card, overlayLayoutArea(a.box.area, a.prefs.Appearance.Scale), a.prefs.Overlay.Margin)
 }
 
 // closeBoxWindow destroys the window (quit).

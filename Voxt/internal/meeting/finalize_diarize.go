@@ -57,8 +57,12 @@ func diarizeTrack(ctx context.Context, src Source, d asr.Diarizer, req asr.FileR
 	needTrim := false
 	for i := 0; i < len(chunks); i++ {
 		ch := chunks[i]
+		// By audio, not by chunk: a chunk split in two adds a chunk, which
+		// must not move the progress back.
 		if onProgress != nil {
-			onProgress(float64(i) / float64(len(chunks)))
+			if all := chunks[len(chunks)-1].End - chunks[0].Start; all > 0 {
+				onProgress(float64(ch.Start-chunks[0].Start) / float64(all))
+			}
 		}
 		sub := req
 		sub.Audio = pcm[ch.Start*2 : ch.End*2]

@@ -1,5 +1,3 @@
-//go:build !windows
-
 package harness
 
 import (
@@ -74,22 +72,7 @@ func TestInstallNeverReplacesAnotherApp(t *testing.T) {
 
 func TestDesktopSearchUsesCompatibleCopy(t *testing.T) {
 	system, personal := t.TempDir(), t.TempDir()
-	makeApp := func(root, version string) string {
-		t.Helper()
-		bundle := filepath.Join(root, desktopName)
-		bin := bundle + desktopCLI
-		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		data := "<plist><dict><key>CFBundleShortVersionString</key><string>" + version + "</string></dict></plist>"
-		if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(bin, nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		return bin
-	}
+	makeApp := func(root, version string) string { return writeTestDesktop(t, root, version) }
 	for _, version := range []string{"0.2.3", "0.3.0-beta.12", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"} {
 		old := makeApp(system, version)
 		if got, err := FindRuntime(system, personal); got != old || err != ErrDesktopOld {

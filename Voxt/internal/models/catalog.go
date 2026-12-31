@@ -62,6 +62,7 @@ func (m Model) NeuralEngine() bool { return m.Runtime == CoreML && m.Kind == ASR
 const (
 	ASRAccurate        = "asr.accurate"
 	SpeakerDiarization = "speaker.nemotron3"
+	SpeakerSortformer  = "speaker.sortformer" // Windows's (LiveSpeakerModel)
 	ASRFast            = "asr.fast"
 	VADSilero          = "vad.silero"
 	// Voxt 1.x's other local speech models.
@@ -471,6 +472,7 @@ var catalog = []Model{
 		Repo: "mlx-community/gemma-4-e4b-it-4bit", Revision: "475b9088d29754a3379866cf5aeb6b41acd313c2",
 	},
 	nemotron3Model,
+	sortformerModel,
 	{
 		ID: ANECohere2B, Name: "Cohere Transcribe 2 2B (int8)", Kind: ASR, Runtime: CoreML, Default: true, Needs: []string{VADSilero, AuxNemotronDiar},
 		Family: "cohere-transcribe-ane", Quant: "int8",

@@ -25,12 +25,14 @@ var settingsFind struct {
 	query  string
 	n, cur int
 	reveal bool
+	field  string // the first matching field of the row being built
 }
 
 // settingsSearchResult is a row shown as a global result. text is the
 // one description or value with the match when the title itself has none.
 type settingsSearchResult struct {
 	title, text string
+	first       int // first visible match in the destination, zero for a search-only hit
 }
 
 // settingsSearchIndexing builds another section invisibly for global results:
@@ -42,12 +44,25 @@ var (
 
 // settingsName is a row's, heading's or value's text, with Find's matches marked.
 func settingsName(c *ui.Context, name string) ui.Element {
-	if settingsSearchIndexing {
+	f := &settingsFind
+	// A compact result and its expanded row must contribute the same
+	// matches. Both use the first matching field, in display order.
+	if f.field == "" || name != f.field {
 		return ui.Text(c, name)
 	}
-	f := &settingsFind
 	m := len(findFolded(name, f.query))
 	if m == 0 {
+		return ui.Text(c, name)
+	}
+	f.field = ""
+	if settingsSearchIndexing {
+		if n := len(settingsSearchIndexResults); n > 0 {
+			result := &settingsSearchIndexResults[n-1]
+			if result.first == 0 && (name == result.title || name == result.text) {
+				result.first = f.n + 1
+			}
+		}
+		f.n += m
 		return ui.Text(c, name)
 	}
 	cur := -1
@@ -69,20 +84,29 @@ func settingsSearchShows(parts ...string) bool { return settingsSearchShowsWith(
 // settingsSearchShowsWith is settingsSearchShows for a row also found by texts
 // it does not show, such as its tip. A global result never shows those.
 func settingsSearchShowsWith(hidden []string, parts ...string) bool {
+	settingsFind.field = ""
 	if !settingsTextMatches(settingsSearchQuery, slices.Concat(parts, hidden)...) {
 		return false
 	}
+	query := settingsFind.query
+	if settingsSearchIndexing {
+		query = settingsSearchQuery
+	}
+	if query == "" || len(parts) == 0 {
+		return true
+	}
+	result := settingsSearchResult{title: parts[0]}
+	for i, part := range parts {
+		if len(findFolded(part, query)) != 0 {
+			settingsFind.field = part
+			if i != 0 {
+				result.text = part
+			}
+			break
+		}
+	}
 	if settingsSearchQuery != "" {
 		if settingsSearchIndexing {
-			result := settingsSearchResult{title: parts[0]}
-			if len(findFolded(parts[0], settingsSearchQuery)) == 0 {
-				for _, part := range parts[1:] {
-					if len(findFolded(part, settingsSearchQuery)) != 0 {
-						result.text = part
-						break
-					}
-				}
-			}
 			settingsSearchIndexResults = append(settingsSearchIndexResults, result)
 		} else {
 			settingsSearchHits++
@@ -109,6 +133,8 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		}
 		savedQuery := settingsSearchQuery
 		settingsSearchQuery = query
+		savedCount := settingsFind.n
+		settingsFind.query, settingsFind.n = query, 0
 		settingsSearchIndexing = true
 		settingsSearchIndexResults = nil
 		ui.Column(c.Key("settings-search-index-" + section.ID)).Invisible().Height(0).Children(func() {
@@ -118,13 +144,16 @@ func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, a
 		settingsSearchIndexResults = nil
 		settingsSearchQuery = savedQuery
 		settingsSearchIndexing = false
-		settingsFind.query = query
+		settingsFind.n = savedCount
 		if len(results) != 0 {
 			id := section.ID
+			// A section label in the results list disappears on navigation.
+			settingsFind.query = ""
 			settingGroup(c, section.Title, func() {
+				settingsFind.query = query
 				for i, result := range results {
 					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), result.title, result.text, "", nil, func() {
-						local.Form.find.cur, local.Form.find.step = 0, 1
+						local.Form.find, local.Form.findJump = finder{}, result.first
 						actions.navigate("/settings/" + id)
 					})
 				}

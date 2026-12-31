@@ -164,6 +164,9 @@ func (a *app) retryAnswer(lang string) {
 	}
 	in := card.input
 	req := session.StartRequest{Kind: card.kind, Target: card.target, Text: &in, TargetLanguage: lang, Thinking: card.think}
+	if card.problem != nil && in.Selection != "" {
+		req.RetryOver = card.overAt
+	}
 	if card.kind == store.KindRewrite && card.attach == "box" {
 		// The box's pictures go with its answer again (another thinking
 		// level), not the contents of a box opened since.

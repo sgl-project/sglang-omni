@@ -1,6 +1,7 @@
 package appctx
 
 import (
+	"runtime"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -132,9 +133,13 @@ const (
 	Gecko    = "gecko"
 )
 
-// Builtin are the browsers VoxtNew knows; the user adds others by bundle
-// id (settings.AppEnhancement.Browsers).
-var Builtin = []Browser{
+// Builtin are the browsers VoxtNew knows on this system
+// (windows_browsers.go: Windows knows them by program name); the user adds
+// others by bundle id (settings.AppEnhancement.Browsers).
+var Builtin = BuiltinOn(runtime.GOOS)
+
+// macBuiltin are the browsers a Mac knows, by bundle id.
+var macBuiltin = []Browser{
 	{"com.apple.Safari", "Safari", WebKit},
 	{"com.apple.SafariTechnologyPreview", "Safari Technology Preview", WebKit},
 	{"com.google.Chrome", "Google Chrome", Chromium},
@@ -196,7 +201,9 @@ func IsBrowser(bundleID string, custom []settings.Browser) bool {
 	if bundleID == "" {
 		return false
 	}
-	return hasBrowser(Browsers(custom), bundleID)
+	// A Mac's ids count everywhere: a rule or a browser list imported
+	// from a Mac names its browsers by them.
+	return hasBrowser(Browsers(custom), bundleID) || hasBrowser(macBuiltin, bundleID)
 }
 
 // IsBuiltin reports whether bundleID is a built-in browser.

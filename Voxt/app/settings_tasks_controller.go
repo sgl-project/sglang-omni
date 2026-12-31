@@ -75,7 +75,7 @@ func (a *app) chooseTasksFolder() {
 	chooseFolder(a, i18n.T("Choose the task folder"), i18n.T("Choose"), func(dir string) {
 		// Tasks that ask still write in their folder without asking: not all
 		// of the home.
-		if rel, err := filepath.Rel(dir, a.homeDir); err != nil || rel != ".." && !strings.HasPrefix(rel, "../") {
+		if rel, err := filepath.Rel(dir, a.homeDir); err != nil || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			a.toast(i18n.T("That folder holds your whole home folder. Choose another one."))
 			return
 		}

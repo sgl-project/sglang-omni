@@ -27,7 +27,7 @@ type captureRig struct {
 	dir      string // the folder of the meetings' recordings
 }
 
-func newCaptureRig(t *testing.T) captureRig {
+func newCaptureRig(t *testing.T) *captureRig {
 	t.Helper()
 	ctx := context.Background()
 	root := t.TempDir()
@@ -36,7 +36,7 @@ func newCaptureRig(t *testing.T) captureRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	r := captureRig{mic: newFakeAudio(nil), sys: newFakeAudio(nil), meetings: db.Meetings(), dir: filepath.Join(root, "meetings")}
+	r := &captureRig{mic: newFakeAudio(nil), sys: newFakeAudio(nil), meetings: db.Meetings(), dir: filepath.Join(root, "meetings")}
 	r.m = meeting.NewManager(meeting.Config{
 		Mic: r.mic, System: r.sys, Store: r.meetings, Dir: r.dir,
 		Now:       newFakeClock(time.Unix(1_700_000_000, 0)).Now,

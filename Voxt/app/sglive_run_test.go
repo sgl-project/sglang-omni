@@ -76,6 +76,9 @@ type barApp struct {
 func newBarApp(t *testing.T, mode string, change ...func(*settings.Settings)) *barApp {
 	t.Helper()
 	b := &barApp{gateway: sglivetest.NewGateway(t, mode)}
+	again := sgliveFollowsWhenReady
+	sgliveFollowsWhenReady = false
+	t.Cleanup(func() { sgliveFollowsWhenReady = again })
 	t.Setenv(sgliveEnv, "")
 	found := gatewayInApp
 	gatewayInApp = func() (sglive.Gateway, bool) {
@@ -556,6 +559,19 @@ func TestSGLiveNewHelper(t *testing.T) {
 	}
 	pid := b.run(1).PID
 	b.pump("the new helper to follow", func() bool {
+		return slices.Equal(b.helper.followed(), []proto.ScreenFollowParams{{PID: pid, On: true}, {PID: pid, On: true}})
+	})
+}
+
+// TestSGLiveFollowedWhenReady: on Windows the hooks of Voxt come before those that
+// the gateway set while it started.
+func TestSGLiveFollowedWhenReady(t *testing.T) {
+	b := newBarApp(t, "")
+	sgliveFollowsWhenReady = true
+	b.openSGLive(false)
+	b.phase(sgliveOpen)
+	pid := b.run(1).PID
+	b.pump("the helper to follow again", func() bool {
 		return slices.Equal(b.helper.followed(), []proto.ScreenFollowParams{{PID: pid, On: true}, {PID: pid, On: true}})
 	})
 }

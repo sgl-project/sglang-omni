@@ -1,7 +1,10 @@
 package session
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
@@ -113,4 +116,75 @@ func TestTranslateAReadOnlySelection(t *testing.T) {
 			t.Errorf("card %v: end %+v", card, end)
 		}
 	}
+}
+
+// A transient failure in either focus read used to turn a bound rewrite
+// into an unrestricted Insert action on the answer card.
+func TestReplacementRetryKeepsOriginalField(t *testing.T) {
+	for _, failAt := range []int32{2, 3} {
+		h := newHarness(t, &fakeFile{text: "rewrite it"}, &fakeLLM{text: "Team, please ship on Friday."}, func(c *Config, s *settings.Settings) {
+			c.Select = &fakeSelector{text: "ship"}
+			rewriteNoCard(s)
+		})
+		original := proto.TextRange{Location: 2, Length: 4, Field: "first"}
+		h.text.focus.Selection = &original
+		var reads atomic.Int32
+		h.text.onFocus = func(ctx context.Context) error {
+			if reads.Add(1) == failAt {
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Target: slack})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.speak(id, 4)
+		end := h.rec.wait(t)
+		if !end.Card || !end.Replace || end.OverAt == nil || *end.OverAt != original || end.Over != "ship" || len(h.text.pastes()) != 0 {
+			t.Fatalf("read %d lost the replacement: %+v", failAt, end)
+		}
+		other := original
+		other.Field = "second"
+		h.text.focus.Selection = &other
+		retry := deliver.Request{Target: slack, Text: end.Result, Replace: end.Replace, Over: end.OverAt, AnyEditable: true}
+		if got := deliver.Insert(t.Context(), h.text, retry); got.Reason != deliver.ReasonSelectionChanged || len(h.text.pastes()) != 0 {
+			t.Fatalf("read %d reached another field: %+v", failAt, got)
+		}
+		h.text.focus.Selection = &original
+		if got := deliver.Insert(t.Context(), h.text, retry); !got.Inserted || len(h.text.pastes()) != 1 {
+			t.Fatalf("read %d could not retry the original field: %+v", failAt, got)
+		}
+	}
+}
+
+// A translation can read selected text before the initial focus reply.
+// Hold every focus read until the selection has already been processed.
+func TestTranslationRetainsALateFocusReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, &fakeFile{}, &fakeLLM{text: "早上好"}, func(c *Config, s *settings.Settings) {
+			c.Select = &fakeSelector{text: "Good morning"}
+			s.Features.Translate.Target = "zh-Hans"
+		})
+		original := proto.TextRange{Length: 12, Field: "first"}
+		h.text.focus.Selection = &original
+		release := make(chan struct{})
+		h.text.onFocus = func(ctx context.Context) error {
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		if _, err := h.m.Start(StartRequest{Kind: store.KindTranslate, Target: slack}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		close(release)
+		end := h.rec.wait(t)
+		if end.State != Done || !end.Replace || end.OverAt == nil || *end.OverAt != original {
+			t.Fatal("translation lost the original selection")
+		}
+	})
 }

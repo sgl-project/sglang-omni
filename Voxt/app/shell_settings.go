@@ -36,6 +36,7 @@ type settingsForm struct {
 	searchFocus bool
 	find        finder // Return steps through the matches (find_marks.go)
 	findN       int    // the matches the section and its global results showed last
+	findJump    int    // a clicked result in the new section, independent of the old count
 }
 
 // settingsSectionIcon is a settings section's icon.
@@ -148,6 +149,9 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 	f := local.Form
 	fq := strings.TrimSpace(f.search)
 	moved := f.find.advance(f.findN)
+	if f.findJump != 0 {
+		f.find.cur, f.findJump, moved = f.findJump, 0, true
+	}
 	topBar(c, title, settingsSectionNote(id), func() {
 		sf := f.find.keys(topSearch(c, "settings-search", &f.search, i18n.T("Find in settings")))
 		if f.findN > 0 { // none: a row found by a hidden tip or its English name

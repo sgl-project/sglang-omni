@@ -3,6 +3,7 @@ package sglivetest
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -100,8 +101,18 @@ func (g *Gateway) write(t *testing.T, name, text string) {
 	if err := os.WriteFile(temporary, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		t.Fatal(err)
+	// Windows refuses replacement while a probe has the previous file
+	// open without FILE_SHARE_DELETE. Never remove the old file first.
+	until := time.Now().Add(3 * time.Second)
+	for {
+		err := os.Rename(temporary, path)
+		if err == nil {
+			return
+		}
+		if runtime.GOOS != "windows" || !time.Now().Before(until) || (!os.IsPermission(err) && !errors.Is(err, syscall.Errno(32))) {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -192,9 +203,22 @@ func GatewayMain() {
 	}
 }
 
+// Windows can briefly deny an open during rename even when both names
+// refer to complete files. Never accept an absent or short payload.
+func readProbeFile(path string) ([]byte, error) {
+	until := time.Now().Add(3 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err == nil || runtime.GOOS != "windows" || !time.Now().Before(until) || (!os.IsPermission(err) && !errors.Is(err, syscall.Errno(32))) {
+			return data, err
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 func gateway(dir string) int {
 	read := func(name string) string {
-		data, _ := os.ReadFile(filepath.Join(dir, name)) // a missing file is empty
+		data, _ := readProbeFile(filepath.Join(dir, name)) // a missing file is empty
 		return string(data)
 	}
 	if slices.Contains(os.Args, "--permissions") {

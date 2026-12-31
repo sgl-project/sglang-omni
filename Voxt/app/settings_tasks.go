@@ -69,8 +69,8 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		})
 	}
 
-	computer := i18n.T("Control Mac apps and browsers")
-	settingRowNote(c, "tasks-computer", computer, i18n.T("Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model."), func() {
+	computer := i18n.Platform("Control Mac apps and browsers", "Control Windows apps and browsers")
+	settingRowNote(c, "tasks-computer", computer, i18n.Platform("Mac app actions need approval. You can allow repeated Apple Mail reads for one turn. App or page contents may go to the task model.", "App actions need approval. App or page contents may go to the task model."), func() {
 		if ui.Switch(c.Key("computer"), &state.Computer).Label(computer).Disabled(state.Busy).Changed() && !state.Busy {
 			actions.setTaskComputer(state.Computer)
 		}
@@ -79,13 +79,15 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 		taskAccountRow(c, state, actions)
 		if !state.Chrome {
 			remember := i18n.T("Remember sign-ins")
-			settingRowNote(c, "tasks-remember-mail", remember, i18n.T("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
+			settingRowNote(c, "tasks-remember-mail", remember, i18n.Platform("Keep the sign-ins you make in the task browser in separate Chrome profiles on this Mac, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.", "Keep the sign-ins you make in the task browser in separate Chrome profiles on this PC, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data."), func() {
 				if ui.Switch(c.Key("remember-mail"), &state.RememberMail).Label(remember).Disabled(state.Busy).Changed() && !state.Busy {
 					actions.setTaskRememberMail(state.RememberMail)
 				}
 			})
 		}
-		taskPermissionRows(c, state.Setup, actions)
+		if !state.NoPermissions {
+			taskPermissionRows(c, state.Setup, actions)
+		}
 	}
 	capsule := i18n.T("Show floating task capsule")
 	settingRowTip(c, "tasks-capsule-row", capsule, i18n.T("Keep a small status window visible when the task card is collapsed. Shortcuts and approval requests still work when this is off."), func() {
@@ -100,6 +102,9 @@ func tasksSettings(c *ui.Context, state settingsTasksViewState, actions settings
 func taskAccountRow(c *ui.Context, state settingsTasksViewState, actions settingsTasksActions) {
 	title := i18n.T("When a site needs my account")
 	options := []string{i18n.T("Use Voxt’s browser"), i18n.T("Use my Chrome (for developers)")}
+	if state.NoOwnChrome {
+		options = options[:1]
+	}
 	chosen, note := options[0], i18n.T("Isolated Chrome opens HTTPS links in your request without asking, unless they contain “?”. You can allow opening, reading, typing and ordinary clicks on a site for this task. Sending, buying, deleting and signing in always ask.")
 	if state.Chrome {
 		chosen, note = options[1], i18n.T("Not connected. Install the Voxt extension and its native host, then choose Connect in the extension after each start of Chrome.")

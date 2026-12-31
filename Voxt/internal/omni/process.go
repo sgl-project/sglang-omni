@@ -39,6 +39,7 @@ type process struct {
 	exitErr error
 	tail    *tail
 	halting atomic.Bool // stop or kill asked for it: its exit is expected
+	warmed  atomic.Bool // a speaker server whose kernels a feed compiled (Speakers.warm)
 	once    sync.Once
 }
 

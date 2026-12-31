@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
@@ -52,6 +53,10 @@ func settingsFixtureApplyInput(t *testing.T, a *app, input settingsFixtureInput)
 		a.perms.access = input.permissions.Accessibility
 		a.perms.speech = input.permissions.SpeechRecognition
 		a.prefs.Setup.SystemAudio = input.permissions.SystemAudio
+		if !input.permissions.NoDictation {
+			// The Mac's helper runs System dictation: its permission row shows.
+			a.hstatus.Hello = &proto.HelloResult{Protocol: proto.Version, Methods: append(helpertest.Methods(), proto.MethodSpeechRecognize)}
+		}
 	case "audio":
 		a.prefs.Audio = input.audio.Audio
 		a.prefs.Audio.Sounds = input.sounds.Prefs.On

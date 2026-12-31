@@ -3,6 +3,7 @@ package meeting
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -371,9 +372,14 @@ func TestDiarizeTrackHalvesAChunkPastItsBudget(t *testing.T) {
 	const rate = 16000
 	d := &limitDiarizer{most: 40 * time.Second}
 	pcm := make([]byte, rate*2*120)
-	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, false, nil)
+	var progress []float64
+	segs, err := diarizeTrack(context.Background(), SourceSystem, d, asr.FileRequest{}, rate, pcm, []vad.Segment{{Start: 0, End: rate * 120}}, false, func(p float64) { progress = append(progress, p) })
 	if err != nil {
 		t.Fatalf("asked %v: %v", d.asks, err)
+	}
+	// The halves add chunks: the progress still only goes forward.
+	if !slices.IsSorted(progress) || progress[len(progress)-1] != 1 {
+		t.Errorf("progress %v, want it rising to 1", progress)
 	}
 	if len(segs) != 4 || segs[3].Start != 90*time.Second {
 		t.Errorf("segments %+v, want one from each quarter of the chunk (asked %v)", segs, d.asks)

@@ -59,7 +59,7 @@ func (output *windowsOutput) watchLoop() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(output.done)
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+	if err := initializeAudioCOM(); err != nil {
 		fmt.Fprintln(os.Stderr, "output watch COM initialization:", err)
 		return
 	}
@@ -100,7 +100,7 @@ func (output *windowsOutput) close() {
 	if started {
 		<-output.done
 	}
-	if err := runOutputCOM(func() {
+	if err := inMTA(func() {
 		released := output.claims.releaseAll()
 		if len(released) > 0 {
 			fmt.Fprintln(os.Stderr, "output: unmuted", len(released), "device(s) on exit")
@@ -155,7 +155,7 @@ func (server *helperServer) serveOutput(message proto.Message) {
 func (server *helperServer) serveOutputCall(id string, action func() (any, *proto.Error)) {
 	var result any
 	var outputErr *proto.Error
-	if err := runOutputCOM(func() { result, outputErr = action() }); err != nil {
+	if err := inMTA(func() { result, outputErr = action() }); err != nil {
 		server.fail(id, proto.CodeInternal, "Could not initialize output audio: %v", err)
 		return
 	}
@@ -166,10 +166,12 @@ func (server *helperServer) serveOutputCall(id string, action func() (any, *prot
 	server.result(id, result)
 }
 
-func runOutputCOM(action func()) error {
+// inMTA runs action on a thread of COM's multithreaded apartment, as WASAPI
+// needs.
+func inMTA(action func()) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil {
+	if err := initializeAudioCOM(); err != nil {
 		return err
 	}
 	defer windows.CoUninitialize()

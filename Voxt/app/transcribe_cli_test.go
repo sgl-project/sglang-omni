@@ -122,8 +122,8 @@ func TestTranscribeCLIFailures(t *testing.T) {
 }
 
 func TestDecodeAudioReadsWAVAndRefusesText(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("afconvert is macOS's")
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("requires system media codecs")
 	}
 	dir := t.TempDir()
 	in := filepath.Join(dir, "a.wav")
@@ -219,5 +219,25 @@ func TestTranscribeSpeakersNeedsTheDiarizingModel(t *testing.T) {
 	code, stdout, stderr = runTranscribe(older, decode, "--speakers", "a.m4a")
 	if code != exitInterrupted || stdout != "" || !strings.Contains(stderr, "older than --speakers") {
 		t.Fatalf("older app: code %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+}
+
+// TestTranscribeSpeakersProgressGoesForward: the segments come after the
+// diarizer reports it is done, and their ends must not move the line back.
+func TestTranscribeSpeakersProgressGoesForward(t *testing.T) {
+	a, _, _ := retryApp(t, "Hello from the file")
+	a.local = &meetingMTDLocal{provider: &transcribeDiarizerFake{fakeTranscriptions{text: "Shall we start yes please"}}}
+	sock := transcribeServe(t, &fileasr.Server{Open: a.fileRecognizer, OpenSpeakers: a.fileDiarizer})
+	code, _, stderr := runTranscribe(sock, func(string) ([]byte, error) { return tone(3.5), nil }, "--speakers", "a.m4a")
+	var last string
+	for _, shown := range strings.Split(strings.TrimSpace(stderr), "\r") {
+		at, _, _ := strings.Cut(shown, " of ")
+		if at < last { // hms is fixed width
+			t.Fatalf("progress went back from %s to %s: %q", last, at, stderr)
+		}
+		last = at
+	}
+	if code != exitOK || last != "0:00:03" {
+		t.Fatalf("code %d, progress %q", code, stderr)
 	}
 }

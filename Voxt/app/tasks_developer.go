@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
@@ -129,7 +130,7 @@ func (a *taskAnswerViewState) developer(raw, id, dir string) {
 		if l := editor.LanguageNamed(lang); l != nil {
 			d.language = l.Name
 		}
-		if (lang == "sh" || lang == "bash" || lang == "zsh" || lang == "shell") && id != "" && len(text) <= 2048 && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "$ ") && !strings.HasPrefix(strings.TrimSpace(text), "#") && len(lines) == 1 && strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0 {
+		if shellLanguage(lang) && id != "" && len(text) <= 2048 && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "$ ") && !strings.HasPrefix(strings.TrimSpace(text), "#") && len(lines) == 1 && strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0 {
 			d.kind = "shell"
 			d.language = lang
 		}
@@ -265,4 +266,17 @@ func (d *developerResult) readTree(lines []string) bool {
 	}
 	d.kind, d.tree = "tree", nodes
 	return true
+}
+
+// shellLanguage reports a code block that this computer's shell runs: sh
+// and its kin on a Mac, PowerShell or cmd on Windows.
+func shellLanguage(lang string) bool {
+	if runtime.GOOS == "windows" {
+		switch lang {
+		case "powershell", "pwsh", "ps1", "ps", "cmd", "bat", "batch", "shell":
+			return true
+		}
+		return false
+	}
+	return lang == "sh" || lang == "bash" || lang == "zsh" || lang == "shell"
 }

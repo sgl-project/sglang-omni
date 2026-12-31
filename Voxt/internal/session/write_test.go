@@ -385,6 +385,8 @@ func TestWrite(t *testing.T) {
 			})
 			if tc.focus != nil {
 				h.text.focus = *tc.focus
+			} else if tc.kind == store.KindRewrite && tc.sel != nil && tc.sel.text != "" {
+				h.text.focus.Selection = &proto.TextRange{Length: len([]rune(tc.sel.text)), Field: "original"}
 			}
 			req := tc.req
 			req.Kind = tc.kind

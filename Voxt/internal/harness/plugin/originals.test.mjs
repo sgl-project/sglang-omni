@@ -18,8 +18,8 @@ function folder(t, files) {
   }
   // Each original as [path without the date, text].
   const trash = () => existsSync(at('.trash')) ? readdirSync(at('.trash'), { recursive: true, withFileTypes: true })
-    .filter(one => one.isFile()).map(one => join(one.parentPath, one.name))
-    .map(path => [path.split('/.trash/')[1].replace(/^[^/]*\//, ''), readFileSync(path, 'utf8')]).sort() : [];
+    .filter(one => one.isFile()).map(one => join(one.parentPath, one.name).replaceAll('\\', '/'))
+    .map(path => [path.split('/.trash/')[1].replace(/^[^/]*\//, ''), readFileSync(path, 'utf8')]).sort() : []; // Windows paths too
   const open = options => originals(dir, home, options);
   return { dir, home, at, trash, open };
 }
@@ -81,7 +81,7 @@ test('an unreadable item does not stop a command, and too many files are reporte
   chmodSync(at('locked'), 0o700);
   assert.equal(missing, undefined);
   const kept = open({ entries: 2 });
-  assert.equal(kept.folder(), 'deep/c.txt');
+  assert.equal(kept.folder()?.replaceAll('\\', '/'), 'deep/c.txt');
   // The others are still kept.
   writeFileSync(at('a.txt'), 'A');
   kept.after();
@@ -91,8 +91,8 @@ test('an unreadable item does not stop a command, and too many files are reporte
 test('links are not followed, and a failure is reported without an error', t => {
   const { at, open } = folder(t, { 'a.txt': 'a' });
   const other = folder(t, { 'secret.txt': 'secret' });
-  symlinkSync(other.dir, at('link'));
-  symlinkSync(other.dir, at('.trash'));
+  symlinkSync(other.dir, at('link'), 'junction'); // a link Windows users can make
+  symlinkSync(other.dir, at('.trash'), 'junction');
   const kept = open();
   assert.throws(() => kept.file(at('link/secret.txt')), /link/);
   kept.folder();
@@ -113,7 +113,9 @@ test('the next start saves the originals of a process that was killed', t => {
     originals(${JSON.stringify(dir)}, ${JSON.stringify(home)}).folder();
     writeFileSync(${JSON.stringify(at('a.txt'))}, 'A');
     process.kill(process.pid, 'SIGKILL');`;
-  assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', code]).signal, 'SIGKILL');
+  const killed = spawnSync(process.execPath, ['--input-type=module', '-e', code]);
+  if (process.platform === 'win32') assert.notEqual(killed.status, 0); // Windows has no signals: it ends with a status
+  else assert.equal(killed.signal, 'SIGKILL');
   assert.deepEqual(trash(), []);
   recover(home);
   assert.deepEqual(trash(), [['a.txt', 'a']]);

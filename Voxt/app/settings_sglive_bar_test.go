@@ -14,11 +14,13 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 const sgliveSectionPath = "/settings/sglive"
@@ -405,7 +407,7 @@ func TestSGLiveShortcutSetting(t *testing.T) {
 	if !listed() {
 		t.Fatal("not in Settings → Shortcuts")
 	}
-	press("⌃⌥J", 0, ui.KeyBackspace)
+	press(uitext.HotkeyText("Control+Option+J"), 0, ui.KeyBackspace)
 	if s := sgliveSaved(a).Shortcut; s.Keys != "" || a.sgliveSettingsModel().Key.Text != "Not set" {
 		t.Fatalf("cleared: %+v", s)
 	}
@@ -419,7 +421,7 @@ func TestSGLiveShortcutSetting(t *testing.T) {
 		t.Fatalf("two features have the same keys: %+v", sgliveSaved(a).Shortcut)
 	}
 	byHand("Command+Space")
-	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], "Spotlight") {
+	if problems := a.sgliveSettingsModel().Problems; len(problems) != 1 || !has(tt, problems[0]) || !strings.Contains(problems[0], i18n.Platform("Spotlight", "input language")) {
 		t.Fatalf("the problem is not shown: %q", problems)
 	}
 	if a.setSGLiveOn(false); listed() {
