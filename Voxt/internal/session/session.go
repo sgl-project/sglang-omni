@@ -565,6 +565,8 @@ func ProblemOf(err error) *Problem {
 	var pe *proto.Error
 	var ae *asr.Error
 	switch {
+	case errors.Is(err, errVoiceSilent):
+		p.Code = ProblemNoSpeech
 	case errors.Is(err, errVoiceMismatch):
 		p.Code = ProblemVoiceMismatch
 	case errors.Is(err, errVoiceFilter):

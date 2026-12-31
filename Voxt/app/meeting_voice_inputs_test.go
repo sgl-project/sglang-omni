@@ -10,6 +10,9 @@ import (
 )
 
 func TestMeetingMarksPersonalInputWindows(t *testing.T) {
+	oldFree := diskFree
+	diskFree = func(string) int64 { return 2 * meeting.DiskMinStartBytes() }
+	t.Cleanup(func() { diskFree = oldFree })
 	s := meetingOfWords(t, "we are ready for the next agenda item", func(st *settings.Settings) {
 		st.Features.TasksOn, st.Features.TaskTold = true, true
 		st.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}

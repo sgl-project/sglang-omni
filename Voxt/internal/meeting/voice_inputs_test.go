@@ -56,8 +56,9 @@ func TestVoiceInputsOnlyFilterMinutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	clk.Advance(time.Second)
-	m.VoiceInput(id, "dictation", true, time.Time{})
+	heard := clk.Now()
 	clk.Advance(time.Second)
+	m.VoiceInput(id, "dictation", true, heard)
 	stop := clk.Now()
 	clk.Advance(time.Second)
 	m.VoiceInput(id, "dictation", false, stop)
@@ -80,7 +81,21 @@ func TestVoiceInputsOnlyFilterMinutes(t *testing.T) {
 	for i := range rows {
 		rows[i].Idx = i
 	}
-	if err = db.Meetings().AppendSegments(ctx, mt.Seq, rows); err != nil {
+	if err = db.Meetings().AppendSegments(ctx, mt.Seq, rows[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Meetings().SetMeetingSummary(ctx, id, "private title", "private summary"); err != nil {
+		t.Fatal(err)
+	}
+	prefs.ExcludeVoiceInputs = true
+	if err = m.GenerateMeetingSummary(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	cleared, original, err := db.Meetings().Meeting(ctx, id)
+	if err != nil || cleared.Summary != "" || cleared.Title != "" || len(original) != 2 || len(chat.prompts) != 0 {
+		t.Fatalf("all personal input: summary cleared %v, rows %d, prompts %d, error %v", cleared.Summary == "" && cleared.Title == "", len(original), len(chat.prompts), err)
+	}
+	if err = db.Meetings().AppendSegments(ctx, mt.Seq, rows[2:]); err != nil {
 		t.Fatal(err)
 	}
 	// Regenerate using a fresh manager: no reliance on the recording session.

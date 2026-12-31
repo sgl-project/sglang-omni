@@ -17,7 +17,7 @@ type voiceInputs struct {
 
 // VoiceInput marks the microphone portion of a dictation or task, excluding
 // recognition and agent execution. An unrelated session cannot end it.
-func (m *Manager) VoiceInput(meetingID, sessionID string, recording bool, stopped time.Time) {
+func (m *Manager) VoiceInput(meetingID, sessionID string, recording bool, when time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sessionID == "" || m.id != meetingID || m.state != StateRecording || m.timeline == nil {
@@ -25,16 +25,16 @@ func (m *Manager) VoiceInput(meetingID, sessionID string, recording bool, stoppe
 	}
 	v := &m.inputs
 	at := m.timeline.Elapsed()
+	// Both UI notifications can arrive after their audio frames.
+	if !when.IsZero() {
+		at = max(0, at-max(0, m.cfg.Now().Sub(when)))
+	}
 	if recording {
 		if m.tracks[SourceMic] == nil || v.active == sessionID {
 			return
 		}
 		v.active, v.start = sessionID, at.Milliseconds()
 	} else if v.active == sessionID {
-		// The UI may get the stop notification after the user resumed speaking.
-		if !stopped.IsZero() {
-			at -= max(0, m.cfg.Now().Sub(stopped))
-		}
 		v.end(at)
 	}
 }

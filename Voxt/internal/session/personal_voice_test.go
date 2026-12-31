@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -50,6 +51,9 @@ func TestPersonalVoiceBeforeRecognition(t *testing.T) {
 			case <-h.audio.drained:
 			case <-time.After(3 * time.Second):
 				t.Fatal("audio blocked")
+			}
+			if snapshot := h.m.Current(); snapshot.HeardAt.IsZero() || !snapshot.HeardAt.Equal(snapshot.CapturedAt) {
+				t.Fatalf("missing microphone start: %+v", snapshot)
 			}
 			h.m.Stop(id)
 			s := h.rec.wait(t)
@@ -143,5 +147,86 @@ func TestPersonalVoiceSlowTail(t *testing.T) {
 	h.m.Stop(id)
 	if s := h.rec.wait(t); s.State != Done || s.Problem != nil {
 		t.Fatalf("lost a delayed match: %+v", s)
+	}
+}
+
+func TestPersonalVoiceSilence(t *testing.T) {
+	for _, withSpeech := range []bool{false, true} {
+		t.Run(map[bool]string{false: "silence", true: "pause after speech"}[withSpeech], func(t *testing.T) {
+			file := &fakeFile{text: "words"}
+			h := newHarness(t, file, nil, func(c *Config, s *settings.Settings) {
+				s.Audio.Clean.Off, s.Audio.VAD.Off = true, true
+				c.VoiceFilter = func() VoiceFilter {
+					return func(_ context.Context, pcm []byte) (bool, error) { return !digitalSilence(pcm), nil }
+				}
+			})
+			h.audio.file = make([]byte, 2*asr.BytesPerSecond)
+			if withSpeech {
+				h.audio.file = append(bytes.Repeat(frame, 20), h.audio.file...)
+			}
+			h.audio.drained = make(chan struct{})
+			id := h.start()
+			select {
+			case <-h.audio.drained:
+			case <-time.After(3 * time.Second):
+				t.Fatal("capture stalled")
+			}
+			h.m.Stop(id)
+			end := h.rec.wait(t)
+			if withSpeech {
+				if end.State != Done || end.Problem != nil {
+					t.Fatalf("pause reported as a rejected speaker: %+v", end)
+				}
+			} else if end.Problem == nil || end.Problem.Code != ProblemNoSpeech || file.calls != 0 {
+				t.Fatalf("silence: %+v, calls %d", end, file.calls)
+			}
+		})
+	}
+}
+
+func TestPersonalVoiceDrain(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(map[bool]string{false: "deadline", true: "cancel"}[cancel], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				file := &fakeFile{text: "words"}
+				checking := make(chan struct{})
+				h := newHarness(t, file, nil, func(c *Config, s *settings.Settings) {
+					c.StopGrace = 100 * time.Millisecond
+					s.Audio.Clean.Off, s.Audio.VAD.Off = true, true
+					c.VoiceFilter = func() VoiceFilter {
+						return func(ctx context.Context, pcm []byte) (bool, error) {
+							if pcm[0] == 7 {
+								return true, nil
+							}
+							close(checking)
+							<-ctx.Done()
+							return false, errors.New("encoder interrupted")
+						}
+					}
+				})
+				accepted := bytes.Repeat([]byte{7, 16}, asr.BytesPerSecond)
+				h.audio.file = append(bytes.Clone(accepted), bytes.Repeat(frame, 10)...)
+				h.audio.drained = make(chan struct{})
+				id := h.start()
+				<-h.audio.drained
+				h.m.Stop(id)
+				<-checking
+				if cancel {
+					h.m.Cancel(id)
+				}
+				select {
+				case end := <-h.rec.ended:
+					if cancel {
+						if end.State != Cancelled || file.calls != 0 {
+							t.Fatalf("cancelled: %+v", end)
+						}
+					} else if end.State != Done || !bytes.Equal(file.audio, accepted) || end.Problem != nil {
+						t.Fatalf("lost verified audio on deadline: %+v", end)
+					}
+				case <-time.After(20 * time.Second):
+					t.Fatal("drain did not end")
+				}
+			})
+		})
 	}
 }

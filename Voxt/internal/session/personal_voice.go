@@ -6,6 +6,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
 
 // VoiceFilter checks a short microphone window locally before any of it
@@ -19,6 +20,7 @@ const (
 )
 
 var (
+	errVoiceSilent   = errors.New("no speech in voice windows")
 	errVoiceMismatch = errors.New("no matching voice")
 	errVoiceFilter   = errors.New("could not check the voice")
 )
@@ -34,7 +36,8 @@ func (r *run) recordAudio(ctx context.Context, params proto.CaptureParams) (prot
 	// Never block the shared capture callback on the encoder. Keep at most
 	// eight pending windows in RAM. Stop this listener on overload instead of
 	// passing unchecked audio through or accumulating an unlimited backlog.
-	ctx, cancel := context.WithCancel(ctx)
+	parent := ctx
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	windows := make(chan []byte, 8)
 	done := make(chan error, 1)
@@ -56,6 +59,9 @@ func (r *run) recordAudio(ctx context.Context, params proto.CaptureParams) (prot
 		if ctx.Err() != nil {
 			return
 		}
+		// Track microphone startup on the capture clock, before the encoder
+		// delays or drops frames. Only matched PCM reaches the buffer.
+		r.noteStart(ev.PCM.Data)
 		// Hold a short tail for the next word rather than comparing an
 		// unrecognizably short final fragment in isolation.
 		pending = append(pending, ev.PCM.Data...)
@@ -81,6 +87,9 @@ func (r *run) recordAudio(ctx context.Context, params proto.CaptureParams) (prot
 	}
 	close(windows)
 	verdict := <-done
+	if parent.Err() != nil {
+		return res, parent.Err()
+	}
 	if overflow || errors.Is(verdict, errVoiceFilter) {
 		return res, errVoiceFilter
 	}
@@ -94,17 +103,22 @@ func (r *run) keepMatching(ctx context.Context, match VoiceFilter, windows <-cha
 	matched := false
 	for pcm := range windows {
 		if ctx.Err() != nil {
-			return errVoiceFilter
+			return ctx.Err()
 		}
 		ok, err := match(ctx, pcm)
-		if err != nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
 			return errVoiceFilter
 		}
 		if ok {
 			r.pcm.append(pcm)
 			matched = true
 		} else {
-			r.voiceFiltered.Store(true)
+			if vad.Analyze(pcm, asr.SampleRate, vad.Params{}).Speech {
+				r.voiceFiltered.Store(true)
+			}
 			if !matched {
 				continue
 			}
@@ -114,6 +128,9 @@ func (r *run) keepMatching(ctx context.Context, match VoiceFilter, windows <-cha
 		}
 	}
 	if !matched {
+		if !r.voiceFiltered.Load() {
+			return errVoiceSilent
+		}
 		return errVoiceMismatch
 	}
 	return nil

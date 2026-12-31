@@ -65,8 +65,7 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 		}
 		if original > 0 && len(segs) == 0 {
 			// Do not send an empty prompt or keep an earlier unfiltered summary.
-			mt.Summary, mt.Title = "", ""
-			return m.cfg.Store.UpdateMeeting(ctx, mt)
+			return m.cfg.Store.SetMeetingSummary(ctx, meetingID, "", "")
 		}
 	}
 	if m.cfg.LLM == nil {
