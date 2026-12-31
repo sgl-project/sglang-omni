@@ -4,46 +4,96 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
-// voiceInputs uses the meeting clock (pauses excluded). Persist only offsets,
-// never the session ID, selection, recognized command or a speaker profile.
+// The personal recorder reports wall times. The transcript uses positions
+// in mic.wav, which can start late and contain silence added by the archive.
 type voiceInputs struct {
-	active string
-	start  int64
-	spans  [][2]int64
+	active           string
+	base, start, end time.Duration
+	captured         time.Time
+	pending          []inputBoundary
+	spans            [][2]int64
 }
 
-// VoiceInput marks the microphone portion of a dictation or task, excluding
-// recognition and agent execution. An unrelated session cannot end it.
+type inputBoundary struct {
+	when    time.Time
+	opening bool
+}
+
+// VoiceInput marks personal recording only, excluding recognition and execution.
 func (m *Manager) VoiceInput(meetingID, sessionID string, recording bool, when time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if sessionID == "" || m.id != meetingID || m.state != StateRecording || m.timeline == nil {
+	if sessionID == "" || m.id != meetingID || (m.state != StateRecording && m.state != StatePaused) {
 		return
 	}
 	v := &m.inputs
-	at := m.timeline.Elapsed()
-	// Both UI notifications can arrive after their audio frames.
-	if !when.IsZero() {
-		at = max(0, at-max(0, m.cfg.Now().Sub(when)))
-	}
 	if recording {
-		if m.tracks[SourceMic] == nil || v.active == sessionID {
+		if v.active == sessionID || m.state == StateRecording && m.tracks[SourceMic] == nil {
 			return
 		}
-		v.active, v.start = sessionID, at.Milliseconds()
+		v.active = sessionID
 	} else if v.active == sessionID {
-		v.end(at)
+		v.active = ""
+	} else {
+		return
+	}
+	// During a pause only the owner matters. Resume opens its next span
+	// after the archive has padded the tracks to the same length.
+	if m.state == StatePaused {
+		return
+	}
+	if when.IsZero() {
+		when = m.cfg.Now()
+	}
+	v.pending = append(v.pending, inputBoundary{when: when, opening: recording})
+	v.resolve(false)
+}
+
+// A busy transcriber can leave PCM queued past a UI notification. Wait
+// for the archive to catch up, using capture time rather than write time.
+func (v *voiceInputs) micFrame(samples int64, captured time.Time) {
+	v.end = time.Duration(samples) * time.Second / asr.SampleRate
+	v.captured = captured
+	v.resolve(false)
+}
+
+func (v *voiceInputs) resolve(drained bool) {
+	for len(v.pending) > 0 {
+		b := v.pending[0]
+		if !drained && b.when.After(v.captured) {
+			return
+		}
+		at := max(v.base, v.end-max(0, v.captured.Sub(b.when)))
+		if b.opening {
+			v.start = at
+		} else {
+			v.save(at)
+		}
+		v.pending = v.pending[1:]
 	}
 }
 
-func (v *voiceInputs) end(at time.Duration) {
-	if v.active != "" && at.Milliseconds() > v.start {
-		v.spans = append(v.spans, [2]int64{v.start, at.Milliseconds()})
+func (v *voiceInputs) save(at time.Duration) {
+	if at.Milliseconds() > v.start.Milliseconds() {
+		v.spans = append(v.spans, [2]int64{v.start.Milliseconds(), at.Milliseconds()})
 	}
-	v.active = ""
+}
+
+func (v *voiceInputs) closePeriod() {
+	v.resolve(true)
+	if v.active != "" {
+		v.save(v.end)
+	}
+	v.base, v.start, v.captured = v.end, v.end, time.Time{}
+}
+
+func (v *voiceInputs) resume(samples int64) {
+	v.end = time.Duration(samples) * time.Second / asr.SampleRate
+	v.base, v.start = v.end, v.end
 }
 
 func (v *voiceInputs) encoded() string {

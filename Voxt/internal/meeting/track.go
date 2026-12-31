@@ -86,6 +86,9 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 			if m.tracks[src] == tr && m.archive != nil {
 				_ = m.archive.WriteAt(src, chunk.data, chunk.hostMS)
 				end = m.archive.End(src)
+				if src == SourceMic {
+					m.inputs.micFrame(end, chunk.received)
+				}
 				if mix = m.mix; mix == nil && tx != nil {
 					tx.noteArchive(len(chunk.data), end)
 				}
@@ -126,7 +129,7 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 					voiceBytes += int64(len(ev.PCM.Data))
 					voiceMu.Unlock()
 				}
-				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS})
+				pcm.push(pcmChunk{data: ev.PCM.Data, hostMS: ev.PCM.HostMS, received: m.cfg.Now()})
 			}
 			if ev.Level != nil {
 				if !m.timeline.acceptJob(src, ev.Level.Job) {
@@ -240,8 +243,9 @@ func newPCMQueue() *pcmQueue { return &pcmQueue{ready: make(chan struct{}, 1)} }
 
 // pcmChunk is a capture.pcm frame's audio and capture time.
 type pcmChunk struct {
-	data   []byte
-	hostMS float64
+	received time.Time
+	data     []byte
+	hostMS   float64
 }
 
 func (q *pcmQueue) push(b pcmChunk) {

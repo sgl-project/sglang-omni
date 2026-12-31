@@ -113,7 +113,7 @@ func (m *Manager) interrupt(ctx context.Context, id string) error {
 	}
 	ended := m.cfg.Now()
 	elapsed := m.timeline.Elapsed()
-	m.inputs.end(elapsed)
+	m.inputs.closePeriod()
 	mt := m.endedMeeting(ended, elapsed)
 	mt.Status = store.MeetingInterrupted
 	m.state = StateInterrupted

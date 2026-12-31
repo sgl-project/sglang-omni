@@ -258,7 +258,7 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 		m.mu.Unlock()
 		return nil // an End claimed the meeting while the tracks stopped, and ends it
 	}
-	m.inputs.end(m.timeline.Elapsed())
+	m.inputs.closePeriod()
 	m.timeline.NotePause()
 	m.snap.LiveSpeakers = nil
 	// A pause is not evidence that the system track stayed silent.
@@ -293,6 +293,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		if err := m.archive.NewPeriod(); err != nil && m.cfg.Warn != nil {
 			m.cfg.Warn("meeting: aligning the recordings after a pause: " + err.Error())
 		}
+		m.inputs.resume(m.archive.End(SourceMic))
 	}
 	m.state = StateRecording
 	m.snap.State = StateRecording
@@ -305,6 +306,7 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		m.mu.Lock()
 		rolledBack := m.id == id && m.state == StateRecording
 		if rolledBack {
+			m.inputs.closePeriod()
 			m.state = StatePaused
 			m.snap.State = StatePaused
 			m.timeline.NotePause()
@@ -353,7 +355,6 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	keep := m.cfg.Privacy().KeepHistory
 	// The tracks recognise what they still hold before they stop, a few
 	// seconds: meanwhile the meeting shows as ending, not as recording.
-	m.inputs.end(m.timeline.Elapsed())
 	m.state = StateFinishing // claim End before notifying subscribers or stopping tracks without mu
 	m.snap.State, m.snap.Stage, m.snap.Progress, m.snap.Since = StateFinishing, StageSaving, 0, m.cfg.Now()
 	ending := m.snap
@@ -369,6 +370,7 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrNoMeeting
 	}
+	m.inputs.closePeriod()
 	ended := m.cfg.Now()
 	elapsed := m.timeline.Elapsed()
 	// Allow one slow classifier request at End, without counting it as recording time.
