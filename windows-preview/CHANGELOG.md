@@ -4,7 +4,7 @@
 
 - Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
 - Silent and sandbox installations leave the app closed. Setup shows an error with a Start menu fallback if Windows cannot launch the app.
-- This rebuild keeps the same release name, download URLs and version. [Verify both downloads](README.md#verify-and-install) against the current SHA-256 before running setup.
+- This rebuild keeps the same release name, download URLs and version. [Run the installer directly](README.md#install-or-upgrade). Setup checks the bundled files. A separate SHA-256 download is optional.
 - Added a regression test for single-click Dictionary navigation in both sidebar layouts and two languages. [Read the Windows results](VERIFICATION.md#dictionary-navigation).
 
 The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) contains the changes. The existing Git tag and GitHub’s automatic source archives still refer to the original revision. See [build instructions](BUILD.md) for the exact checkout and release argument.

@@ -16,6 +16,12 @@ The new beta installed in a visible sandbox and in separate silent sandboxes. Th
 
 A separate NSIS test wizard used the same finish page code with a marker program. The Chinese page showed the checked option and **Finish** recorded exactly one launch. Clearing it on the English page recorded none. The visible sandbox hid the option. Silent runs with and without `/SANDBOX` recorded no launches. The marker test used a disposable directory and made no changes to the installed app.
 
+## Public download and ordinary installation
+
+**Public download and upgrade.** We downloaded the installer and its checksum from this release in Chrome. Both filenames and hashes matched. The optional PowerShell check returned `Verified` on the first try. The tester handled a Windows security prompt. We ran the downloaded file without switches and upgraded 725.3 in the default per-user location. The Chinese launch option was checked and fully visible. After clearing it and selecting **Finish**, 49 process checks over 10 seconds found no launch. All 5,388 files matched. The profile, window state, Start entry, registration and five earlier module backups were intact.
+
+**Installer alone.** We reinstalled from the same downloaded `.exe` with the `.sha256` file in a different folder. The default checked option launched exactly one responsive Preview window on **Finish**. **Diagnostics & About** showed `2.2.1-beta.20261231`. A single click opened Dictionary from Home, About and the Settings directory in all three attempts. All 5,388 files, the profile and the five legacy backups passed the second check. This repeat used a previously opened file. A first download may still trigger a Windows security prompt.
+
 See the [live release notes](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231#verification-on-windows) for any subsequent download and installation results.
 
 ## Dictionary navigation

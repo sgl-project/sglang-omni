@@ -1,18 +1,31 @@
 # Test Voxt Preview 2.2.1-beta.20261231 on Windows x64
 
-[Download the installer (621.84 MiB)](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [Checksum](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) · [Release notes](CHANGELOG.md) · [Test results](VERIFICATION.md) · [Build from source](BUILD.md)
+[Download the installer (621.84 MiB)](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [Release notes](CHANGELOG.md) · [Test results](VERIFICATION.md) · [Build from source](BUILD.md)
+
+**Only the `.exe` is needed.** Setup checks its bundled files automatically. No PowerShell commands or separate checksum download are required.
 
 This community preview belongs to [PR #7052](https://github.com/sgl-project/sglang-omni/pull/7052). It installs beside Voxt with separate settings, credentials and history. If you are testing [PR #7110](https://github.com/sgl-project/sglang-omni/pull/7110), use a build of that PR and report its commit separately.
 
-**Download both files again into an empty folder.** The filenames and version (`2.2.1-beta.20261231`) are unchanged from the first beta. The new installer has a different SHA-256 and a checked **Launch Voxt Preview after installation** box on the last page. Use the checksum below to identify this build. The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) includes this change. GitHub’s automatic source archives still point to the original tag.
+**Already have this beta?** Download the installer again to get the new launch option. The version and filename are unchanged. The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) includes this change. GitHub’s automatic source archives still point to the original tag.
 
 **Upgrading from 725.1, 725.2, 725.3 or the first beta?** Back up your Preview library and quit Preview and its local model services. Install directly into the default folder. Leave the old installation and any generated files in place. [How the backup works](#update-or-remove)
 
-## Verify and install
+<a name="verify-and-install"></a>
 
-The installer is **unsigned**. Windows may show “Unknown publisher”. Check the source before running it. A matching checksum confirms file integrity only.
+## Install or upgrade
 
-Save both files with their original names in the same empty folder. Open PowerShell there and run the following check before starting the unsigned installer. Stop if it fails.
+This build is **unsigned**. Windows may show “Unknown publisher”. Only run it if you trust the source. Setup checks the bundled files for damage. That check does not verify the publisher.
+
+1. Save your work and exit Voxt Preview and its model services before upgrading.
+2. Run `voxt-win-v2.2.1-beta.20261231.exe` for your account and keep the default installation folder.
+3. Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
+4. Check **About** for `2.2.1-beta.20261231`. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
+5. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
+
+<details>
+<summary>Optional advanced check — verify the downloaded installer with SHA-256</summary>
+
+To compare your download with the published checksum, save the installer and the [SHA-256 file](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) with their original names in the same empty folder. Run this in PowerShell in that folder before opening the installer.
 
 ```powershell
 $file = 'voxt-win-v2.2.1-beta.20261231.exe'
@@ -23,11 +36,9 @@ if ($record -cne "$expected  $file`n" -or $actual -cne $expected) { throw 'SHA-2
 'OK'
 ```
 
-1. Save your work and quit all running versions of Voxt to avoid shortcut conflicts.
-2. Run the installer for your Windows account. Keep the default folder `%LOCALAPPDATA%\Programs\Voxt Preview`.
-3. Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
-4. Check **About** for `2.2.1-beta.20261231`. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
-5. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
+If the check fails, stop and download a fresh copy.
+
+</details>
 
 ### Hardware compatibility
 
