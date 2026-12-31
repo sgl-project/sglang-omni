@@ -379,6 +379,7 @@ def test_process_pull_request_merges_approved_sglive_client_pr_atomically() -> N
             make_check("description", check_run_id=21, conclusion="success"),
             make_check("playback-test", check_run_id=22, conclusion="success"),
             make_check("sglive-browser-guards", check_run_id=26, conclusion="success"),
+            make_check("sglive-meeting-bar", check_run_id=27),
             make_check("build-docs", check_run_id=23, conclusion="success"),
             make_check("doc-style-test", check_run_id=24, conclusion="success"),
             make_check("omni-ci-gate", check_run_id=25, conclusion="failure"),
@@ -588,6 +589,7 @@ def test_process_pull_request_keeps_passed_voxt_shards_after_later_skipped_label
                 make_check("description", check_run_id=2, conclusion="failure"),
                 make_check("playback-test", check_run_id=3),
                 make_check("sglive-browser-guards", check_run_id=6),
+                make_check("sglive-meeting-bar", check_run_id=27),
                 make_check("build-docs", check_run_id=4),
                 make_check("doc-style-test", check_run_id=5),
             ],
@@ -601,6 +603,7 @@ def test_process_pull_request_keeps_passed_voxt_shards_after_later_skipped_label
                 make_check("description", check_run_id=2),
                 make_check("playback-test", check_run_id=3),
                 make_check("sglive-browser-guards", check_run_id=6),
+                make_check("sglive-meeting-bar", check_run_id=27),
                 make_check("build-docs", check_run_id=4, conclusion="failure"),
                 make_check("doc-style-test", check_run_id=5),
             ],
@@ -936,6 +939,7 @@ def test_process_pull_request_requires_sglive_browser_guards_for_gateway_changes
             make_check("doc-style-test", check_run_id=4),
             make_check("playback-test", check_run_id=5),
             make_check("sglive-browser-guards", check_run_id=6),
+            make_check("sglive-meeting-bar", check_run_id=27),
         ],
         permissions=permissions,
     )
@@ -944,12 +948,45 @@ def test_process_pull_request_requires_sglive_browser_guards_for_gateway_changes
     merged_decision = AUTO_MERGE.process_pull_request(7005, ready_client)
 
     assert waiting_decision.status == "waiting"
-    assert waiting_decision.missing_checks == ("sglive-browser-guards",)
+    assert waiting_decision.missing_checks == (
+        "sglive-browser-guards",
+        "sglive-meeting-bar",
+    )
     assert stale_playback_only_client.merge_calls == []
     assert merged_decision.status == "merged"
     assert ready_client.merge_calls == [
         (7005, HEAD_SHA, "[Fix][SGLive] Guard browser click (#7005)")
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "expected"),
+    [("in_progress", None, "waiting"), ("completed", "failure", "blocked")],
+)
+def test_sglive_meeting_bar_must_pass_before_merge(
+    status: str, conclusion: str | None, expected: str
+) -> None:
+    client = RecordingGitHubClient(
+        pull_request=make_pull_request(pull_number=7005, reported_changed_files=1),
+        changed_files=[ChangedFile(filename="examples/sglive/gateway/supervised.py")],
+        reviews=[make_review("JiaxinD", "APPROVED", commit_id=HEAD_SHA)],
+        check_runs=[
+            make_check("lint"),
+            make_check("description"),
+            make_check("build-docs"),
+            make_check("doc-style-test"),
+            make_check("playback-test"),
+            make_check("sglive-browser-guards"),
+            make_check("sglive-meeting-bar", status=status, conclusion=conclusion),
+        ],
+        permissions={"JiaxinD": "write"},
+    )
+
+    decision = AUTO_MERGE.process_pull_request(7005, client)
+
+    assert decision.status == expected
+    assert decision.missing_checks == ()
+    assert client.merge_calls == []
 
 
 def test_playground_test_workflow_runs_chromium_browser_guards_for_sglive_changes() -> (
@@ -1011,6 +1048,7 @@ def test_process_pull_request_blocks_when_latest_sglive_browser_guards_run_is_sk
             make_check("doc-style-test", check_run_id=4),
             make_check("playback-test", check_run_id=5),
             make_check("sglive-browser-guards", check_run_id=6, conclusion="success"),
+            make_check("sglive-meeting-bar", check_run_id=27),
             make_check("sglive-browser-guards", check_run_id=7, conclusion="skipped"),
         ],
         permissions={"JiaxinD": "write"},
