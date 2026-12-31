@@ -19,6 +19,14 @@ class MossSamplingParams:
     repetition_penalty: float = 1.0
 
 
+def rank_keys(scores: torch.Tensor) -> torch.Tensor:
+    """Integer keys that sort like float32 scores, with the lower token first among equal scores."""
+    bits = scores.view(torch.int32)
+    ordered_bits = torch.where(bits < 0, bits ^ 0x7FFFFFFF, bits).long()
+    tokens = torch.arange(scores.shape[-1], device=scores.device)
+    return (ordered_bits << 32) - tokens
+
+
 def sample_tokens(
     logits: torch.Tensor,
     seen_tokens: torch.Tensor,
@@ -60,7 +68,10 @@ def sample_tokens(
         for row in parameters
         if row.do_sample
     )
-    candidate_scores, candidate_tokens = (scores / temperature).topk(candidate_count)
+    scaled_scores = scores / temperature
+    # note (XXXXRT666): topk may keep any of the tokens tied at its cutoff, and the cutoff here depends on the whole batch.
+    candidate_tokens = rank_keys(scaled_scores).topk(candidate_count).indices
+    candidate_scores = scaled_scores.gather(1, candidate_tokens)
     ranks = torch.arange(candidate_count, device=logits.device)
     probabilities = candidate_scores.masked_fill(
         (top_k > 0) & (ranks >= top_k), float("-inf")

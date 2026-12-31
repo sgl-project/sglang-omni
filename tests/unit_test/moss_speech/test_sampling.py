@@ -155,6 +155,25 @@ def test_custom_checkpoint_tokens_follow_the_request_through_sampling() -> None:
     assert result.output_text_token_ids == [151701]
 
 
+@pytest.mark.parametrize("neighbor_top_k", [3, 5, 40, -1])
+def test_ties_at_the_top_k_cutoff_keep_the_lowest_tokens(neighbor_top_k: int) -> None:
+    """Another request's top_k once decided which of the tied tokens stayed."""
+    generator = torch.Generator().manual_seed(3)
+    parameters = [
+        MossSamplingParams(do_sample=True, top_k=top_k) for top_k in (3, neighbor_top_k)
+    ]
+    for _ in range(100):
+        # BF16 logits tie often; whole numbers make most cutoffs a tie.
+        logits = torch.randn(1, 64, generator=generator).round().repeat(2, 1)
+        noise = torch.empty(2, 64).exponential_(generator=generator)
+        kept = sorted(range(64), key=lambda token: (-logits[0, token], token))[:3]
+        draws = logits[0, kept].softmax(-1) / noise[0, kept]
+        tokens = sample_tokens(
+            logits, torch.zeros(2, 64, dtype=torch.bool), parameters, noise
+        )
+        assert tokens[0] == kept[draws.argmax()]
+
+
 def test_sampled_rows_do_not_depend_on_other_requests() -> None:
     """A seeded reply must repeat whichever requests share its batch."""
     runner = object.__new__(MossSpeechModelRunner)
