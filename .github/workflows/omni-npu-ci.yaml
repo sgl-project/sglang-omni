@@ -197,7 +197,7 @@ jobs:
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
           - model: qwen3-tts
@@ -208,9 +208,9 @@ jobs:
             suite: tests/test_model/test_npu_asr.py
             config: &asr_config examples/configs/qwen3_asr_ascend910.yaml
             timeout_minutes: 60
-    # The runner pool shares devices; different PRs must not use them together.
+    # Let TTS and ASR run in parallel while queuing runs of the same model.
     concurrency:
-      group: omni-npu-model-linux-aarch64-a2-sglang-omni-fed-2
+      group: omni-npu-model-${{ matrix.model }}
       queue: max
       cancel-in-progress: false
     env:
