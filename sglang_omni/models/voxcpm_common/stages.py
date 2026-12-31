@@ -34,6 +34,7 @@ def create_voxcpm_tts_engine_executor(
     *,
     variant: str,
     reference_cache_max_bytes: int,
+    max_reference_audio_seconds: float,
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
@@ -43,6 +44,7 @@ def create_voxcpm_tts_engine_executor(
     return VoxCPMEngineBuilder(
         variant=variant,
         reference_cache_max_bytes=reference_cache_max_bytes,
+        max_reference_audio_seconds=max_reference_audio_seconds,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     ).build(
         model_path,

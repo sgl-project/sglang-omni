@@ -131,6 +131,7 @@ _BAD_REQUEST_PATTERNS = (
         r"^VoxCPM (?:temperature|cfg_value) must be non-negative and finite in FP32$"
     ),
     re.compile(r"^VoxCPM prompt is too long: \d+ > \d+$"),
+    re.compile(r"^VoxCPM reference audio is longer than the \S+ s limit; "),
     re.compile(r"^VoxCPM prompt plus max_new_tokens exceeds model context: "),
 )
 

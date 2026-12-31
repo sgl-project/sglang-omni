@@ -13,6 +13,8 @@ from sglang_omni.config.schema import (
 MODEL_PACKAGE = "sglang_omni.models.voxcpm_common"
 # One second of reference audio is 6.25 KiB of latents on every checkpoint, so this holds about 2.9 hours.
 REFERENCE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+# The limit uploaded voices already have. Encoding takes GPU memory in proportion to the reference length.
+MAX_REFERENCE_AUDIO_SECONDS = 30.0
 
 
 def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
@@ -29,7 +31,9 @@ def default_stages(variant: Literal["voxcpm", "voxcpm2"]) -> list[StageConfig]:
             process="pipeline",
             factory_path=f"{MODEL_PACKAGE}.stages.create_voxcpm_tts_engine_executor",
             factory=FactoryArgs(
-                variant=variant, reference_cache_max_bytes=REFERENCE_CACHE_MAX_BYTES
+                variant=variant,
+                reference_cache_max_bytes=REFERENCE_CACHE_MAX_BYTES,
+                max_reference_audio_seconds=MAX_REFERENCE_AUDIO_SECONDS,
             ),
             gpu=0,
             terminal=True,

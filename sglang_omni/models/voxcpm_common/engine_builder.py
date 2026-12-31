@@ -92,6 +92,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
         *,
         variant: str,
         reference_cache_max_bytes: int,
+        max_reference_audio_seconds: float,
         total_gpu_memory_fraction: float | None = None,
     ) -> None:
         if variant not in {"voxcpm", "voxcpm2"}:
@@ -106,6 +107,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             "VoxCPM2SGLangModel" if variant == "voxcpm2" else "VoxCPMSGLangModel"
         )
         self.reference_cache_max_bytes = reference_cache_max_bytes
+        self.max_reference_audio_seconds = max_reference_audio_seconds
         self.total_gpu_memory_fraction = total_gpu_memory_fraction
         self.vae_warmup: dict[str, int] | None = None
         self.config: VoxCPMConfig | VoxCPM2Config | None = None
@@ -324,6 +326,7 @@ class VoxCPMEngineBuilder(TtsEngineBuilder):
             variant=self.variant,
             reset_request=self.runner.reset_request,
             reference_cache_max_bytes=self.reference_cache_max_bytes,
+            max_reference_audio_seconds=self.max_reference_audio_seconds,
             decode_whole_utterance=(
                 False
                 if self.has_audio_vae_arena

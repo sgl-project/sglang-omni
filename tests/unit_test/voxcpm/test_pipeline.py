@@ -124,7 +124,11 @@ def test_diffusion_graphs_use_effective_decode_buckets(monkeypatch):
         ),
     )
     captured = []
-    builder = VoxCPMEngineBuilder(variant="voxcpm", reference_cache_max_bytes=1024)
+    builder = VoxCPMEngineBuilder(
+        variant="voxcpm",
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
+    )
     builder.post_cuda_graph_setup(
         SimpleNamespace(init_diffusion_graphs=captured.append), SimpleNamespace()
     )
@@ -151,7 +155,11 @@ def test_engine_builder_injects_missing_voxcpm_model_type(tmp_path):
         },
     }
     (tmp_path / "config.json").write_text(__import__("json").dumps(config))
-    builder = VoxCPMEngineBuilder(variant="voxcpm", reference_cache_max_bytes=1024)
+    builder = VoxCPMEngineBuilder(
+        variant="voxcpm",
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
+    )
     resolved_checkpoint = builder.resolve_checkpoint(str(tmp_path))
     builder.pre_infra_setup(resolved_checkpoint)
     assert __import__("json").loads((tmp_path / "config.json").read_text()) == config
@@ -521,7 +529,11 @@ def test_speech_protocol_accepts_voxcpm_parameters(guidance: float) -> None:
 def test_voxcpm_stage_uses_engine_stage_config_and_bounds_kv_capacity() -> None:
     config = VoxCPM2PipelineConfig(model_path="openbmb/VoxCPM2")
     tts_stage = next(stage for stage in config.stages if stage.name == "tts_engine")
-    builder = VoxCPMEngineBuilder(variant="voxcpm2", reference_cache_max_bytes=1024)
+    builder = VoxCPMEngineBuilder(
+        variant="voxcpm2",
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
+    )
     builder.context_length = 4096
     unbounded = SimpleNamespace(
         max_total_tokens=None,

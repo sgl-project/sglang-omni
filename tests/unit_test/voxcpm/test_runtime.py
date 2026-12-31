@@ -88,6 +88,7 @@ def test_v1_decoder_history_precision(
         variant="voxcpm",
         reset_request=Mock(),
         reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
     )
     request = request_builder(
         StagePayload(
@@ -142,7 +143,9 @@ def test_whole_utterance_preserves_stream_and_trims_history(
     else:
         monkeypatch.delenv("SGLANG_VOXCPM_WHOLE_UTTERANCE", raising=False)
     builder = engine_builder.VoxCPMEngineBuilder(
-        variant=variant, reference_cache_max_bytes=1024
+        variant=variant,
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
     )
     builder.tokenizer = tokenizer
     builder.vae = vae
@@ -217,6 +220,7 @@ def test_one_patch_window_excludes_reference_from_offline_audio(
         variant=variant,
         reset_request=Mock(),
         reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
         decode_whole_utterance=True,
     )
     request = build(
@@ -253,6 +257,7 @@ def test_request_admission_honors_checkpoint_context() -> None:
         variant="voxcpm",
         reset_request=lambda request_id: None,
         reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
     )
     payload = StagePayload(
         request_id="short-context",
@@ -304,6 +309,7 @@ def test_reference_padding_preserves_mode_boundary(padding_mode, expected, monke
     engine_io.encode_reference(
         "reference.wav",
         vae=vae,
+        max_reference_audio_seconds=30.0,
         device=torch.device("cpu"),
         patch_size=2,
         feat_dim=1,
@@ -323,7 +329,12 @@ def test_invalid_reference_base64_is_client_error(
     vae = Mock()
     with pytest.raises(AudioDecodeError) as failure:
         engine_io.encode_reference(
-            reference, vae=vae, device=torch.device("cpu"), patch_size=4, feat_dim=64
+            reference,
+            vae=vae,
+            max_reference_audio_seconds=30.0,
+            device=torch.device("cpu"),
+            patch_size=4,
+            feat_dim=64,
         )
     assert generation_error_status_code(failure.value) == 400
     vae.encode.assert_not_called()
@@ -354,6 +365,7 @@ def test_invalid_waveform_rejected_before_encoding(
         engine_io.encode_reference(
             path.read_bytes(),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             device=torch.device("cpu"),
             patch_size=1,
             feat_dim=1,
@@ -392,6 +404,7 @@ def test_v2_compressed_reference_matches_librosa(
     _, flat = engine_io.encode_reference(
         path.read_bytes() if binary else str(path),
         vae=vae,
+        max_reference_audio_seconds=30.0,
         device=torch.device("cpu"),
         patch_size=1,
         feat_dim=1,
@@ -424,6 +437,7 @@ def test_reference_resampling_matches_official_waveform(variant, monkeypatch):
     engine_io.encode_reference(
         "reference.wav",
         vae=vae,
+        max_reference_audio_seconds=30.0,
         device=torch.device("cpu"),
         patch_size=1,
         feat_dim=1,
@@ -631,6 +645,7 @@ def test_v2_reference_alignment_uses_encoder_stride(mode: str, tmp_path: Path) -
     patches, _ = engine_io.encode_reference(
         reference_path.read_bytes(),
         vae=vae,
+        max_reference_audio_seconds=30.0,
         device=torch.device("cpu"),
         patch_size=4,
         feat_dim=4,
@@ -876,7 +891,9 @@ def test_streaming_decoder_respects_prompt_history(
 ) -> None:
     """Streaming leaked prompt audio outside the V1 window and into V2 decoder state."""
     builder = engine_builder.VoxCPMEngineBuilder(
-        variant=variant, reference_cache_max_bytes=1024
+        variant=variant,
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
     )
     vae = TinyDecoder()
     vae.out_sample_rate = 48000 if variant == "voxcpm2" else 44100
@@ -1415,6 +1432,7 @@ def test_async_audio_failure_reaches_result(
         variant="voxcpm2",
         reset_request=runner.reset_request,
         reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
         flush_audio=runner.flush_audio_queue,
     )
     entries = []
@@ -1476,7 +1494,9 @@ def test_abort_before_stream_publication_drops_only_cancelled_audio(
         aborted_request_ids=set(),
     )
     builder = engine_builder.VoxCPMEngineBuilder(
-        variant="voxcpm2", reference_cache_max_bytes=1024
+        variant="voxcpm2",
+        reference_cache_max_bytes=1024,
+        max_reference_audio_seconds=30.0,
     )
     builder.post_scheduler_setup(scheduler, runner)
     with scheduler.request_admission_lock:
@@ -1669,6 +1689,7 @@ def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1710,6 +1731,7 @@ def test_reference_latent_cache_evicts_the_least_recently_used_entry(
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1749,6 +1771,7 @@ def test_rewritten_reference_file_does_not_reuse_cached_latents(
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1794,6 +1817,7 @@ def test_failed_reference_encode_leaves_no_cache_entry(tmp_path: Path) -> None:
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1831,6 +1855,7 @@ def test_reference_latent_cache_stats_count_lookups_evictions_and_resident_bytes
         engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1870,6 +1895,7 @@ def test_reference_latent_cache_keeps_one_copy_that_callers_cannot_change(
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1903,6 +1929,7 @@ def test_reference_latent_cache_bounds_resident_bytes_across_reference_lengths(
         patches, _ = engine_io.encode_reference(
             str(wav_path),
             vae=vae,
+            max_reference_audio_seconds=30.0,
             reference_cache=reference_cache,
             device=torch.device("cpu"),
             patch_size=2,
@@ -1931,3 +1958,36 @@ def test_reference_latent_cache_bounds_resident_bytes_across_reference_lengths(
     ), "latents over the whole budget must not evict what fits"
     encode("over_budget", 1600)
     assert vae.encode_calls == 5, "latents over the whole budget are encoded each time"
+
+
+@pytest.mark.parametrize("variant", ["voxcpm", "voxcpm2"])
+def test_reference_audio_over_the_duration_limit_is_rejected_before_encoding(
+    tmp_path: Path, variant: Literal["voxcpm", "voxcpm2"]
+) -> None:
+    """A small file holding minutes of reference audio ran the AudioVAE out of GPU memory."""
+    reference_cache = engine_io.ReferenceLatentCache(max_bytes=1 << 20)
+    vae = CountingAudioVAE()
+
+    def encode(sample_count: int) -> None:
+        wav_path = tmp_path / f"reference_{sample_count}.wav"
+        soundfile.write(
+            wav_path, np.full(sample_count, 0.1, dtype=np.float32), vae.sample_rate
+        )
+        engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            max_reference_audio_seconds=1.0,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant=variant,
+        )
+
+    with pytest.raises(ValueError, match="longer than the 1 s limit"):
+        encode(vae.sample_rate + 1)
+    assert vae.encode_calls == 0
+    assert reference_cache.stats().entries == 0
+    encode(vae.sample_rate)
+    assert vae.encode_calls == 1, "a reference exactly at the limit is accepted"

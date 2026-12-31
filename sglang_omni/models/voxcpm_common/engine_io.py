@@ -237,6 +237,7 @@ def encode_reference(
     device: torch.device,
     patch_size: int,
     feat_dim: int,
+    max_reference_audio_seconds: float,
     reference_cache: ReferenceLatentCache | None = None,
     padding_mode: Literal["left", "right"] = "left",
     variant: Literal["voxcpm", "voxcpm2"] = "voxcpm2",
@@ -283,7 +284,13 @@ def encode_reference(
         decoder_source = io.BytesIO(source) if isinstance(source, bytes) else source
         try:
             with soundfile.SoundFile(decoder_source) as audio:
-                samples, sample_rate = librosa.load(audio, sr=None, mono=True)
+                # Decoding stops one second past the limit, so a small file that holds hours of audio costs no more.
+                samples, sample_rate = librosa.load(
+                    audio,
+                    sr=None,
+                    mono=True,
+                    duration=max_reference_audio_seconds + 1,
+                )
         except librosa.util.exceptions.ParameterError as error:
             raise AudioDecodeError(decode_error) from error
         except soundfile.LibsndfileError:
@@ -296,7 +303,12 @@ def encode_reference(
             source, source_name="VoxCPM reference"
         )
         samples = waveform.float().mean(dim=0).numpy()
-    if not samples.size or not np.isfinite(samples).all():
+    if samples.size > max_reference_audio_seconds * sample_rate:
+        raise ValueError(
+            f"VoxCPM reference audio is longer than the {max_reference_audio_seconds:g} s limit; "
+            "shorten it or raise max_reference_audio_seconds"
+        )
+    elif not samples.size or not np.isfinite(samples).all():
         raise AudioDecodeError(decode_error)
     elif sample_rate != int(vae.sample_rate):
         if variant == "voxcpm":
@@ -477,6 +489,7 @@ def make_voxcpm_scheduler_adapters(
     variant: Literal["voxcpm", "voxcpm2"],
     reset_request: ResetRequest,
     reference_cache_max_bytes: int,
+    max_reference_audio_seconds: float,
     decode_whole_utterance: bool = False,
     flush_audio: FlushAudioQueue | None = None,
 ) -> tuple[RequestBuilder, ResultAdapter]:
@@ -499,6 +512,7 @@ def make_voxcpm_scheduler_adapters(
                     device=device,
                     patch_size=patch_size,
                     feat_dim=feat_dim,
+                    max_reference_audio_seconds=max_reference_audio_seconds,
                     padding_mode="right",
                     variant=variant,
                 )
@@ -511,6 +525,7 @@ def make_voxcpm_scheduler_adapters(
                 device=device,
                 patch_size=patch_size,
                 feat_dim=feat_dim,
+                max_reference_audio_seconds=max_reference_audio_seconds,
                 padding_mode="right" if state.reference_mode == "isolated" else "left",
                 variant=variant,
             )
