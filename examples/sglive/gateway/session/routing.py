@@ -569,7 +569,7 @@ class Routing:
         async def owned_emit(event: dict) -> None:
             # A reply can end the task, be declined or only say something, without an action.
             if vision and event["type"] in REPLY_EVENTS:
-                await self.model_answered("executor")
+                await self.model_answered("executor", successful=True)
             else:
                 pass
             if event["type"] == "assistant_message":
@@ -604,7 +604,7 @@ class Routing:
 
         async def ask(question: str) -> str:
             if vision:
-                await self.model_answered("executor")
+                await self.model_answered("executor", successful=True)
             else:
                 pass
             return await self.ask_user(question, executor)
@@ -2326,6 +2326,9 @@ class Routing:
                     (DESKTOP and self.tabs.page.foreground() != planned_on)
                     or (look and may_stand_alone and not alone)
                 ):
+                    # The replacement can reuse this utterance's live stream.
+                    if MACOS and look and listen_part is not None:
+                        listen_part.reclaim_listen_capture(executor, self.tabs.page)
                     executor.stopped.set()
                     run.cancel()
                     await asyncio.gather(run, return_exceptions=True)

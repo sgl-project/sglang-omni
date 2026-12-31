@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -363,6 +364,16 @@ class FramePrefill:
                     return
                 draft.is_sent = True
                 self.sent += 1
+                if origin == "listen_prefill" and self.native_listen:
+                    await self.emit(
+                        {
+                            "type": "draft_timing",
+                            "origin": origin,
+                            "state": "listen_submitted",
+                            "listen_id": self.listen_id,
+                            "submitted_monotonic_ns": time.monotonic_ns(),
+                        }
+                    )
                 if self.drafts or origin == "listen_prefill":
                     draft.report("sent")
                 async with self.client.stream(

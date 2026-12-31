@@ -113,6 +113,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         pass
     gateway.ready_models = gateway.loading_models = ()
+    gateway.vision_answered.clear()
+    if gateway.listen_prefill_eligible():
+        gateway.listen_prefill = False
     discovery: asyncio.Task[None] | None = None
     warming: asyncio.Task[None] | None = None
     listeners: tuple[Listener, ...] = ()
@@ -124,7 +127,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     started = False
     try:
         if gateway.listen_prefill_eligible():
-            discovery = asyncio.create_task(gateway.discover_listen_prefill())
+            discovery = asyncio.create_task(
+                gateway.discover_listen_prefill(wait_for_ready=True)
+            )
         warming = asyncio.create_task(warm_up(gateway, ASR_URL, VOCABULARY))
         # A daemon, because SGLive must be able to quit during the download.
         threading.Thread(target=gateway.speakers.load, daemon=True).start()

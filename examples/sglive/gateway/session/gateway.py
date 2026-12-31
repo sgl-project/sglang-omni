@@ -95,7 +95,7 @@ SESSION_LOG = (
     )
     / f"{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
 )
-if not DESKTOP:
+if not DESKTOP or settings.session_log_dir:
     SESSION_LOG.parent.mkdir(parents=True, exist_ok=True)
 # The session memory keeps this many of the newest events word for word, and at most this many characters in all.
 MEMORY_RECENT_EVENTS = 16
@@ -316,6 +316,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.is_held_audio_unheard = False
         self.held_transcription: asyncio.Task[None] | None = None
         # The local models that have answered, and those that warm-up asked and that have not answered yet.
+        self.vision_answered = asyncio.Event()
         self.ready_models: tuple[str, ...] = ()
         self.loading_models: tuple[str, ...] = ()
         self.utterance_final: asyncio.Event | None = None
@@ -368,7 +369,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             and self.listen_prefill_requested()
         )
 
-    async def discover_listen_prefill(self) -> None:
+    async def discover_listen_prefill(self, *, wait_for_ready: bool = False) -> None:
         if self.listen_prefill_eligible():
             key = (
                 "VISION_API_KEY"
@@ -378,6 +379,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.listen_prefill = await supports_listen_prefill(
                 self.http, VISION_URL, key
             )
+            if wait_for_ready and not self.listen_prefill:
+                # The backend may still be starting. Retry once after it answers.
+                await self.vision_answered.wait()
+                self.listen_prefill = await supports_listen_prefill(
+                    self.http, VISION_URL, key
+                )
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -562,7 +569,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         else:
             pass
         text = json.dumps(event, ensure_ascii=False, default=str)
-        if event["type"] not in ("frame", "tts_audio") and (DUMP_DIR or not DESKTOP):
+        if event["type"] not in ("frame", "tts_audio") and (
+            DUMP_DIR or settings.session_log_dir or not DESKTOP
+        ):
             # Every session leaves a record, so a bad run can be diagnosed afterwards.
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
                 log.write(f"{time.time():.3f} {text}\n")
@@ -703,8 +712,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         )
         await self.broadcast(self.models_event())
 
-    async def model_answered(self, name: str, is_warm: bool = False) -> None:
+    async def model_answered(
+        self, name: str, is_warm: bool = False, *, successful: bool = False
+    ) -> None:
         """A model that was loading replied to a request or, with is_warm, to warm-up, or warm-up could not reach it."""
+        if name == "executor" and (is_warm or successful):
+            self.vision_answered.set()
         if is_warm:
             self.ready_models = tuple(
                 model for model in MODEL_ORDER if model in (*self.ready_models, name)

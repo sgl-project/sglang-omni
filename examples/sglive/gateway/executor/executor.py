@@ -211,6 +211,7 @@ class ScreenPrefill(FramePrefill):
 
     load_attempts: int = 0
     failed: bool = False
+    listen_id: int | None = None
 
     async def native_body(self, shot: bytes) -> dict | None:
         """Build the shared prefix with the same request builder as step zero."""
@@ -241,18 +242,36 @@ class ScreenPrefill(FramePrefill):
         ):
             return
         self.load_attempts += 1
+
+        async def admission(reason: str) -> None:
+            await self.emit(
+                {
+                    "type": "draft_timing",
+                    "origin": "listen_prefill",
+                    "state": "admission",
+                    "listen_id": self.listen_id,
+                    "attempt": self.load_attempts,
+                    "reason": reason,
+                }
+            )
+
         try:
             busy = await self.load_busy(0.2, no_retry=True, strict=True)
         except (httpx.HTTPError, TimeoutError):
             self.failed = True
+            await admission("load_error")
             return
         if not eligible():
+            await admission("no_longer_eligible")
             return
         if busy is None:
             self.failed = True
+            await admission("load_unknown")
             return
         if busy:
+            await admission("busy")
             return
+        await admission("idle")
         reply = DraftReply()
         await self.send(
             key,

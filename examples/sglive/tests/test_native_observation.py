@@ -921,6 +921,7 @@ def test_native_listen_stability(monkeypatch, frames, submission):
         "front",
         "microphone",
         "handoff",
+        "replan",
         "new_generation",
         "before_routing",
         "carried",
@@ -1015,7 +1016,7 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
             transcript.set()
             if session.pending:
                 await asyncio.gather(session.pending, return_exceptions=True)
-        elif outcome == "handoff":
+        elif outcome in ("handoff", "replan"):
             executor = Executor("", "test", Tabs([page]), AsyncMock(), AsyncMock())
             executor.listen_capture_owner = part
             monkeypatch.setattr("gateway.executor.browser.MACOS", True)
@@ -1023,8 +1024,22 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
             async with executor.prefilling(session.http):
                 assert executor.capture_generation == 1
                 assert part.listen_lease is None
-                part.release_listen()
+                if outcome == "replan":
+                    part.reclaim_listen_capture(executor, page)
+                    assert part.listen_lease == (page, 1)
+                    assert executor.capture_generation is None
+                else:
+                    part.release_listen()
                 assert not stopped
+            if outcome == "replan":
+                assert not stopped
+                replacement = Executor(
+                    "", "test", Tabs([page]), AsyncMock(), AsyncMock()
+                )
+                replacement.listen_capture_owner = part
+                async with replacement.prefilling(session.http):
+                    assert replacement.capture_generation == 1
+                    assert part.listen_lease is None
             assert stopped == [1]
         elif outcome == "segmented":
             screen, job = part.listen_screen, part.listen_job
@@ -1178,6 +1193,38 @@ def test_native_listen_does_not_start_for_ineligible_speech(monkeypatch, state):
             await asyncio.gather(blocker, return_exceptions=True)
             session.heard.clear()
             session.drop_speech()
+            await session.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_listen_capability_recovers_once_after_vision_answers(monkeypatch):
+    from gateway.session import gateway
+
+    async def run():
+        session = gateway.Gateway()
+        session.listen_prefill_eligible = Mock(return_value=True)
+        session.broadcast = AsyncMock()
+        probe = AsyncMock(side_effect=[False, True])
+        monkeypatch.setattr(gateway, "supports_listen_prefill", probe)
+        discovery = asyncio.create_task(
+            session.discover_listen_prefill(wait_for_ready=True)
+        )
+        try:
+            await asyncio.sleep(0)
+            assert probe.await_count == 1 and not session.listen_prefill
+            await session.model_answered("router", is_warm=True)
+            await session.model_answered("executor")
+            await asyncio.sleep(0)
+            assert probe.await_count == 1
+            await session.model_answered("executor", successful=True)
+            await asyncio.wait_for(discovery, 1)
+            assert session.listen_prefill and probe.await_count == 2
+            await session.model_answered("executor", successful=True)
+            assert probe.await_count == 2
+        finally:
+            discovery.cancel()
+            await asyncio.gather(discovery, return_exceptions=True)
             await session.http.aclose()
 
     asyncio.run(run())

@@ -80,6 +80,7 @@ jobs:
             gateway_tests=(
               tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
               tests/test_router_*.py tests/test_dictation_*.py
+              tests/test_frame_prefill.py tests/test_native_observation.py tests/test_warmup.py
             )
             # The check and lines suites launch Chromium, which this job does not install.
             for executor_test in tests/test_executor_*.py; do

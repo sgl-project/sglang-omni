@@ -166,6 +166,7 @@ class Heard:
     listen_job: asyncio.Task | None = None
     listen_lease: tuple | None = None
     listen_cutoff: bool = False
+    listen_started_at: float | None = None
 
     def cutoff_listen(self) -> None:
         self.listen_cutoff = True
@@ -200,6 +201,19 @@ class Heard:
         self.cutoff_listen()
         self.listen_lease = None
         return lease[1]
+
+    def reclaim_listen_capture(self, executor, page) -> None:
+        """Return a live capture to this utterance before replacing its executor."""
+        generation = getattr(executor, "capture_generation", None)
+        if (
+            self.listen_mode == "prefill"
+            and self.listen_lease is None
+            and generation is not None
+            and executor.page is page
+            and page.screen_stream.generation == generation
+        ):
+            self.listen_lease = (page, generation)
+            executor.capture_generation = None
 
     # Someone who did not ask for the task said it, so nothing in it counts.
     is_other_voice: bool = False
@@ -778,6 +792,7 @@ class Speech:
             camera=camera,
             native_listen=True,
         )
+        screen.listen_id = int(part.begun * 1e9)
         part.listen_mode = "prefill"
         part.listen_screen = screen
         part.listen_lease = (camera.page, camera.page.screen_stream.generation)
@@ -823,6 +838,7 @@ class Speech:
         candidate_at = None
         body = None
         allow_existing = True
+        observed = stable_reported = False
         try:
             while self.speech and self.clients and not part.listen_cutoff:
                 if screen.sent or screen.failed:
@@ -874,6 +890,36 @@ class Speech:
                     body = None
                 allow_existing = False
                 previous, previous_target, identity = sample, target, source
+                started = getattr(part, "listen_started_at", None)
+                if started is not None and not observed:
+                    observed = True
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_observed",
+                            "listen_id": int(started * 1e9),
+                            "observation_ms": (now - started) * 1000,
+                            "source": sample.timestamp_kind,
+                            "evidence_before_onset": sample.acquired_at <= started,
+                        }
+                    )
+                if (
+                    started is not None
+                    and not stable_reported
+                    and confirmed_at - candidate_at >= LISTEN_STABLE_DWELL_S
+                ):
+                    stable_reported = True
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_stable",
+                            "listen_id": int(started * 1e9),
+                            "stability_ms": max(0, now - started) * 1000,
+                            "candidate_before_onset": candidate_at <= started,
+                        }
+                    )
                 if (
                     confirmed_at - candidate_at >= LISTEN_STABLE_DWELL_S
                     and self.silence_s == 0
@@ -915,6 +961,26 @@ class Speech:
                 await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
         except (PlaywrightError, TimeoutError, httpx.HTTPError):
             return
+        finally:
+            if not screen.sent and getattr(screen, "listen_id", None) is not None:
+                reason = (
+                    "load_failed"
+                    if screen.failed
+                    else (
+                        "load_budget"
+                        if screen.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
+                        else "cutoff" if part.listen_cutoff else "no_submission"
+                    )
+                )
+                await self.broadcast(
+                    {
+                        "type": "draft_timing",
+                        "origin": "listen_prefill",
+                        "state": "listen_skipped",
+                        "listen_id": screen.listen_id,
+                        "reason": reason,
+                    }
+                )
 
     async def prefill_screen(self, screen: ScreenPrefill) -> None:
         """Keeps the current screen prefilled until the utterance ends, one request at a time."""
@@ -1270,6 +1336,7 @@ class Speech:
                         (potential or previous_heard) if lead else None
                     )
                     if continued:
+                        self.hearing.listen_started_at = continued.listen_started_at
                         self.hearing.listen_mode = continued.listen_mode
                         self.hearing.listen_cutoff = continued.listen_cutoff
                         if continued is potential:
@@ -1307,6 +1374,52 @@ class Speech:
                 else:
                     self.open_screen()
                     self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
+                if MACOS and not continued:
+                    part = self.hearing
+                    part.listen_started_at = part.begun
+                    stream = (
+                        part.listen_lease[0].screen_stream
+                        if part.listen_lease
+                        else None
+                    )
+                    output = getattr(stream, "output", None)
+                    frame = getattr(output, "latest", None)
+                    acquired = getattr(frame, "acquired_at", None)
+                    idle = getattr(output, "latest_idle_at", None)
+                    confirmed = (
+                        max(acquired, idle)
+                        if isinstance(acquired, (int, float))
+                        and isinstance(idle, (int, float))
+                        else acquired
+                    )
+                    valid = (
+                        (
+                            isinstance(acquired, (int, float))
+                            and isinstance(confirmed, (int, float))
+                            and getattr(stream, "stream_generation", None)
+                            == part.listen_lease[1]
+                            and 0 <= part.begun - confirmed <= LISTEN_STREAM_FRESHNESS_S
+                        )
+                        if stream is not None
+                        else False
+                    )
+                    stable = valid and part.begun - acquired >= LISTEN_STABLE_DWELL_S
+                    await self.broadcast(
+                        {
+                            "type": "draft_timing",
+                            "origin": "listen_prefill",
+                            "state": "listen_started",
+                            "listen_id": int(part.begun * 1e9),
+                            "eligible": bool(self.listen_prefill and native_idle),
+                            "mode": part.listen_mode,
+                            "valid_stream_at_onset": (
+                                valid if stream is not None else None
+                            ),
+                            "stable_screen_at_onset": (
+                                stable if stream is not None else None
+                            ),
+                        }
+                    )
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 leading_audio = self.held_audio or list(self.preroll)

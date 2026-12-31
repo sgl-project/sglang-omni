@@ -109,6 +109,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
     finally:
         MODEL_TIMING.reset(token)
         if turn is not None:
+            cached = (
+                (timing.usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                if timing.usage
+                else None
+            )
             await turn.emit(
                 {
                     "type": "model_call",
@@ -123,6 +128,11 @@ async def model_call(kind: str) -> AsyncIterator[str]:
                     "elapsed_ms": (time.monotonic() - timing.started) * 1000,
                     "first_text_ms": timing.first_text_ms,
                     "usage": timing.usage,
+                    **(
+                        {"cache_hit": cached > 0 if isinstance(cached, int) else None}
+                        if kind == "step"
+                        else {}
+                    ),
                 }
             )
         else:
