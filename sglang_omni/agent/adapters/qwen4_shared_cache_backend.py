@@ -56,10 +56,28 @@ logger = logging.getLogger(__name__)
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
 1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use ONLY exact tool names from <tools> and pass arguments directly as <parameter=arg_name> entries (never nest them under a parameter named after the tool).
-2. AX4 snapshots start with "# AX4 BEGIN {JSON}" whose header has observation_id, followed by nodes "- [id] AXRole ...". To act on an element use element_action with observation_id (string), element_id (integer from [id]), and action (e.g. "press" or "set_value" with value). After any action IDs are consumed: use the fresh snapshot returned by the action tool or call observe again before next element_id action.
-3. To open or focus a macOS app, use activate_app with its bundle_id (e.g. com.apple.Stickies for Stickies). For pixel actions click requires screen_id, x, y from element bounds. type_text types into the currently focused control (focus an element first if needed).
-4. Be silent and fast while acting: when emitting a tool call, output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English (one sentence) ONLY when answering a question the user asked you to answer by voice. Note the say tool text is not heard by the user.
-5. Once the goal is achieved, call finish_task promptly."""
+2. AX4 snapshots start with "# AX4 BEGIN {JSON}" (observation_id is inside meta) and nodes "- [id] AXRole ...". Element leases expire after ~15 seconds, so act immediately using the latest snapshot.
+3. Exact formats (follow tags and newlines literally):
+<tool_call>
+<function=observe>
+</function>
+</tool_call>
+<tool_call>
+<function=element_action>
+<parameter=observation_id>
+PASTE_OBSERVATION_ID_FROM_META
+</parameter>
+<parameter=element_id>
+12
+</parameter>
+<parameter=action>
+press
+</parameter>
+</function>
+</tool_call>
+4. For element_action ALWAYS include all three parameters observation_id (copy from meta), element_id (integer from [id]), and action ("press" or "set_value" with parameter value). To get a fresh full snapshot call observe with empty body (no observation_id + max_depth combo).
+5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). type_text types into the currently focused control (focus/press target field first if needed).
+6. Be silent and fast while acting: output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English (one sentence) ONLY when answering a user's spoken question. The say tool text is not heard by the user. Call finish_task once the goal is achieved."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -426,6 +444,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     last_feedback = build_retry_feedback(
                         err or "Unknown tool draft validation failure",
                         self.tool_schemas,
+                        default_observation_id=latest_obs_id,
                     )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1

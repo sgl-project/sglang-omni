@@ -267,7 +267,7 @@ TRAILING_JUNK_RE = re.compile(r"[^A-Za-z0-9_]+$")
 
 def extract_latest_observation_id(state: SessionState) -> str | None:
     for rec in reversed(state.items):
-        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.text:
+        if rec.text:
             m = OBS_ID_RE.search(rec.text)
             if m:
                 return m.group(1)
@@ -313,7 +313,11 @@ def resolve_tool_name(raw_name: str, allowed_names: Sequence[str]) -> str:
         return raw_name
 
 
-def example_value_for_type(param_name: str, spec: Mapping[str, object]) -> str:
+def example_value_for_type(
+    param_name: str,
+    spec: Mapping[str, object],
+    default_observation_id: str | None = None,
+) -> str:
     t = spec.get("type")
     if t == "integer":
         return "3"
@@ -324,7 +328,10 @@ def example_value_for_type(param_name: str, spec: Mapping[str, object]) -> str:
     elif t == "array":
         return "[1, 2]"
     elif param_name == "observation_id":
-        return "COPY_observation_id_FROM_LATEST_AX_HEADER"
+        if default_observation_id:
+            return default_observation_id
+        else:
+            return "COPY_observation_id_FROM_LATEST_AX_HEADER"
     elif param_name == "element_id":
         return "12"
     elif param_name == "action":
@@ -336,7 +343,9 @@ def example_value_for_type(param_name: str, spec: Mapping[str, object]) -> str:
 
 
 def build_retry_feedback(
-    error_text: str, schemas: Mapping[str, Mapping[str, object]]
+    error_text: str,
+    schemas: Mapping[str, Mapping[str, object]],
+    default_observation_id: str | None = None,
 ) -> str:
     reasons: list[str] = []
     if "missing required field" in error_text:
@@ -392,7 +401,7 @@ def build_retry_feedback(
         for k in keys:
             spec_raw = props_map.get(k, {})
             spec = dict(spec_raw) if isinstance(spec_raw, Mapping) else {}
-            ex = example_value_for_type(k, spec)
+            ex = example_value_for_type(k, spec, default_observation_id)
             template_lines.append(f"<parameter={k}>")
             template_lines.append(ex)
             template_lines.append("</parameter>")
