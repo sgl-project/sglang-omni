@@ -1213,7 +1213,7 @@
 <li><p>The HTTP status stays 200 once streaming has started, so clients must check for an error event, including after partial output.</p></li>
 <li><p>A request whose prompt, or prompt plus <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code>, exceeds the model’s context length is rejected. Shorten the input or lower <code class="docutils literal notranslate"><span class="pre">max_tokens</span></code>.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;modalities&quot;:</span> <span class="pre">[&quot;text&quot;,</span> <span class="pre">&quot;audio&quot;]</span></code> on a text-only server returns no audio and raises no error.</p></li>
-<li><p>Speculative decoding drafts restrict sampling. Requests that use penalties, <code class="docutils literal notranslate"><span class="pre">min_p</span></code>, or logprobs may be rejected; the model page lists the exact rules.</p></li>
+<li><p>Speculative decoding drafts restrict sampling. Requests that use penalties or logprobs may be rejected; the model page lists the exact rules.</p></li>
 <li><p>Model-specific caps still apply, such as video frame-rate rules, context limits, and which outputs a pipeline can stream.</p></li>
 </ul>
 </section>

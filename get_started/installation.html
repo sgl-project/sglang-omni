@@ -766,7 +766,11 @@ uv<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </sp
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span><span class="s2">"sglang-omni==0.3.0"</span>
 </pre></div>
 </div>
-<p>To install the latest version on the index, run <code class="docutils literal notranslate"><span class="pre">uv</span> <span class="pre">pip</span> <span class="pre">install</span> <span class="pre">--prerelease=allow</span> <span class="pre">sglang-omni</span></code>.</p>
+<p>To install the latest version on the index, take PyTorch’s CUDA 13.4 build from the PyTorch index, because PyPI’s build is for CUDA 13.2 and FlashInfer publishes no precompiled kernels for it:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--prerelease<span class="o">=</span>allow<span class="w"> </span>--index-strategy<span class="w"> </span>unsafe-best-match<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>--extra-index-url<span class="w"> </span>https://download.pytorch.org/whl/cu134<span class="w"> </span>sglang-omni
+</pre></div>
+</div>
 </section>
 <section id="install-from-source">
 <span id="from-source"></span><h3>From source<a class="headerlink" href="#install-from-source" title="Link to this heading">#</a></h3>

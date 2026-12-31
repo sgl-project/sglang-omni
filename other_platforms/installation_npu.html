@@ -733,16 +733,16 @@ Model support on NPU and optional dependencies must be checked separately.</p>
 <p><strong>1. Pull the image</strong></p>
 <p>Pull the image matching your hardware from Huawei Cloud SWR:</p>
 <ul class="simple">
-<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-a3</span></code> for deployments, replacing
+<li><p><strong>Release:</strong> use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-a3</span></code> for deployments, replacing
 <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;</span></code> with a published version tag.</p></li>
-<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-a3</span></code> for the latest published development
+<li><p><strong>Development:</strong> use <code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-a3</span></code> for the latest published development
 build. Scheduled or manual publications update this rolling tag.</p></li>
 </ul>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-a3</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-a3</span>
 
 <span class="c1"># Development (A3):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-a3
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -786,13 +786,13 @@ relative to the visible devices (<code class="docutils literal notranslate"><spa
 <summary>Show installation instructions</summary>
 <p>Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.</p>
 <p><strong>1. Pull the image</strong></p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-910b</span></code> for a release, or
-<code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-910b</span></code> for the latest published development build.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-910b</span></code> for a release, or
+<code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-910b</span></code> for the latest published development build.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-910b</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-910b</span>
 
 <span class="c1"># Development (A2 / 910B):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-910b
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -833,12 +833,12 @@ visible devices (<code class="docutils literal notranslate"><span class="pre">gp
 <summary>Show installation instructions</summary>
 <p>Use an ARM64 Linux host with Docker and Ascend 950 / A5 devices.</p>
 <p><strong>1. Pull the image</strong></p>
-<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.1.0-950</span></code> for a release, or <code class="docutils literal notranslate"><span class="pre">main-cann9.1.0-950</span></code> for the latest published development build.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">v&lt;version&gt;-cann9.2.0-950</span></code> for a release, or <code class="docutils literal notranslate"><span class="pre">main-cann9.2.0-950</span></code> for the latest published development build.</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Release (replace v&lt;version&gt; with a published version):</span>
-<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.1.0-950</span>
+<span class="c1"># IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v&lt;version&gt;-cann9.2.0-950</span>
 
 <span class="c1"># Development (950 / A5):</span>
-<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-950
+<span class="nv">IMAGE</span><span class="o">=</span>swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-950
 
 docker<span class="w"> </span>pull<span class="w"> </span><span class="s2">"</span><span class="nv">$IMAGE</span><span class="s2">"</span>
 </pre></div>
@@ -994,8 +994,8 @@ installation and do not run this stack upgrade inside those containers.</p>
 <p>The helper script <code class="docutils literal notranslate"><span class="pre">scripts/npu/install_npu_torchcodec.sh</span></code> automatically installs:</p>
 <ul class="simple">
 <li><p><strong>Audio codec:</strong> <code class="docutils literal notranslate"><span class="pre">ffmpeg</span></code></p></li>
-<li><p><strong>CANN 9.1.0 stack:</strong> <code class="docutils literal notranslate"><span class="pre">toolkit</span></code>, <code class="docutils literal notranslate"><span class="pre">A3-ops</span></code>, <code class="docutils literal notranslate"><span class="pre">nnal</span></code></p></li>
-<li><p><strong>PyTorch 2.11 stack:</strong> <code class="docutils literal notranslate"><span class="pre">torch</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision</span></code>, <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code>, <code class="docutils literal notranslate"><span class="pre">torch_npu</span></code>, <code class="docutils literal notranslate"><span class="pre">torchcodec</span></code></p></li>
+<li><p><strong>CANN 9.2.0 stack:</strong> <code class="docutils literal notranslate"><span class="pre">toolkit</span></code>, <code class="docutils literal notranslate"><span class="pre">A3-ops</span></code>, <code class="docutils literal notranslate"><span class="pre">nnal</span></code></p></li>
+<li><p><strong>PyTorch 2.13 stack:</strong> <code class="docutils literal notranslate"><span class="pre">torch</span></code>, <code class="docutils literal notranslate"><span class="pre">torchvision</span></code>, <code class="docutils literal notranslate"><span class="pre">torchaudio</span></code>, <code class="docutils literal notranslate"><span class="pre">torch_npu</span></code>, <code class="docutils literal notranslate"><span class="pre">torchcodec</span></code></p></li>
 </ul>
 <p>To run the installation:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Specify your device type as the first argument (910b or A3)</span>

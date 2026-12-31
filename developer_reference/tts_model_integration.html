@@ -708,7 +708,7 @@ registry finds the model from here.</p></li>
 AR factory.</p></li>
 <li><p>Write the SGLang model class in <code class="docutils literal notranslate"><span class="pre">sglang_model.py</span></code> (or split it like Higgs
 does), then add one line to
-<code class="docutils literal notranslate"><span class="pre">sglang_omni/model_runner/sglang_model_runner.py::_register_omni_model</span></code> so
+<code class="docutils literal notranslate"><span class="pre">sglang_omni/model_runner/sglang_model_runner.py::register_omni_model</span></code> so
 SGLang can resolve the architecture.</p></li>
 <li><p>Implement the three stage factories in <code class="docutils literal notranslate"><span class="pre">stages.py</span></code>. The AR factory builds
 server args via <code class="docutils literal notranslate"><span class="pre">build_sglang_server_args</span></code>, hands them to
@@ -794,7 +794,7 @@ contract” in <a class="reference internal" href="config.html"><span class="std
 <p>Two pieces of glue still have to be added by hand:</p>
 <ul class="simple">
 <li><p>Insert your SGLang model class into <code class="docutils literal notranslate"><span class="pre">ModelRegistry.models[...]</span></code> inside
-<code class="docutils literal notranslate"><span class="pre">sglang_omni/model_runner/sglang_model_runner.py::_register_omni_model</span></code>.
+<code class="docutils literal notranslate"><span class="pre">sglang_omni/model_runner/sglang_model_runner.py::register_omni_model</span></code>.
 Pass the same key as <code class="docutils literal notranslate"><span class="pre">model_arch_override</span></code> when the HF architecture string
 does not match the class name you registered.</p></li>
 <li><p>If upstream weights don’t load cleanly into your SGLang module, add a

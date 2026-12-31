@@ -754,7 +754,7 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <p>Install the matching CPU SGLang build:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang<span class="w"> </span>../sglang
 <span class="nb">cd</span><span class="w"> </span>../sglang
-git<span class="w"> </span>checkout<span class="w"> </span>v1.0.0
+git<span class="w"> </span>checkout<span class="w"> </span>v1.0.1
 
 <span class="nb">cd</span><span class="w"> </span>python
 cp<span class="w"> </span>pyproject_cpu.toml<span class="w"> </span>pyproject.toml
@@ -794,9 +794,11 @@ suites:</p>
 </pre></div>
 </div>
 <blockquote>
-<div><p><strong><code class="docutils literal notranslate"><span class="pre">SGLANG_USE_CPU_ENGINE=1</span></code> is required at runtime.</strong> Without it the platform
-layer reports <code class="docutils literal notranslate"><span class="pre">device_type</span> <span class="pre">==</span> <span class="pre">&quot;cpu&quot;</span></code> while <code class="docutils literal notranslate"><span class="pre">is_cpu()</span></code> stays <code class="docutils literal notranslate"><span class="pre">False</span></code>, so code
-that branches on the platform silently takes the accelerator path.</p>
+<div><p>SGLang selects its CPU platform when it was installed from
+<code class="docutils literal notranslate"><span class="pre">python/pyproject_cpu.toml</span></code> (the <code class="docutils literal notranslate"><span class="pre">sglang-cpu</span></code> distribution) or when
+<code class="docutils literal notranslate"><span class="pre">SGLANG_USE_CPU_ENGINE=1</span></code> is set. Set the variable when SGLang came from
+another install. Otherwise code that branches on the platform takes the
+accelerator path.</p>
 </div></blockquote>
 <section id="audio-decoding-fails-with-libtorchcodec-core-so">
 <span id="audio-decoding-fails-with-libtorchcodec_coreso"></span><h3>Audio decoding fails with <code class="docutils literal notranslate"><span class="pre">libtorchcodec_core*.so</span></code><a class="headerlink" href="#audio-decoding-fails-with-libtorchcodec-core-so" title="Link to this heading">#</a></h3>
