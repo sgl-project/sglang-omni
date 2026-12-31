@@ -19,6 +19,11 @@ func userPath(path string) bool {
 	return err == nil && strings.EqualFold(path, filepath.Join(local, "Programs", "Voxt Preview"))
 }
 
+func singleLink(f *os.File) bool {
+	var info windows.ByHandleFileInformation
+	return windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info) == nil && info.NumberOfLinks == 1
+}
+
 func busy(path string) bool {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {

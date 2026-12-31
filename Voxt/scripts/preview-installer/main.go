@@ -77,6 +77,10 @@ func run(args []string) error {
 		return err
 	}
 	defer root.Close()
+	return transact(root, test, args[3:], receipt7251)
+}
+
+func transact(root *os.Root, test bool, payload []string, prior string) error {
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return err
@@ -84,22 +88,27 @@ func run(args []string) error {
 	if len(entries) > 1 || len(entries) == 1 && (entries[0].Name() != "app" || !entries[0].IsDir()) {
 		return errForeign
 	}
-	current := len(entries) == 1
-	if current {
-		if err := check(root, "app", test); err != nil {
+	install := len(payload) != 0
+	if !install {
+		prior = "" // Uninstall never accepts anything outside the receipt.
+	}
+	var current *installation
+	if len(entries) == 1 {
+		current, err = owned(root, "app", test, prior)
+		if err != nil {
 			return err
 		}
-		if busy(filepath.Join(dir, "app", exe)) {
+		if busy(filepath.Join(root.Name(), "app", exe)) {
 			return errBusy
 		}
 	}
 	if !install {
-		if !current {
+		if current == nil {
 			return errForeign
 		}
 		return retire(root, "app", test)
 	}
-	return replace(root, current, test, args[3], args[4], args[5])
+	return replace(root, current, test, payload[0], payload[1], payload[2])
 }
 
 func fileKey(name string) (string, error) {
@@ -207,7 +216,7 @@ func extract(root *os.Root, test bool, archive, expected, remover string) error 
 
 // Do not move the previous installation until a complete new one exists.
 // Only a brand-new, exclusively created staging directory is disposable.
-func replace(root *os.Root, current, test bool, archive, sum, remover string) error {
+func replace(root *os.Root, current *installation, test bool, archive, sum, remover string) error {
 	const stage = ".incoming"
 	if err := root.Mkdir(stage, 0700); err != nil {
 		return err
@@ -222,32 +231,40 @@ func replace(root *os.Root, current, test bool, archive, sum, remover string) er
 	if err != nil {
 		return err
 	}
-	if current {
-		if err = root.Rename("app", ".previous"); err != nil {
-			return errBusy
-		}
+	if current == nil {
+		return root.Rename(stage, "app")
 	}
-	if err = root.Rename(stage, "app"); err != nil {
-		if current {
-			return errors.Join(err, root.Rename(".previous", "app"))
-		}
+	if err = activate(root, stage, current.generated); err != nil {
 		return err
 	}
-	if current {
-		return retire(root, ".previous", test)
+	return retire(root, ".previous", test)
+}
+
+func activate(root *os.Root, stage string, generated bool) error {
+	if err := root.Rename("app", ".previous"); err != nil {
+		return errBusy
+	}
+	var err error
+	if generated {
+		err = activateWithBackup(root, stage)
+	} else {
+		err = root.Rename(stage, "app")
+	}
+	if err != nil {
+		return errors.Join(err, root.Rename(".previous", "app"))
 	}
 	return nil
 }
 
-func check(root *os.Root, name string, test bool) error {
-	_, err := owned(root, name, test)
-	return err
+type installation struct {
+	entries   []string
+	generated bool
 }
 
 // Reparse points, additional files or changed bytes are never recursively
 // removed. The receipt cannot introduce a delete target outside this tree:
 // only names independently enumerated by WalkDir can be returned here.
-func owned(root *os.Root, name string, test bool) ([]string, error) {
+func owned(root *os.Root, name string, test bool, prior string) (*installation, error) {
 	st, err := root.Lstat(name)
 	if err != nil || !st.IsDir() || redirected(st) {
 		return nil, errForeign
@@ -276,6 +293,7 @@ func owned(root *os.Root, name string, test bool) ([]string, error) {
 		}
 	}
 	var entries []string
+	current := new(installation)
 	err = fs.WalkDir(dir.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -286,6 +304,13 @@ func owned(root *os.Root, name string, test bool) ([]string, error) {
 		}
 		if path == receipt {
 			return nil
+		}
+		if path == generatedDir && d.IsDir() && !dirs[path] && prior != "" && matchesReceipt(data, prior) {
+			if err := checkGenerated(dir, filepath.FromSlash(path)); err != nil {
+				return err
+			}
+			current.generated = true
+			return fs.SkipDir // Backed up separately, never added to the removal list.
 		}
 		if path != "." {
 			entries = append(entries, filepath.Join(name, filepath.FromSlash(path)))
@@ -318,15 +343,16 @@ func owned(root *os.Root, name string, test bool) ([]string, error) {
 		return nil, errChanged
 	}
 	slices.Reverse(entries)
-	return append(entries, filepath.Join(name, receipt), name), nil
+	current.entries = append(entries, filepath.Join(name, receipt), name)
+	return current, nil
 }
 
 func retire(root *os.Root, name string, test bool) error {
-	entries, err := owned(root, name, test)
+	current, err := owned(root, name, test, "")
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
+	for _, entry := range current.entries {
 		if err = root.Remove(entry); err != nil {
 			return err
 		}
