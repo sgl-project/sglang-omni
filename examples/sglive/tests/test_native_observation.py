@@ -617,10 +617,15 @@ def test_first_reply_is_independent_of_post_action(monkeypatch, post_action, mat
 
 
 @pytest.mark.parametrize(
-    ("supported", "ahead", "mode"),
-    [(True, True, "prefill"), (False, True, "ahead"), (False, False, "none")],
+    ("supported", "ahead", "mode", "continuation"),
+    [
+        (True, True, "prefill", None),
+        (False, True, "ahead", "segmented"),
+        (False, True, "ahead", "carried"),
+        (False, False, "none", None),
+    ],
 )
-def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode):
+def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode, continuation):
     from gateway.session import gateway, speech
 
     monkeypatch.setattr(gateway, "MACOS", True)
@@ -655,8 +660,9 @@ def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode):
             )
         )
         session.prefill_native = AsyncMock()
+        session.transcribe = AsyncMock(return_value="")
         if session.partials:
-            session.partials.feed = Mock()
+            session.partials.feed = Mock(wraps=session.partials.feed)
         configured = session.listen_ahead, session.partials
         try:
             await session.discover_listen_prefill()
@@ -670,6 +676,39 @@ def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode):
                 assert not session.partials or not session.partials.feed.called
             elif mode == "ahead":
                 session.partials.feed.assert_called()
+                previous = session.hearing
+                session.partials.heard_s = 4.0
+                start_utterance = Mock(wraps=session.listen_ahead.start_utterance)
+                session.listen_ahead.start_utterance = start_utterance
+                if continuation == "segmented":
+                    segment_from, segment_seconds = (
+                        speech.SEGMENT_FROM_S,
+                        speech.SEGMENT_S,
+                    )
+                    session.locked_task = Mock(return_value=Mock())
+                    session.note_input = Mock()
+                    session.hear_next = Mock()
+                    monkeypatch.setattr(speech, "SEGMENT_FROM_S", 0.1)
+                    monkeypatch.setattr(speech, "SEGMENT_S", 0.2)
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                    session.locked_task = Mock(return_value=None)
+                    monkeypatch.setattr(speech, "SEGMENT_FROM_S", segment_from)
+                    monkeypatch.setattr(speech, "SEGMENT_S", segment_seconds)
+                else:
+                    session.speech.clear()
+                    session.pending = asyncio.create_task(asyncio.Event().wait())
+                    session.pending_audio = bytes([208, 7]) * 2048
+                    session.pending_text = None
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                assert session.hearing is not previous
+                assert session.hearing.listen_mode == "ahead"
+                start_utterance.assert_called_once()
+                assert session.partials.heard_s == 0.0
+                for _ in range(8):
+                    await session.on_mic(bytes([208, 7]) * 2048)
+                assert 1.0 <= session.partials.heard_s < 1.2
+                await session.partials.job
+                session.transcribe.assert_awaited()
             if mode == "prefill":
                 from gateway.session import routing
 

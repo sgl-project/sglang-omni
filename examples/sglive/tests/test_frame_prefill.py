@@ -103,18 +103,7 @@ class FramePrefillTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_busy_admission_rechecks_only_for_confirmed_idle(self) -> None:
-        busy = httpx.Response(
-            200,
-            json={
-                "loads": [
-                    {
-                        "num_running_reqs": 1,
-                        "num_waiting_reqs": 0,
-                        "num_total_tokens": 1,
-                    }
-                ]
-            },
-        )
+        busy = httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
         idle = httpx.Response(
             200,
             json={
@@ -620,7 +609,7 @@ def test_native_listen_does_not_retry_failed_posts(status, stream) -> None:
     asyncio.run(run())
 
 
-def test_native_listen_pause_and_admission_deduplicate(monkeypatch) -> None:
+def test_native_listen_pause_and_admission_deduplicate() -> None:
     async def run() -> None:
         loads, posts = [], []
         idle = {

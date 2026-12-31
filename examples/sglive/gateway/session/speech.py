@@ -1241,7 +1241,7 @@ class Speech:
             self.last_speech_end = None
             self.notify_speech_change()
             if self.partials and (not MACOS or self.hearing.listen_mode == "ahead"):
-                if starting and not (MACOS and (before or lead)):
+                if starting:
                     self.listen_ahead.start_utterance()
                 self.partials.feed(self.speech, len(self.speech) * seconds)
             else:
