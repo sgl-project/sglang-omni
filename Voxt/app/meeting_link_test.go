@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
@@ -56,12 +57,12 @@ func TestMeetingStartCaptureFailureNotice(t *testing.T) {
 		{
 			name: "microphone denied", mode: "recording", method: proto.MethodCaptureStart,
 			err:  &proto.Error{Code: proto.CodePermissionDenied, Data: json.RawMessage(`{"permission":"microphone"}`)},
-			want: "Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.",
+			want: i18n.Platform("Could not record the microphone. Allow Voxt in System Settings → Privacy & Security → Microphone.", "Could not record the microphone. Check Settings → Privacy & security → Microphone in Windows."),
 		},
 		{
 			name: "system audio denied", mode: "", method: proto.MethodCaptureSystem,
 			err:  &proto.Error{Code: proto.CodePermissionDenied, Data: json.RawMessage(`{"permission":"systemAudio"}`)},
-			want: "Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.",
+			want: i18n.Platform("Could not record system audio. Allow system audio recording for Voxt in System Settings → Privacy & Security → Screen & System Audio Recording, or record the microphone only.", "Could not record system audio. Check Settings → System → Sound in Windows, or record the microphone only."),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -24,10 +24,10 @@ func (a *app) sgliveBadge() string {
 	return i18n.X("SGLive is open", "Open")
 }
 
-// leaveSGLivePage goes Home from the page of an SGLive that was turned off. The
+// leaveHiddenPage goes Home from the page of a feature that was turned off. The
 // settings stay open: the switch is there.
-func (a *app) leaveSGLivePage() {
-	if a.router.Path() == sglivePath && a.pageHidden(sglivePath) {
+func (a *app) leaveHiddenPage() {
+	if a.pageHidden(section(a.router.Path())) {
 		a.router.Replace("/home")
 		a.syncNav()
 		a.pageShown("/home")

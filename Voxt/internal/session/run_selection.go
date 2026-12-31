@@ -77,7 +77,7 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 	}
 	cfg := r.m.cfg
 	timeout, params := cfg.ReadTimeout, proto.SelectionParams{
-		AllowCopy:      AllowCopy(source.BundleID),
+		AllowCopy:      !r.req.SelectionWithoutCopy && AllowCopy(source.BundleID),
 		CopyTimeoutMS:  selectionCopyMS,
 		CaretSettleMS:  intp(settleMS),
 		CaretPollMS:    intp(selectionPollMS),
@@ -121,19 +121,10 @@ func (r *run) readSelectionIn(source proto.App, settleMS int, listened <-chan st
 		r.logf("info", "no selection (%s, %.0f ms; %s)", res.Via, res.MS, strings.Join(res.Steps, ", "))
 		return ""
 	}
-	if kind := r.kindNow(); kind == store.KindRewrite && !r.settings.Privacy.SendClipboardImage {
+	if r.kindNow() == store.KindRewrite {
+		// A selection is text context, not permission to attach its image.
+		// Rewrite pictures enter through the composer's paste or drop path.
 		r.clip = nil
-	} else if kind == store.KindRewrite {
-		switch {
-		case len(res.Image) > 0 && (trimmed == "[Image]" || r.settings.Privacy.SendClipboardImageWithSelection):
-			// The copy fallback returns the newly selected image before it
-			// restores the clipboard, never an earlier copied image.
-			r.clip = res.Image
-		case trimmed == "[Image]" || !r.settings.Privacy.SendClipboardImageWithSelection:
-			// Text takes the text path by default. A placeholder without a
-			// newly decoded image never revives the earlier clipboard image.
-			r.clip = nil
-		}
 	}
 	if r.inConversation(trimmed) {
 		r.logf("info", "the selection is in the conversation already")
@@ -186,9 +177,7 @@ func (r *run) latestSelection(sel string) string {
 	r.m.mu.Unlock()
 	switch {
 	case quoted != "":
-		if !r.settings.Privacy.SendClipboardImageWithSelection {
-			r.clip = nil // text goes without the copied picture (readSelection)
-		}
+		r.clip = nil // a Rewrite never takes a selection's picture automatically
 		return quoted
 	case again.PID == 0:
 		return sel

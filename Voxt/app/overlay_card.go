@@ -16,6 +16,7 @@ func ovCardRule(c *ui.Context) ui.Color { return ovInk(c, 0.08) }
 
 // answerCardUI is the card's view-local menu, quote and thumbnail state.
 type answerCardUI struct {
+	sessionAddOpen                            bool
 	langOpen, thinkMenu, pillMenu, resultMenu bool
 	sessionName                               string // the title being typed on the session row
 	sessionShown                              int    // the session the row last scrolled into view
@@ -47,10 +48,17 @@ type sessionOverlayPreviewRequest struct {
 
 // note (luojiaxuan): previewInput is the WebView page a request asks for, in the face's
 // colour scheme.
-func (request sessionOverlayPreviewRequest) previewInput() transcriptPreviewInput {
+func (request sessionOverlayPreviewRequest) previewInput(scale float64) transcriptPreviewInput {
+	if scale <= 0 {
+		scale = 1
+	}
+	rightPadding := float32(0)
+	if request.blockIndex < 0 {
+		rightPadding = layout.CardInset
+	}
 	return transcriptPreviewInput{
-		key: request.key, source: request.text.text, font: request.text.font, size: request.text.size,
-		text: request.textColor, link: request.link, background: request.background,
+		key: request.key, source: request.text.text, font: request.text.font, size: request.text.size * float32(scale),
+		rightPadding: rightPadding * float32(scale), text: request.textColor, link: request.link, background: request.background,
 		dark: request.dark, streaming: request.streaming,
 	}
 }
@@ -71,7 +79,7 @@ func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card
 	background := voiceFaceFill(context.Theme(), 1)
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
-		textColor: textColor, link: context.Theme().Accent, background: background,
+		textColor: textColor, link: tok(context.Theme()).AccentInk, background: background,
 		blockIndex: blockIndex, streaming: block.Live, dark: context.Theme().Dark, bodyHeight: bodyHeight,
 	}
 }
@@ -105,34 +113,34 @@ func sessionCardBlockText(block sessionCardBlock, width int, dark bool, font str
 	bodyWidth := float32(width - 2*layout.CardPadX)
 	switch block.Kind {
 	case sessionCardProblem:
-		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, layout.CardTextWeight, bodyWidth - layout.ProblemIcon - layout.ProblemGap, "", 0}, ovSized{}, ovSized{}
 	case sessionCardProblemMore:
-		return ovSized{block.Text, 12, 0, bodyWidth, ""}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 12, 0, bodyWidth, "", 0}, ovSized{}, ovSized{}
 	case sessionCardSource:
-		return ovSized{block.Text, 13, 0, bodyWidth, font}, ovSized{}, ovSized{}
+		return ovSized{block.Text, 13, 0, bodyWidth, font, 0}, ovSized{}, ovSized{}
 	case sessionCardBubble:
 		inner := float32(width - (layout.AnswerW - layout.BubbleW) - 2*layout.BubblePadX)
-		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font}
+		text = ovSized{block.Text, layout.BubbleTextSize, readingWeight(font, 500), inner, font, 0}
 		if block.Long {
 			text.size = layout.CardLongSize
 		}
 		if block.Title != "" {
-			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, ""}
+			title = ovSized{block.Title, layout.BubbleTitleSize, 600, 0, "", 0}
 			if !dark && !block.User {
 				// note (luojiaxuan): The light face's answer has a title, not a label.
 				title.size, title.weight = layout.CardTitleSize, 700
 			}
 		}
 		if block.Quote != "" {
-			quote = ovSized{block.Quote, quoteSize, 0, inner, font}
+			quote = ovSized{block.Quote, quoteSize, 0, inner, font, 0}
 		}
 		return text, title, quote
 	default:
 		if block.Long {
 			// CardLongPadX and CardLongPadR rather than the card's own.
-			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font}, ovSized{}, ovSized{}
+			return ovSized{block.Text, layout.CardLongSize, readingWeight(font, layout.CardTextWeight), float32(width + resultCloseSpace - layout.CardLongPadX - layout.CardLongPadR), font, 0}, ovSized{}, ovSized{}
 		}
-		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font}, ovSized{}, ovSized{}
+		return ovSized{block.Text, layout.CardTextSize, readingWeight(font, layout.CardTextWeight), bodyWidth, font, 0}, ovSized{}, ovSized{}
 	}
 }
 

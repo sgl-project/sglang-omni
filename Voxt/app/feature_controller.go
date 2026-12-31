@@ -28,8 +28,8 @@ type featureViewCacheKey struct {
 	usedBy           string
 	settingsOpen     bool
 	hotkeysInstalled bool
+	recording        keyRecording
 	helperRecords    bool
-	week, rules      int
 }
 
 func (a *app) fui(feature string) *featureUI {
@@ -62,20 +62,19 @@ func (a *app) featurePageModel(feature string) featureViewState {
 		revision: a.featureRevision, feature: feature, locale: i18n.Locale(),
 		models: fmt.Sprintf("%#v|%#v", readyASR, readyLLM), local: fmt.Sprintf("%#v", *localUI),
 		modelStatus:  a.featureModelStatusKey(feature),
-		settingsOpen: a.settingsOpen, hotkeysInstalled: a.hotkeys.Installed, rules: a.aeSaveSeq,
+		settingsOpen: a.settingsOpen, hotkeysInstalled: a.hotkeys.Installed, recording: a.keyRec.keyRecording,
 	}
 	if a.viewKeys[feature] == key {
 		return a.views[feature]
 	}
 	state := buildFeatureViewState(i18n.CurrentTranslator(), featurePageStateInput{
-		Feature:   feature,
-		Shortcuts: buildFeatureShortcutsViewState(i18n.CurrentTranslator(), feature, a.hotkeys.Installed, a.featureEndWordModel(feature)), Models: a.featureModelsModel(feature), Prompt: a.featurePromptModel(feature),
+		Feature: feature,
+		Shortcuts: buildFeatureShortcutsViewState(i18n.CurrentTranslator(), featureShortcutStateInput{
+			Feature: feature, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed,
+			Recording: a.keyRec.keyRecording, EndWord: a.featureEndWordModel(feature),
+		}), Models: a.featureModelsModel(feature), Prompt: a.featurePromptModel(feature),
 		Demo: buildFeatureDemo(i18n.CurrentTranslator(), feature, session.TranslateTarget(a.prefs, i18n.Locale(), ""), a.prefs.Features.Transcribe.Enhance && len(readyLLM) > 0),
 	})
-	if feature == hotkey.Transcribe && !a.prefs.Appearance.HideLab {
-		state.Customised = buildFeatureCustomised(i18n.CurrentTranslator(), a.prefs, a.aeRules.Groups, a.promptBuiltin(feature))
-	}
-	state.HideLab = a.prefs.Appearance.HideLab
 	state.Hints = a.prefs.Dictionary.ASRHints
 	if a.views == nil {
 		a.views = map[string]featureViewState{}

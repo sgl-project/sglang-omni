@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -65,7 +66,7 @@ func aeTester(t *testing.T) (*app, *fakeSupervisor, *ui.Tester) {
 	a, fs, tt := newTestApp(t)
 	browserURLs(fs, map[string]string{chromeApp.BundleID: "https://github.com/hehehai/voxtnew/pulls"})
 	tt.SetSize(windowWidth, 1600)
-	a.navigate("/app-enhancement")
+	a.navigate(appRulesPath)
 	frames(tt)
 	return a, fs, tt
 }
@@ -213,7 +214,7 @@ func TestAppEnhancementAutoKey(t *testing.T) {
 	frames(tt)
 	click(t, tt, "Custom key after inserting")
 	tt.Key(0, ui.KeyEnter)
-	if !has(tt, "Enter one key, with or without modifiers: Return, Command+Return, Tab.") {
+	if !has(tt, i18n.Platform("Enter one key, with or without modifiers: Return, Command+Return, Tab.", "Enter one key, with or without modifiers: Enter, Ctrl+Enter, Tab.")) {
 		t.Errorf("no error: %q", firstTexts(tt))
 	}
 	a.aeUI.keyText = "command+return"
@@ -421,7 +422,7 @@ func appEnhanceShots(a *app, fs *fakeSupervisor, tt *ui.Tester, save func(string
 	a.urlReads["com.apple.Safari"] = urlRead{err: "no web area"}
 	a.helperNotified(appActivated(chromeApp))
 	a.aeUI.sel = "g-chat"
-	a.navigate("/app-enhancement")
+	a.navigate(appRulesPath)
 	save("page-app-enhancement-group")
 	a.aeUI.sel = "g-code"
 	save("page-app-enhancement-websites")
@@ -444,7 +445,7 @@ func appEnhanceShots(a *app, fs *fakeSupervisor, tt *ui.Tester, save func(string
 	a.updateSettings(func(s *settings.Settings) { s.AppEnhancement.Enabled = true })
 }
 
-// TestAppEnhancementLayout: the chosen rule is beside the list, or under it in a narrow window, inside the page in both.
+// TestAppEnhancementLayout: the chosen rule is under the list, inside the window.
 func TestAppEnhancementLayout(t *testing.T) {
 	for _, size := range [][2]int{{windowWidth, windowHeight}, {windowMinWidth, windowMinHeight}} {
 		for _, lang := range []string{"en", "zh-Hans"} {
@@ -454,7 +455,7 @@ func TestAppEnhancementLayout(t *testing.T) {
 				a.updateSettings(func(s *settings.Settings) { s.General.Language = lang })
 			}
 			a.setRules(sampleRules())
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			frames(tt)
 			add, ok1 := tt.Find(i18n.T("New rule…"))
 			row, ok2 := tt.Find("Code review")
@@ -462,10 +463,10 @@ func TestAppEnhancementLayout(t *testing.T) {
 			if !ok1 || !ok2 || !ok3 {
 				t.Fatalf("%v %s: New rule %v, a rule %v, its details %v", size, lang, ok1, ok2, ok3)
 			}
-			if add.X+add.W > float32(size[0]) || add.Y > float32(titleBarHeight) {
-				t.Errorf("%v %s: New rule at %+v, out of the header", size, lang, add)
+			if add.X+add.W > float32(size[0]) || add.Y > row.Y {
+				t.Errorf("%v %s: New rule at %+v, the list's row at %+v", size, lang, add, row)
 			}
-			if beside := edit.X > row.X+row.W; beside != (size[0] == windowWidth) {
+			if edit.X+edit.W > float32(size[0]) || edit.Y < row.Y {
 				t.Errorf("%v %s: the details at %+v, the list's row at %+v", size, lang, edit, row)
 			}
 		}
@@ -476,6 +477,9 @@ func TestAppEnhancementLayout(t *testing.T) {
 func TestAppRuleStartsWithLastApp(t *testing.T) {
 	a, _, tt := aeTester(t)
 	a.helperNotified(appActivated(slackApp))
+	if got := a.aePrev.app.BundleID; got != slackApp.BundleID {
+		t.Errorf("the page is on %q, not the app just used", got)
+	}
 	frames(tt)
 	click(t, tt, "New rule…")
 	if !has(tt, "Starts with the app you used last: Slack") {
@@ -484,5 +488,38 @@ func TestAppRuleStartsWithLastApp(t *testing.T) {
 	click(t, tt, "Add rule")
 	if g := storedRules(t, a).Groups[0]; g.Name != "Slack" || !g.HasApp(slackApp.BundleID) {
 		t.Errorf("stored %+v", g)
+	}
+}
+
+// Windows has no Command key: the menu must not offer Win+Enter, but a rule
+// that saved Command+Return still shows what it presses.
+func TestAppEnhancementAutoKeysOnWindows(t *testing.T) {
+	if slices.Contains(autoKeysOn("windows"), "Command+Return") {
+		t.Errorf("windows offers Command+Return: %v", autoKeysOn("windows"))
+	}
+	if !slices.Contains(autoKeysOn("windows"), "Control+Return") {
+		t.Errorf("windows does not offer Control+Return: %v", autoKeysOn("windows"))
+	}
+	if !slices.Equal(autoKeysOn("darwin"), autoKeys) {
+		t.Errorf("darwin offers %v, want %v", autoKeysOn("darwin"), autoKeys)
+	}
+	if !slices.Contains(autoKeys, "Command+Return") {
+		t.Errorf("autoKeysOn changed the Mac list: %v", autoKeys)
+	}
+	translator := i18n.NewTranslator("en")
+	values := func(current string) []string {
+		var got []string
+		for _, option := range buildAppEnhancementAutoKey(translator, current, appEnhancementViewStateInput{}).Options {
+			got = append(got, option.Value)
+		}
+		return got
+	}
+	if runtime.GOOS == "windows" {
+		if got := values("Return"); slices.Contains(got, "Command+Return") {
+			t.Errorf("menu offers Command+Return on windows: %v", got)
+		}
+	}
+	if got := values("Command+Return"); !slices.Contains(got, "Command+Return") {
+		t.Errorf("a saved Command+Return is not in the menu: %v", got)
 	}
 }

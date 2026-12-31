@@ -77,6 +77,9 @@ var headerNav struct {
 
 // topBar is a page's title bar, which drags the window: the way back (headerNav), the title and what the page is for (sub, "" for none), and on the right what trailing builds.
 func topBar(c *ui.Context, title, sub string, trailing func()) {
+	topBarWithMark(c, title, sub, nil, trailing)
+}
+func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 	t := c.Theme()
 	k := tok(t)
 	bar := ui.Row(c).MinHeight(titleBarHeight).Shrink(0).AlignItems(ui.Center).Padding(0, px(t, sp4), 0, px(t, sp5)+headerInset).Gap(px(t, sp2)).DragWindow()
@@ -92,7 +95,7 @@ func topBar(c *ui.Context, title, sub string, trailing func()) {
 			b := ghostBase(c.Key("top-back")).Height(px(t, 24)).Padding(0, px(t, 6), 0, px(t, 2)).Gap(px(t, 2)).AlignItems(ui.Center).
 				MaxWidth(px(t, 180)).Shrink(0).Label(label).Tooltip(label)
 			b.Children(func() {
-				ui.Icon(c, icons.LineBack.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text70).Shrink(0)
+				ui.Icon(c, icons.AltArrowLeft.Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Text70).Shrink(0)
 				ui.Text(c, headerNav.title).TextColor(k.Text70).SingleLine().Ellipsis("…").MinWidth(0)
 			})
 			if b.Clicked() {
@@ -100,10 +103,13 @@ func topBar(c *ui.Context, title, sub string, trailing func()) {
 			}
 		}
 		ui.Row(c).Grow(1).Basis(0).MinWidth(px(t, 60)).Gap(px(t, 10)).AlignItems(ui.Center).Children(func() {
+			if mark != nil {
+				mark()
+			}
 			ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).SingleLine().Ellipsis("…").MinWidth(0)
 			if sub != "" {
-				// Down to the title's baseline.
-				truncText(c, sub).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
+				// Down to the title's baseline. It gives way before the title does.
+				truncText(c, sub).Grow(1).Basis(0).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
 			}
 		})
 		if trailing != nil {
@@ -140,7 +146,7 @@ func tabs(c *ui.Context, key, label string, at *int, names ...string) bool {
 // listTitle heads one of several cards of a list: "Today".
 func listTitle(c *ui.Context, title string) ui.Element {
 	t := c.Theme()
-	return caption(c, title).TextColor(tok(t).Ink(.55)).FontSize(px(t, fsBody)).FontWeight(600).SingleLine().Padding(0, px(t, sp1), px(t, 5))
+	return caption(c, title).TextColor(tok(t).Text2).FontSize(px(t, fsBody)).FontWeight(600).SingleLine().Padding(0, px(t, sp1), px(t, 5))
 }
 
 // topSearch is the top bar's search field.
@@ -151,7 +157,7 @@ func topSearch(c *ui.Context, key string, value *string, placeholder string) ui.
 // groupRows counts the rows of the settingGroup being built, -1 outside one.
 var groupRows = -1
 
-// settingGroup is settings in one card, a hairline between them, under title ("" for none). A search that leaves no row takes the title away too.
+// settingGroup is settings in one card, a hairline between them, under title ("" for none). A search that matches the title shows all of them; one that leaves no row takes the title away too.
 func settingGroup(c *ui.Context, title string, rows func()) {
 	settingGroupBy(c, title, nil, rows)
 }
@@ -166,7 +172,12 @@ func settingGroupBy(c *ui.Context, title string, trailing, rows func()) {
 			groupTitle(c, title, trailing)
 		}
 		groupRows = 0
+		query := settingsSearchQuery
+		if title != "" && settingsSearchShows(title) {
+			settingsSearchQuery = "" // its title matching shows the group whole
+		}
 		groupCard(c).Children(rows)
+		settingsSearchQuery = query
 	})
 	if groupRows == 0 {
 		box.Invisible().Height(0).Margin(0, 0, -px(t, groupGap), 0)
@@ -181,7 +192,7 @@ const groupGap = 18
 func groupTitle(c *ui.Context, title string, trailing func()) {
 	t := c.Theme()
 	ui.Row(c).Gap(px(t, 6)).AlignItems(ui.Center).Margin(0, 0, px(t, 6), px(t, 2)).Children(func() {
-		settingsName(c, title).FontWeight(600).TextColor(tok(t).Ink(.55)).SingleLine().Ellipsis("…").MinWidth(0)
+		settingsName(c, title).FontWeight(600).TextColor(tok(t).Text2).SingleLine().Ellipsis("…").MinWidth(0)
 		if trailing != nil {
 			ui.Spacer(c)
 			ui.Row(c).FontWeight(600).AlignItems(ui.Center).Gap(px(t, sp1)).Margin(0, -px(t, 4), 0, 0).Children(trailing)

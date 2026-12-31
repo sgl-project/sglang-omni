@@ -16,7 +16,7 @@
             "installed": true,
             "size_text": "2.5 GB on disk",
             "status_text": "Installed",
-            "used": "Used by Transcribe, Translate, Ask, Meetings",
+            "used": "Used by Transcribe, Translate, Rewrite, Meetings",
             "family_text": "Shared with AudioSmith",
             "actions": [
               {
@@ -254,6 +254,29 @@
                 "model_id": "asr.nemotron",
                 "label": "Download",
                 "accessibility_label": "Download Nemotron 3.5 ASR 0.6B (8bit)"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8, CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "173.6 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English · CPU only, no custom vocabulary",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "Download",
+                "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
               }
             ]
           }

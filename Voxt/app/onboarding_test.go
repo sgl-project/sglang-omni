@@ -102,7 +102,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	for _, s := range []string{
 		"No language model is set up. Set one up to translate.",
 		"Set up a language model",
-		"Set one up in Settings › AI and speech",
+		"Set one up in Settings › Models",
 		"Skip this step",
 	} {
 		if !has(tt, s) {
@@ -114,7 +114,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	}
 	readyModels(a)
 	frames(tt)
-	if has(tt, "set one up in Settings › AI and speech") {
+	if has(tt, "set one up in Settings › Models") {
 		t.Errorf("guide still shown with LLM: %q", tt.Texts())
 	}
 	if n := a.obTry(""); n != nil {
@@ -124,7 +124,7 @@ func TestOnboardingLanguageModelGuide(t *testing.T) {
 	readyASROnly(a2)
 	a2.obGo(obRewrite)
 	frames(tt2)
-	if !has(tt2, "No AI service is set up. Ask needs one.") {
+	if !has(tt2, "No LLM service is set up. Rewrite needs one.") {
 		t.Errorf("rewrite without LLM: %q", tt2.Texts())
 	}
 }
@@ -156,7 +156,7 @@ func TestOnboardingSteps(t *testing.T) {
 	if a.ob.step != obModels || !has(tt, "Models") || !has(tt, "Download and continue ("+a.obDownloadLeft()+")") || !has(tt, "Set up a language model") {
 		t.Fatalf("models: step %d %q", a.ob.step, tt.Texts())
 	}
-	if !has(tt, "In Settings › AI and speech, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
+	if !has(tt, "In Settings › Models, choose Ollama, LM Studio, oMLX, or an API service. Paste any required key into API key, then select Test connection.") {
 		t.Fatalf("models: language model API guidance missing from %q", tt.Texts())
 	}
 	click(t, tt, "Skip this step")
@@ -435,7 +435,7 @@ func TestOnboardingStepsExplainTheFeature(t *testing.T) {
 		obPermissions: "Voxt needs the microphone to hear you",
 		obTranscribe:  "Transcribe writes down what you say",
 		obTranslate:   "Translate turns the selected text",
-		obRewrite:     "Ask writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
+		obRewrite:     "Rewrite writes what you ask for, or changes the selected text as you say. Press the shortcut (or Start) and say what to write.",
 	} {
 		a.obGo(step)
 		if !has(tt, want) {
@@ -497,7 +497,7 @@ func TestOnboardingTryStepLeaves(t *testing.T) {
 	for _, c := range []struct {
 		step  int
 		title string
-	}{{obTranslate, "Translate"}, {obRewrite, "Ask"}} {
+	}{{obTranslate, "Translate"}, {obRewrite, "Rewrite"}} {
 		a, tt := obTester(t)
 		readyASROnly(a)
 		a.obGo(c.step)
@@ -632,6 +632,37 @@ func TestKeyboardLit(t *testing.T) {
 				t.Errorf("%s: no key %q in the drawing", c.keys, id)
 			}
 		}
+	}
+	for _, row := range keyboardRows {
+		for _, k := range row {
+			switch k.id {
+			case "shift-left", "shift-right":
+				if k.legend != "⇧" || k.name != "shift" {
+					t.Errorf("%s: got legend %q name %q, want ⇧ / shift", k.id, k.legend, k.name)
+				}
+			case "control-left":
+				if k.legend != "⌃" || k.name != "control" {
+					t.Errorf("%s: got legend %q name %q, want ⌃ / control", k.id, k.legend, k.name)
+				}
+			case "option-left", "option-right":
+				if k.legend != "⌥" || k.name != "option" {
+					t.Errorf("%s: got legend %q name %q, want ⌥ / option", k.id, k.legend, k.name)
+				}
+			case "command-left", "command-right":
+				if k.legend != "⌘" || k.name != "command" {
+					t.Errorf("%s: got legend %q name %q, want ⌘ / command", k.id, k.legend, k.name)
+				}
+			}
+		}
+	}
+	// At the minimum 680 DIP window and 125% interface scale, the keyboard
+	// must scale down to fit inside the dialog content width without clipping.
+	scaled := &ui.Theme{FontSize: baseFontSize * 1.25}
+	dw, _ := onboardingDialogSize(scaled, 680, 560)
+	avail := dw - 2*px(scaled, obPadX) - 2*hairline
+	unit, gap, scale := keyboardMetrics(scaled, avail)
+	if rowW := keyboardRowWidth(unit, gap); rowW > avail+0.01 || scale >= 1 {
+		t.Errorf("680 DIP @ 125%%: rowW %.2f (scale %.3f) exceeds avail %.2f", rowW, scale, avail)
 	}
 }
 

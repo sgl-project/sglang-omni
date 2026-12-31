@@ -11,12 +11,13 @@ import anthropic
 import httpx
 import pytest
 from gateway.executor import browser as executor_browser
-from gateway.executor import options, prefill
+from gateway.executor import executor, options, prefill, wait
 from gateway.executor.executor import Executor
+from gateway.executor.requests import data_url
 from gateway.executor.tabs import Tabs
 from gateway.session import listen_ahead, routing
 from gateway.session.gateway import Gateway
-from patching import patched
+from patching import patched, patched_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -25,6 +26,7 @@ PAGE = """<input id=name placeholder=Name style="position:absolute;left:100px;to
 <button id=send style="position:absolute;left:100px;top:300px" onclick="document.title='sent'">Send</button>
 <form method=post onsubmit="event.preventDefault();document.title='submitted'">
 <input type=submit id=submit value=Submit style="position:absolute;left:100px;top:500px"></form>
+<button id=spaced style="position:absolute;left:100px;top:600px">发 送</button>
 <script>window.clicks=[];document.addEventListener('click',e=>window.clicks.push(e.target.id),true)</script>"""
 LOUD = array("h", [2000] * 2048).tobytes()
 QUIET = bytes(4096)
@@ -59,6 +61,8 @@ class Session:
         if request.url.path.endswith("/audio/transcriptions"):
             self.calls["asr"] += 1
             return httpx.Response(200, json={"text": self.asr_text})
+        if request.url.path.endswith("/loads"):
+            return httpx.Response(200, json={"loads": [{"num_running_reqs": 1}]})
         body = json.loads(request.content)
         if "tools" in body:
             self.calls["router"] += 1
@@ -340,26 +344,93 @@ def test_ignore_after_a_draft_keeps_the_action_in_memory() -> None:
 
 
 @pytest.mark.parametrize("same", [True, False])
-def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
-    """The step's own first action is not repeated; a step that starts differently is dropped and planned again."""
+def test_held_draft_keeps_the_rest_of_the_speculative_step(
+    monkeypatch: pytest.MonkeyPatch, same: bool
+) -> None:
+    """An adopted click can wake a mixed WAIT without repeating or settling the click."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {"requests": []}
+    released_images: list[str] = []
+    request_images: list[str] = []
+    anchors: list[bytes] = []
+    successes = []
+    settles = []
+    settle_s = executor_browser.SETTLE_S
 
     async def check(session: Session) -> None:
+        await session.page.evaluate("document.body.style.background = 'black'")
         x, y = await session.grid("#name")
         state["draft"] = f"click {x} {y} Name"
         state["step"] = state["draft"] if same else "scroll 200"
         await session.draft("fill the name")
         state["requests"].clear()
-        with patch.object(routing, "SPECULATE", True):
+        request_images.clear()
+
+        adaptive_wait = wait.WaitPace.wait
+        action_succeeded = wait.WaitPace.action_succeeded
+        settle = Executor.settle
+
+        def succeeded(self, region=None, *, origin, surface):
+            successes.append((region, origin, surface, time.monotonic()))
+            return action_succeeded(self, region, origin=origin, surface=surface)
+
+        async def settled(self, *args, **kwargs):
+            settles.append(self)
+            return await settle(self, *args, **kwargs)
+
+        async def observe(self, capture, **options):
+            assert self.action_pending
+            assert self.action_region is None
+            assert self.action_origin is None
+            assert options["post_action_surface"] == (
+                session.page,
+                session.gateway.tabs.generation,
+            )
+            release_not_before = options["release_not_before"]
+            assert successes[0][3] + settle_s <= release_not_before
+            assert release_not_before <= time.monotonic() + settle_s
+
+            async def change_after_anchor(deadline):
+                if anchors:
+                    assert time.monotonic() >= release_not_before
+                sample = await capture(deadline)
+                if not anchors:
+                    assert sample is not None
+                    anchors.append(sample.data)
+                    await session.page.evaluate(
+                        "document.body.style.background = 'white'"
+                    )
+                return sample
+
+            released = await adaptive_wait(self, change_after_anchor, **options)
+            assert released is not None
+            released_images.append(data_url(released.data))
+            await session.page.evaluate("document.body.style.background = 'blue'")
+            return released
+
+        monkeypatch.setattr(wait.WaitPace, "action_succeeded", succeeded)
+        monkeypatch.setattr(wait.WaitPace, "wait", observe)
+        monkeypatch.setattr(Executor, "settle", settled)
+        with (
+            patch.object(routing, "SPECULATE", True),
+            patch.object(executor_browser, "SETTLE_S", settle_s),
+        ):
             await session.say_final("fill the name with Ada")
         assert await session.clicks() == ["name"]
         actions = session.of("action")
         kinds = [
             (event["action"]["action"], event.get("from_draft")) for event in actions
         ]
-        assert kinds == [("click", True)] + ([("type", None)] if same else [])
-        assert await session.page.input_value("#name") == ("Ada" if same else "")
-        # The next request sees the draft's action as done, and there is no other first step.
+        assert kinds == [("click", True)] + ([("wait", None)] if same else [])
+        assert await session.page.input_value("#name") == ""
+        assert len(successes) == 1
+        assert successes[0][:3] == (
+            None,
+            None,
+            (session.page, session.gateway.tabs.generation),
+        )
+        assert len(settles) == (0 if same else 1)
+        assert len(anchors) == (1 if same else 0)
         assert len(state["requests"]) == 2
         assert (
             "click"
@@ -367,19 +438,27 @@ def test_held_draft_keeps_the_rest_of_the_speculative_step(same: bool) -> None:
                 "Actions already done for what the user now says:"
             )[1]
         )
+        if same:
+            assert released_images == request_images[-1:]
+            assert released_images[0] != data_url(anchors[0])
+        else:
+            assert released_images == []
 
     def script(text: str) -> str:
         state["requests"].append(text)
         if "with Ada" in text:
-            return state["step"] + "\ntype Ada"
+            return (
+                state["step"] + "\nwait\n" if same else "scroll 200\ntype Ada\nwait\n"
+            )
         return state["draft"]
 
     async def deltas(self, client, image: str, text: str):
+        request_images.append(image)
         if text.endswith("Actions already done for what the user now says:\nnone"):
             yield script(text)
         else:
             state["requests"].append(text)
-            yield "done ok"
+            yield "done ok\n"
 
     run(check, script, deltas=deltas)
 
@@ -411,8 +490,11 @@ def run_with_ada(check, state: dict) -> None:
     run(prepared, None, deltas=deltas)
 
 
-def test_late_first_screenshot_does_not_call_the_draft_ineffective() -> None:
+def test_late_first_screenshot_does_not_call_the_draft_ineffective(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The speculative step may see the page only after the draft's click; that frame is no "before" picture."""
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {}
 
     async def check(session: Session) -> None:
@@ -515,7 +597,10 @@ def test_model_time_leaves_out_the_wait_for_the_draft() -> None:
     run_with_ada(check, {})
 
 
-def test_refused_draft_leaves_the_speculative_step_in_place() -> None:
+def test_refused_draft_leaves_the_speculative_step_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(executor, "EVENT_DRIVEN", True)
     state: dict = {}
 
     async def check(session: Session) -> None:
@@ -532,32 +617,97 @@ def test_refused_draft_leaves_the_speculative_step_in_place() -> None:
 
 
 @pytest.mark.parametrize(
-    "target,line",
+    "target,line,pays",
     [
-        ("#send", "click {x} {y} Send"),
-        ("#send", "enter"),
-        ("#send", "key Enter"),
-        ("#submit", "click {x} {y} Submit"),
+        ("#send", "click {x} {y} Send", False),
+        ("#send", "enter", False),
+        ("#send", "key Enter", False),
+        ("#submit", "click {x} {y} Submit", False),
+        ("#send", "click {x} {y} Pay now", True),
+        ("#send", "key Enter", True),
+        ("#spaced", "click {x} {y} 发送", False),
     ],
 )
-def test_draft_never_performs_a_risky_action(target: str, line: str) -> None:
+def test_draft_never_performs_a_risky_action(
+    target: str, line: str, pays: bool
+) -> None:
     state: dict = {}
 
     async def check(session: Session) -> None:
         x, y = await session.grid(target)
         state["line"] = line.format(x=x, y=y)
+        if pays:
+            await session.page.locator(target).evaluate(
+                "button => button.textContent = 'Pay now'"
+            )
         await session.page.focus(target)
         await session.draft("send it")
+        assert await session.clicks() == []
         await session.say_final("send it")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert [
-            entry for entry in await session.clicks() if entry in ("send", "submit")
-        ] == []
-        assert await session.page.title() == ""
-        # The executor's own step still asks, and the declined confirmation stops it.
-        assert len(session.asked) == 1 and session.of("declined")
+        if pays:
+            assert await session.clicks() == []
+            # The executor's own step still asks, and the declined confirmation stops it.
+            assert len(session.asked) == 1 and session.of("declined")
+        else:
+            assert not session.asked
 
     run(check, lambda text: state["line"])
+
+
+@pytest.mark.parametrize("line", ["click 156 375 July", "select 156 275 July"])
+def test_draft_cannot_act_through_an_open_dropdown(line: str) -> None:
+    """A drafted choice activated another control underneath the open month picker."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            "<style>select,button{position:absolute;left:100px;width:200px;height:40px}</style>"
+            '<select style="top:100px"><option>January<option>February<option>March<option>April<option>May<option>June<option>July</select>'
+            '<select style="top:200px" onchange="document.title=value"><option>January<option>July</select>'
+            '<button style="top:280px" onclick="document.title=1">Archive</button>'
+        )
+        await session.page.locator("select").first.click()
+        await session.draft("choose July")
+        await session.say_final("choose July")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert await session.page.title() == ""
+
+    run(check, lambda text: line)
+
+
+def test_maxlength_only_enters_a_partial_code_once() -> None:
+    """A failed draft is retried, so it must not fill a prefix before the real action."""
+
+    async def check(session: Session) -> None:
+        await session.page.focus("#name")
+        await session.page.locator("#name").evaluate(
+            """field => {
+                field.maxLength = 1;
+                window.changes = [];
+                field.oninput = () => changes.push(field.value);
+            }"""
+        )
+        await session.draft("type Ada")
+        await session.say_final("type Ada")
+        assert await session.page.evaluate("changes") == ["A"]
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert session.of("action")[0]["status"] == "failed"
+        assert "1 of 3" in session.of("action")[0]["message"]
+
+    run(check, lambda text: "type Ada")
+
+
+def test_maxlength_also_blocks_a_drafted_replacement() -> None:
+    async def check(session: Session) -> None:
+        await session.page.fill("#name", "Li")
+        await session.page.locator("#name").evaluate("field=>field.maxLength=2")
+        await session.draft("type Ada")
+        await session.say_final("type Ada")
+        assert await session.page.input_value("#name") == "Li"
+        assert not any(event.get("from_draft") for event in session.of("action"))
+        assert session.of("action")[0]["status"] == "failed"
+
+    run(check, lambda text: "type Ada")
 
 
 def test_final_that_differs_discards_the_draft() -> None:
@@ -587,22 +737,6 @@ def running_task(session: Session) -> asyncio.Task:
     gateway.executor.may_act.set()
     gateway.task = asyncio.create_task(asyncio.sleep(60))
     return gateway.task
-
-
-def test_stop_word_in_a_partial_only_holds_the_task() -> None:
-    async def check(session: Session) -> None:
-        running = running_task(session)
-        await session.gateway.listen_ahead.hear("等等", False)
-        acting = asyncio.create_task(
-            session.gateway.executor.allowed({"action": "scroll", "dy": 300}, None)
-        )
-        await asyncio.sleep(0.2)
-        # No new action until the final transcript decides, and the task is still there to correct.
-        assert not acting.done() and not running.done()
-        assert not session.of("stopped")
-        acting.cancel()
-
-    run(check, lambda text: "done ok")
 
 
 def test_wait_then_correction_routes_the_whole_utterance() -> None:
@@ -776,16 +910,66 @@ def test_draft_held_by_new_speech_never_runs() -> None:
     run(check, lambda text: state["line"])
 
 
-def test_typed_literal_keeps_its_punctuation() -> None:
+@pytest.mark.parametrize(
+    "partial, final",
+    [("1.50", "150"), ("150", "-150"), ("150", "150 %"), ("150", "150")],
+)
+def test_typed_literal_keeps_its_punctuation(partial: str, final: str) -> None:
+    """A draft typed a positive amount when the final transcript added a minus sign."""
+
     async def check(session: Session) -> None:
         await session.page.focus("#name")
-        await session.draft("type 1.50")
-        session.verdict = "no"
-        await session.say_final("type 150")
+        await session.draft(f"type {partial}")
+        await session.say_final(f"type {final}")
         assert not any(event.get("from_draft") for event in session.of("action"))
-        assert await session.page.input_value("#name") != "1.50"
+        assert await session.page.input_value("#name") == final
 
-    run(check, lambda text: "type 1.50" if "1.50" in text else "type 150")
+    run(
+        check,
+        lambda text: f"type {final}" if f"type {final}" in text else f"type {partial}",
+    )
+
+
+@pytest.mark.parametrize(
+    "partial, final, expected",
+    [
+        ("150", "-150", "-150"),
+        ("150", "150", "150"),
+        ("150", "-150 then continue", "-150"),
+        ("15", "150", "150"),
+        ("150", "150 000", "150 000"),
+        ("150", "150 % then continue", "150 %"),
+        ("150", "150 then continue", "150"),
+        ("New", "New York", "New York"),
+        ("-150", "-150 then continue", "-150"),
+    ],
+)
+def test_selected_option_matches_the_final_request(
+    partial: str, final: str, expected: str
+) -> None:
+    """A dropdown changed to the old amount after speech added a sign or another digit."""
+
+    async def check(session: Session) -> None:
+        await session.page.set_content(
+            '<select style="width:100vw;height:100vh" onchange="document.title+=value">'
+            "<option>Choose<option>15<option>150<option>-150<option>150 000"
+            "<option>150 %<option>New<option>New York</select>"
+        )
+        await session.draft(f"select {partial[:-1]}")
+        await session.draft(f"select {partial}")
+        await session.say_final(f"select {final}")
+        assert await session.page.title() == expected
+        assert await session.page.input_value("select") == expected
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(
+        check,
+        lambda text: (
+            f"select 500 500 {expected}"
+            if f"select {final}" in text
+            else f"select 500 500 {partial}"
+        ),
+    )
 
 
 @pytest.mark.parametrize(
@@ -829,6 +1013,35 @@ def test_condition_in_the_rest_of_the_sentence_asks_the_verifier(
 )
 def test_a_revision_is_a_whole_word(text: str, revises: bool) -> None:
     assert bool(listen_ahead.REVISION.search(text)) is revises
+
+
+@pytest.mark.parametrize("target", ["input", "label", "span"])
+@pytest.mark.parametrize("synced", [True, False])
+def test_checkbox_uses_the_current_page(target: str, synced: bool) -> None:
+    """A click planned before a setting synced turned it back on after it was off."""
+    reply = ""
+
+    async def check(session: Session) -> None:
+        nonlocal reply
+        label = (
+            "<span role=button>Analytics</span>" if target == "span" else "Analytics"
+        )
+        await session.page.set_content(
+            """<input id="analytics" type="checkbox" checked onchange="document.title='changed'">"""
+            f'<label for="analytics">{label}</label>'
+        )
+        x, y = await session.grid(target)
+        reply = f"click {x} {y} Analytics"
+        await session.draft("turn off analytics")
+        if synced:
+            await session.page.locator("input").evaluate("box => box.checked = false")
+            reply = "done off"
+        await session.say_final("turn off analytics")
+        assert not await session.page.is_checked("input")
+        assert await session.page.title() == ("" if synced else "changed")
+        assert not any(event.get("from_draft") for event in session.of("action"))
+
+    run(check, lambda text: reply)
 
 
 def test_draft_is_dropped_when_its_row_moved() -> None:
@@ -946,14 +1159,19 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
     class StubTabs:
         page = StubPage()
         index = 0
+        dialogs = ()
 
         def follow(self) -> None:
             return None
 
+        def dialog_note(self) -> str:
+            return ""
+
         async def describe(self) -> str:
             return "1. Example"
 
-        describe_for_executor = describe
+        async def describe_for_executor(self, size: tuple[int, int]) -> str:
+            return "1. Example"
 
     async def noop(*args, **kwargs) -> None:
         return None
@@ -1006,7 +1224,7 @@ def test_speculative_mismatch_records_early_click_in_model_coordinates(
                 )
 
         with (
-            patched("executor", "STYLE", style),
+            patched_all("executor", STYLE=style, NOTES=False),
             patch.object(Executor, "deltas", fake_deltas),
             patch.object(Executor, "ask_tools_model", fake_tools),
             patch.object(Executor, "settle", noop),

@@ -88,7 +88,12 @@ func TestOverlayModes(t *testing.T) {
 	// Not inserted: the answer card, until closed (Escape closes it).
 	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
 	snap(a, session.Snapshot{ID: "s3", State: session.Done, Result: "Card text", Card: true, Delivery: deliver.ReasonNotEditable})
-	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != layout.AnswerW {
+	card := a.cachedCard()
+	wantW = layout.AnswerW
+	if width, ok := a.cardPreviewWidth(&card); ok {
+		wantW = width
+	}
+	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != wantW {
 		t.Fatalf("card %s %+v", a.ov.mode, a.answer)
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})
@@ -346,13 +351,16 @@ func overlayShots(t *testing.T, a *app, out, suffix string, dark bool) {
 		{"overlay-live-text-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-20 * time.Second), Levels: wave(),
 			Partial: "那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完"}, nil, nil},
 		// Live text layout → Lines (FB5): wide from the first word, wrapped,
-		// then the newest ten lines.
+		// then the newest eight lines.
 		{"overlay-lines-start", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-1 * time.Second), Levels: wave()},
 			func() { a.prefs.Overlay.LiveLines = true }, nil}, // wide before any text
 		{"overlay-live-lines", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-47 * time.Second), Levels: wave(),
 			Partial: "So the plan for the release is to finish the onboarding first, then the history page, and after that we look at the translation card"},
 			func() { a.prefs.Overlay.LiveLines = true }, nil},
 		{"overlay-live-lines-long-zh", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-90 * time.Second), Levels: wave(),
+			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
+			func() { a.prefs.Overlay.LiveLines = true }, nil},
+		{"overlay-live-lines-working-zh", session.Snapshot{State: session.Recognizing,
 			Partial: strings.Repeat("那个我们明天，不对，后天下午三点开会，讨论一下 VoxtNew 的发布计划，然后把引导页和历史页先做完。", 8)},
 			func() { a.prefs.Overlay.LiveLines = true }, nil},
 		{"overlay-recording-scene", session.Snapshot{State: session.Recording, StartedAt: now, HeardAt: now.Add(-5 * time.Second), Levels: wave(),
@@ -574,7 +582,7 @@ func TestOverlayHidesWhileInserting(t *testing.T) {
 	if a.ov.mode != ovWorking || !a.ov.shown {
 		t.Fatalf("composing: %s, shown %v", a.ov.mode, a.ov.shown)
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three."})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Partial: "meet at three", Result: "Meet at three.", Pasting: true})
 	if a.ov.shown {
 		t.Fatalf("delivering: still shown (%s)", a.ov.mode)
 	}
@@ -619,7 +627,7 @@ func TestOverlayGoesAway(t *testing.T) {
 	if !a.ov.visible {
 		t.Fatal("recording: not on screen")
 	}
-	snap(a, session.Snapshot{ID: "s1", State: session.Delivering})
+	snap(a, session.Snapshot{ID: "s1", State: session.Delivering, Pasting: true})
 	snap(a, session.Snapshot{ID: "s1", State: session.Done, Result: "Hello.", Inserted: true})
 	gone("inserted")
 	// Escape.

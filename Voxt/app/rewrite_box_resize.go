@@ -1,16 +1,14 @@
 package main
 
 // The Rewrite card as a card (card.go). It is Rewrite's card, so it keeps
-// Rewrite's size.
+// Rewrite's width. It is as high as its content (boxFitHeight): its top and
+// bottom edges do not resize it.
 
 import (
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
-
-// boxResizeMinH keeps the text box and its buttons on the card.
-const boxResizeMinH = 320
 
 type rewriteCardWindow struct{ *app }
 
@@ -19,7 +17,7 @@ func (c rewriteCardWindow) face() (mygo.Rectangle, int, int) {
 	w, h := c.boxFace()
 	return c.boxFrame(), w, h
 }
-func (rewriteCardWindow) minFace() (int, int) { return layout.AnswerW, boxResizeMinH }
+func (rewriteCardWindow) minFace() (int, int) { return layout.AnswerW, boxFaceMinH }
 func (rewriteCardWindow) sizeKey() string     { return string(store.KindRewrite) }
 func (c rewriteCardWindow) placed(window mygo.Rectangle) {
 	c.keepVoicePlace(window, c.box.area, !c.voiceOpensDown(c.box.area), false)

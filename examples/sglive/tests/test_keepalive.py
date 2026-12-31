@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import os
 import socket
 import struct
 import time
@@ -11,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from gateway import router
 from gateway.executor.executor import Executor
 from gateway.executor.tabs import Tabs
 from gateway.session.gateway import Gateway, ModelClient
@@ -78,9 +80,12 @@ def test_a_proxy_never_gets_what_is_for_this_machine(
         async with await listen(proxied) as proxy, await listen(direct) as recognizer:
             port = recognizer.sockets[0].getsockname()[1]
             address = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
-            monkeypatch.setattr(
-                "urllib.request.getproxies_environment", lambda: {"http": address}
-            )
+            # Note (rickymao-apple): urllib reads mixed-case proxy names and ignores HTTP_PROXY under CGI.
+            proxy_names = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
+            for name in [key for key in os.environ if key.lower() in proxy_names]:
+                monkeypatch.delenv(name)
+            monkeypatch.delenv("REQUEST_METHOD", raising=False)
+            monkeypatch.setenv("http_proxy", address)
             claude = Executor(
                 "", "claude-sonnet-5-5", Tabs([]), AsyncMock(), AsyncMock()
             ).claude
@@ -89,8 +94,12 @@ def test_a_proxy_never_gets_what_is_for_this_machine(
                     await models.get(f"http://{host}:{port}/speech")
                     await claude.get(f"http://{host}:{port}/claude", cast_to=str)
                 await models.get("http://models.example/hosted")
+                await claude.get("http://models.example/claude", cast_to=str)
         assert sorted(direct) == ["/claude", "/claude", "/speech", "/speech"]
-        assert proxied == ["http://models.example/hosted"]
+        assert proxied == [
+            "http://models.example/hosted",
+            "http://models.example/claude",
+        ]
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
@@ -204,15 +213,53 @@ def test_slow_request_is_not_sent_again() -> None:
     assert sent == 1
 
 
+def test_routing_ends_when_the_model_keeps_sending_but_never_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar said "Understanding your request" for as long as the server sent a space now and then."""
+    monkeypatch.setattr(router, "ROUTE_LIMIT_S", 0.5)
+
+    async def drip(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        with contextlib.suppress(ConnectionError):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            while not writer.is_closing():
+                writer.write(b"1\r\n \r\n")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+    async def run() -> None:
+        server = await asyncio.start_server(drip, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with ModelClient() as client:
+                request = router.route_request(
+                    client,
+                    f"http://127.0.0.1:{port}/v1",
+                    "m",
+                    "find a cafe",
+                    [],
+                    "",
+                    "",
+                )
+                await asyncio.wait_for(request, 10)
+        finally:
+            server.close()
+
+    with pytest.raises(httpx.ReadTimeout):
+        asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [("https://models.example/v1", 2), ("http://127.0.0.1:1/v1", 0)],
     ids=["hosted", "own server"],
 )
-def test_speech_opens_the_connections_of_the_coming_request(
-    monkeypatch: pytest.MonkeyPatch, url: str, expected: int
+@pytest.mark.parametrize("is_typed", [False, True], ids=["speech", "typing"])
+def test_words_open_the_connections_of_the_coming_request(
+    monkeypatch: pytest.MonkeyPatch, url: str, expected: int, is_typed: bool
 ) -> None:
-    """The first request after a long pause waited about 0.6 s for its connection, once the user had stopped talking."""
+    """The first request after a long pause waited about 0.6 s for its connection, once the user had stopped talking or typing."""
     patch_all(monkeypatch, "session", "EXECUTOR_URL", url)
     patch_all(monkeypatch, "session", "VISION_URL", url)
     paths: list[str] = []
@@ -225,9 +272,13 @@ def test_speech_opens_the_connections_of_the_coming_request(
         gateway = Gateway()
         async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
             gateway.http = client
-            loud = array("h", [5000] * 2048).tobytes()
-            await gateway.on_mic(loud)
-            await gateway.on_mic(loud)
+            if is_typed:
+                gateway.set_composing(True)
+                gateway.set_composing(True)
+            else:
+                loud = array("h", [5000] * 2048).tobytes()
+                await gateway.on_mic(loud)
+                await gateway.on_mic(loud)
             await gateway.connecting
 
     asyncio.run(run())

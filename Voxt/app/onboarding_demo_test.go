@@ -45,16 +45,16 @@ func TestOnboardingDemoActionControls(t *testing.T) {
 		{name: "try working cancel", fixture: "en/session-composing", steps: historySteps("Cancel"), want: []string{"cancelSession"}},
 		{name: "try again", fixture: "en/session-done", steps: historySteps("Start a test"), want: []string{`obTry ""`}},
 		{name: "try copy", fixture: "en/session-done", steps: historySteps("Copy result"), want: []string{`copyOnboardingResult "Fixture cleaned result"`}},
-		{name: "try blocked action", fixture: "en/try-blocked", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try blocked action", fixture: "en/try-blocked", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try blocked dismiss", fixture: "en/try-blocked", steps: historySteps("Dismiss"), want: []string{"clearOnboardingBlock"}},
 		{name: "try language setup", fixture: "en/try-language-model", steps: historySteps("Set up a language model"), want: []string{"onboardingTryLanguage"}},
-		{name: "try failure action", fixture: "en/problem-noASR", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try failure action", fixture: "en/problem-noASR", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try microphone action", fixture: "en/problem-microphone", steps: historySteps("Open Permissions"), want: []string{"onboardingNoticeAction permissions"}},
 		{name: "try helper action", fixture: "en/problem-helper", steps: historySteps("Restart helper"), want: []string{"onboardingNoticeAction helper"}},
-		{name: "try language action", fixture: "en/problem-noLLM", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction language"}},
-		{name: "try speech wait action", fixture: "en/problem-speechWait", steps: historySteps("Open AI and speech"), want: []string{"onboardingNoticeAction models"}},
+		{name: "try language action", fixture: "en/problem-noLLM", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction language"}},
+		{name: "try speech wait action", fixture: "en/problem-speechWait", steps: historySteps("Open Models"), want: []string{"onboardingNoticeAction models"}},
 		{name: "try skip", fixture: "en/step-transcribe", steps: historySteps("Skip this step"), want: []string{"obGo 4"}},
-		{name: "more app enhancement", fixture: "en/step-more", steps: historySteps("Open App enhancement"), want: []string{"finishOnboarding /app-enhancement"}},
+		{name: "more app enhancement", fixture: "en/step-more", steps: historySteps("Open App enhancement"), want: []string{"finishOnboarding /settings/app-enhancement"}},
 		{name: "more dictionary", fixture: "en/step-more", steps: historySteps("Open Dictionary"), want: []string{"finishOnboarding /dictionary"}},
 		{name: "more preset", fixture: "en/step-more", steps: []historyDemoStep{{label: "Shortcut preset", click: true}, {label: "fn (Auralink's keys)", click: true}}, want: []string{"applyShortcutPreset fn"}},
 		{name: "more finish", fixture: "en/step-more", steps: historySteps("Start using Voxt"), want: []string{"finishOnboarding /home"}},
@@ -121,14 +121,14 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 		want               string
 	}{
 		{name: "microphone ask", row: "Microphone", control: "Allow…", want: "askPermission " + proto.PermissionMicrophone},
-		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyMicrophone},
+		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "openVoxtPrivacy " + privacyMicrophone},
 		{name: "accessibility ask", row: "Accessibility", control: "Allow…", want: "askPermission " + proto.PermissionAccessibility},
-		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyAccessibility},
+		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "openVoxtPrivacy " + privacyAccessibility},
 		// The other rows allowed, so the row's control is the only one with its label.
 		{name: "system audio ask", row: "System audio recording", control: "Allow…", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
-		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "onboardingOpenPrivacy " + privacyAudioCapture},
+		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "openVoxtPrivacy " + privacyAudioCapture},
 		{name: "speech ask", row: "Speech Recognition", control: "Allow…", want: "askPermission " + proto.PermissionSpeechRecognition},
-		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacySpeech},
+		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "openVoxtPrivacy " + privacySpeech},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))

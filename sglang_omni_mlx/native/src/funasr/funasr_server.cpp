@@ -11,7 +11,7 @@
 // Request fields beside the audio: language (named in the prompt; Chinese and
 // auto leave the model to choose), prompt (comma-separated hotwords),
 // max_new_tokens (one budget for the whole request; unset or 0 is the
-// default), repetition_penalty (decodes without the draft), stream and
+// default), repetition_penalty, stream and
 // include_generation_metadata.
 #include <memory>
 #include <stdexcept>

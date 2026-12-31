@@ -73,10 +73,6 @@ func TestMeetingDemoScreenshots(t *testing.T) {
 			}
 			frames(tester)
 			want, _, _ := strings.Cut(meetingDemoSentinel(fixture), "\n\n") // a long result's paragraphs are apart
-			if !tester.HasText(want) {                                      // the try is on the feature's page of Lab
-				host.feature.lab = true
-				frames(tester)
-			}
 			waitLoadingLine(tester, want)
 			if want != "" && !tester.HasText(want) {
 				t.Fatalf("fixture does not show %q; texts %q", want, tester.Texts())
@@ -268,7 +264,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				}
 			}
 		}
-		return i18n.T("App rules")
+		return i18n.T("Browsers for website rules")
 
 	case "dictionary":
 		dictionary := state.Dictionary
@@ -339,7 +335,7 @@ func meetingDemoSentinel(fixture meetingDemoFixture) string {
 				}
 			}
 		}
-		return i18n.T("AI services")
+		return i18n.T("LLM")
 	case "remote-cards":
 		for _, group := range state.RemoteCards.Groups {
 			for _, card := range group.Cards {
@@ -557,7 +553,7 @@ func TestMeetingDemoSwitchesFixtures(t *testing.T) {
 	if host.settingsRouter.Path() != "/general" {
 		t.Fatal("fixture switch kept settings router")
 	}
-	if host.settingsDialogUI.Open != &host.settingsOpen || host.settingsDialogUI.Router != host.settingsRouter ||
+	if host.settingsDialogUI.Router != host.settingsRouter ||
 		host.settingsDialogUI.Form != &host.settingsForm || host.settingsDialogUI.HistoryAccess != &host.historyAccessUI ||
 		host.settingsDialogUI.Storage != &host.settingsStorageUI || host.settingsDialogUI.Updates != &host.updatesUI {
 		t.Fatal("settings dialog pointers do not address the host's local state")

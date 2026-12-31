@@ -73,9 +73,9 @@ func TestSGLiveModelCannotWork(t *testing.T) {
 		words  []string
 	}{
 		"no connection": {&llm.Error{Code: llm.CodeNetwork, Err: errRefused}, actionSGLive, []string{"No connection to", "SGLive cannot use sees-well", "Settings › SGLive"}},
-		"key refused":   {&llm.Error{Code: llm.CodeAuth}, actionLanguage, []string{"refused the API key", "AI and speech"}},
+		"key refused":   {&llm.Error{Code: llm.CodeAuth}, actionLanguage, []string{"refused the API key", "Models"}},
 		"no such model": {&llm.Error{Code: llm.CodeModelNotFound}, actionSGLive, []string{"does not have sees-well", "Settings › SGLive"}},
-		"wrong address": {&llm.Error{Code: llm.CodeAddress}, actionLanguage, []string{"Nothing answers at the address", "AI and speech"}},
+		"wrong address": {&llm.Error{Code: llm.CodeAddress}, actionLanguage, []string{"Nothing answers at the address", "Models"}},
 		"broken off":    {&llm.Error{Code: llm.CodeNetwork}, "", nil},
 		"slow":          {&llm.Error{Code: llm.CodeTimeout}, "", []string{"sees-well has not answered yet"}},
 		"no route":      {&llm.Error{Code: llm.CodeNetwork, Err: errNoRoute}, "", []string{"sees-well has not answered yet"}},
@@ -158,7 +158,7 @@ func TestSGLiveSpeechModelDoesNotLoad(t *testing.T) {
 	works := b.speech.ASRP
 	b.speech.ASRP = loadingSpeech{fakeTranscriptions: b.heard, load: asr.Errorf("omni", asr.KindServer, "a file is missing")}
 	b.openSGLive(false)
-	b.closedWith(actionModels, "could not be loaded", "Settings › AI and speech")
+	b.closedWith(actionModels, "could not be loaded", "Settings › Models")
 	b.checked("a file is missing")
 	b.speech.ASRP = works
 	b.openSGLive(false)
@@ -198,7 +198,7 @@ func TestSGLiveSpeechServiceCannotWork(t *testing.T) {
 			t.Cleanup(func() { runSpeechTest = previous })
 			b.openSGLive(false)
 			if tc.words != "" {
-				b.closedWith(actionModels, tc.words, "OpenAI", "Settings › AI and speech")
+				b.closedWith(actionModels, tc.words, "OpenAI", "Settings › Models")
 				return
 			}
 			b.phase(sgliveOpen)

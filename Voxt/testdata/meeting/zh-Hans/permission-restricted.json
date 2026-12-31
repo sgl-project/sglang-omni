@@ -10,7 +10,7 @@
       "模型",
       "转录",
       "翻译",
-      "提问",
+      "改写",
       "更多"
     ],
     "passed": [
@@ -43,7 +43,7 @@
         "can_ask": true,
         "can_open": true,
         "ask_action": "accessibility",
-        "ask_tooltip": "把 Voxt 加入系统设置中的列表"
+        "ask_tooltip": "打开系统设置"
       },
       "speech": {
         "code": "restricted",

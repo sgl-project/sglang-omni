@@ -5,10 +5,11 @@ self-hosted-runner:
     - intel-omni-spr
     - linux-aarch64-a2-sglang-omni-fed-2
     - mlx-pr
+    - xcode-27
 
 paths:
   # actions/checkout@v4 added allow-unsafe-pr-checkout after actionlint 1.7.12's built-in schema.
-  ".github/workflows/{mac-ci,mac-metal-ci,omni-ci,omni-cpu-ci,omni-npu-ci,omni-xpu-ci,test,test-*-ci}.yaml":
+  ".github/workflows/{mac-ci,omni-ci,omni-cpu-ci,omni-npu-ci,omni-xpu-ci,test,test-*-ci}.yaml":
     ignore:
       - '^input "allow-unsafe-pr-checkout" is not defined in action "actions/checkout@v4"\.'
 

@@ -5,7 +5,7 @@ package main
 // every app of the family has and VoxtNew's own: Audio
 // (settings_audio.go), Overlay style (settings_overlay.go) and the table
 // of Shortcuts (settings_shortcuts.go), and a section for each feature
-// (feature_page.go). What is written rather than chosen is in Lab.
+// (feature_page.go).
 
 import (
 	"strings"
@@ -35,16 +35,16 @@ type settingsForm struct {
 	search      string
 	searchFocus bool
 	find        finder // Return steps through the matches (find_marks.go)
-	findN       int    // the matches in the names the section showed last
+	findN       int    // the matches the section and its global results showed last
 }
 
 // settingsSectionIcon is a settings section's icon.
 func settingsSectionIcon(id string) icons.Icon {
 	switch id {
 	case "languages":
-		return icons.LineGlobe
+		return icons.Settings
 	case "general":
-		return icons.LineList
+		return icons.ClipboardList
 	case "models":
 		return modelsIcon
 	case "language-models":
@@ -52,9 +52,9 @@ func settingsSectionIcon(id string) icons.Icon {
 	case "permissions":
 		return permissionsIcon
 	case "audio":
-		return icons.LineMicrophone
+		return icons.VoxtMicrophone
 	case "shortcuts":
-		return icons.LineKeyboard
+		return icons.Keyboard
 	case "transcribe":
 		return transcribeIcon
 	case "translate":
@@ -63,27 +63,36 @@ func settingsSectionIcon(id string) icons.Icon {
 		return rewriteIcon
 	case "meetings":
 		return meetingIcon
+	case labTasks:
+		return tasksIcon
 	case "sglive":
 		return sgliveIcon
+	case "how-it-works":
+		return icons.TestTube
+	case "app-enhancement":
+		return appEnhancementIcon
+	case "experiments":
+		return icons.Tuning2
 	case "appearance":
-		return icons.LineContrast
+		return icons.Pallete2
 	case "privacy":
-		return icons.LineLock
+		return icons.ShieldCheck
 	case "storage":
-		return icons.LineStorage
+		return icons.Database
 	}
-	return icons.LineInfo
+	return icons.InfoCircle
 }
 
 // applyTheme sets the frame's theme from the appearance settings: a
 // forced light or dark theme, the UI scale, which grows the text and the
 // spacing (sizes of our own scale with px), and the design tokens
 // (ui_tokens.go) over MyGo's colours.
-func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
+func applyTheme(c *ui.Context, theme string, scale float64, palette, readingFont string) {
 	sys := c.Theme()
 	th := *sys
-	if (theme == "light" && sys.Dark) || (theme == "dark" && !sys.Dark) {
-		if theme == "dark" {
+	forceDark := theme == "dark" || theme == "black"
+	if (theme == "light" && sys.Dark) || (forceDark && !sys.Dark) {
+		if forceDark {
 			th = *ui.DarkTheme()
 		} else {
 			th = *ui.LightTheme()
@@ -97,12 +106,12 @@ func applyTheme(c *ui.Context, theme string, scale float64, palette string) {
 		th.FontSize *= s
 		th.Spacing *= s
 	}
-	styleTheme(&th, palette)
+	styleThemeMode(&th, palette, theme == "black")
+	th.Font = readingFont
 	c.SetTheme(&th)
 }
 
 type settingsDialogLocalUI struct {
-	Open          *bool
 	Router        *ui.Router
 	Form          *settingsForm
 	HistoryAccess *historyAccessLocalUI
@@ -112,10 +121,13 @@ type settingsDialogLocalUI struct {
 	Remote        remoteLocalUI
 	Feature       func(feature string) *featureUI
 	Meeting       *meetingSettingsUI
+	Lab           *labLocalUI
+	Test          *llmDebugUI // of the section's instructions
+	AppRules      *appEnhancementLocalUI
 }
 
-// settingsPage is Settings (⌘,): a page over the one shown before, its
-// sections in a column on its left.
+// settingsPage is Settings (⌘,): its sections in a column on the left, and
+// the one chosen beside them.
 func settingsPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
 	if local.Storage != nil && (!state.Open || state.Storage == nil) {
 		local.Storage.clearTransferPassword()
@@ -126,67 +138,137 @@ func settingsPage(c *ui.Context, state settingsDialogViewState, actions settings
 	if c.Shortcut(ui.Cmd, ui.KeyF) {
 		local.Form.searchFocus = true
 	}
-	t := c.Theme()
-	local.Router.View(c, func(r *ui.Route) {
-		title, sectionEn := "", ""
-		id := ""
-		for _, s := range state.Sections {
-			if r.Match("/" + s.ID) {
-				id, title, sectionEn = s.ID, s.Title, s.English
-			}
+	title, sectionEn := "", ""
+	id := ""
+	for _, s := range state.Sections {
+		if state.Path == "/"+s.ID {
+			id, title, sectionEn = s.ID, s.Title, s.English
 		}
-		f := local.Form
-		fq := strings.TrimSpace(f.search)
-		moved := f.find.advance(f.findN)
-		topBar(c, title, settingsSectionNote(id), func() {
-			sf := f.find.keys(topSearch(c, "settings-search", &f.search, i18n.T("Find in settings")))
-			if f.findN > 0 { // none: a row found by a hidden tip or its English name
-				f.find.count(c, fq, f.findN)
-			}
-			if f.searchFocus {
-				f.searchFocus = false
-				sf.Focus()
-			}
-			if headerNav.back == nil && iconButton(c.Key("settings-close"), icons.Close, i18n.T("Close")).Shrink(0).Clicked() {
-				*local.Open = false
-			}
-		})
-		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			settingsNav(c, state, actions)
-			// The section's name matching shows it whole; else its rows that match.
-			query := f.search
-			if settingsTextMatches(query, title, sectionEn) {
-				query = ""
-			}
-			scrollContext := c
-			if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
-				query = ""
-				if state.Storage.Transfer.Review {
-					scrollContext = c.Key("st-transfer-review")
-				}
-			}
-			ui.Scroll(scrollContext).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(ui.Center).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
-					settingsSearchQuery, settingsSearchHits = query, 0
-					settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, f.find.cur, moved
-					body := ui.Column(c).Gap(px(t, groupGap))
-					body.Children(func() { settingsSection(c, r, state, actions, local) })
-					settingsSearchQuery, settingsFind.query = "", ""
-					if settingsFind.n != f.findN {
-						f.findN = settingsFind.n
-						c.AnimationFrame() // the count over the section shows it
-					}
-					if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
-						body.Invisible().Height(0)
-						caption(c, i18n.T("Nothing in this section matches your search."))
-					}
-				})
+	}
+	f := local.Form
+	fq := strings.TrimSpace(f.search)
+	moved := f.find.advance(f.findN)
+	topBar(c, title, settingsSectionNote(id), func() {
+		sf := f.find.keys(topSearch(c, "settings-search", &f.search, i18n.T("Find in settings")))
+		if f.findN > 0 { // none: a row found by a hidden tip or its English name
+			f.find.count(c, fq, f.findN)
+		}
+		if f.searchFocus {
+			f.searchFocus = false
+			sf.Focus()
+		}
+	})
+	// The section's name matching shows it whole; else its rows that match.
+	query := f.search
+	if settingsTextMatches(query, title, sectionEn) {
+		query = ""
+	}
+	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		settingsNav(c, state, actions)
+		local.Router.View(c, func(r *ui.Route) {
+			settingsScroll(c, ui.Start, state, actions, local, query, fq, f.find.cur, f.findN, moved, func() {
+				settingsSection(c, r, state, actions, local)
 			})
-		})
-	}).Grow(1).MinHeight(0)
+		}).Grow(1).MinWidth(0).MinHeight(0)
+	})
 }
 
-// settingsGroups are the sections' groups in the settings' column.
+// featureSettingsPage is a feature's ordinary top-level page. It reuses the
+// same section body as Settings, but has no Settings search, close, or back
+// chrome of its own.
+func featureSettingsPage(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	id := strings.TrimPrefix(state.Path, "/")
+	title := ""
+	for _, section := range state.Sections {
+		if section.ID == id {
+			title = section.Title
+			break
+		}
+	}
+	topBar(c, title, settingsSectionNote(id), nil)
+	settingsScroll(c, ui.Center, state, actions, local, "", "", 0, 0, false, func() {
+		settingsSectionContent(c, id, state, actions, local)
+	})
+}
+
+// settingsScroll is the one scrollable body used by Settings sections and
+// top-level feature pages. body draws the section's existing controls.
+func settingsScroll(c *ui.Context, align ui.Align, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI, query, fq string, findCur, findN int, moved bool, body func()) {
+	t := c.Theme()
+	f := local.Form
+	ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		scrollContext := c
+		if state.Storage != nil && state.Storage.Transfer != nil && state.Storage.Transfer.Expanded {
+			query = ""
+			if state.Storage.Transfer.Review {
+				scrollContext = c.Key("st-transfer-review")
+			}
+		}
+		ui.Scroll(scrollContext).Grow(1).MinWidth(0).MinHeight(0).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(px(t, settingsContentMaxW+2*pagePadX)).AlignSelf(align).Padding(px(t, 22), px(t, pagePadX), px(t, 40)).Children(func() {
+				settingsSearchQuery, settingsSearchHits = query, 0
+				settingsFind.query, settingsFind.n, settingsFind.cur, settingsFind.reveal = fq, 0, findCur, moved
+				column := ui.Column(c).Gap(px(t, groupGap))
+				column.Children(body)
+				settingsSearchQuery, settingsFind.query = "", ""
+				if query != "" && settingsSearchHits == 0 { // its other parts (lists, cards) do not match either
+					column.Invisible().Height(0)
+					caption(c, i18n.T("Nothing in this section matches your search."))
+				}
+				settingsGlobalSearchResults(c, state, actions, local)
+				if settingsFind.n != f.findN {
+					f.findN = settingsFind.n
+					c.AnimationFrame() // the count over the section shows it
+				}
+			})
+		})
+	})
+}
+
+// settingsNav is the column of sections, in the main sidebar's rows.
+func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions) {
+	t := c.Theme()
+	selected := settingsPath + state.Path
+	if selected == remotePath {
+		selected = modelsPath
+	}
+	ui.Sidebar(c.Key("settings-nav"), &selected, func() {
+		for _, group := range settingsGroups() {
+			rows := func() {
+				for _, id := range group.ids {
+					for _, section := range state.Sections {
+						if section.ID == id {
+							path := settingsPath + "/" + id
+							item := navItem(c, path, section.Title, path == selected)
+							shown := ui.Local(item, "shown", func() bool { return false })
+							if path == selected && !*shown {
+								item.ScrollIntoView()
+							}
+							*shown = path == selected
+						}
+					}
+				}
+			}
+			if group.title == "" {
+				rows()
+				continue
+			}
+			ui.SidebarSection(c, group.title, nil, rows).Margin(px(t, navGroupGap), 0, 0, 0)
+		}
+	}).Width(settingsNavWidth(c)).Background(ui.Transparent).Padding(px(t, 14), px(t, sp2)).
+		BorderWidth(0, hairline, 0, 0).BorderColor(tok(t).Line).Label(i18n.T("Settings")).OnChange(func() {
+		actions.navigate(selected)
+	})
+}
+
+// settingsNavWidth is the main sidebar's default width, less in a small window.
+func settingsNavWidth(c *ui.Context) float32 {
+	w, _ := c.Size()
+	return min(px(c.Theme(), sidebarWidth), w*0.24)
+}
+
+// settingsGroups are the groups in Settings' column. SGLive and Vocode
+// stay here while off; the other feature pages have top-level destinations.
 func settingsGroups() []struct {
 	title string
 	ids   []string
@@ -196,8 +278,8 @@ func settingsGroups() []struct {
 		ids   []string
 	}{
 		{"", []string{"general", "shortcuts", "languages", "appearance"}},
-		{i18n.T("Features"), []string{"transcribe", "translate", "rewrite", "meetings", "sglive"}},
-		{i18n.T("Voice and AI"), []string{"audio", "models"}},
+		{i18n.T("Features"), []string{labTasks, "sglive"}},
+		{i18n.T("ASR and LLM"), []string{"how-it-works", "audio", "models", "app-enhancement", "experiments"}},
 		{i18n.T("Your data"), []string{"privacy", "storage"}},
 		{i18n.Platform("This Mac", "This PC"), []string{"permissions", "about"}},
 	}
@@ -209,7 +291,7 @@ func settingsSectionNote(id string) string {
 	case "language-models":
 		return i18n.T("Connect one, and set the order to try them in")
 	case "models":
-		return i18n.T("Every feature uses these: a speech model hears, an AI service polishes")
+		return i18n.T("A speech model transcribes your voice and an LLM polishes the text")
 	case "general":
 		return i18n.T("How Voxt starts, and where it shows")
 	case "shortcuts":
@@ -222,8 +304,16 @@ func settingsSectionNote(id string) string {
 		return i18n.T("Select text and say what to change, or ask it to write")
 	case "meetings":
 		return i18n.T("Records both sides of a call, then writes the summary")
+	case labTasks:
+		return i18n.Platform("Speak a task, and it works in a folder on your Mac", "Speak a task, and it works in a folder on your PC")
 	case "sglive":
-		return i18n.T("Control this Mac with your voice")
+		return i18n.Platform("Control this Mac with your voice", "Control this PC with your voice")
+	case "how-it-works":
+		return i18n.T("Each feature: one model hears, one model polishes")
+	case "app-enhancement":
+		return i18n.T("Write differently in the apps you choose")
+	case "experiments":
+		return i18n.T("Not settled yet. They may change or go away")
 	case "languages":
 		return i18n.T("What you speak, and the language of Voxt’s menus")
 	case "appearance":
@@ -242,58 +332,6 @@ func settingsSectionNote(id string) string {
 	return ""
 }
 
-// settingsNav is the column of sections, narrower in a small window.
-func settingsNav(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions) {
-	t := c.Theme()
-	k := tok(t)
-	w, _ := c.Size()
-	cur := strings.TrimPrefix(state.Path, "/")
-	cur, _, _ = strings.Cut(cur, "/")
-	if cur == "language-models" {
-		cur = "models"
-	}
-	ui.Scroll(c.Key("settings-nav")).Width(min(px(t, settingsNavW), w*0.24)).Shrink(0).BorderWidth(0, hairline, 0, 0).BorderColor(k.Line).Children(func() {
-		ui.Column(c).Padding(px(t, 14), px(t, sp2)).Gap(px(t, 10)).Children(func() {
-			for i, group := range settingsGroups() {
-				ui.Column(c.Key(i)).Gap(1).Children(func() {
-					if group.title != "" {
-						ui.Text(c, group.title).FontSize(px(t, fsMicro)).FontWeight(600).TextColor(k.Text3).SingleLine().Padding(0, px(t, sp2), px(t, sp1))
-					}
-					for _, id := range group.ids {
-						name := ""
-						for _, s := range state.Sections {
-							if s.ID == id {
-								name = s.Title
-							}
-						}
-						if name == "" {
-							continue
-						}
-						b := ui.ButtonBase(c.Key("settings-"+id)).Height(px(t, 26)).Padding(0, px(t, sp2)).Gap(px(t, sp2)).Radius(px(t, radiusControl)).
-							Justify(ui.Start).Label(name).Checked(cur == id)
-						switch {
-						case cur == id:
-							b.Background(k.Pressed)
-						case b.Hovered():
-							b.Background(k.Hover)
-						}
-						b.Children(func() {
-							ui.Icon(c, settingsSectionIcon(id).Linear).Size(px(t, 16), px(t, 16)).TextColor(k.Ink(.6)).Shrink(0)
-							ui.Text(c, name).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
-						})
-						if b.Clicked() {
-							actions.navigate("/settings/" + id)
-						}
-					}
-				})
-			}
-		})
-	})
-}
-
-// settingsNavW is the width of the column of sections.
-const settingsNavW = 214
-
 // settingsContentMaxW is the widest a section's settings read.
 const settingsContentMaxW = 640
 
@@ -308,130 +346,90 @@ func settingsSection(c *ui.Context, r *ui.Route, state settingsDialogViewState, 
 			continue
 		}
 		r.Title(s.Title)
-		switch s.ID {
-		case "languages":
-			languageSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
-		case "general":
-			generalSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
-		case "models":
-			modelsSettingsSection(c, state.Models, actions, local.Models)
-		case "language-models":
-			remoteSettingsView(c, state.Remote, actions, &local.Remote, settingsSectionWidth(c)) // remote_page.go
-		case "permissions":
-			permissionsSettings(c, *state.Permissions, actions)
-		case "audio":
-			audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
-		case "shortcuts":
-			shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
-		case "transcribe", "translate", "rewrite":
-			featureSettings(c, state.Feature, *state.Choice, actions, local.Feature(s.ID))
-		case "meetings":
-			meetingSettings(c, *state.Meeting, *state.Choice, actions, local.Meeting, func() { actions.navigate("/settings/shortcuts") })
-			if !state.HideLab {
-				settingGroup(c, "", func() {
-					navRow(c, "open-lab", i18n.T("Change how summaries are written"), "", i18n.T("Lab"), func() { actions.navigate("/lab-meetings") })
-				})
-			}
-		case "sglive":
-			sgliveSection(c, *state.SGLive, actions)
-		case "appearance":
-			appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
-			font := ""
-			if state.Overlay != nil {
-				overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
-				font = state.Overlay.Font
-			}
-			textAndWindowSettings(c, *state.Appearance, font, actions, &local.Form.settingsAppearanceLocalUI)
-		case "privacy":
-			privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
-		case "storage":
-			if state.Storage.Transfer == nil || !state.Storage.Transfer.Expanded {
-				historyStorageSettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI)
-			}
-			storageSettings(c, *state.Storage, actions, local.Storage, func() {
-				clearHistoryRow(c, actions, &local.Form.settingsPrivacyLocalUI)
-			})
-		case "about":
-			updateSettingsSection(c, *state.Updates, state.About.Rows[0].Value, actions, local.Updates)
-			aboutDiagnostics(c, *state.About, actions, func() {
-				logsPreferences(c, actions, &local.Form.settingsPrivacyLocalUI)
-			})
-			aboutDetails(c)
-		}
+		settingsSectionContent(c, s.ID, state, actions, local)
 		return
 	}
 	ui.Text(c, i18n.T("There is no page at %s.", state.ShownPath)).TextColor(c.Theme().TextMuted)
 }
 
-func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, actions settingsDialogActions, local *modelsLocalUI) {
-	onboardingBackBar(c, state.BackBar, actions)
-	models := &state.Models
-	settingGroup(c, i18n.T("AI services"), func() {
-		services := configuredServices(&state.Services)
-		for _, service := range services {
-			remoteServiceRow(c, service, actions)
+// settingsSectionContent builds one section; global search builds the others
+// with the same rows, so its results cannot drift from the pages themselves.
+func settingsSectionContent(c *ui.Context, id string, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	switch id {
+	case "languages":
+		languageSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
+	case "general":
+		generalSettings(c, *state.General, actions, &local.Form.settingsGeneralLocalUI)
+	case "models", "language-models":
+		modelsSettingsSection(c, state.Models, actions, local.Models)
+	case "permissions":
+		permissionsSettings(c, *state.Permissions, actions)
+	case "audio":
+		audioSettings(c, *state.Audio, actions, &local.Form.settingsAudioLocalUI)
+	case "shortcuts":
+		shortcutsSettings(c, *state.Shortcuts, actions, &local.Form.settingsShortcutsLocalUI)
+	case "transcribe", "translate", "rewrite":
+		feature, choice, test := state.Feature, state.Choice, state.Test
+		if saved := state.SearchSectionStates[id]; saved.Feature != nil {
+			feature, choice, test = saved.Feature, saved.Choice, saved.Test
 		}
-		if len(services) > 1 {
-			title, value := i18n.T("If one fails"), i18n.T("Never switches")
-			if order := state.Fallback.Order; len(order) > 1 {
-				names := make([]string, len(order))
-				for i, row := range order {
-					names[i] = row.Name
-				}
-				value = strings.Join(names, i18n.T(", "))
-			}
-			navRow(c, "models-order", title, i18n.T("Try the next, in your order. Each one asked gets the same text"), value, func() { local.orderOpen = !local.orderOpen })
-			if local.orderOpen && settingsTextMatches(settingsSearchQuery, title) {
-				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
-			}
+		featureSettings(c, feature, *choice, state.Lab, test, actions, local.Feature(id), local.Lab, local.Test)
+	case "meetings":
+		choice := state.Choice
+		if saved := state.SearchSectionStates[id]; saved.Choice != nil {
+			choice = saved.Choice
 		}
-		note := ""
-		if len(services) == 0 {
-			note = i18n.T("Ask and Translate need one. Voxt sends it text, never your audio")
-		}
-		navRow(c, "models-add-service", i18n.T("Add an AI service…"), note, "", func() { actions.navigate("/settings/language-models") })
-	})
-	if models.NoRuntimeText != "" {
-		pageNotice(c, "models-no-runtime", noticeWarn, i18n.T("Speech models can’t run here"), models.NoRuntimeText, nil)
-	}
-	settingGroup(c, i18n.T("Speech models"), func() {
-		modelCards(c, models.ASR, actions, local)
-		if models.Dictation != nil {
-			modelCard(c, *models.Dictation, actions, local)
-		}
-		online := configuredServices(&state.RemoteCards)
-		for _, service := range online {
-			remoteServiceRow(c, service, actions)
-		}
-		title, value := i18n.T("Online speech services"), i18n.T("%d connected", len(online))
-		if len(online) == 0 {
-			value = i18n.X("speech services", "None")
-		}
-		navRow(c, "models-online", title, i18n.T("Your account at OpenAI, Doubao and others"), value, func() { local.onlineOpen = !local.onlineOpen })
-		if local.onlineOpen && settingsTextMatches(settingsSearchQuery, title) {
-			groupBlock(c, func() {
-				remoteProviderCards(c, &state.RemoteCards, actions, settingsSectionWidth(c)-2*px(c.Theme(), sp3))
-			})
-		}
-		keepModelsLoaded(c, &models.Advanced, actions, local)
-	})
-	if models.ShowLLM {
-		settingGroup(c, i18n.T("Language models no longer used"), func() {
-			groupBlock(c, func() { caption(c, i18n.T("Voxt no longer uses these. Delete them to free up space.")) })
-			modelCards(c, models.LLM, actions, local)
+		meetingSettings(c, *state.Meeting, *choice, actions, local.Meeting)
+		labMeetings(c, state.Lab, actions, local.Lab, state.Test, local.Test)
+	case labTasks:
+		settingGroup(c, "", func() {
+			tasksSettings(c, *state.Tasks, actions, &local.Form.settingsTasksLocalUI)
 		})
+		if state.Tasks.On {
+			labHear(c, state.Lab, actions, local.Lab, nil)
+		}
+	case "how-it-works":
+		labOverview(c, state.Lab, actions, local.Lab)
+	case "app-enhancement":
+		appEnhancementSection(c, state.AppRules, actions, local.AppRules)
+	case "experiments":
+		labExperiments(c, *state.Experiments, actions, &local.Form.settingsExperimentalLocalUI)
+	case "sglive":
+		sgliveSection(c, *state.SGLive, actions)
+	case "appearance":
+		appearanceSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI, local.Form.ovStyle.opacity)
+		font := ""
+		if state.Overlay != nil {
+			overlaySettings(c, *state.Overlay, actions, &local.Form.ovStyle)
+			font = state.Overlay.Font
+		}
+		textAndWindowSettings(c, *state.Appearance, font, actions, &local.Form.settingsAppearanceLocalUI)
+		sidebarSettings(c, *state.Appearance, actions, &local.Form.settingsAppearanceLocalUI)
+	case "privacy":
+		privacySettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI, local.HistoryAccess)
+	case "storage":
+		if state.Storage.Transfer == nil || !state.Storage.Transfer.Expanded {
+			historyStorageSettings(c, *state.Privacy, actions, &local.Form.settingsPrivacyLocalUI)
+		}
+		storageSettings(c, *state.Storage, actions, local.Storage, func() {
+			clearHistoryRow(c, actions, &local.Form.settingsPrivacyLocalUI)
+		})
+	case "about":
+		updateSettingsSection(c, *state.Updates, state.About.Rows[0].Value, actions, local.Updates)
+		aboutDiagnostics(c, *state.About, actions, func() {
+			logsPreferences(c, actions, &local.Form.settingsPrivacyLocalUI)
+		})
+		aboutDetails(c)
 	}
 }
 
-// configuredServices are the services the user set up.
-func configuredServices(cards *remoteCardsViewState) []remoteProviderCardState {
-	var services []remoteProviderCardState
-	for _, group := range cards.Groups {
-		for _, card := range group.Cards {
-			if card.Configured {
-				services = append(services, card)
-			}
-		}
+// settingsSheets are the section's own dialogs, over all of Settings.
+func settingsSheets(c *ui.Context, state settingsDialogViewState, sheet *labSheetViewState, actions settingsDialogActions, lab *labLocalUI, rules *appEnhancementLocalUI, iconSource appEnhancementIconSource) {
+	labTextSheet(c, sheet, &lab.sheet, actions.saveLabText, actions.restoreLabText)
+	if state.Lab != nil {
+		labChangesDialog(c, state.Lab, actions, lab)
 	}
-	return services
+	if state.AppRules != nil {
+		appEnhancementDialogs(c, state.AppRules, actions, rules, iconSource)
+	}
 }

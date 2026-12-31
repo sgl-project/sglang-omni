@@ -26,9 +26,14 @@ type overlayState struct {
 		mode       overlayMode
 		w, h       int
 		frame      mygo.Rectangle
-		live       struct {
-			id string
-			w  int
+		scale      float64
+		live       liveFace
+		// resultLeft keeps a compact preview's left edge when its result grows
+		// to fit the controls. It belongs to one session and ends on a drag.
+		resultLeft struct {
+			session string
+			x       int
+			ok      bool
 		}
 		textW        map[ovSized]ovMeasured
 		area         mygo.Rectangle
@@ -54,6 +59,13 @@ type overlayState struct {
 	laterHook   func(time.Duration, func())
 	measureHook func(ovSized) (float32, float32)
 	measure     func(ovSized) (ovMeasured, bool)
+}
+
+// liveFace is the size session id's live text gave the bar.
+type liveFace struct {
+	faceW int // the face h was measured for
+	id    string
+	w, h  int
 }
 
 // langMenuState owns the native language or thinking menu window.
@@ -83,15 +95,19 @@ func (a *app) overlayModeNow() overlayMode {
 	haveCard := a.answer.open || a.bgVisible() || a.emptyCard && !a.box.open
 	card := haveCard && (!live || a.cardSessionLive() || snapshot.ID == a.boxDictationID)
 	switch {
-	case a.notice != nil && !card && !a.box.open && (a.notice.over || !live && a.taskInFront()):
+	case a.notice != nil && (!live && a.taskInFront() || a.notice.over && !card && !a.box.open):
 		return ovNotice
 	case a.taskInFront() && (!live || snapshot.Task):
 		return ovHidden
 	case card && a.answer.inserting:
 		return ovHidden
+	case live && !a.answer.open && !a.box.open && !a.writingAnswer() && usesRecordingPreview(snapshot):
+		// Translate and Rewrite write over the transcription preview. Do not
+		// close it for a working capsule or a streaming card too early.
+		return ovRecording
 	case card, live && (a.writingAnswer() || a.boxWriting()): // the Rewrite card draws the sent turn
 		return ovAnswer
-	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering || a.taskVoiceOnCard()):
+	case live && (snapshot.ID == a.boxDictationID || snapshot.State == session.Delivering && snapshot.Pasting || a.taskVoiceOnCard()):
 		return ovHidden
 	case live && a.box.open && snapshot.ID == a.boxSessionID():
 		// The Rewrite card shows its own session until the answer takes
@@ -135,7 +151,8 @@ func (a *app) newOverlayWin(frame mygo.Rectangle, panel bool) *mygo.Window {
 		a.postSessionOverlayMeasurements,
 		func() { a.ov.reveal = false; a.post(a.revealOverlay) },
 	)
-	opts := sessionOverlayWindowOptions(frame, hudContent(drawnThen(content, a.syncOverlayMaterial))) // it follows a card's face on its way to its size
+	opts := sessionOverlayWindowOptions(scaledCardFrame(frame, a.prefs.Appearance.Scale), hudContent(scaledSessionOverlayContent(
+		func() float64 { return a.prefs.Appearance.Scale }, drawnThen(content, a.syncOverlayMaterial)))) // it follows a card's face on its way to its size
 	opts.Panel = panel
 	win := mygo.NewWindow(opts)
 	win.OnMove(func() { a.post(a.overlayDragged) })
@@ -195,10 +212,14 @@ func spaceSwap[W interface {
 
 func (a *app) overlaySync() {
 	defer a.syncHotkeys()
-	defer a.syncTaskPanel() // tasks_panel.go: it gives way to a recording and a card
-	a.keepSessions()        // session_keep.go: every change of the sessions ends here
-	if a.box.open {
-		defer a.boxSync() // the Rewrite card draws the answer card's state
+	// Show the incoming window before hiding the outgoing one.
+	if a.box.open && a.taskInFront() {
+		defer a.boxSync()
+	}
+	defer a.syncTaskPanel()
+	a.keepSessions()
+	if a.box.open && !a.taskInFront() {
+		defer a.boxSync()
 	}
 	a.paceDraft()
 	a.refreshSessionOverlay(time.Now())
@@ -206,7 +227,9 @@ func (a *app) overlaySync() {
 	was := a.ov.shown
 	if mode == ovHidden {
 		a.ov.mode, a.ov.shown = mode, false
-		a.ov.live.id, a.ov.live.w = "", 0
+		a.ov.live = liveFace{}
+		a.ov.resultLeft.ok = false
+		a.ov.resize = cardResize{} // nor a resize it cut short
 		if was {
 			a.releaseVoice()
 			a.overlayFadeOut()
@@ -233,8 +256,10 @@ func (a *app) overlaySync() {
 		}
 		return
 	}
-	moved := frame != a.ov.frame
+	scale := a.prefs.Appearance.Scale
+	moved := frame != a.ov.frame || scale != a.ov.scale
 	a.ov.mode, a.ov.w, a.ov.h, a.ov.frame = mode, width, height, frame
+	a.ov.scale = scale
 	a.ov.shown, a.ov.ui.face.foldAt = true, time.Time{}
 	a.ov.fade++
 	a.ov.visible = true
@@ -265,7 +290,7 @@ func (a *app) overlaySync() {
 		})
 	}
 	if moved {
-		a.ov.win.SetContentBounds(frame)
+		a.ov.win.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
@@ -281,8 +306,10 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Radius = faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h)
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay.Opacity)
 	model.Palette = a.prefs.Appearance.Palette
+	model.CardTint = a.prefs.Appearance.CardTint
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
+	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack
 	model.ShowTime, model.LiveLines = a.prefs.Overlay.ShowTime, a.prefs.Overlay.LiveLines
 	model.AlignLeft = a.prefs.Overlay.Align == settings.AlignLeft
 	model.Top = a.voiceOpensDown(a.ov.area)
@@ -292,23 +319,44 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 
 func (a *app) overlayFrame(mode overlayMode, width, height int) mygo.Rectangle {
 	frame := a.voiceFrame(a.ov.area, width, height)
-	if mode == ovAnswer && a.ov.resize.edges != 0 {
+	if r := a.ov.resize; r.edges != 0 && r.key == (answerCardWindow{a}).sizeKey() {
+		a.ov.resultLeft.ok = false
 		return a.ov.resize.resizedFrame(frame) // on the screen once let go
 	}
-	return frame
+	if mode != ovAnswer || a.prefs.Overlay.LiveLines {
+		a.ov.resultLeft.ok = false
+		return frame
+	}
+	sessionID := a.ov.projection.view.SessionID
+	if a.ov.resultLeft.ok && a.ov.resultLeft.session != sessionID {
+		a.ov.resultLeft.ok = false
+	}
+	if a.hold.on {
+		a.ov.resultLeft.ok = false
+		return frame
+	}
+	switch {
+	case a.ov.resultLeft.ok:
+		frame.X = a.ov.resultLeft.x
+	case a.ov.shown && a.ov.w > 0 && width > a.ov.w && (a.ov.mode == ovRecording || a.ov.mode == ovAnswer):
+		// The measured controls can widen a compact result once. Grow from its
+		// preview's left edge instead of recentering the whole card.
+		frame.X = a.ov.frame.X
+		a.ov.resultLeft = struct {
+			session string
+			x       int
+			ok      bool
+		}{sessionID, frame.X, true}
+	}
+	// resultLeft replaces the centred frame after voiceFrame kept it on the
+	// screen. Apply that rule again: a card at the right edge moves left when
+	// its content needs more room.
+	return a.onScreen(frame, a.ov.area)
 }
 
 // overlayDraggedTo takes the window the user holds at bounds.
 func (a *app) overlayDraggedTo(bounds mygo.Rectangle) {
-	from := a.ov.area
-	if a.overlayNative() {
-		a.ov.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	} else {
-		a.ov.area = ovTestArea
-	}
-	a.holdVoice(bounds, from, a.ov.area)
-	a.ov.frame.X, a.ov.frame.Y = bounds.X, bounds.Y
-	if from != a.ov.area {
+	if a.holdCard(bounds, &a.ov.frame, &a.ov.area) {
 		a.overlayRestyle() // the Fill size is as wide as this display
 	}
 	a.syncLangMenu()
@@ -351,7 +399,7 @@ func (a *app) syncOverlayMaterial() {
 		return
 	}
 	style := floatingVibrancyStyle(faceRadius(a.prefs.Overlay, a.ov.mode, a.ov.h), a.prefs.Overlay.Dark)
-	if a.ov.mode == ovAnswer || a.ov.mode == ovHidden {
+	if a.ov.mode != ovNotice {
 		style = a.ov.ui.face.material(style, a.ov.w, a.ov.h)
 	}
 	if style != a.ov.style {
@@ -428,15 +476,17 @@ func (a *app) overlayRestyle() {
 	a.refreshSessionOverlay(time.Now())
 	width, height := a.overlayFace(a.ov.mode)
 	frame := a.overlayFrame(a.ov.mode, width, height)
-	moved := frame != a.ov.frame
+	scale := a.prefs.Appearance.Scale
+	moved := frame != a.ov.frame || scale != a.ov.scale
 	a.ov.w, a.ov.h, a.ov.frame = width, height, frame
+	a.ov.scale = scale
 	a.syncLangMenu()
 	a.syncPassThrough()
 	if a.ov.win == nil {
 		return
 	}
 	if moved {
-		a.ov.win.SetContentBounds(frame)
+		a.ov.win.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 	}
 	a.syncOverlayMaterial()
 	a.ov.win.Invalidate()
@@ -455,11 +505,15 @@ func (a *app) overlayStyleChanged() {
 	if a.ask.shown {
 		a.syncMeetingAsk()
 	}
+	a.syncTaskPanel()
+	if len(a.panel.result.rows) > 0 {
+		a.drawTaskResults()
+	}
 }
 
 // invalidatePaletteOverlays redraws the overlay windows in a new palette.
 func (a *app) invalidatePaletteOverlays() {
-	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin} {
+	for _, window := range []*mygo.Window{a.ov.win, a.ov.lang.win, a.meetOvWin, a.panel.win.w, a.panel.result.win} {
 		if window != nil {
 			window.Invalidate()
 		}

@@ -5,13 +5,12 @@
     "revision": 2,
     "session_id": "shot28",
     "state": "composing",
-    "mode": "working",
+    "mode": "recording",
     "pill": {
       "kind": "translate",
-      "title": "Translate",
+      "title": "Translating",
       "working_label": "Translating",
       "lang_text": "→ Simplified Chinese",
-      "live_text": "A goroutine is a lightweight thread.",
       "elapsed_text": "0:00",
       "levels": [
         0,
@@ -40,12 +39,13 @@
   },
   "session_ui": {
     "overlay": {
-      "position": "top",
+      "position": "bottom",
       "opacity": 0.8,
       "radius": 16,
-      "margin": 152,
+      "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

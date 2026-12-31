@@ -18,7 +18,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			a.setRules(sampleRules())
 			a.updateSettings(func(s *settings.Settings) { s.General.Language = lang })
 			a.aeUI.sel, a.aeUI.editing = "g-chat", true
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			frames(tt)
 			global := a.settings.Get().Features.Transcribe.Enhance
 			defaultLabel := i18n.T("Same as Transcribe")
@@ -34,7 +34,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			}
 			choose := func(index int, want appctx.Cleanup) {
 				t.Helper()
-				clickControl(t, tt, i18n.T("AI polish in these apps"))
+				clickControl(t, tt, i18n.T("LLM polish in these apps"))
 				for _, option := range []string{defaultLabel, i18n.T("Always"), i18n.T("Never")} {
 					if !hasExact(tt, option) {
 						t.Fatalf("missing clean-up choice %q: %q", option, tt.Texts())
@@ -63,7 +63,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 
 			// Removing Transcribe hides its override without erasing it.
 			useFor(t, tt, i18n.T("Transcribe"))
-			if hasExact(tt, i18n.T("AI polish in these apps")) {
+			if hasExact(tt, i18n.T("LLM polish in these apps")) {
 				t.Fatal("clean-up shown for a group that excludes Transcribe")
 			}
 			if g := stored("g-chat"); g.Features.Transcribe || g.TranscribeCleanup != appctx.CleanupOff {
@@ -89,7 +89,7 @@ func TestAppEnhancementTranscribeCleanup(t *testing.T) {
 			b, _, bt := newTestAppIn(t, dir)
 			bt.SetSize(windowWidth, 1600)
 			b.aeUI.sel, b.aeUI.editing = "g-chat", true
-			b.navigate("/app-enhancement")
+			b.navigate(appRulesPath)
 			if g, _ := b.aeRules.Group("g-chat"); g.TranscribeCleanup != appctx.CleanupOff || !g.Features.Transcribe {
 				t.Fatalf("reloaded group: %+v", g)
 			}

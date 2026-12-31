@@ -27,15 +27,11 @@ func remoteSettingsView(c *ui.Context, state *remoteViewState, actions remoteAct
 }
 
 // settingsSectionWidth is the width of a Settings section's content: the
-// page less the column of sections.
+// page less the main sidebar (or its icon rail) and the column of sections.
 func settingsSectionWidth(c *ui.Context) float32 {
 	t := c.Theme()
 	w, _ := c.Size()
-	side := px(t, sidebarWidth)
-	if w < px(t, autoRailWidth) {
-		side = px(t, railWidth)
-	}
-	return min(px(t, settingsContentMaxW), w-side-min(px(t, settingsNavW), w*0.24)-2*px(t, pagePadX))
+	return min(px(t, settingsContentMaxW), w-sidebarInset-settingsNavWidth(c)-2*px(t, pagePadX))
 }
 
 // remoteProviderCards lists configured services first, then loopback and
@@ -86,18 +82,6 @@ func remoteKeyColor(c *ui.Context, status string) ui.Color {
 	return colors.Text2
 }
 
-// remoteServiceRow is a service the user set up: its model, how it is doing, and its settings behind a click.
-func remoteServiceRow(c *ui.Context, service remoteProviderCardState, actions remoteCardsActions) {
-	value, dot := service.StatusText, remoteDotColor(c, service.Status)
-	if service.Test != nil && service.Test.Text != "" {
-		value = service.Test.Text
-	}
-	if !settingsSearchShows(service.Name, service.Model) {
-		return
-	}
-	navRowMark(c, "service-"+service.Account, service.Name, service.Model, value, &dot, func() { actions.openRemoteProvider(service.Kind, service.ID) })
-}
-
 // remoteProviderCard is one service's display and its open/test intents.
 func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions, width float32) {
 	t := c.Theme()
@@ -138,7 +122,10 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 				if state.Used != "" {
 					meta = i18n.T("%s. %s", meta, state.Used)
 				}
-				caption(c, meta).MinWidth(0)
+				ui.Row(c.Key("remote-asr-model")).Gap(px(t, sp2)).AlignItems(ui.Center).MinWidth(0).Children(func() {
+					caption(c, meta).MinWidth(0).Grow(1)
+					remoteStreamingControl(c, state, actions)
+				})
 				if state.Configured {
 					keyRow()
 				}
@@ -173,6 +160,25 @@ func remoteProviderCard(c *ui.Context, state remoteProviderCardState, actions re
 	})
 	if button.Clicked() {
 		actions.openRemoteProvider(state.Kind, state.ID)
+	}
+}
+
+// remoteStreamingControl is the shared dictation/meeting streaming choice.
+// It joins the card's model line; a stream-only service has it disabled.
+func remoteStreamingControl(c *ui.Context, state remoteProviderCardState, actions remoteCardsActions) {
+	if state.Streaming == nil {
+		return
+	}
+	t := c.Theme()
+	on := state.Streaming.On
+	label := i18n.T("Streaming")
+	if !state.Streaming.CanChange {
+		label = i18n.T("Only streaming")
+	}
+	ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2).SingleLine().Shrink(0)
+	if toggle(c.Key("remote-streaming-"+state.Account), &on).Label(i18n.T("Streaming for %s", state.Name)).
+		Disabled(!state.Streaming.CanChange).Changed() {
+		actions.setRemoteSpeechStreaming(state.ID, on)
 	}
 }
 

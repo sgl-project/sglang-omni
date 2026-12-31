@@ -99,20 +99,14 @@ func TestSidebarAndShortcuts(t *testing.T) {
 		switch {
 		case p.path == "/logs": // a link's
 			a.openURL("voxtnew://logs")
-		case inLab(p.path):
-			click(t, tt, "Lab")
-			click(t, tt, pageTitle(p.path))
 		default:
 			click(t, tt, pageTitle(p.path))
 		}
 		if a.router.Path() != p.path {
 			t.Fatalf("clicking %s went to %s", p.title, a.router.Path())
 		}
-		if inLab(p.path) {
-			a.navigate("/home") // the everyday sidebar again
-		}
 	}
-	// ⌘1…⌘6.
+	// ⌘1…⌘5.
 	for i, path := range shortcutPages {
 		tt.Key(ui.Cmd, ui.Key1+ui.Key(i))
 		frames(tt)
@@ -120,29 +114,20 @@ func TestSidebarAndShortcuts(t *testing.T) {
 			t.Errorf("⌘%d went to %s, want %s", i+1, a.router.Path(), path)
 		}
 	}
-	if len(shortcutPages) != 6 {
+	if len(shortcutPages) != 5 {
 		t.Errorf("%d shortcut pages", len(shortcutPages))
 	}
-	// Settings, the System section's last item, opens the dialog over the
-	// page, and is the chosen item while it shows.
+	// Settings opens over the page, and is the sidebar's selected item.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/lab" || a.nav != settingsPath {
-		t.Fatalf("settings: %v %s over %s, chosen %s", a.settingsOpen, a.shownPath(), a.router.Path(), a.nav)
-	}
-	clickControl(t, tt, "Close")
-	if a.nav != "/lab" {
-		t.Errorf("the sidebar chose %s once the settings closed", a.nav)
-	}
-	if a.settingsOpen {
-		t.Error("Close left the settings open")
+	if !a.settingsOpen || a.shownPath() != "/settings/general" || a.router.Path() != "/dictionary" || a.nav != settingsPath {
+		t.Fatalf("settings: %v %s, chosen %s", a.settingsOpen, a.shownPath(), a.nav)
 	}
 	// The rail keeps the pages.
 	click(t, tt, "Show icons only")
 	if !a.prefs.Appearance.Rail {
 		t.Fatal("rail not on")
 	}
-	a.navigate("/home") // App rules, the last shortcut's page, shows Lab's sidebar
 	click(t, tt, "History")
 	if a.router.Path() != "/history" {
 		t.Errorf("rail: %s", a.router.Path())
@@ -218,17 +203,17 @@ func TestPaletteAndDeepLinks(t *testing.T) {
 	// Chinese words find commands too, through their translation.
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.paletteQuery = "翻译"
-	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/settings/translate" }) {
+	if items := a.paletteItems(); len(items) == 0 || !slices.ContainsFunc(items, func(c command) bool { return c.id == "go/translate" }) {
 		t.Errorf("zh palette %+v", items)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "en" })
 
 	for link, want := range map[string]string{
 		"voxtnew://history":           "/history",
-		"voxtnew:///translate":        "/settings/translate",
+		"voxtnew:///translate":        "/translate",
 		"voxtnew://settings/audio":    "/settings/audio",
 		"/settings/privacy":           "/settings/privacy",
-		"VOXTNEW://app-enhancement/x": "/app-enhancement",
+		"VOXTNEW://app-enhancement/x": appRulesPath,
 	} {
 		a.settingsOpen = false
 		a.openURL(link)
@@ -254,7 +239,7 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	a, _, tt := newTestAppIn(t, dir)
 	a.navigate("/settings/general")
 	frames(tt)
-	for _, title := range []string{"Open Voxt at login", "Show Voxt in", "Lab"} {
+	for _, title := range []string{"Open Voxt at login", "Show Voxt in"} {
 		if !has(tt, title) {
 			t.Errorf("general lacks %q", title)
 		}
@@ -275,7 +260,11 @@ func TestSettingsPersistAndApply(t *testing.T) {
 	for _, s := range settingsSections(settings.Features{}) {
 		a.navigate("/settings/" + s.id)
 		frames(tt)
-		if a.shownPath() != "/settings/"+s.id || !has(tt, s.title) {
+		wantPath := "/settings/" + s.id
+		if to, ok := movedPaths[wantPath]; ok {
+			wantPath = to
+		}
+		if a.shownPath() != wantPath || !has(tt, s.title) {
 			t.Errorf("section %s: %s", s.id, a.shownPath())
 		}
 	}
@@ -320,7 +309,7 @@ func TestProblemCards(t *testing.T) {
 	if hasExact(tt, i18n.DateTime(a.notices[0].Time)) {
 		t.Fatal("hovering the problem card shows its timestamp over the sidebar navigation")
 	}
-	click(t, tt, "Open AI and speech")
+	click(t, tt, "Open Models")
 	if a.shownPath() != modelsPath {
 		t.Errorf("its action: %s", a.shownPath())
 	}
@@ -357,7 +346,7 @@ func TestProblemCards(t *testing.T) {
 	// Solved, then wrong again: it shows again, with the new text.
 	a.local = &fakeLocal{ASRP: &fakeTranscriptions{}}
 	a.checkModels() // as installing a model does
-	if !hasExact(tt, "No language model") || !has(tt, "Open AI and speech") {
+	if !hasExact(tt, "No language model") || !has(tt, "Open Models") {
 		t.Errorf("language model card: %+v", a.notices)
 	}
 	// The card follows the language.

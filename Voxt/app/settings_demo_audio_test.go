@@ -14,7 +14,7 @@ func settingsDemoAudioCases() []settingsDemoCase {
 			"removeDevice fixture-mic-primary", "removeDevice fixture-mic-secondary",
 		}},
 		{name: "longest recording", fixture: "en/settings-audio-normal", scroll: "Longest recording", steps: settingsDemoSelect("Longest recording", ui.KeyDown), want: []string{"setMaxMinutes 60"}},
-		{name: "mute output", fixture: "en/settings-audio-normal", scroll: "Mute other audio while recording", steps: historySteps("Mute other audio while recording"), want: []string{"setMuteOutput false"}},
+		{name: "mute output", fixture: "en/settings-audio-normal", scroll: "Mute other audio while recording", steps: historySteps("Mute other audio while recording"), want: []string{"setMuteOutput true"}},
 		{name: "sounds off", fixture: "en/settings-audio-normal", scroll: "Volume", steps: historySteps("Start and stop sounds"), want: []string{"chooseSoundSource none"}},
 		{name: "sounds on", fixture: "en/settings-audio-source-none", steps: historySteps("Start and stop sounds"), want: []string{"chooseSoundSource built-in"}},
 		{name: "choose sound pair", fixture: "en/settings-audio-normal", scroll: "Volume", steps: []historyDemoStep{{label: "Sound"}, {label: "Beep", click: true}}, want: []string{"chooseSoundPair tally wrap"}},

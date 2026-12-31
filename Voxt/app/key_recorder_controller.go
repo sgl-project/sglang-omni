@@ -118,6 +118,9 @@ func (a *app) pressKeys(keys string, known bool) {
 	switch {
 	case !known || err != nil:
 		refusal = i18n.T("Can’t use that key")
+	case keys == escapeKeys && feature == hotkey.SGLiveStop:
+		a.saveKeys(feature, index, "") // Esc is what it is without another one
+		return
 	case keys == escapeKeys && !cancel:
 		a.stopKeys()
 		return
@@ -125,9 +128,9 @@ func (a *app) pressKeys(keys string, known bool) {
 		a.saveKeys(feature, index, "")
 		return
 	case hotkey.Refused(chord) && !cancel:
-		refusal = i18n.T("Add ⌃, ⌥, ⇧ or ⌘")
+		refusal = i18n.Platform("Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win")
 	case hotkey.SystemShortcut(chord) != "":
-		refusal = i18n.X("shortcut", "Used by %s", "macOS")
+		refusal = i18n.X("shortcut", "Used by %s", uitext.SystemName())
 	default:
 		if other := hotkey.TakenBy(a.prefs.Features, feature, index, chord); other != "" {
 			refusal = i18n.X("shortcut", "Used by %s", uitext.FeatureTitleFor(i18n.CurrentTranslator(), other))
@@ -164,6 +167,15 @@ func (a *app) keysOfApp(keys string) string {
 
 func (a *app) saveKeys(feature string, index int, keys string) {
 	a.stopKeys()
+	if feature == hotkey.SGLive || feature == hotkey.SGLiveStop {
+		a.updateSGLive(func(s *settings.SGLive) {
+			f := settings.Features{SGLive: *s}
+			hotkey.SetKeys(&f, feature, index, keys)
+			*s = f.SGLive
+		})
+		a.syncHotkeys() // before the save, which can be slow or fail: the keys in view must stop SGLive
+		return
+	}
 	a.updateSettings(func(s *settings.Settings) { hotkey.SetKeys(&s.Features, feature, index, keys) })
 }
 
