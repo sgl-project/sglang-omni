@@ -19,6 +19,7 @@
 
 namespace ming3_audio {
 namespace {
+using omni_server::FieldOr;
 using omni_server::Json;
 
 constexpr size_t kMaxRequestBodyBytes = 4 * 1024 * 1024;
@@ -31,15 +32,6 @@ Json ErrorBody(int status, const std::string &message) {
                                                     : "server_error"},
             {"param", nullptr},
             {"code", nullptr}}}};
-}
-
-Json FieldOr(const Json &body, const char *name, Json fallback) {
-  const auto found = body.find(name);
-  if (found == body.end() || found->is_null()) {
-    return fallback;
-  } else {
-    return *found;
-  }
 }
 
 ChatRequest ParseRequest(const Json &request, const std::string &model_name) {
