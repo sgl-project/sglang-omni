@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { approval } from './approval.mjs';
-import { actingAddress, actingLabel, acts, loginURL, showingAddress, signInData } from './browser-page.mjs';
+import { actingAddress, actingLabel, acts, loginURL, showingAddress, signInData, signInReturnData } from './browser-page.mjs';
 import { pause, pipeDriver, wait } from './browser-pipe.mjs';
 import { createKnown } from './known.mjs';
 import { extensionDriver } from './browser-extension.mjs';
@@ -33,6 +33,10 @@ export function taskBrowser(driver, visible, hosts, own = false) {
     let approvedOrigin, resumed = false, seen, stamp;
     driver.changed = () => { seen = undefined; };
     const holds = (url) => url.origin === approvedOrigin || (url.protocol === 'https:' && !url.port && !!hosts?.includes(url.hostname));
+    // A signed-in window keeps its account filter. An isolated page needs the
+    // same protection only on sign-in returns: its ordinary pages may use code,
+    // ticket, session, page_token and nextPageToken for non-secret data.
+    const redactSignInData = (url) => hosts ? signInData(url) : signInReturnData(url);
     // A Chrome that does not answer in time, or a stopped task, ends the browser.
     async function within(ms, signal, step) {
         const timer = setTimeout(close, ms);
@@ -99,7 +103,7 @@ export function taskBrowser(driver, visible, hosts, own = false) {
             return 'The page moved away from the site of this sign-in, which can have expired. If it is needed, use sign_in with ' + url.origin + url.pathname + ' . Otherwise tell the user.';
         if (loginURL(current) && (!loginURL(url) || current.origin !== url.origin || current.search !== url.search))
             return 'The page moved to a sign-in page at ' + current.origin + '. Do not read it. ' + needsSignIn(url);
-        if (signInData(current))
+        if (redactSignInData(current))
             return 'The address of the page holds sign-in data. Open ' + current.origin + current.pathname + ' instead.';
         if (visible && current.origin !== approvedOrigin) return 'The page is now at ' + current.href + ' . Open that exact URL to use it.';
         return 'The page is now at ' + current.href + ' . Use that exact URL to read it.';
@@ -195,7 +199,7 @@ export function taskBrowser(driver, visible, hosts, own = false) {
             if (signInHost.test(new URL(href).hostname) && !(hosts && holds(url))) throw Error('Do not read sign-in pages. ' + needsSignIn(url));
             const read = await page('read', { url: url.href, account: !!hosts, plain: !!was?.plain });
             // A letter can hold a link that signs in.
-            read.page.controls = read.page.controls.filter((c) => !c.href || !signInData(new URL(c.href)));
+            read.page.controls = read.page.controls.filter((c) => !c.href || !redactSignInData(new URL(c.href)));
             ({ page: seen, stamp } = read);
             const after = await driver.where();
             if (seen) seen.incomplete = !!(seen.truncated || seen.longer || after.hidden);
