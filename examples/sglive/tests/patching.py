@@ -110,6 +110,7 @@ class FakeObservation:
             screen_stream=self.page.screen_stream,
             action_generation=0,
             dispatching=False,
+            rebuilt_page=None,
             check=lambda target: None,
             focus=self.page.focus,
             capture_sample=sample,

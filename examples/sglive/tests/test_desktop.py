@@ -8605,7 +8605,11 @@ def test_a_stop_that_arrives_during_the_last_check_prevents_the_click(
         click = {"action": "click", "x": 500, "y": 500}
         try:
             await page.act(
-                target, click, Mock(), stopped=stopped, expected_hits=(None,)
+                target,
+                click,
+                app_entry("button", "Save"),
+                stopped=stopped,
+                expected_hits=(None,),
             )
         finally:
             reading.cancel()
@@ -10791,6 +10795,272 @@ def test_a_search_box_that_changes_its_hint_is_still_the_same(
     else:
         with pytest.raises(ax.ControlMoved):
             ax.press_control(control, 15, 15, False)
+
+
+class RebuiltButton:
+    """A page that redraws itself replaces its button with a new element; change says what else is different then."""
+
+    def __init__(self, name: str, change: dict[str, FieldValue]) -> None:
+        self.change = change
+        self.shown = 0
+        self.text = {"heading": "Ticket #1041", "clock": "18:58:31 UTC", "at": "14:00"}
+        self.reads = 0
+        self.tree = {
+            "app": {"AXFocusedWindow": "window"},
+            "window": {"AXRole": "AXWindow", "AXChildren": ["page"]},
+            "page": {
+                "AXRole": "AXWebArea",
+                "AXURL": "https://camp.test/",
+                "AXTitle": "Mail",
+                "AXParent": "window",
+                "AXChildren": ["button 0"],
+            },
+            "button 0": {
+                "AXRole": "AXButton",
+                "AXTitle": name,
+                "AXEnabled": True,
+                "AXParent": "page",
+                "rect": (10, 40, 90, 60),
+            },
+        }
+        self.tree["other page"] = {**self.tree["page"], "AXChildren": []}
+        if "twin" in change:
+            self.tree["twin"] = {**self.tree["button 0"], "rect": (10, 70, 90, 90)}
+            self.tree["page"]["AXChildren"].append("twin")
+        else:
+            pass
+
+    def rebuild(self) -> None:
+        old = f"button {self.shown}"
+        self.shown += 1
+        new = f"button {self.shown}"
+        self.tree[new] = {**self.tree[old], **self.change}
+        self.tree["page"]["AXChildren"][0] = new
+        self.tree["page"]["AXURL"] = self.change.get("AXURL", "https://camp.test/")
+        self.tree["page"]["AXTitle"] = self.change.get("page title", "Mail")
+        self.text |= {key: self.change[key] for key in self.text if key in self.change}
+        self.tree[old] = None
+
+    def read(self, element: str, name: str, out: None) -> tuple[int, FieldValue]:
+        if self.tree[element] is not None:
+            value = self.tree[element].get(name)
+            return (ax.AX.kAXErrorNoValue if value is None else 0), value
+        elif "old_is_slow" in self.change:
+            return ax.AX.kAXErrorCannotComplete, None
+        else:
+            return ax.AX.kAXErrorInvalidUIElement, None
+
+    def read_text(self, element: str, name: str, value, out: None):
+        if name == "AXTextMarkerRangeForUIElement":
+            return 0, (element, value)
+        elif name != "AXStringForTextMarkerRange":
+            return ax.AX.kAXErrorAttributeUnsupported, None
+        else:
+            assert value == ("page", "page")
+            self.reads += 1
+        if self.change.get("unreadable"):
+            return ax.AX.kAXErrorCannotComplete, None
+        else:
+            return 0, self.change.get("all text", " ".join(self.text.values()))
+
+
+@pytest.fixture
+def click_rebuilt(quartz_page, monkeypatch: pytest.MonkeyPatch):
+    """Look at a page, click its button while the page rebuilds it at some moments, and tell whether the mouse went down."""
+    page, target, log = quartz_page
+    page.pointer_bar = None
+    page.foreground = lambda: target
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    monkeypatch.setattr(macos, "is_chromium", lambda pid: True)
+    monkeypatch.setattr(page, "security_switch", lambda *args: None)
+
+    def click(
+        button: RebuiltButton,
+        by_number: bool,
+        moments: tuple[str, ...],
+        *,
+        is_known: bool = True,
+    ) -> bool:
+        log.clear()
+        reached = []
+
+        def rebuild_at(moment: str) -> None:
+            reached.append(moment)
+            if moment in moments:
+                button.rebuild()
+            else:
+                pass
+
+        async def page_answers(*args, **kwargs) -> bool:
+            rebuild_at("hover")
+            return True
+
+        async def capture_sample(*args, not_before: float) -> Mock:
+            assert (not_before > 0) is (page.rebuilt_page is not None)
+            rebuild_at("screenshot")
+            return Mock(acquired_at=time.monotonic(), timestamp_kind="screen_frame")
+
+        def read_text(*args):
+            result = button.read_text(*args)
+            if "hover" in reached and args[1] == "AXStringForTextMarkerRange":
+                rebuild_at("last text")
+            else:
+                pass
+            return result
+
+        monkeypatch.setattr(macos, "page_answers", page_answers)
+        monkeypatch.setattr(page, "capture_sample", capture_sample)
+        monkeypatch.setattr(
+            ax, "controls_on_screen", lambda page: list(button.tree[page]["AXChildren"])
+        )
+        monkeypatch.setattr(ax, "hit", lambda x, y: f"button {button.shown}")
+        monkeypatch.setattr(
+            ax, "bounds", lambda element: (button.tree[element] or {}).get("rect")
+        )
+        monkeypatch.setattr(ax.AX, "AXUIElementCreateApplication", lambda pid: "app")
+        monkeypatch.setattr(ax.AX, "AXUIElementSetAttributeValue", lambda *args: 0)
+        monkeypatch.setattr(ax.AX, "AXUIElementCopyAttributeValue", button.read)
+        monkeypatch.setattr(
+            ax.AX, "AXUIElementCopyParameterizedAttributeValue", read_text
+        )
+        monkeypatch.setattr(
+            ax.AX, "AXUIElementCopyActionNames", lambda element, out: (0, ["AXPress"])
+        )
+        if is_known:
+            page.rebuilt_page = ax.web_page("page")
+        else:
+            pass
+        runner = Executor(
+            "", "", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+        )
+        runner.may_act.set()
+
+        async def run() -> None:
+            capture = page.observation(target, 1, lambda: True)
+            assert await capture.capture(time.monotonic() + 2, required=True)
+            runner.table = capture.controls
+            entry = runner.table[0]
+            kind = button.change.get("action", "click")
+            action = {"action": kind, "x": 500, "y": 500, "element": entry["name"]}
+            rebuild_at("thinking")
+            assert await runner.allowed(
+                action, target, entry=entry if by_number else None
+            )
+            if not by_number and not runner.listed_place(action, target):
+                raise PlaywrightError("SKIPPED")
+            rebuild_at("approved")
+            await page.act(
+                target,
+                action,
+                entry if by_number else None,
+                listed_controls=runner.table,
+                expected_hits=runner.approved_desktop_hits,
+            )
+
+        with contextlib.suppress(PlaywrightError):
+            asyncio.run(run())
+        return "down" in log
+
+    return click
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("by_number", [True, False])
+@pytest.mark.parametrize(
+    "moments",
+    [
+        ("thinking",),
+        ("approved",),
+        ("hover",),
+        ("thinking", "approved", "hover"),
+    ],
+)
+@pytest.mark.parametrize(
+    "change,clicks",
+    [
+        ({}, True),
+        ({"clock": "18:58:32 UTC"}, True),
+        ({"clock": "9:00:01 UTC"}, True),
+        ({"at": "15:00"}, False),
+        ({"heading": "Ticket #1042"}, False),
+        ({"unreadable": True}, False),
+        ({"all text": " "}, False),
+        ({"twin": True}, False),
+        ({"rect": (10, 45, 90, 65)}, False),
+        ({"action": "double_click"}, False),
+        ({"old_is_slow": True}, False),
+        ({"AXTitle": "Pine Campground"}, False),
+        ({"AXRole": "AXLink"}, False),
+        ({"AXURL": "https://camp.test/2"}, False),
+        ({"page title": "Another letter"}, False),
+        ({"AXParent": "other page"}, False),
+    ],
+)
+def test_a_click_follows_only_an_equal_button_on_a_page_with_the_same_text(
+    click_rebuilt,
+    change: dict[str, FieldValue],
+    clicks: bool,
+    moments: tuple[str, ...],
+    by_number: bool,
+) -> None:
+    """A list redrawn every 0.5 s was never clicked, as the model needs longer than that to answer."""
+    button = RebuiltButton("Fernbar Campground", change)
+    assert click_rebuilt(button, by_number, moments) is clicks
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("by_number", [True, False])
+def test_the_first_click_on_a_page_that_rebuilds_itself_is_refused_and_the_next_followed(
+    click_rebuilt, by_number: bool
+) -> None:
+    button = RebuiltButton("Fernbar Campground", {})
+    assert not click_rebuilt(button, by_number, ("thinking",), is_known=False)
+    assert click_rebuilt(button, by_number, ("thinking",), is_known=False)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize("by_number", [True, False])
+@pytest.mark.parametrize(
+    "moments", [("screenshot", "thinking"), ("hover", "last text")]
+)
+def test_a_page_that_changes_beside_the_screenshot_or_the_last_check_is_not_clicked(
+    click_rebuilt,
+    monkeypatch: pytest.MonkeyPatch,
+    moments: tuple[str, ...],
+    by_number: bool,
+) -> None:
+    """The screenshot can show the ticket before, and the text of the last check can be from before the button."""
+    # The check of what is inside a listed control would refuse some of these too.
+    monkeypatch.setattr(ax, "pressable_parts", lambda *args: None)
+    button = RebuiltButton("Resolve", {})
+    rebuild = button.rebuild
+
+    def next_ticket_at_changing_moment() -> None:
+        if (button.shown == 0) is (moments[0] == "screenshot"):
+            button.change = {"heading": "Ticket #1042"}
+        else:
+            pass
+        rebuild()
+
+    button.rebuild = next_ticket_at_changing_moment
+    assert not click_rebuilt(button, by_number, moments)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+def test_the_text_of_a_page_is_read_only_while_a_page_that_rebuilds_itself_is_in_front(
+    click_rebuilt,
+) -> None:
+    button = RebuiltButton("Delete", {})
+    assert click_rebuilt(button, True, (), is_known=False)
+    assert button.reads == 0
+    assert click_rebuilt(button, True, ())
+    assert button.reads == 2  # before and after the screenshot
+    button.tree["page"]["AXURL"] = "https://camp.test/2"
+    assert click_rebuilt(button, True, (), is_known=False)
+    assert button.reads == 3  # once more, and then the page is forgotten
+    assert click_rebuilt(button, True, (), is_known=False)
+    assert button.reads == 3
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

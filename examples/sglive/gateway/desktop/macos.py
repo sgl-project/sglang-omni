@@ -69,7 +69,7 @@ from gateway.executor.actions import (
     shortcut_tokens,
 )
 from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
-from gateway.executor.checks import Unanswered, is_bar_field
+from gateway.executor.checks import Unanswered, is_bar_field, listed_at
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
@@ -727,6 +727,8 @@ class DesktopPage:
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
     typing_deadline: float = 0
+    # The last web page that was seen to replace a control with an equal one.
+    rebuilt_page: ax.WebPage | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -1063,7 +1065,30 @@ class DesktopPage:
         return controls
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
-        return ax.in_place(control, *target.point(action["x"], action["y"]))
+        """Whether a listed control is at a point. For a click also an equal one that its page rebuilt, which act() accepts
+        only if the page still has the same text."""
+        return ax.in_place(control, *target.point(action["x"], action["y"])) or (
+            action["action"] == "click"
+            and "pages" in control
+            and (hit := self.hit(target, action)) is not None
+            and ax.rebuilt_control(control, hit[0], target.display) is not None
+        )
+
+    async def page_text(self, page: ax.WebPage) -> str | None:
+        return await asyncio.to_thread(ax.page_text, page)
+
+    async def keep_text(
+        self, controls: list[ax.Control], page: ax.WebPage, text: str | None
+    ) -> None:
+        """Keep the text from before a screenshot with the controls of its page, if it is still the same after it."""
+        in_page = [entry for entry in controls if page in entry.get("pages", ())]
+        if not in_page:
+            self.rebuilt_page = None
+        elif text is not None and await self.page_text(page) == text:
+            for entry in in_page:
+                entry["page_text"] = page, text
+        else:
+            pass
 
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         element = ax.focus(target.pid)
@@ -1850,11 +1875,41 @@ class DesktopPage:
             ):
                 raise PlaywrightError("Action interrupted by user input")
 
+        listed = control
+        if kind == "click" and listed is None and listed_controls:
+            listed = listed_at(listed_controls, action, target.size)
+        can_follow = kind == "click" and listed is not None and "pages" in listed
+
+        async def follow_rebuilt() -> None:
+            """Go on with the control that replaced the listed one, if its page has the text that the model saw."""
+            nonlocal expected_hits
+            hits = await self.settled_action_hits(target, action)
+            rebuilt = hits[0] and ax.rebuilt_control(listed, hits[0][0], target.display)
+            if rebuilt is not None:
+                element, page = rebuilt
+                # From the next look on, its text is kept.
+                self.rebuilt_page = page
+                # Note (Jiaxin Deng): the element is there before and after the text is read, so they belong together.
+                if listed.get("page_text") == (
+                    page,
+                    await self.page_text(page),
+                ) and not ax.is_gone(element):
+                    listed["element"], expected_hits = element, hits
+                    check_target()
+                    return
+            raise PlaywrightError("Action target changed before dispatch")
+
         async def still_ours() -> None:
             check_target()
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action, expected_hits)
-                if not self.same_hits(target, expected_hits, hits):
+                if (
+                    can_follow
+                    and not (hits[0] and hits[0][0] == listed["element"])
+                    and ax.is_gone(listed["element"])
+                ):
+                    await follow_rebuilt()
+                elif not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             if expected_text_focus is not None and not is_typing:
                 current_focus = ax.focus(target.pid)
