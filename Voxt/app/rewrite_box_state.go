@@ -349,14 +349,11 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	}
 }
 
-// boxFace is the card's size: the one being dragged to, the one the user
-// gave Rewrite's card, or Rewrite's card size.
+// boxFace is the card's size: the one being dragged to, or boxSizeW.
 func (a *app) boxFace() (int, int) {
 	w := a.boxSizeW()
 	if a.box.resize.edges != 0 {
 		w = a.box.resize.frame.W
-	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
-		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
 	}
 	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
 		w = a.sessionWidth(a.box.area)
@@ -392,19 +389,16 @@ func (a *app) boxFit(h float32) {
 	})
 }
 
-// boxSizeW is the width of Rewrite's card size. With no size of its own,
-// the recording bar owns the width, as it does for the other answer cards.
+// boxSizeW is the width the card shares with Transcribe and Translate, or
+// that of Rewrite's card size.
 func (a *app) boxSizeW() int {
 	kind := string(store.KindRewrite)
 	_, picked := a.prefs.Features.CardSizes[kind]
-	var frame settings.CardFrame
-	if !picked {
-		frame = a.cardFrame(recordingSizeKey)
-		if frame.W == 0 {
-			// A never-dragged preview opens at LinesW with either live-text layout.
-			// Keep that default instead of growing to CardLongW later.
-			frame.W = layout.LinesW
-		}
+	frame := a.cardFrame(kind)
+	if !picked && frame.W == 0 {
+		// A never-dragged preview opens at LinesW with either live-text layout.
+		// Keep that default instead of growing to CardLongW later.
+		frame.W = layout.LinesW
 	}
 	card := sessionCardViewState{
 		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,

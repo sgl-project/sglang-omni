@@ -7,6 +7,8 @@ package main
 // where they are, and the size saved for the card when it lets go.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -44,6 +46,8 @@ type cardResize struct {
 	start  mygo.Point     // the pointer on the screen then
 	dx, dy float32        // the pointer's travel, where there is no screen (tests)
 	frame  settings.CardFrame
+
+	wide, high bool // the pointer changed the width, the height: a click on an edge changes neither
 }
 
 // overlayCursor is the pointer on the screen. The window moves under the
@@ -83,8 +87,15 @@ func (a *app) resizeCardBy(c floatingCard, edges uint8, dx, dy float32) {
 	case r.edges&cardEdgeBottom != 0:
 		h += moveY
 	}
+	r.wide, r.high = w != r.w, h != r.h
 	minW, minH := c.minFace()
-	r.frame = settings.CardFrame{W: max(w, minW), H: max(h, minH)}
+	r.frame = settings.CardFrame{W: r.w, H: r.h}
+	if r.wide {
+		r.frame.W = max(w, minW)
+	}
+	if r.high {
+		r.frame.H = max(h, minH)
+	}
 	c.sync()
 }
 
@@ -95,15 +106,14 @@ func (a *app) endCardResizeOf(c floatingCard) {
 		return
 	}
 	window, w, h := c.face()
-	key := r.key
-	changedWidth := r.edges&(cardEdgeLeft|cardEdgeRight) != 0
-	if r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // the height of its content now, not one the user chose
+	key, wide, high := r.key, r.wide, r.high
+	if !high { // the height of its content now, not one the user chose
 		h = a.prefs.Features.CardFrames[key].H
 	}
 	*r = cardResize{}
-	if key == c.sizeKey() {
+	if key == c.sizeKey() && (wide || high) {
 		if key != "" {
-			a.saveCardFrame(key, settings.CardFrame{W: w, H: h}, changedWidth)
+			a.saveCardFrame(key, settings.CardFrame{W: w, H: h}, wide)
 		}
 		c.placed(window)
 	}
@@ -116,18 +126,49 @@ func (a *app) setCardFrame(key string, frame settings.CardFrame) {
 }
 
 func (a *app) saveCardFrame(key string, frame settings.CardFrame, changedWidth bool) {
+	// Taken now: updateSettings runs this again on another goroutine.
+	kind := key
+	if key == recordingSizeKey {
+		kind = string(a.sess.Kind) // the bar is this feature's now
+	}
 	a.updateSettings(func(s *settings.Settings) {
 		if s.Features.CardFrames == nil {
 			s.Features.CardFrames = map[string]settings.CardFrame{}
 		}
-		if key == "task" && s.Features.SessionsOn && !changedWidth {
-			frame.W = s.Features.CardFrames[key].W
+		frames := s.Features.CardFrames
+		voice := slices.Contains(voiceSizeKeys, key)
+		if w := frames[key].W; !changedWidth && (w > 0 || key == recordingSizeKey) {
+			frame.W = w // the bar's own width follows its text until it is dragged
 		}
-		s.Features.CardFrames[key] = frame
-		if changedWidth && key == "task" && s.Features.SessionsOn {
-			rewrite := s.Features.CardFrames[string(store.KindRewrite)]
-			rewrite.W = frame.W
-			s.Features.CardFrames[string(store.KindRewrite)] = rewrite
+		if !changedWidth || !voice && key != "task" {
+			frames[key] = frame
+			return
+		}
+		set := func(key string, w int) {
+			saved := frames[key]
+			saved.W = w
+			frames[key] = saved
+		}
+		rewrite := string(store.KindRewrite)
+		switch {
+		case key == "task":
+			frames[key] = frame
+			if s.Features.SessionsOn && ownSize(s.Features, rewrite) {
+				set(rewrite, frame.W)
+			}
+		case ownSize(s.Features, kind):
+			frames[key] = settings.CardFrame{W: frames[key].W, H: frame.H}
+			set(kind, frame.W)
+		default:
+			frames[key] = frame
+			for _, other := range voiceSizeKeys {
+				if _, ok := frames[other]; ok && !ownSize(s.Features, other) {
+					set(other, frame.W)
+				}
+			}
+			if frames["task"].W > 0 && s.Features.SessionsOn {
+				set("task", frame.W)
+			}
 		}
 	})
 }

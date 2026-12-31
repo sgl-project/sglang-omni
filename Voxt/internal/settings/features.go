@@ -96,8 +96,8 @@ type Features struct {
 	// (#3644 FB41).
 	CardSizes map[string]int `json:"cardSizes,omitempty"`
 	// CardFrames are the answer card's sizes by feature, as the user
-	// dragged its edges (wall 145): each overrides that feature's
-	// CardSizes until a size is picked on the feature's page.
+	// dragged its edges (wall 145), and the recording bar's. They have one
+	// width together, except where CardSizes has an entry; each keeps its height.
 	CardFrames map[string]CardFrame `json:"cardFrames,omitempty"`
 }
 
