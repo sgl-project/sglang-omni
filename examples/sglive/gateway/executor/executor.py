@@ -1714,7 +1714,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and speech.shown
                                 and action["action"] != "unreadable"
                                 and speech.remember(self.last_reply)
-                                and DESKTOP
                                 and not plan
                                 and action["action"] in ("click", "done")
                                 and step != retried_speech_step
@@ -1722,6 +1721,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 # Note (Zihao Wang): a dismissed remark can still make the next click skip an item.
                                 retried_speech_step = step
                                 retry_without_speech = True
+                                terminal_eligible = terminal_only
                                 break
                             else:
                                 pass

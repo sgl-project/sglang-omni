@@ -227,7 +227,7 @@ class TaskSpeech:
                     "\nIf the user changes only how many items to click in the same order, "
                     'write retain ["verbatim quote"] total N on the first line. '
                     "Replace N with the requested final count in digits, including successful clicks. "
-                    "Omit total for relative amounts, new targets, a different order or words addressed to others."
+                    "Omit total for skips without a count, relative amounts, new targets, a different order or words addressed to others."
                 )
             else:
                 pass
@@ -243,6 +243,9 @@ class TaskSpeech:
         if successful_actions and (self.shown or self.corrections or self.preview):
             task += (
                 f"\nSuccessful inputs so far: {successful_actions}. Skipped actions and waits do not count. "
+                "Use positions in the original list. Resolve 'next' when the correction was spoken. "
+                "After item 1 of 3, 'skip the third' means item 2 then done. 'Skip the next' means item 3 then done. "
+                "Never go back to a skipped item. "
                 "Check the screen for completed items. Do only what remains under the latest limit, then give done."
             )
         else:
@@ -271,8 +274,7 @@ class TaskSpeech:
             # Note (Zihao Wang): the action history can contain many more clicks on the original value than on the new one.
             task += (
                 "\nTake one action. Use the latest requested value for every remaining step, even when the original "
-                "request or previous clicks say otherwise. Apply each skip once and never go back to a skipped item. "
-                "Locate the target on this screenshot."
+                "request or previous clicks say otherwise. Locate the target on this screenshot."
             )
         else:
             pass

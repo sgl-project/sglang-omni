@@ -725,6 +725,57 @@ def test_speech_during_dispatch_cancels_the_old_action(
     )
 
 
+@pytest.mark.parametrize("proposal", ["click 500 800 Like", "done All liked"])
+@pytest.mark.parametrize("after", ["1", "123"])
+def test_dismissed_speech_does_not_skip_a_post_in_the_browser(
+    monkeypatch: pytest.MonkeyPatch, proposal: str, after: str
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 3)
+
+    async def check(page: Page) -> None:
+        words = "Lunch is ready."
+
+        async def emit(event: dict[str, object]) -> None:
+            if event["type"] == "action" and await page.title() == after:
+                record_transcript(speech, words)
+            else:
+                pass
+
+        runner = Executor("", "local", Tabs([page]), emit, decline)
+        speech = runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        replies = [
+            ("", "click 500 200 Like"),
+            ("1", "click 500 500 Like"),
+            ("12", "click 500 800 Like"),
+            ("123", "done Checked"),
+        ]
+        replies.insert(len(after), (after, f"retain none\n{proposal}"))
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str, system: str = ""
+        ) -> AsyncIterator[str]:
+            assert not system, "The extra look exhausted the action limit"
+            clicked, answer = replies.pop(0)
+            assert await page.title() == clicked
+            assert (words in text) == answer.startswith("retain")
+            yield answer + "\n"
+
+        monkeypatch.setattr(runner, "deltas", reply)
+        assert await runner.run("Like the three posts in order.") == "Checked"
+        assert not replies and await page.title() == "123"
+
+    run_on_page(
+        "<style>button{display:block;width:100%;height:33vh}</style>"
+        + "".join(
+            f'<button onclick="document.title+={i}">Like</button>' for i in (1, 2, 3)
+        ),
+        check,
+    )
+
+
 @pytest.mark.parametrize(
     ("command", "when"),
     [
@@ -751,12 +802,14 @@ def test_speech_while_checking_a_press(
         speech = runner.may_act.speech = TaskSpeech()
         runner.may_act.set()
         prompts: list[str] = []
+        retry_click = when == "retry" and command.startswith("click ")
 
         async def reply(
             client: httpx.AsyncClient, image: str, text: str
         ) -> AsyncIterator[str]:
             prompts.append(text)
-            if len(prompts) == 1:
+            if len(prompts) == 1 or (retry_click and len(prompts) == 3):
+                assert "Do not submit" not in text
                 yield f"{command}\n"
             elif when == "retry":
                 assert len(prompts) == 2 and "Do not submit" in text
@@ -801,7 +854,7 @@ def test_speech_while_checking_a_press(
         monkeypatch.setattr(runner, "deltas", reply)
         await runner.run("Place the order")
         assert await page.title() == "Draft"
-        assert not runner.irreversible and len(prompts) == 2
+        assert not runner.irreversible and len(prompts) == (3 if retry_click else 2)
         assert confirm.await_count == int(when not in ("before", "retry"))
 
     run_on_page(
@@ -841,19 +894,26 @@ def test_only_an_empty_draft_can_be_typed_during_speech(
         )
         speech = runner.may_act.speech = TaskSpeech()
         runner.may_act.set()
+        prompts: list[str] = []
 
         async def reply(
             client: httpx.AsyncClient, image: str, text: str
         ) -> AsyncIterator[str]:
-            if "Lunch is ready" in text:
+            prompts.append(text)
+            if len(prompts) == 1:
+                speech.pending.append("Lunch is ready")
+                yield "type draft\n"
+            elif len(prompts) == 2:
+                assert "Lunch is ready" in text
                 assert await editor.input_value() == expected
                 yield "retain none\ndone Checked\n"
             else:
-                speech.pending.append("Lunch is ready")
-                yield "type draft\n"
+                assert len(prompts) == 3 and "Lunch is ready" not in text
+                yield "done Checked\n"
 
         monkeypatch.setattr(runner, "deltas", reply)
         assert await runner.run("Write a draft") == "Checked"
+        assert await editor.input_value() == expected
 
     run_on_page(field, check)
 

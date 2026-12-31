@@ -1337,6 +1337,11 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
         ),
         ("跳过下一条。", 'retain ["跳过下一条。"]\nclick 500 800 Like', [200, 800]),
         (
+            "第三条就不点了吧。",
+            'retain ["第三条就不点了吧"]\nclick 500 500 Like',
+            [200, 500],
+        ),
+        (
             "Skip the next item.",
             'retain ["Skip the next item"]\nclick 500 800 Like',
             [200, 800],
@@ -1442,6 +1447,11 @@ def test_speech_after_first_click_in_a_plan(
         monkeypatch.setattr(agent, "deltas", reply)
         async with session.http:
             assert await agent.run("Like all three posts in order.") == "Checked"
+        if words == "第三条就不点了吧。":
+            for prompt in (prompts[1], prompts[-1]):
+                assert "original list" in prompt and "第三条就不点了吧" in prompt
+        else:
+            pass
         assert clicks == expected
         router.assert_not_awaited()
 
