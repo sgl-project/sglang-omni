@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -144,6 +145,36 @@ func TestHistoryRetryDeleted(t *testing.T) {
 				t.Errorf("after the retry: %q, retry %+v", firstTexts(tt), a.hist.retry)
 			}
 		})
+	}
+}
+
+// unknownModel is a service that does not know the language model.
+type unknownModel struct{ *fakeChat }
+
+func (unknownModel) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	return llm.Response{}, llm.HTTPError(fakeLLMModel.ID, req.Model, 404, "model not found", 0)
+}
+
+// TestHistoryRetryModelNotFound: a retry whose language model the service
+// does not know (404) says that it failed; only a deleted entry's is silent.
+func TestHistoryRetryModelNotFound(t *testing.T) {
+	old := newLocalServices
+	newLocalServices = func(*app) local.Services {
+		return &fakeLocal{ASRP: &fakeTranscriptions{text: "Good morning."}, Chat: &llm.Client{Backend: unknownModel{&fakeChat{}}}}
+	}
+	t.Cleanup(func() { newLocalServices = old })
+	a, _, tt := newTestApp(t)
+	e := seedRetryEntry(t, a)
+	e.Kind, e.TargetLang = store.KindTranslate, "zh-Hans"
+	if err := a.lib.store.History().Put(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	a.navigate("/history")
+	frames(tt)
+	a.retryHistoryEntry(histRetry)
+	frames(tt)
+	if !hasPrefix(tt, "Retry failed") {
+		t.Errorf("a 404 says nothing: %q", firstTexts(tt))
 	}
 }
 

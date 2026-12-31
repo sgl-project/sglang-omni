@@ -33,6 +33,10 @@ type RetryRequest struct {
 // ErrNoRecording: the entry kept no recording to retry.
 var ErrNoRecording = errors.New("session: the entry kept no recording")
 
+// ErrEntryDeleted: the entry was deleted while its retry ran. Its own
+// error, as a model the service does not know is a core.ErrNotFound too.
+var ErrEntryDeleted = errors.New("session: the entry was deleted")
+
 // Retry makes a history entry again from its recording (behavior.md
 // 5.20a): recognition as a whole recording, then the feature's language
 // model step with the settings as they are now (Transcribe's clean-up,
@@ -43,7 +47,7 @@ var ErrNoRecording = errors.New("session: the entry kept no recording")
 // (store.Entry.AudioUntil) when the settings keep no recordings. It
 // runs beside any session (it never takes the Manager's), blocking; it
 // returns the entry as written. An entry deleted meanwhile stays deleted
-// (core.ErrNotFound).
+// (ErrEntryDeleted).
 func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, error) {
 	cfg := m.cfg
 	e := req.Entry
@@ -95,7 +99,7 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	switch perr := cfg.History.Update(pctx, out); {
 	case errors.Is(perr, core.ErrNotFound):
 		r.logf("info", "retry: the entry was deleted meanwhile")
-		err = perr
+		err = ErrEntryDeleted
 	case perr != nil:
 		r.logf("error", "history: %v", perr)
 		if err == nil {
