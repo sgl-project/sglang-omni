@@ -1611,8 +1611,16 @@ def test_streaming_log_finishes_before_step_cap(monkeypatch):
             assert await runner.run("Click Finish once the log is ready") == "finished"
             assert await page.evaluate("window.clicked") == 1
             assert len(decisions) < 25
-            cap_at = pressure.index(wait.MAX_WAIT_PRESSURE)
-            assert all(value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:])
+            # Changing previews can now keep WAIT at its deadline without
+            # repeatedly spending early decisions.
+            assert pressure and all(
+                0 <= value <= wait.MAX_WAIT_PRESSURE for value in pressure
+            )
+            if wait.MAX_WAIT_PRESSURE in pressure:
+                cap_at = pressure.index(wait.MAX_WAIT_PRESSURE)
+                assert all(
+                    value == wait.MAX_WAIT_PRESSURE for value in pressure[cap_at:]
+                )
 
     asyncio.run(run())
 

@@ -3274,7 +3274,21 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                                     post_action_surface=surface,
                                                 )
                                             settle_until = None
+                                        elif MACOS:
+                                            released = await wait_pace.wait(
+                                                capture.capture
+                                            )
                                         else:
+                                            capture.guard = lambda: (
+                                                self.page is capture.page
+                                                and self.tabs.generation
+                                                == capture.tab_generation
+                                                and self.may_act.generation
+                                                == capture.permission
+                                                and self.may_act.is_set()
+                                                and not self.stopped.is_set()
+                                                and not self.page.is_closed()
+                                            )
                                             released = await wait_pace.wait(
                                                 capture.capture
                                             )

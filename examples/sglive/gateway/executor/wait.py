@@ -39,7 +39,11 @@ class CaptureSample(Protocol):
 
 
 async def confirm_preview(
-    sample: ScreenSample, capture: CaptureSample, deadline: float | None = None
+    sample: ScreenSample,
+    capture: CaptureSample,
+    deadline: float | None = None,
+    *,
+    require_agreement: bool = False,
 ) -> ScreenSample | None:
     """Return the latest valid consecutive preview within one bounded window."""
     started = monotonic()
@@ -67,7 +71,7 @@ async def confirm_preview(
         if previous.same_image(newer):
             return newer
         previous = newer
-    return previous
+    return None if require_agreement else previous
 
 
 @dataclass
@@ -349,6 +353,7 @@ class WaitPace:
         used_progress_credit = False
         observed_late_effect = False
         confirmed_sample = None
+        previous_poll = None
         while True:
             selected_preview = confirmed_sample is not None
             if selected_preview:
@@ -387,7 +392,15 @@ class WaitPace:
                     break
             if monotonic() >= deadline:
                 break
-            elif sample is not None:
+            agreed_poll = False
+            if admission and self.last_wait_confirmed and not selected_preview:
+                agreed_poll = (
+                    sample is not None
+                    and previous_poll is not None
+                    and previous_poll.same_image(sample)
+                )
+                previous_poll = sample
+            if sample is not None:
                 effect_before = (
                     self.action_effect_sample,
                     self.effect_needs_spatial_change,
@@ -493,14 +506,33 @@ class WaitPace:
                 next_poll = min(next_poll, weak_admissible_at)
             if now >= deadline:
                 break
-            elif sample is None:
+            if (
+                admission
+                and self.last_wait_confirmed
+                and not selected_preview
+                and not agreed_poll
+                and sample is not None
+            ):
+                # Keep polling, but do not commit effects from an unagreed frame.
+                (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                ) = effect_before
+                continue
+            if sample is None:
                 continue
             elif change is VisualChange.UNCHANGED or (
                 strong_only and change is VisualChange.WEAK
             ):
                 if selected_preview:
-                    await sleep(max(0, deadline - monotonic()))
-                    break
+                    (
+                        self.action_effect_sample,
+                        self.effect_needs_spatial_change,
+                        observed_late_effect,
+                    ) = effect_before
+                    next_poll = now + WAIT_POLL_S
+                    previous_poll = None
                 continue
             else:
                 pass
@@ -561,10 +593,13 @@ class WaitPace:
                         self.effect_needs_spatial_change,
                         observed_late_effect,
                     ) = effect_before
-                    confirmed = await confirm_preview(sample, capture, deadline)
+                    confirmed = await confirm_preview(
+                        sample, capture, deadline, require_agreement=True
+                    )
                     if confirmed is None:
-                        await sleep(max(0, deadline - monotonic()))
-                        break
+                        previous_poll = None
+                        next_poll = monotonic() + WAIT_POLL_S
+                        continue
                     # Reevaluate tracking and admission using only the selected frame.
                     confirmed_sample = confirmed
                     continue
@@ -587,8 +622,14 @@ class WaitPace:
                     pass
                 break
             elif selected_preview:
-                await sleep(max(0, deadline - monotonic()))
-                break
+                (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                ) = effect_before
+                next_poll = now + WAIT_POLL_S
+                previous_poll = None
+                continue
             elif not strong_only:
                 next_poll = min(next_poll, max(now, release_at))
             else:
