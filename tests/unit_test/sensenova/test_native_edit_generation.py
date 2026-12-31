@@ -115,6 +115,89 @@ def test_edit_denoising_uses_references_and_is_repeatable(
     assert len(reference_encoding_calls) == 4
 
 
+@pytest.mark.parametrize(
+    "is_edit,cfg_scale,img_cfg_scale",
+    [
+        (False, 1.0, 1.0),
+        (False, 4.0, 1.0),
+        (True, 1.0, 1.0),
+        (True, 4.0, 1.0),
+        (True, 2.0, 2.0),
+        (True, 4.0, 1.5),
+    ],
+)
+def test_negative_prompt_changes_guided_generation_only(
+    edit_model_and_tokenizer: tuple[NEOChatModel, PreTrainedTokenizerFast],
+    monkeypatch: pytest.MonkeyPatch,
+    is_edit: bool,
+    cfg_scale: float,
+    img_cfg_scale: float,
+) -> None:
+    model, tokenizer = edit_model_and_tokenizer
+    monkeypatch.setattr(
+        stage_base,
+        "get_global_server_args",
+        lambda: SimpleNamespace(comfyui_mode=False),
+    )
+    mock_cpu_device_memory(monkeypatch)
+    stage = SenseNovaU1GenerationStage(model, tokenizer)
+
+    def generate(negative_prompt: str | None) -> torch.Tensor:
+        sampling = SenseNovaU1SamplingParams(
+            prompt="edit",
+            negative_prompt=negative_prompt,
+            image_path="reference.png" if is_edit else None,
+            width=64,
+            height=64,
+            guidance_scale=cfg_scale,
+            img_cfg_scale=img_cfg_scale,
+            num_inference_steps=2,
+            seed=7,
+            generator_device="cpu",
+            enable_cache_dit=False,
+        )
+        request = Req(sampling_params=sampling)
+        sampling.apply_request_extra(request)
+        if is_edit:
+            request.condition_image = [Image.new("RGB", (32, 32), "red")]
+        else:
+            pass
+        return stage.forward(request, None).output[0]
+
+    baseline = generate(None)
+    torch.testing.assert_close(baseline, generate(""), rtol=0, atol=0)
+    guided = generate("watermark blurry")
+    assert torch.isfinite(guided).all()
+    if cfg_scale == 1 and img_cfg_scale == 1:
+        torch.testing.assert_close(baseline, guided, rtol=0, atol=0)
+    else:
+        assert not torch.equal(baseline, guided)
+
+
+@pytest.mark.parametrize(
+    "cfg_scale,img_cfg_scale,negative_reference_counts",
+    [(4.0, 1.0, [2]), (2.0, 2.0, [0]), (4.0, 1.5, [2, 0])],
+)
+def test_edit_negative_branches_keep_expected_references(
+    edit_model_and_tokenizer: tuple[NEOChatModel, PreTrainedTokenizerFast],
+    cfg_scale: float,
+    img_cfg_scale: float,
+    negative_reference_counts: list[int],
+) -> None:
+    model, _ = edit_model_and_tokenizer
+    queries = build_it2i_queries(
+        model, "edit", [(32, 32)] * 2, cfg_scale, img_cfg_scale, "watermark"
+    )
+    assert "watermark" not in queries[0]
+    assert queries[0].count("<IMG_CONTEXT>") == 2
+    assert len(queries) == 1 + len(negative_reference_counts)
+    for query, reference_count in zip(
+        queries[1:], negative_reference_counts, strict=True
+    ):
+        assert "watermark" in query
+        assert query.count("<IMG_CONTEXT>") == reference_count
+
+
 @pytest.mark.parametrize("budget_offset_bytes", [-1, 0])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_edit_prefix_memory_budget_boundary(

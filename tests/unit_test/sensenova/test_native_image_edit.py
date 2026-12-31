@@ -275,6 +275,7 @@ def test_edit_parameters_reach_each_sequential_output(
         width=64,
         height=32,
         img_cfg_scale="1.5",
+        negative_prompt="watermark",
         seed=7,
         num_outputs_per_prompt=output_count,
         generator_device="cpu",
@@ -305,6 +306,7 @@ def test_edit_parameters_reach_each_sequential_output(
         assert edit.call_args.args[3] is request.condition_image
         assert edit.call_args.kwargs["memory_budget_bytes"] == 4096
         assert edit.call_args.kwargs["img_cfg_scale"] == 1.5
+        assert edit.call_args.kwargs["negative_prompt"] == "watermark"
         assert edit.call_args.kwargs["image_size"] == (64, 32)
         assert edit.call_args.kwargs["seed"] == 7 + output_index
         assert output.output[0].shape == (3, 32, 64)

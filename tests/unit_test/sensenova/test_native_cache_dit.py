@@ -139,11 +139,13 @@ def generation_request(
     num_inference_steps: int = STEPS,
     guidance_scale: float = 4.0,
     img_cfg_scale: float = 1.0,
+    negative_prompt: str | None = None,
     edit: bool = False,
     prompts: tuple[str, ...] = ("a red apple",),
 ) -> Req:
     sampling = SenseNovaU1SamplingParams(
         prompt=prompts[0],
+        negative_prompt=negative_prompt,
         image_path="reference.png" if edit else None,
         width=64,
         height=64,
@@ -220,15 +222,22 @@ def view_calls(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     [
         ({"guidance_scale": 4.0}, 2),
         ({"guidance_scale": 1.0}, 1),
-        ({"guidance_scale": 4.0, "prompts": ("a red apple", "a blue sky")}, 2),
-        ({"guidance_scale": 4.0, "edit": True}, 2),
+        (
+            {
+                "guidance_scale": 4.0,
+                "prompts": ("a red apple", "a blue sky"),
+                "negative_prompt": "watermark",
+            },
+            2,
+        ),
+        ({"guidance_scale": 4.0, "edit": True, "negative_prompt": "watermark"}, 2),
         ({"guidance_scale": 1.0, "edit": True}, 1),
     ],
 )
 def test_mounted_cache_runs_only_denoising_steps_and_keeps_output(
     monkeypatch: pytest.MonkeyPatch,
     new_stage: StageFactory,
-    request_options: dict[str, float | bool | tuple[str, ...]],
+    request_options: dict[str, float | bool | str | tuple[str, ...]],
     branch_count: int,
 ) -> None:
     """Prefix passes bypass the cache, and a cache that skips nothing changes no pixel."""

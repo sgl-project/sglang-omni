@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from argparse import Namespace
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -142,6 +143,7 @@ def test_native_generation_preserves_request_and_output(
     )
     sampling_params = SenseNovaU1SamplingParams(
         prompt="a red apple",
+        negative_prompt="watermark",
         width=64,
         height=64,
         num_inference_steps=2,
@@ -162,6 +164,7 @@ def test_native_generation_preserves_request_and_output(
     sampling_params.apply_request_extra(request)
     output = stage.forward(request, None)
     generation_arguments = model.t2i_generate.call_args.kwargs
+    assert generation_arguments["negative_prompt"] == "watermark"
     assert generation_arguments["seed"] == 42
     assert generation_arguments["image_size"] == (64, 64)
     assert generation_arguments["think_mode"] is True
@@ -716,6 +719,23 @@ def test_invalid_sampling_values_are_rejected(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         SenseNovaU1SamplingParams(**overrides)
+
+
+def test_negative_prompt_cli_override() -> None:
+    cli_args = SenseNovaU1SamplingParams.get_cli_args(
+        Namespace(negative_prompt="watermark")
+    )
+    assert SenseNovaU1SamplingParams(**cli_args).negative_prompt == "watermark"
+
+
+@pytest.mark.parametrize(
+    "negative_prompt", [123, ["blur"], "<image>", "<img>", "</img>", "<IMG_CONTEXT>"]
+)
+def test_invalid_negative_prompt_is_rejected(
+    negative_prompt: str | int | list[str],
+) -> None:
+    with pytest.raises(ValueError, match="negative_prompt"):
+        SenseNovaU1SamplingParams(negative_prompt=negative_prompt)
 
 
 @pytest.mark.parametrize("think_mode", [False, True])
