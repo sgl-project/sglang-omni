@@ -1,6 +1,7 @@
 """Spoken interruptions measured against the page, including changes with no action reply."""
 
 import asyncio
+import wave
 from array import array
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,9 +12,12 @@ import pytest
 from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.requests import LineImages, start_turn
+from gateway.executor.tabs import Tabs
 from gateway.session import gateway, routing
-from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, measure, report
-from playwright.async_api import Error, async_playwright
+from gateway.session.speech import MIC_RATE
+from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, main, measure, report
+from patching import patched
+from playwright.async_api import Error, Page, async_playwright
 
 
 def test_an_in_flight_click_changes_the_page_without_an_action_reply() -> None:
@@ -226,6 +230,41 @@ def test_only_asr_replies_and_clicks_after_the_trigger_are_delayed(
         ]
 
     asyncio.run(check())
+
+
+def test_replay_model_handles_early_and_final_judgments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clip = tmp_path / "clip.wav"
+    with wave.open(str(clip), "wb") as audio:
+        audio.setparams((1, 2, MIC_RATE, 0, "NONE", ""))
+        audio.writeframes(SILENCE)
+    url = "http://replay/v1"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["interrupt_run.py", str(clip), "--base-url", url + "/", "--model", "replay"],
+    )
+    monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def judge_words(page: Page, *args: object, **kwargs: object) -> dict:
+        trial = Trial(asyncio.Event())
+        trial.tabs = Tabs([page])
+        async with trial.http:
+            await trial.first_words.judge("Hi")
+            await trial.route_during_task(
+                "Hi Sam", asyncio.current_task(), asyncio.Event()
+            )
+        return {}
+
+    monkeypatch.setattr("interrupt_run.measure", judge_words)
+    with (
+        patch("interrupt_run.async_playwright") as playwright,
+        patched("session", "judge_for_task", return_value="ignore") as judge,
+    ):
+        playwright.return_value.__aenter__.return_value = AsyncMock()
+        asyncio.run(main())
+    targets = [call.args[1:3] for call in judge.await_args_list]
+    assert targets == [(url, "replay"), (url, "replay")]
 
 
 def test_a_cancelled_click_can_still_check_the_box(
