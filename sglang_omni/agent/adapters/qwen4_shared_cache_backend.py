@@ -18,6 +18,7 @@ import asyncio
 import importlib.util
 import logging
 import os
+import sys
 from collections.abc import Sequence
 from types import ModuleType
 from typing import Protocol
@@ -86,6 +87,7 @@ def load_official_qwen4_module(model_path: str) -> ModuleType:
     else:
         pass
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
