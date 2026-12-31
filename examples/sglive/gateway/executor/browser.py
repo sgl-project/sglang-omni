@@ -2018,10 +2018,15 @@ class BrowserActions:
         if not DESKTOP:
             await asyncio.shield(releases)
 
+    async def pause(self, seconds: float) -> None:
+        """Sleeps, but no longer than until words for the request are heard."""
+        with suppress(TimeoutError):
+            await asyncio.wait_for(self.has_unseen_words.wait(), seconds)
+
     async def wait_still(self) -> None:
         """Waits until the screen stops moving; when waits before it brought nothing, first for something to happen."""
         if CLIENT or not DESKTOP:
-            await asyncio.sleep(1.5)
+            await self.pause(1.5)
             return
         # Note (Jiaxin Deng): from the screen the model saw, as it may have changed while the model was writing wait. Decoded
         # like the looks that follow, or on a Mac the JPEG encoding alone would count as a change.
@@ -2031,7 +2036,7 @@ class BrowserActions:
             happened = await self.something_happens(seen, limit_s)
         else:
             happened = not looks_same(await self.until_still(), seen)
-        if happened or not self.may_act.is_set():
+        if happened or self.has_unseen_words.is_set() or not self.may_act.is_set():
             self.quiet_waits = 0
         else:
             self.quiet_waits += 1
@@ -2047,8 +2052,11 @@ class BrowserActions:
             and self.may_act.is_set()
             and not self.stopped.is_set()
         ):
-            await asyncio.sleep(WATCH_POLL_S)
-            now = ScreenSample(await self.screenshot())
+            await self.pause(WATCH_POLL_S)
+            if self.has_unseen_words.is_set():
+                return True
+            else:
+                now = ScreenSample(await self.screenshot())
             if len(self.clarifications) > told:
                 return True
             elif not looks_same(now, last, 1.5):
@@ -2081,10 +2089,13 @@ class BrowserActions:
 
     async def until_still(self) -> ScreenSample:
         """The screen once it rests, after 0.5 s to 3 s."""
-        await asyncio.sleep(0.5)
+        await self.pause(0.5)
         last = ScreenSample(await self.screenshot())
         for _ in range(10):
-            await asyncio.sleep(0.25)
+            if self.has_unseen_words.is_set():
+                return last
+            else:
+                await self.pause(0.25)
             shot = last.next_sample(await self.screenshot())
             # Note (Jiaxin Deng): a fight's particles alone move 0.4-0.5 between two shots; an attack moves 2 or more.
             if looks_same(shot, last, 1.5):

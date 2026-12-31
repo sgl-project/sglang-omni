@@ -880,3 +880,99 @@ def test_words_reply_to_a_question_only_when_they_are_also_said_to_the_agent(
             assert [is_who for is_who, _ in asked] == [False]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("yes", True),
+        ("Yes.", True),
+        ("no", False),
+        ("yes and no", None),
+        ("", None),
+    ],
+)
+def test_only_a_clear_yes_counts_as_yes(answer: str, expected: bool | None) -> None:
+    asked: list[dict] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content))
+        choice = {"message": {"content": answer}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", ["take minutes of this call"]
+            if expected is None:
+                with pytest.raises(ValueError):
+                    await router.is_listening_task(*request)
+            else:
+                assert await router.is_listening_task(*request) is expected
+            step = "click Submit", ["make it 40"]
+            assert await router.is_still_right(*request, *step) is bool(expected)
+
+    asyncio.run(run())
+    assert "take minutes of this call" in asked[0]["messages"][1]["content"]
+    told = asked[1]["messages"][1]["content"]
+    assert all(
+        part in told
+        for part in ("take minutes of this call", "click Submit", "make it 40")
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "finish_reason"), [("", "stop"), ("stop", "length"), ("hm", "stop")]
+)
+def test_an_unclear_answer_about_words_for_a_listening_task_is_no_verdict(
+    content: str, finish_reason: str
+) -> None:
+    choices = [{"finish_reason": finish_reason}]
+    listening = (*router.TASK_WORDS, "heard")
+    assert router.task_verdict(content, choices, listening) is None
+
+
+@pytest.mark.parametrize("is_listening", [True, False])
+def test_a_stop_as_the_last_sentence_counts_in_every_task(is_listening: bool) -> None:
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)["messages"][1]["content"]
+        whole = "heard" if is_listening else "ignore"
+        content = "stop" if "Said just before" in asked else whole
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": content}}]}
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            words = "Number nine, please. Right, leave the rest to me."
+            request = http, "http://model/v1", "model", words, ["Check all"]
+            verdict = await router.judge_for_task(
+                *request, [], "", "", is_listening=is_listening
+            )
+            assert verdict == "stop"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("is_listening", [True, False])
+def test_only_a_listening_task_can_get_heard(is_listening: bool) -> None:
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(json.loads(request.content)["messages"][0]["content"])
+        choice = {"message": {"content": "heard"}}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as http:
+            request = http, "http://model/v1", "model", "go on", ["Check all"]
+            judging = router.judge_for_task(
+                *request, [], "", "", is_listening=is_listening
+            )
+            if is_listening:
+                assert await judging == "heard"
+            else:
+                with pytest.raises(ValueError):
+                    await judging
+
+    asyncio.run(run())
+    assert (router.HEARD_RULE in asked[0]) is is_listening

@@ -199,6 +199,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # The running screen task: the user's own words, oldest first, and its actions. Empty for any other task.
         self.task_words: list[str] = []
         self.task_actions: list[str] = []
+        # Whether the running task works with what is heard, judged once from task_words. None for a task that cannot.
+        self.listening: asyncio.Task[bool | None] | None = None
         # What the task did, without the actions that failed.
         self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
@@ -913,6 +915,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.task = self.task_text = self.task_request = self.task_event = None
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
+        self.drop_listening()
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None

@@ -11,7 +11,7 @@ import os
 import re
 import time
 from contextlib import AsyncExitStack, aclosing, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic, monotonic_ns
 from typing import Awaitable, Callable, Protocol
@@ -46,6 +46,7 @@ from gateway.executor.checks import (
     APPROVE_ALL,
     DropdownOpen,
     NeedlessMark,
+    NewWords,
     PageChecks,
     SpeechCheck,
     Unanswered,
@@ -55,6 +56,7 @@ from gateway.executor.model import (
     CLICK_FORMAT,
     COMMAND_FORMAT,
     REQUEST,
+    HeardWords,
     ModelCalls,
     RejectedLine,
     list_rows,
@@ -246,6 +248,9 @@ class HearsWords(Protocol):
         pass
 
 
+StillRight = Callable[[str, list[str]], Awaitable[bool]]
+
+
 class Ask(Protocol):
     async def __call__(self, text: str) -> str:
         pass
@@ -313,6 +318,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # Waits for the verdict on words being spoken before a step that cannot be undone: for a bounded time, or until
     # the verdict when told that the step sends, deletes or pays.
     hear_out: HearOut | None = field(default=None, init=False)
+    # Waits for the verdict on all that has been said up to now.
+    until_judged: Callable[[], Awaitable[None]] | None = field(default=None, init=False)
     # A send, deletion, payment or POST can still be stopped during the final page read.
     hears_words: HearsWords | None = field(default=None, init=False)
     # Whether the request is in Chinese. The task also holds the session so far, so the session says it.
@@ -399,6 +406,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     page_lines: list[str] | None = field(default=None, init=False)
     # Total rounds and clicks per round, set before may_act opens, even on speculative runs.
     click_count: tuple[int, int] | None = None
+    # Whether the request works with what is heard while it runs; only then are the words below shown to the model.
+    is_listening: bool = False
+    heard: list[HeardWords] = field(default_factory=list)
+    # Set from when words are heard until a step's prompt has them.
+    has_unseen_words: asyncio.Event = field(default_factory=asyncio.Event)
+    # How many of the heard words the step decided last is known to be right with.
+    heeded: int = field(default=0, init=False)
+    # Whether a step decided before the words is still right; without it such a step is always decided again.
+    still_right: StillRight | None = field(default=None, kw_only=True)
     # Empty unless another complete group is requested and its first round has been observed.
     expected_clicks: tuple[tuple[int, int, str], ...] = field(default=(), init=False)
 
@@ -411,6 +427,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     @property
     def page(self) -> Page:
         return self.tabs.page
+
+    def hear(self, text: str, ended_at: float) -> HeardWords:
+        """Takes words that the request works with: the run goes on, and its next step sees them."""
+        words = HeardWords(text, ended_at)
+        self.take_words([words])
+        return words
+
+    def take_words(self, heard: list[HeardWords]) -> None:
+        """Adds words that this or another run of the task heard."""
+        if heard:
+            self.heard += [replace(words) for words in heard]
+            self.has_unseen_words.set()
+        else:
+            pass
+
+    def untold_words(self) -> list[HeardWords]:
+        """The words that no step has had yet."""
+        return [words for words in self.heard if words.after is None]
+
+    async def has_missed_words(self) -> bool:
+        """Whether the last reply was written without words that were heard, or are being said, for the request."""
+        if self.is_listening and self.until_judged is not None:
+            await self.until_judged()
+        else:
+            pass
+        return self.has_unseen_words.is_set()
 
     def adaptive_wait_enabled(self) -> bool:
         return EVENT_DRIVEN and (not DESKTOP or MACOS) and STYLE == "line"
@@ -1574,6 +1616,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # Note (Jiaxin Deng): type replaces the focused field, so this one would erase the text before it.
                             break
+                        elif (
+                            self.has_unseen_words.is_set()
+                            and calls
+                            and action["action"] != "done"
+                        ):
+                            # The first action always goes ahead, or steady speech would stop a slow model from ever acting.
+                            break
                         else:
                             calls.append(call)
                             # Only the first part of a long text says how it is entered.
@@ -2065,6 +2114,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             action["answer"] = guessed
                         if action["action"] in ("done", "ignore"):
                             await accept()
+                            if await self.has_missed_words():
+                                history.append(
+                                    f"{action['action']}   NOT YET: new words were heard first"
+                                )
+                                communication_history_count += 1
+                                results.append(history[-1])
+                                communication_results += 1
+                                break
+                            else:
+                                pass
                             event = {
                                 "type": "done",
                                 "status": (
@@ -2267,8 +2326,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                                 return None
-                        except (DropdownOpen, NeedlessMark) as exc:
-                            if isinstance(exc, DropdownOpen):
+                        except (DropdownOpen, NeedlessMark, NewWords) as exc:
+                            if not isinstance(exc, NeedlessMark):
                                 self.forget_press(action)
                                 history.append(f"SKIPPED: {planned}. {exc}")
                                 message = str(exc)

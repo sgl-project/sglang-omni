@@ -845,6 +845,31 @@ RESUME_QUESTION_RULE = (
     'Answer resume only for clear permission to continue that task unchanged, such as "continue", "yeah" or "继续吧". '
     "Answer stop if the user declines, change for a correction or retry, and ignore for an uncertain answer or side conversation."
 )
+# Added only for a task that listens, so every other task keeps its prompt.
+HEARD_RULE = (
+    "\nThis task works with what is heard while it runs, so there is one more answer, and it is the usual one here: heard.\n"
+    "heard: words that this task listens for or works with, whoever says them and in whatever form: speech from a call, a "
+    "video, a game, an announcer or a customer, also when it is a request, a correction or a command to stop something "
+    "there. The agent gets them and goes on with the same task.\n"
+    "The agent is called SGLive or 小助手. Words that speak to it by that name are the user's instruction to it and never "
+    "heard: stop if they end the task, change if they say how to do it. Words that only talk about it are heard.\n"
+    "stop still ends the task when the user gives up the task itself. When you cannot tell whether a stop is for the agent "
+    "or part of what the task listens to, answer stop. change is only for new instructions to the agent about the task."
+)
+LISTENING_PROMPT = (
+    "An agent does a task on the user's computer while a microphone hears the room and the computer's own sound. Judge "
+    "only by the user's words whether the agent has to hear what people say while it works, in any step of the task, to know "
+    "what to do or when: to write it down, answer it, follow it or wait for it (take notes of this call, press Accept when "
+    "they call my number, 他说开始就点开始, do what the teacher reads out). It does not have to if the words were said before "
+    "the task, or if the task only plays, opens, searches or sends sound, music or a call. Answer with one word: yes or "
+    "no. When it is unclear, answer no."
+)
+STILL_RIGHT_PROMPT = (
+    "An agent works on a task with what it hears. It has decided on its next step but has not done it yet, and now new words "
+    "were heard. Answer yes if the words leave that step right: they are about something else, or they want it as well. Answer "
+    "no if they change, correct, delay or forbid it, or ask for something else first. When it is unclear, answer no. Reply with "
+    "one word: yes or no."
+)
 PAUSED_TASK_VERDICT = re.compile(
     r'\s*(?:([a-z]+)[.!。]?|\{\s*"tool"\s*:\s*"([a-z]+)"\s*\})\s*'
 )
@@ -929,16 +954,17 @@ async def judge_for_task(
     asked: str | None = None,
     talk_before: str | None = None,
     to_agent: bool = False,
+    is_listening: bool = False,
     request_options: RequestOptions | None = None,
 ) -> str:
-    """Classify words against the task and what it has asked the user, if anything.
+    """Classify words against the task and what it has asked the user, if anything. Only a task that listens can get heard.
 
     talk_before: the part heard just before these words, which was judged as talk among people.
     to_agent: a change also needs a second reading, of who the words are said to, to name the agent; "unsure" when it
     does not. That reading raises like the first when it fails, so words are never taken for a reply without it.
 
     Raises ValueError when the model gives no usable verdict twice: that is not an ignore, as the words may be a stop.
-    "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
+    "unsure" when the words as a whole are an ignore or heard and their last sentence is a change, or by itself a stop.
     """
     context = (task_words, actions, screen, vocabulary, reasoning)
     if to_agent:
@@ -978,6 +1004,10 @@ async def judge_for_task(
     else:
         pass
     earlier, last = split_last_sentence(text)
+    if is_listening:
+        prompt, allowed = TASK_PROMPT + HEARD_RULE, (*TASK_WORDS, "heard")
+    else:
+        prompt, allowed = TASK_PROMPT, TASK_WORDS
     if asked:
         opening = f'The task waits for the user\'s reply to: "{asked}". Words that reply to it are a change.\n'
     else:
@@ -995,7 +1025,7 @@ async def judge_for_task(
             http,
             base_url,
             model,
-            TASK_PROMPT,
+            prompt,
             f'{opening}Heard now: "{text}"',
             *context,
             resume_question=resume_question,
@@ -1028,7 +1058,7 @@ async def judge_for_task(
                 http,
                 base_url,
                 model,
-                TASK_PROMPT,
+                prompt,
                 words,
                 *context,
                 **request_options_kwargs(request_options),
@@ -1036,11 +1066,11 @@ async def judge_for_task(
             if words
             else whole()
         )
-        return task_verdict(*answer)
+        return task_verdict(*answer, allowed)
 
     def decide(verdicts: list[str | None]) -> str | None:
         verdict, last_verdict, alone_verdict = verdicts
-        if verdict not in (None, "ignore", PENDING):
+        if verdict not in (None, "ignore", "heard", PENDING):
             return verdict
         elif verdict == PENDING:
             return None
@@ -1060,7 +1090,7 @@ async def judge_for_task(
             # A reading that failed may have been the one that acts.
             return None
         else:
-            return "ignore"
+            return verdict
 
     failure: Exception = ValueError("The router gave no verdict on words during a task")
     for _ in range(2):
@@ -1100,10 +1130,67 @@ def answer_after_thinking(content: str) -> str:
     return after_thinking(ActionText().feed(content))
 
 
-def task_verdict(content: str, choices: list[dict]) -> str | None:
+async def is_listening_task(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    task_words: list[str],
+    reasoning: str | None = None,
+    *,
+    request_options: RequestOptions | None = None,
+) -> bool:
+    """Whether the user's own words ask to work with what is heard during the task.
+
+    Raises ValueError without a clear answer: taken for a no, the yes of a caller would approve a payment.
+    """
+    said = "\n".join(f'- "{words}"' for words in task_words)
+    messages = [
+        {"role": "system", "content": LISTENING_PROMPT},
+        {"role": "user", "content": f"The task, in the user's words:\n{said}"},
+    ]
+    content, choices = await ask_for_word(
+        http, base_url, model, messages, reasoning, request_options
+    )
+    words = re.findall(r"[a-z]+", content)
+    if choices[0].get("finish_reason") == "length" or words not in (["yes"], ["no"]):
+        raise ValueError("The model did not say whether the task listens")
+    else:
+        return words == ["yes"]
+
+
+async def is_still_right(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    task_words: list[str],
+    step: str,
+    heard: list[str],
+    reasoning: str | None = None,
+    *,
+    request_options: RequestOptions | None = None,
+) -> bool:
+    """Whether a step that was decided before these words were heard should still be done. Anything but a clear yes is no."""
+    task = "\n".join(f'- "{words}"' for words in task_words)
+    new = "\n".join(f'- "{words}"' for words in heard)
+    messages = [
+        {"role": "system", "content": STILL_RIGHT_PROMPT},
+        {
+            "role": "user",
+            "content": f"The task, in the user's words:\n{task}\nThe next step: {step}\nThe new words:\n{new}",
+        },
+    ]
+    content, _ = await ask_for_word(
+        http, base_url, model, messages, reasoning, request_options
+    )
+    return re.findall(r"[a-z]+", content) == ["yes"]
+
+
+def task_verdict(
+    content: str, choices: list[dict], allowed: tuple[str, ...] = TASK_WORDS
+) -> str | None:
     """None for an answer that is cut off, empty, or names several verdicts without leading with one."""
     words = re.findall(r"[a-z]+", content)
-    found = {word for word in words if word in TASK_WORDS}
+    found = {word for word in words if word in allowed}
     if not found or choices[0].get("finish_reason") == "length":
         return None
     elif words[0] in found:
@@ -1142,6 +1229,28 @@ async def ask_about_task(
     else:
         pass
     said = "\n".join(f'- "{words}"' for words in task_words)
+    messages = [
+        {"role": "system", "content": prompt},
+        {
+            "role": "user",
+            "content": f"The current task, in the user's words, oldest first:\n{said}\n"
+            f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+            f"{screen}\n{heard}",
+        },
+    ]
+    return await ask_for_word(
+        http, base_url, model, messages, reasoning, request_options
+    )
+
+
+async def ask_for_word(
+    http: httpx.AsyncClient,
+    base_url: str,
+    model: str,
+    messages: list[dict],
+    reasoning: str | None,
+    request_options: RequestOptions | None,
+) -> tuple[str, list[dict]]:
     body = {
         "model": model,
         "max_tokens": 300,
@@ -1149,15 +1258,7 @@ async def ask_about_task(
         **({} if model_profile(model).anthropic_api else {"temperature": 0}),
         # Note (Jiaxin Deng): the executor's steps carry no priority, and SGLang puts any number, even 0, before them.
         **({"priority": 100} if not model_profile(model).anthropic_api else {}),
-        "messages": [
-            {"role": "system", "content": prompt},
-            {
-                "role": "user",
-                "content": f"The current task, in the user's words, oldest first:\n{said}\n"
-                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
-                f"{screen}\n{heard}",
-            },
-        ],
+        "messages": messages,
     }
     reasoning = reasoning or least_reasoning(model, request_options)
     body = with_reasoning(body, reasoning, base_url, request_options)
