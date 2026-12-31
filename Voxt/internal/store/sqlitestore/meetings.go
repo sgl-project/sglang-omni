@@ -71,18 +71,15 @@ func (r *meetingsRepo) UpdateMeeting(ctx context.Context, m store.Meeting) error
 	if m.Speakers == "" {
 		m.Speakers = "{}"
 	}
-	if m.Chat == "" {
-		m.Chat = "[]"
-	}
 	res, err := r.db.Execute(ctx,
-		`UPDATE meetings SET id = ?, created_at = ?, ended_at = ?, status = ?, mode = ?, title = ?, duration_ms = ?,
+		`UPDATE meetings SET id = ?, created_at = ?, ended_at = ?, status = ?, mode = ?, duration_ms = ?,
 asr_model = ?, diar_model = ?, llm_model = ?,
 speakers = CASE WHEN status = 'recording' THEN json_patch(?, speakers) ELSE speakers END,
-summary = ?, chat = ?, audio = ?, audio_until = ?,
+audio = ?, audio_until = ?,
 voice_inputs = CASE WHEN status = 'recording' THEN ? ELSE voice_inputs END
 WHERE seq = ?`,
-		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.Title, m.DurationMS,
-		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Summary, m.Chat, m.Audio, untilMS(m.AudioUntil), m.VoiceInputs, m.Seq)
+		m.ID, m.CreatedAt.UnixMilli(), ms(m.EndedAt), string(m.Status), string(m.Mode), m.DurationMS,
+		m.ASRModel, m.DiarModel, m.LLMModel, m.Speakers, m.Audio, untilMS(m.AudioUntil), m.VoiceInputs, m.Seq)
 	if err != nil {
 		return wrap("meeting "+m.ID, err)
 	}
@@ -93,11 +90,23 @@ WHERE seq = ?`,
 }
 
 // SetMeetingContext writes only the context: UpdateMeeting saves snapshots
-// read earlier (the end of a recording, a summary) and would undo an edit.
+// read earlier (the end of a recording, a final pass) and would undo an edit.
 func (r *meetingsRepo) SetMeetingContext(ctx context.Context, id, text string) error {
-	res, err := r.db.Execute(ctx, `UPDATE meetings SET context = ? WHERE id = ?`, text, id)
+	return r.setColumns(ctx, id, `context = ?`, text)
+}
+
+func (r *meetingsRepo) SetMeetingSummary(ctx context.Context, id, title, summary string) error {
+	return r.setColumns(ctx, id, `title = ?, summary = ?`, title, summary)
+}
+
+func (r *meetingsRepo) SetMeetingChat(ctx context.Context, id, chat string) error {
+	return r.setColumns(ctx, id, `chat = ?`, chat)
+}
+
+func (r *meetingsRepo) setColumns(ctx context.Context, id, set string, values ...any) error {
+	res, err := r.db.Execute(ctx, `UPDATE meetings SET `+set+` WHERE id = ?`, append(values, id)...)
 	if err != nil {
-		return wrap("meeting context", err)
+		return wrap("meeting "+id, err)
 	}
 	if res.Changes == 0 {
 		return fmt.Errorf("meeting %s: %w", id, core.ErrNotFound)

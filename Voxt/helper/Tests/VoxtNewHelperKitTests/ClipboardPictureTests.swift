@@ -21,7 +21,7 @@ final class ClipboardPictureTests: XCTestCase {
     let png = UTType.png.identifier, text = UTType.utf8PlainText.identifier
 
     private func decode(types: [String], data: [String: Data], file: URL?, maxSide: Int) async -> CGImage? {
-        await ClipboardPicture.image(types: types, file: file, maxSide: maxSide) { data[$0] }.image
+        await ClipboardPicture.image(types: types, file: file, maxSide: maxSide) { data[$0] }
     }
 
     func testCopiedImage() async {
@@ -42,40 +42,6 @@ final class ClipboardPictureTests: XCTestCase {
 
         let preferred = await decode(types: types, data: [png: validPNG, tiff: validTIFF], file: nil, maxSide: 1600)
         XCTAssertEqual(preferred.map { [$0.width, $0.height] }, [40, 20])
-    }
-
-    func testFallsBackFromOversizePNGToTIFF() async {
-        let tiff = UTType.tiff.identifier
-        let oversizedPNG = imageData(40001, 1000)
-        let validTIFF = imageData(30, 60, type: .tiff)
-        let result = await ClipboardPicture.image(types: [png, tiff], file: nil, maxSide: 1600) { type in
-            type == UTType.png.identifier ? oversizedPNG : validTIFF
-        }
-        XCTAssertEqual(result.image.map { [$0.width, $0.height] }, [30, 60])
-        XCTAssertFalse(result.tooLarge)
-        let selection = ClipboardPicture.imageForCopiedSelection(
-            types: [text, png, tiff],
-            data: [png: imageData(40001, 1000), tiff: imageData(30, 60, type: .tiff)],
-            file: nil, maxSide: 1600, text: "caption [Image]"
-        )
-        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [30, 60])
-    }
-
-    func testFallsBackFromByteOversizeTIFFToWebP() async {
-        let tiff = UTType.tiff.identifier, webp = UTType.webP.identifier
-        let oversizedTIFF = imageData(6000, 4000, type: .tiff)
-        XCTAssertGreaterThan(oversizedTIFF.count, 32 << 20)
-        let validWebP = Data(base64Encoded: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")!
-        let result = await ClipboardPicture.image(types: [tiff, webp], file: nil, maxSide: 1600) { type in
-            type == tiff ? oversizedTIFF : validWebP
-        }
-        XCTAssertEqual(result.image.map { [$0.width, $0.height] }, [1, 1])
-        XCTAssertFalse(result.tooLarge)
-        let selection = ClipboardPicture.imageForCopiedSelection(
-            types: [text, tiff, webp], data: [tiff: oversizedTIFF, webp: validWebP],
-            file: nil, maxSide: 1600, text: "caption [Image]"
-        )
-        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [1, 1])
     }
 
     func testImageSelectionPlaceholderUsesCopiedImageOnlyWhenPresent() {
@@ -124,54 +90,32 @@ final class ClipboardPictureTests: XCTestCase {
             XCTAssertEqual(type, UTType.png.identifier)
             return validPNG
         }
-        XCTAssertEqual(preferred.image?.width, 40)
+        XCTAssertEqual(preferred?.width, 40)
         let fallback = await ClipboardPicture.image(types: types, file: nil, maxSide: 1600) { type in
             type == tiff ? validTIFF : nil
         }
-        XCTAssertEqual(fallback.image?.width, 30)
+        XCTAssertEqual(fallback?.width, 30)
     }
 
-    func testRejectsSourceBytesAbove32MiB() async {
-        let bytes = imageData(6000, 4000, type: .tiff)
-        XCTAssertGreaterThan(bytes.count, 32 << 20)
-        let result = await ClipboardPicture.image(types: [UTType.tiff.identifier], file: nil, maxSide: 1600) { _ in bytes }
-        XCTAssertNil(result.image, "a valid image over the source byte limit is rejected before decoding")
-        XCTAssertTrue(result.tooLarge)
-    }
-
-    func testRejectsSourcePixelsAbove40MP() async {
-        let bytes = imageData(40001, 1000)
-        let result = await ClipboardPicture.image(types: [png], file: nil, maxSide: 1600) { _ in bytes }
-        XCTAssertNil(result.image, "a valid image over the source pixel limit is rejected before decoding")
-        XCTAssertTrue(result.tooLarge)
-    }
-
-    func testRejectsCopiedFileAbove32MiB() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let pic = dir.appendingPathComponent("huge.tiff")
-        try imageData(6000, 4000, type: .tiff).write(to: pic)
-        let result = await ClipboardPicture.image(types: [UTType.fileURL.identifier], file: pic, maxSide: 1600) { _ in nil }
-        XCTAssertNil(result.image, "a copied file over the source byte limit is rejected before decoding")
-        XCTAssertTrue(result.tooLarge)
-    }
-
-    func testCopiedSelectionRejectsOversizeSources() async throws {
+    func testTakesPicturesOfAnySize() async throws {
         let tiff = UTType.tiff.identifier
-        let bytes = imageData(6000, 4000, type: .tiff)
+        let bytes = imageData(6000, 4000, type: .tiff) // over 32 MiB
         XCTAssertGreaterThan(bytes.count, 32 << 20)
-        XCTAssertNil(ClipboardPicture.imageForCopiedSelection(types: [text, tiff], data: [tiff: bytes], file: nil, maxSide: 1600, text: "[Image]"))
-
-        let pixels = imageData(40001, 1000)
-        XCTAssertNil(ClipboardPicture.imageForCopiedSelection(types: [text, png], data: [png: pixels], file: nil, maxSide: 1600, text: "[Image]"))
+        let pixels = imageData(8000, 5001) // over 40 megapixels
+        let copied = await decode(types: [tiff], data: [tiff: bytes], file: nil, maxSide: 1600)
+        XCTAssertEqual(copied.map(\.width), 1600)
+        let many = await decode(types: [png], data: [png: pixels], file: nil, maxSide: 1600)
+        XCTAssertEqual(many.map(\.width), 1600)
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let pic = dir.appendingPathComponent("huge.tiff")
         try bytes.write(to: pic)
-        XCTAssertNil(ClipboardPicture.imageForCopiedSelection(types: [UTType.fileURL.identifier], data: [:], file: pic, maxSide: 1600, text: "[Image]"))
+        let file = await decode(types: [UTType.fileURL.identifier], data: [:], file: pic, maxSide: 1600)
+        XCTAssertEqual(file.map(\.width), 1600)
+        let selection = ClipboardPicture.imageForCopiedSelection(types: [text, tiff], data: [tiff: bytes], file: nil, maxSide: 1600, text: "[Image]")
+        XCTAssertEqual(selection.map(\.width), 1600)
     }
 
     func testCopiedWebPOnly() async {
@@ -194,8 +138,7 @@ final class ClipboardPictureTests: XCTestCase {
         await expectNoImage(types: [text, png], data: [png: imageData(10, 10)], file: nil, maxSide: 1600,
                      "text with a picture of itself (a spreadsheet range)")
         let broken = await ClipboardPicture.image(types: [png], file: nil, maxSide: 1600) { _ in Data("not a png".utf8) }
-        XCTAssertNil(broken.image, "broken data")
-        XCTAssertFalse(broken.tooLarge, "an unreadable image is not an oversized image")
+        XCTAssertNil(broken, "broken data")
     }
 
     func testCopiedFile() async throws {
@@ -210,7 +153,48 @@ final class ClipboardPictureTests: XCTestCase {
         let img = await decode(types: finder, data: [:], file: pic, maxSide: 1600)
         XCTAssertEqual(img.map { [$0.width, $0.height] }, [30, 60], "an image file")
         let unreadable = await ClipboardPicture.image(types: finder, file: doc, maxSide: 1600) { _ in nil }
-        XCTAssertNil(unreadable.image, "a text file: not its icon")
-        XCTAssertFalse(unreadable.tooLarge, "a non-image file is not an oversized image")
+        XCTAssertNil(unreadable, "a text file: not its icon")
+    }
+
+    func testUnreadableImageFileFallsBackToClipboardTIFF() async throws {
+        let tiff = UTType.tiff.identifier
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pic = dir.appendingPathComponent("copied.tiff")
+        try imageData(10, 10, type: .tiff).write(to: pic)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: pic.path)
+        XCTAssertThrowsError(try Data(contentsOf: pic), "the fixture must really be unreadable")
+
+        let clipboard = imageData(30, 60, type: .tiff)
+        let types = [UTType.fileURL.identifier, tiff]
+        let result = await ClipboardPicture.image(types: types, file: pic, maxSide: 1600) { type in
+            type == tiff ? clipboard : nil
+        }
+        XCTAssertEqual(result.map { [$0.width, $0.height] }, [30, 60])
+
+        let selection = ClipboardPicture.imageForCopiedSelection(
+            types: [text, tiff], data: [tiff: clipboard], file: pic, maxSide: 1600, text: "[Image]"
+        )
+        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [30, 60])
+    }
+
+    func testReadableImageFileStillWinsOverClipboardData() async throws {
+        let tiff = UTType.tiff.identifier
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pic = dir.appendingPathComponent("copied.png")
+        try imageData(40, 20).write(to: pic)
+        let clipboard = imageData(30, 60, type: .tiff)
+        let types = [UTType.fileURL.identifier, tiff]
+        let result = await ClipboardPicture.image(types: types, file: pic, maxSide: 1600) { type in
+            type == tiff ? clipboard : nil
+        }
+        XCTAssertEqual(result.map { [$0.width, $0.height] }, [40, 20])
+        let selection = ClipboardPicture.imageForCopiedSelection(
+            types: [text, tiff], data: [tiff: clipboard], file: pic, maxSide: 1600, text: "[Image]"
+        )
+        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [40, 20])
     }
 }

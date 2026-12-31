@@ -18,6 +18,18 @@ import (
 
 // boxVoiceLine is the recognised instruction, live or kept for a resend.
 func (a *app) boxVoiceLine() string {
+	if a.box.held == "" {
+		return a.boxLiveLine()
+	}
+	live := ""
+	if a.boxHearing() {
+		live = a.boxLiveLine()
+	}
+	return strings.TrimSpace(a.box.held + "\n" + live)
+}
+
+// boxLiveLine is boxVoiceLine without what was said before (box.held).
+func (a *app) boxLiveLine() string {
 	b := &a.box
 	if a.sess.ID != "" && (a.sess.ID == b.session || a.sess.ID == a.boxDictationID) && a.sess.State.Live() {
 		switch {
@@ -33,8 +45,14 @@ func (a *app) boxVoiceLine() string {
 }
 
 // boxVoiceLive says whether the composer shows what is being said: the
-// card's recording, until what was heard is recognised and polished.
+// card's recording, until what was heard is recognised and polished; also
+// what waits to be sent, and what a send that failed asked for.
 func (a *app) boxVoiceLive() bool {
+	return a.box.held != "" || a.boxHearing() || a.box.instruction != "" && a.boxSessionID() == ""
+}
+
+// boxHearing is boxVoiceLive without what was said before (box.held).
+func (a *app) boxHearing() bool {
 	b := &a.box
 	if a.sess.ID == "" || (a.sess.ID != b.session && a.sess.ID != a.boxDictationID) || !a.sess.State.Live() {
 		return false
@@ -56,7 +74,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	selectionSource := i18n.T("Selected text")
 	thumbnails := slices.Clone(box.thumbs)
 	imageInfo := slices.Clone(box.imageInfo)
-	if !box.automaticImageSuppressed && len(thumbnails) == 0 && a.sess.ID != "" && a.sess.ID == a.boxSessionID() && len(a.sess.ImagePreview) > 0 {
+	if box.sent == nil && !box.automaticImageSuppressed && len(thumbnails) == 0 && a.sess.ID != "" && a.sess.ID == a.boxSessionID() && len(a.sess.ImagePreview) > 0 {
 		if !bytes.Equal(box.autoImage, a.sess.ImagePreview) || box.autoKind != a.sess.ImagePreviewKind {
 			box.autoImage = bytes.Clone(a.sess.ImagePreview)
 			box.autoKind = a.sess.ImagePreviewKind
@@ -70,6 +88,9 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		thumbnails = append(thumbnails, box.autoThumb)
 		imageInfo = append(imageInfo, box.autoInfo)
 	}
+	for len(imageInfo) < len(thumbnails) {
+		imageInfo = append(imageInfo, boxImageInfo{})
+	}
 	selection := a.boxSelection()
 	resendReview := box.sending != "" && box.shown && a.sess.ID == box.sending && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0
 	recording := a.sess.ID != "" && (a.sess.ID == box.session || a.sess.ID == a.boxDictationID) && a.sess.State == session.Recording
@@ -77,28 +98,38 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		Sessions:  a.taskSessionChips(false),
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: boxPlaceholder(box.quiet, selection), Subtitle: a.boxSubtitle(), VoiceLive: a.boxVoiceLive(), SubtitleError: box.err != "",
-		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
-		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
+		CanSend:   resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing) || box.session == "" && box.instruction != ""),
+		FocusText: box.focusText, TakeClipboard: box.clip.wanted && (box.session == "" || a.sess.ID == box.session && !(a.sess.State.Live() && a.sess.ReadingSelection)),
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
+		scale: a.prefs.Appearance.Scale,
 	}
 	state.FaceWidth, state.FaceHeight = a.boxFace()
+	state.Sized = box.resize.edges&(cardEdgeTop|cardEdgeBottom) != 0 || a.prefs.Features.CardFrames[string(store.KindRewrite)].H > 0
 	state.TurnsMax = float32(max(layout.CardLimit(a.box.area.Height)-layout.CardChrome, cardBodyLeast))
 	id := a.boxSessionID()
 	state.Stoppable = id != "" && a.sess.ID == id && a.sess.State == session.Composing
+	state.CanInterrupt = a.boxCanInterrupt() || recording && a.boxSent()
+	state.CanSend = state.CanSend || box.held != ""
 	state.CanSwitch = id != "" && a.sess.ID == id && a.modeHotkeyGeneration() != 0
 	state.CanRetry = a.box.failed && a.box.instruction != "" && !a.sess.State.Live()
 	state.SelectionAppName = cmp.Or(a.box.source.Name, a.box.target.Name)
 	if state.Conversation {
 		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, state.FaceWidth
 	}
-	if a.boxSent() { // the sent turn shows them: the composer is empty again
-		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.VoiceLine = nil, nil, "", boxTextSegment{}, ""
-		if !box.typedFollowUp { // a typed follow-up took its text; what is there now is new
-			state.Text, state.TextSegments = "", nil
+	state.Whole = a.boxWhole()
+	for i, info := range state.ImageInfo { // pages whose card is gone show as pictures
+		if info.File != 0 && !slices.ContainsFunc(box.textSegments, func(s boxTextSegment) bool { return s.ID == info.File }) {
+			state.ImageInfo[i].File = 0
 		}
 	}
-	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
+	if a.boxSent() { // the sent turn shows them: the composer is empty again
+		state.Selection, state.SelectionBlock = "", boxTextSegment{}
+		if !state.VoiceLive { // else the next instruction is being said (boxAskNext)
+			state.VoiceLine = ""
+		}
+	}
+	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && (strings.TrimSpace(a.boxTextContent()) != "" || len(box.images) > 0) {
 		state.CanSend = true // a typed follow-up, or a new session's first instruction
 	}
 	// The microphone asks for the next instruction by voice as the first
@@ -140,31 +171,20 @@ func (a *app) boxActions() rewriteBoxActions {
 	return rewriteBoxActions{
 		current:   func() bool { return a.box.open && a.slot == slot && a.box.last == last },
 		viewState: a.boxViewState,
-		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
-		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
+		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, micOff: a.boxMicOff, switchMode: a.switchNext, speak: a.boxSpeak, addFiles: func(files []string) { a.post(func() { a.boxAddFiles(files, false) }) }, chooseFile: a.boxChooseFile,
+		paste: a.boxPaste, takeClipboard: func(svc uiServices) { a.post(func() { a.boxTakeClipboard(svc) }) }, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, resetPlace: a.resetVoicePlace, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
-		dismissTip: a.dismissBoxTip, fit: a.boxFit, drawn: a.syncBoxMaterial,
+		fit: a.boxFit, drawn: a.syncBoxMaterial,
 		textChanged: func(text string) {
 			if !a.box.open || a.slot != slot || a.box.last != last {
 				return
 			}
-			if text != "" {
-				a.beginNextBoxInput()
-			}
 			a.box.text = text
-			a.boxShare.store(a.boxTextContent(), a.box.images)
+			a.boxStoreShare()
 		},
 		focused: func() { a.box.focusText = false },
 		moved:   func() { a.post(a.boxDragged) },
 	}
-}
-
-func (a *app) dismissBoxTip() {
-	a.box.showTip = false
-	if !a.prefs.Setup.RewriteBoxTipDismissed {
-		a.updateSettings(func(s *settings.Settings) { s.Setup.RewriteBoxTipDismissed = true })
-	}
-	a.boxSync()
 }
 
 func (a *app) syncBoxMaterial() {
@@ -181,7 +201,7 @@ func (a *app) syncBoxMaterial() {
 
 // boxSync shows, hides or refreshes the box's window. Main thread.
 func (a *app) boxSync() {
-	a.boxShare.store(a.boxTextContent(), a.box.images)
+	a.boxStoreShare()
 	a.boxShare.suppressAutomatic(a.box.selectionSuppressed, a.box.automaticImageSuppressed)
 	// Insert pastes the answer: the card is out of the way meanwhile.
 	// Another feature's card over the conversation has the screen until it closes.
@@ -207,9 +227,10 @@ func (a *app) boxSync() {
 		a.box.area = a.overlayArea()
 	}
 	a.boxDragged() // a frame from a stale place would move it back
-	if frame := a.boxFrame(); frame != a.box.frame {
-		a.box.frame = frame
-		a.box.win.SetContentBounds(frame)
+	scale := a.prefs.Appearance.Scale
+	if frame := a.boxFrame(); frame != a.box.frame || scale != a.box.scale {
+		a.box.frame, a.box.scale = frame, scale
+		a.box.win.SetContentBounds(scaledCardFrame(frame, scale))
 	}
 	if !a.box.winShown || a.box.raise {
 		// The shortcut that opens the card or sends from it is a click on
@@ -239,6 +260,8 @@ func (a *app) boxSync() {
 // newBoxWin creates the card's window: an ordinary one, or a panel.
 func (a *app) newBoxWin(panel bool) boxWindow {
 	options := cardWindowOptions(i18n.T("Rewrite"), boxWinW, boxWinH, nil)
+	scaled := scaledCardFrame(mygo.Rectangle{Width: boxWinW, Height: boxWinH}, a.prefs.Appearance.Scale)
+	options.Width, options.Height = scaled.Width, scaled.Height
 	options.Panel = panel
 	last := &boxLast{}
 	a.box.last = last
@@ -271,7 +294,7 @@ func (a *app) boxPanel() {
 	a.box.front = cardFront{floats: true} // a new window starts above every window
 	a.box.focusText = true                // its text box takes the typing
 	a.box.win.SetVibrancyStyle(a.box.style)
-	a.box.win.SetContentBounds(a.box.frame)
+	a.box.win.SetContentBounds(scaledCardFrame(a.box.frame, a.prefs.Appearance.Scale))
 }
 
 // boxConversing says whether the card shows the answer card's content:
@@ -345,23 +368,28 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	}
 }
 
-// boxFace is the card's size: the one being dragged to, the one the user
-// gave Rewrite's card, or Rewrite's card size.
+// boxFace is the card's size: the one being dragged to, or boxSizeW and the
+// height the user gave it, else its content's.
 func (a *app) boxFace() (int, int) {
 	w := a.boxSizeW()
 	if a.box.resize.edges != 0 {
 		w = a.box.resize.frame.W
-	} else if frame := a.prefs.Features.CardFrames[string(store.KindRewrite)]; frame.W > 0 {
-		w, _ = layout.FitFace(frame.W, 0, layout.AnswerW, 0, a.box.area, a.prefs.Overlay.Margin)
 	}
 	if a.prefs.Features.SessionsOn && a.box.resize.edges == 0 {
 		w = a.sessionWidth(a.box.area)
 	}
+	// The face is in card units, the area in the screen's (Appearance.Scale).
+	area, scale := a.box.area, a.prefs.Appearance.Scale
+	area.Width, area.Height = cardUnits(area.Width, scale), cardUnits(area.Height, scale)
 	h := a.boxFitHeight()
-	if a.sharedSessionFace() {
-		h = a.sessionHeight(a.box.area)
+	if a.box.resize.edges&(cardEdgeTop|cardEdgeBottom) != 0 {
+		h = max(min(a.box.resize.frame.H, a.boxResizeRoom()), a.boxLeastHeight())
+	} else if a.sharedSessionFace() {
+		h = max(a.sessionHeight(a.box.area), a.boxLeastHeight())
+	} else if saved := a.prefs.Features.CardFrames[string(store.KindRewrite)].H; saved > 0 {
+		_, h = layout.FitFace(0, saved, 0, a.boxLeastHeight(), area, a.prefs.Overlay.Margin)
 	}
-	return fitSessionFace(w, h, a.box.area)
+	return fitSessionFace(w, h, area)
 }
 
 // boxFitHeight is the face's height (as high as its content, no
@@ -371,36 +399,37 @@ func (a *app) boxFitHeight() int {
 	if a.box.fitH == 0 {
 		return boxFaceH
 	}
-	most := min(boxFaceMaxH, a.voiceRoom(a.box.area)-layout.Pad)
+	most := min(boxFaceMaxH, cardUnits(a.voiceRoom(a.box.area), a.prefs.Appearance.Scale)-layout.Pad)
 	return min(max(a.box.fitH, boxFaceMinH), max(most, boxFaceMinH))
 }
 
-// boxFit takes the face's height its content asks for, as the view
-// measured it (boxFitMeasure), and fits the window to it.
-func (a *app) boxFit(h float32) {
+// boxLeastHeight is the lowest the user can make the face: with what is in
+// it now, Close, the microphone and Send stay in view.
+func (a *app) boxLeastHeight() int { return max(boxFaceMinH, a.box.leastH) }
+
+// boxFit takes the face's height its content asks for and the least it
+// needs, as the view measured them (boxFitMeasure), and fits the window.
+func (a *app) boxFit(h, least float32) {
 	a.post(func() {
-		want := int(math.Ceil(float64(h)))
-		if want == a.box.fitH || !a.box.open {
+		want, low := int(math.Ceil(float64(h))), int(math.Ceil(float64(least)))
+		if want == a.box.fitH && low == a.box.leastH || !a.box.open {
 			return
 		}
-		a.box.fitH = want
+		a.box.fitH, a.box.leastH = want, low
 		a.boxSync()
 	})
 }
 
-// boxSizeW is the width of Rewrite's card size. With no size of its own,
-// the recording bar owns the width, as it does for the other answer cards.
+// boxSizeW is the width the card shares with Transcribe and Translate, or
+// that of Rewrite's card size.
 func (a *app) boxSizeW() int {
 	kind := string(store.KindRewrite)
 	_, picked := a.prefs.Features.CardSizes[kind]
-	var frame settings.CardFrame
-	if !picked {
-		frame = a.cardFrame(recordingSizeKey)
-		if frame.W == 0 {
-			// A never-dragged preview opens at LinesW with either live-text layout.
-			// Keep that default instead of growing to CardLongW later.
-			frame.W = layout.LinesW
-		}
+	frame := a.cardFrame(kind)
+	if !picked && frame.W == 0 {
+		// A never-dragged preview opens at LinesW with either live-text layout.
+		// Keep that default instead of growing to CardLongW later.
+		frame.W = layout.LinesW
 	}
 	card := sessionCardViewState{
 		Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame,
@@ -426,6 +455,10 @@ func (a *app) boxIdle() bool {
 // boxSpeak records the next instruction: the answer's follow-up, or an
 // idle card's first.
 func (a *app) boxSpeak() {
+	if a.boxKeptSpeech() != "" {
+		a.boxSayMore("")
+		return
+	}
 	if a.boxIdle() {
 		a.openBox(a.box.target, session.StartRequest{Kind: store.KindRewrite, Selection: a.boxSelection()})
 		return
@@ -436,12 +469,12 @@ func (a *app) boxSpeak() {
 // boxSendNow is Send: what is typed in an idle card is its first
 // instruction.
 func (a *app) boxSendNow() {
-	if a.sess.ID != "" && a.sess.ID == a.boxDictationID && a.sess.State == session.Recording {
+	if a.sess.ID != "" && a.sess.ID == a.boxDictationID && !a.boxDictationAsk && a.sess.State == session.Recording {
 		a.stopSession()
 		return
 	}
-	if typed := strings.TrimSpace(a.boxTextContent()); a.boxIdle() && typed != "" {
-		a.box.instruction, a.box.text, a.box.textSegments = typed, "", nil
+	if a.boxPending == 0 && a.boxIdle() && a.box.held == "" && (strings.TrimSpace(a.boxTextContent()) != "" || len(a.box.images) > 0) {
+		a.box.instruction = a.boxTakeInput()
 	}
 	a.boxSend()
 }

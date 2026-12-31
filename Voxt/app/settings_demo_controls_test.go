@@ -41,7 +41,7 @@ func settingsDemoControlCases() []settingsDemoCase {
 		{name: "sglive large bar", fixture: "en/settings-sglive-normal", scroll: "Larger floating bar", steps: historySteps("Larger floating bar"), want: []string{"setSGLiveLargeBar true"}},
 		{name: "sglive bar polish", fixture: "en/settings-sglive-normal", scroll: "Polish what you say to SGLive", steps: historySteps("Polish what you say to SGLive"), want: []string{"setSGLivePolish true"}},
 		{name: "sglive bar polish off", fixture: "en/settings-sglive-polish", scroll: "Polish what you say to SGLive", steps: historySteps("Polish what you say to SGLive"), want: []string{"setSGLivePolish false"}},
-		{name: "sglive bar steps", fixture: "en/settings-sglive-normal", scroll: "Most steps in one task", steps: settingsDemoSelect("Most steps in one task", ui.KeyEnd), want: []string{"setSGLiveSteps 100"}},
+		{name: "sglive bar steps", fixture: "en/settings-sglive-normal", scroll: "Most steps in one task", steps: settingsDemoSelect("Most steps in one task", ui.KeyEnd), want: []string{"setSGLiveSteps 300"}},
 		{name: "sglive bar open", fixture: "en/settings-sglive-normal", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar start again", fixture: "en/settings-sglive-failed", scroll: "Open SGLive", steps: historySteps("Open SGLive"), want: []string{"openSGLiveBar"}},
 		{name: "sglive bar close", fixture: "en/settings-sglive-open", scroll: "Close SGLive", steps: historySteps("Close SGLive"), want: []string{"closeSGLive"}},

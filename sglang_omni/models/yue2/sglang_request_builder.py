@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """YuE2 request adapters between StagePayload and SGLang requests."""
 
+from array import array
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.yue2.payload_types import Yue2State
@@ -188,7 +189,7 @@ class Yue2RequestBuilder:
         req = Req(
             rid=request_id,
             origin_input_text="",
-            origin_input_ids=list(prefix),
+            origin_input_ids=array("q", prefix),
             sampling_params=parameters,
             eos_token_ids={end},
             vocab_size=self.vocab_size,

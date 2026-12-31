@@ -223,6 +223,9 @@ type Snapshot struct {
 	// recognised text (Rewrite's spoken instruction); Result what is
 	// delivered.
 	Partial, Raw, Result string
+	// Held: the session ended with its recording, and Raw, all that was said
+	// for the box, waits for the user to send it (Config.BoxSent).
+	Held bool
 	// Highlights are dictionary term and alias byte ranges in a
 	// Transcribe Result.
 	Highlights []dict.Span
@@ -489,12 +492,14 @@ type StartRequest struct {
 	Text *TextInput
 	// Box marks a Rewrite session as the input box's: the box's typed
 	// text and pictures come from Config.BoxInput when the answer is
-	// asked for. The pictures are the user's own: they always go to the
+	// asked for. Said is what was said for the same send before: this
+	// recording's words go after it. The pictures are the user's own: they always go to the
 	// language model (llm.Request.ImagesRequired), ahead of a copied
 	// picture or the window's, which an empty box leaves to today's
 	// rule. Images, when set, goes the same way without the box (a
 	// follow-up or a new take on the card's answer).
 	Box    bool
+	Said   string
 	Images [][]byte
 	// Composer returns dictation to the Ask editor without pasting into another app.
 	Composer bool

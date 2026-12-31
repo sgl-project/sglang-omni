@@ -192,7 +192,7 @@ func TestRewriteShortcutFollowUpSelection(t *testing.T) {
 		return a.sess.ID != first && a.sess.State == session.Recording && !a.sess.HeardAt.Before(a.sess.StartedAt)
 	})
 	a.pump("the follow-up's audio", func() bool { return len(a.sess.Levels) >= 5 })
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+	a.boxSend()
 	a.pump("the follow-up's end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
 	if got := lastUser(chat, 1); got != "<selected_text>\n"+chatB+"\n</selected_text>\n\n<instruction>\nadd these\n</instruction>" {
 		t.Errorf("follow-up %q", got)

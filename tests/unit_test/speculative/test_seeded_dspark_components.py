@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 from sglang.srt.models.dspark import VanillaMarkov
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dspark_components.dspark_draft import (
     DraftBlockResult,
@@ -102,10 +103,7 @@ def test_mixed_greedy_ties_keep_original_logits_argmax(device: str) -> None:
     sampling = SimpleNamespace(
         temperatures=torch.ones((2, 1), device=device),
         top_ks=torch.tensor([1, 2], device=device),
-        need_top_k_sampling=True,
-        need_top_p_sampling=False,
-        need_min_p_sampling=False,
-        is_any_greedy=True,
+        facts=SamplingFacts(need_top_k=True, any_greedy=True),
     )
     draft_input = DFlashDraftInputV2.create_idle_input(device=device)
     draft_input.max_top_k = 2
@@ -121,9 +119,9 @@ def test_mixed_greedy_ties_keep_original_logits_argmax(device: str) -> None:
         prefix_lens=torch.tensor([17, 29], device=device),
         draft_tokens=draft.draft_tokens,
     )
-    assert accepted.correct_len[0].item() == 2
-    assert accepted.bonus[0].item() == 0
-    assert accepted.out_tokens[0].tolist() == [0, 0, 0]
+    assert accepted.num_correct_drafts[0].item() == 2
+    assert accepted.bonus_tokens[0].item() == 0
+    assert accepted.tokens[0].tolist() == [0, 0, 0]
     assert accepted.new_seq_lens[0].item() == 20
 
 
@@ -141,10 +139,7 @@ def test_seeded_proposal_and_verification_keep_committed_token_prefix(
     sampling = SimpleNamespace(
         temperatures=torch.full((2, 1), 0.7, device=device),
         top_ks=torch.full((2,), vocab_size, device=device),
-        need_top_k_sampling=False,
-        need_top_p_sampling=False,
-        need_min_p_sampling=False,
-        is_any_greedy=False,
+        facts=SamplingFacts(),
     )
     verifier = seeded_verifier(device, gamma)
     proposer = object.__new__(SeededDraftProposer)
@@ -226,8 +221,8 @@ def test_seeded_proposal_and_verification_keep_committed_token_prefix(
         "draft_count": gamma,
         "vocab_size": vocab_size,
     }
-    assert accepted.correct_len.tolist() == [2, 0]
+    assert accepted.num_correct_drafts.tolist() == [2, 0]
     assert accepted.new_seq_lens.tolist() == [20, 30]
-    assert accepted.bonus.tolist() == [3, rejected_bonus.item()]
-    torch.testing.assert_close(accepted.out_tokens[0, :gamma], draft.draft_tokens[0])
-    assert accepted.out_tokens[1, 0] == rejected_bonus
+    assert accepted.bonus_tokens.tolist() == [3, rejected_bonus.item()]
+    torch.testing.assert_close(accepted.tokens[0, :gamma], draft.draft_tokens[0])
+    assert accepted.tokens[1, 0] == rejected_bonus

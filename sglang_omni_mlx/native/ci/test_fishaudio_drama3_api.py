@@ -377,7 +377,7 @@ NAN_WAV = encoded(float_wav([0.0, float("nan"), 0.0]))
         ),
         (reference_body({"data": EMPTY_WAV}), "references.0 audio is empty"),
         (reference_body({"data": LONG_WAV}), "references.0 audio must be at most 30"),
-        (reference_body({"data": NAN_WAV}), "references.0 audio must be finite"),
+        (reference_body({"data": NAN_WAV}), "references.0: audio must be finite"),
         (
             reference_body({"audio": "data:audio/wav," + QUIET_WAV}),
             "references.0 data URL must include base64 media data",

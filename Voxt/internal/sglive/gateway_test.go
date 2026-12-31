@@ -104,13 +104,19 @@ func TestGatewayRuns(t *testing.T) {
 }
 
 // TestGatewayLogsFailedRequests: while it runs, the log gets why a request failed,
-// without a secret, and nothing else that the gateway writes.
+// without a secret, and who turned the microphone on, and nothing else that the
+// gateway writes.
 func TestGatewayLogsFailedRequests(t *testing.T) {
-	logged := make(chan string, 8)
+	logged, mic := make(chan string, 8), make(chan string, 8)
 	fake := sglivetest.NewGateway(t, sglivetest.ModeFails)
 	r := startGateway(t, Gateway{Program: fake.Program, Log: func(level, message string) {
-		if level == "warning" {
+		switch level {
+		case "warning":
 			logged <- message
+		case "debug":
+			if strings.HasPrefix(message, micChange) {
+				mic <- message
+			}
 		}
 	}})
 	select {
@@ -124,6 +130,10 @@ func TestGatewayLogsFailedRequests(t *testing.T) {
 	r.Stop()
 	if len(logged) > 0 {
 		t.Errorf("also logged %q", <-logged)
+	}
+	// It came before the failed request, on the same stream.
+	if len(mic) != 1 || <-mic != micChange+"Voxt turns it on" {
+		t.Error("the microphone line is not in the log once")
 	}
 }
 

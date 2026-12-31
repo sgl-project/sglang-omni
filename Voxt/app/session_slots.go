@@ -413,7 +413,8 @@ func (a *app) boxForAnswer() {
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
 	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
-	a.restoreAskDraft()
+	unread := a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
+	a.boxTake(unread)
 }

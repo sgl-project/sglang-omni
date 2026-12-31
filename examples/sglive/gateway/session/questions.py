@@ -74,7 +74,7 @@ class Questions:
             )
             result = await pending
             if result:
-                self.resume_unheard()
+                self.resume_paused()
             else:
                 self.confirm_declined = True
             return result
@@ -125,7 +125,7 @@ class Questions:
             and not self.question_owner[1].done()
         )
 
-    async def ask_resume_previous_task(self) -> None:
+    async def ask_resume_previous_task(self, why: str = "") -> None:
         owner = self.locked_task()
         if (
             not self.paused_change
@@ -153,7 +153,7 @@ class Questions:
             {
                 "type": "assistant_message",
                 "kind": "question",
-                "text": paused_task_instruction(self.chinese),
+                "text": why + paused_task_instruction(self.speaks_chinese()),
                 "id": self.question_id,
                 "resume": True,
             }
@@ -195,6 +195,7 @@ class Questions:
             monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
+            asked_at = time.monotonic()
             self.memory.record(EventKind.QUESTION, text)
             await self.broadcast(
                 {
@@ -204,7 +205,12 @@ class Questions:
                     "id": question_id,
                 }
             )
-            return await pending
+            await self.hooks.on_question(text)
+            answer = await pending
+            # The task stood still while it waited, so the time that doubted words hold a send starts now.
+            for part in [part for part, since in self.doubted if since >= asked_at]:
+                self.doubt(part)
+            return answer
         finally:
             if self.pending_question is pending:
                 self.pending_question = None
@@ -218,9 +224,11 @@ class Questions:
         text: str,
         *,
         publish_text: bool = True,
+        from_text: bool = True,
         request_id: object = None,
         resume_decision: bool | None = None,
-    ) -> None:
+    ) -> bool:
+        """Whether the reply was accepted before another answer or task took over."""
         pending = self.pending_question
         if (
             type(question_id) is not int
@@ -230,13 +238,13 @@ class Questions:
             or not self.owns_question(question_id, pending)
             or self.pending_confirm is not None
         ):
-            return
+            return False
         text = text.strip()
         if is_stop(text):
             await self.stop("voice")
-            return
+            return True
         if self.question_replying is pending:
-            return
+            return False
         if self.resume_question:
             answer = resume_answer(text) if resume_decision is None else resume_decision
             if answer is None or (publish_text and self.pending_change is not None):
@@ -248,7 +256,7 @@ class Questions:
                     request,
                     answer_only=request is None and self.question_request is not None,
                 )
-                return
+                return True
             else:
                 pass
             self.question_replying = pending
@@ -260,7 +268,7 @@ class Questions:
                 else:
                     pass
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
                 else:
                     pass
                 await self.broadcast_resume_question_event(
@@ -271,13 +279,13 @@ class Questions:
                     }
                 )
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
                 else:
                     pass
                 self.cancel_held_change()
                 self.cancel_question()
                 if answer:
-                    self.resume_unheard()
+                    self.resume_paused()
                 else:
                     await self.stop("voice")
             finally:
@@ -285,12 +293,12 @@ class Questions:
                     self.question_replying = None
                 else:
                     pass
-            return
+            return True
         else:
             pass
         if question_replacement(text) and valid_request_id(request_id):
             self.start_text(text, time.perf_counter(), request_id)
-            return
+            return True
         else:
             pass
         self.question_replying = pending
@@ -300,7 +308,7 @@ class Questions:
                     {"type": "user_text", "text": text, "partial": False}
                 )
                 if not self.owns_question(question_id, pending):
-                    return
+                    return False
             replacement = question_replacement(text)
             if replacement and self.question_request is not None:
                 # Note (Jiaxin Deng): this reply has no request id, so its client could not follow a task that it started.
@@ -321,7 +329,7 @@ class Questions:
                     self.start_text(replacement, time.perf_counter())
                 else:
                     pass
-                return
+                return True
             else:
                 pass
             await self.broadcast(
@@ -330,7 +338,13 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
-                self.resume_unheard()
+                self.resume_paused()
+                if from_text and self.tts is not None:
+                    await self.tts.stop_answered_question(pending)
+                else:
+                    pass
+                return True
+            return False
         finally:
             if self.question_replying is pending:
                 self.question_replying = None

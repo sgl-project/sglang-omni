@@ -338,7 +338,9 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 	}
 	if block.User && len(block.Images) > 0 {
 		bubbleImages(context, block.Images, local, gap)
-		gap = bubbleImageGap
+		if gap = bubbleImageGap; block.Text == "" && block.Quote == "" {
+			return // only files went
+		}
 	}
 	row := ui.Row(context).Justify(justify).AlignItems(ui.Start).Margin(gap, 0, 0, 0)
 	row.Children(func() {
@@ -385,13 +387,19 @@ func cardBubbleView(context *ui.Context, sessionID string, card *sessionCardView
 	})
 }
 
-// bubbleImages are the pictures a turn sent, over its bubble, as a chat
+// bubbleImages are the pictures and files a turn sent, over its bubble, as a chat
 // shows them: the user sees what went before the answer comes.
 func bubbleImages(context *ui.Context, images []int, local sessionOverlayLocal, gap float32) {
-	ui.Row(context.Key("bubble-images")).Justify(ui.End).Gap(bubbleImageGap).Margin(gap, 0, 0, 0).Children(func() {
+	ui.Row(context.Key("bubble-images")).Wrap().Justify(ui.End).Gap(bubbleImageGap).Margin(gap, 0, 0, 0).Children(func() {
 		for _, index := range images {
 			if index < len(local.Overlay.cardPreviews) {
 				preview := local.Overlay.cardPreviews[index]
+				if preview.File != nil {
+					k := tok(context.Theme())
+					ui.Row(context.Key(index)).Width(boxFileCardW).Height(bubbleImageSize).Shrink(0).Radius(8).Background(k.Pop).Border(hairline, k.PopLine).Padding(0, 10).
+						Children(func() { boxFileFace(context, *preview.File) })
+					continue
+				}
 				ui.Image(context.Key(index), preview.Image).Size(bubbleImageSize, bubbleImageSize).Fit(ui.Cover).Radius(6).Shrink(0).Label(preview.Label)
 			}
 		}

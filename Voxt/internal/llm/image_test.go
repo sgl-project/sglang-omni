@@ -65,7 +65,8 @@ func TestImagesRefusedSendsText(t *testing.T) {
 
 // TestImagesRequiredRefused: required images (the Rewrite box's, the
 // user's own) are never dropped silently: a refusal is the request's
-// error, and no text-only retry goes out.
+// error, no text-only retry goes out, and one check of the model's own says
+// whether it takes pictures at all.
 func TestImagesRequiredRefused(t *testing.T) {
 	f := newFakeServer(t,
 		jsonReply(400, map[string]any{"error": map[string]any{"message": "Invalid content type. image_url is only supported by certain models."}}),
@@ -73,12 +74,15 @@ func TestImagesRequiredRefused(t *testing.T) {
 	)
 	c := &Client{Backend: NewOpenAI(presetAt(t, "openai", f.srv.URL), "sk", f.srv.Client())}
 	_, err := c.Chat(context.Background(), Request{Messages: msgs("hi"), Images: [][]byte{{0xff, 0xd8}}, ImagesRequired: true})
-	if err == nil || Code(err) != CodeBadRequest {
+	if Code(err) != CodeNoImages || !strings.Contains(err.Error(), "only supported by certain models") {
 		t.Fatalf("err %v", err)
 	}
 	rs := f.requests()
-	if len(rs) != 1 {
-		t.Fatalf("%d requests (a text-only retry went out)", len(rs))
+	if len(rs) != 2 {
+		t.Fatalf("%d requests, want the user's and one check", len(rs))
+	}
+	if got, _ := json.Marshal(rs[1].Body["messages"]); strings.Contains(string(got), `"hi"`) || !strings.Contains(string(got), "two halves") {
+		t.Errorf("the second request is not the check: %.200s", got)
 	}
 	if got, _ := json.Marshal(rs[0].Body["messages"]); !strings.Contains(string(got), "image_url") {
 		t.Errorf("the one request kept the image: %s", got)
@@ -112,6 +116,44 @@ func TestBoxImagesGoBeforeInstruction(t *testing.T) {
 		parts = openAI.withImages("<instruction>\nspoke\n</instruction>", [][]byte{{0xff, 0xd8}}, true)
 		if len(parts) != 2 || parts[0]["type"] != imageType || parts[1]["text"] != "<instruction>\nspoke\n</instruction>" {
 			t.Errorf("API %q speech-only parts %+v", api, parts)
+		}
+	}
+}
+
+// A picture goes out as the type it is, in each API's format.
+func TestImagesKeepTheirType(t *testing.T) {
+	gif, webp, png := []byte("GIF89a...."), []byte("RIFF....WEBPVP8 "), []byte("\x89PNG\r\n\x1a\n")
+	want := []string{"image/gif", "image/webp", "image/png", "image/jpeg"}
+	for name, preset := range map[string]Preset{"chat": presetAt(t, "openai", "http://x"), "responses": rsPreset(t, "openai", "http://x"), "messages": presetAt(t, "anthropic", "http://x")} {
+		o := NewOpenAI(preset, "sk", nil)
+		got, _ := json.Marshal(o.withImages("", [][]byte{gif, webp, png, {0xff, 0xd8, 0xff}}, false))
+		at := -1
+		for _, kind := range want {
+			next := strings.Index(string(got), kind)
+			if next <= at || strings.Count(string(got), kind) != 1 {
+				t.Errorf("%s: %q is missing or out of order in %s", name, kind, got)
+			}
+			at = next
+		}
+	}
+}
+
+// What a service or a proxy says about a request that is too large is known
+// as that, in its own words where it has any.
+func TestRefusalsOfLargeRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, code, detail string
+		status                   int
+		retry                    bool
+	}{
+		{"tokens a minute", `{"error":{"message":"Request too large for gpt-4o on tokens per min (TPM): Limit 30000, Requested 90210. The input or output tokens must be reduced in order to run successfully."}}`, CodeContextLength, "Request too large for gpt-4o", 429, false},
+		{"rate limit", `{"error":{"message":"Rate limit reached, try again in 2s"}}`, CodeRateLimited, "Rate limit reached, try again in 2s", 429, true},
+		{"Gemini's list", `[{"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}]`, CodeContextLength, "The input token count (1200000) exceeds", 400, false},
+		{"a proxy's page", "<html>\r\n<head><title>413 Request Entity Too Large</title></head></html>", CodeContextLength, "", 413, false},
+	} {
+		e := HTTPError("custom", "m", tc.status, errorDetail([]byte(tc.body)), 0)
+		if e.Code != tc.code || e.Retryable != tc.retry || !strings.HasPrefix(e.Params["detail"], tc.detail) || tc.detail == "" && e.Params["detail"] != "" {
+			t.Errorf("%s: %+v", tc.name, e)
 		}
 	}
 }

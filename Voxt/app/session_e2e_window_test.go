@@ -50,8 +50,8 @@ func TestWindowScreenshotEndToEnd(t *testing.T) {
 	}
 }
 
-// TestClipboardImageEndToEnd: Rewrite does not read or attach the
-// clipboard automatically, even with the legacy image settings on. A
+// TestClipboardImageEndToEnd: a Rewrite session does not read or attach the
+// clipboard (the card does: boxTakeClipboard), even with the legacy image settings on. A
 // newly selected image still follows the selection rules; literal
 // placeholder text sends none. Manual paste and drop are covered by the
 // box's input tests.
@@ -79,7 +79,7 @@ func TestClipboardImageEndToEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			chat := &fakeChat{text: "A red square."}
 			set, keys, _ := fileSetup(t, instruction, chat)
-			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 			opts := ev + tc.opts
 			if tc.viaCopy {
 				opts = helpertest.Opt("copy-selection", tc.sel) + "," + opts

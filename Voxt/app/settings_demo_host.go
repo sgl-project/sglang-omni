@@ -62,7 +62,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 	}
 	host.settingsDialogUI = settingsDialogLocalUI{
-		Open: &host.settingsOpen, Router: host.settingsRouter, Form: &host.settingsForm,
+		Router: host.settingsRouter, Form: &host.settingsForm,
 		HistoryAccess: &host.historyAccessUI, Storage: &host.settingsStorageUI, Updates: &host.updatesUI,
 		Models: &host.modelsUI, Remote: remoteLocalUI{dialog: &host.remoteDialogUI},
 		Feature: func(string) *featureUI { return &host.feature.local }, Meeting: &host.settingsMeetingUI,

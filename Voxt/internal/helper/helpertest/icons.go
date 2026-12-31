@@ -6,6 +6,7 @@ import (
 	"hash/fnv"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"math"
 	"strings"
@@ -100,4 +101,10 @@ func known(bundleID string) bool {
 func Shot(pid int) []byte { return fmt.Appendf([]byte{0xff, 0xd8}, "window-%d\xff\xd9", pid) }
 
 // ClipImage is the fake clipboard.image's picture.
-var ClipImage = []byte{0xff, 0xd8, 'c', 'l', 'i', 'p', 0xff, 0xd9}
+var ClipImage = func() []byte {
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		panic(err)
+	}
+	return out.Bytes()
+}()

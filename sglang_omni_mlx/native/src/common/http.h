@@ -15,6 +15,9 @@ namespace omni_server {
 
 using Json = nlohmann::ordered_json;
 
+// body's field, or fallback when it is missing or null.
+Json FieldOr(const Json &body, const char *name, Json fallback);
+
 void WriteResponse(mg_connection *connection, int status,
                    const std::string &reason, const std::string &content_type,
                    const std::string &body);

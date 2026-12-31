@@ -73,6 +73,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	}
 	local.rail = rail
 	if rail {
+		sidebarInset = px(t, railWidth) + 1
 		// The window controls (the traffic lights) reach past the rail:
 		// page titles move over to keep clear of them.
 		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp4)+px(t, sp2))
@@ -94,6 +95,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		}
 		local.sideW, local.sideWScale = px(t, float32(w)), scale
 	}
+	sidebarInset = local.sideW + 1
 	split := ui.Split(c.Key("sidebar-split"), &local.sideW, func() {
 		ui.Column(c).Fill().Background(sidebarBg).Children(func() { sidebar(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg) })
 	}, func() {
@@ -237,12 +239,6 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 		}
 	})
 	sidebarSearch(c, actions)
-	// MyGo draws sidebar icons with Accent and AccentText.
-	side := *t
-	side.Accent = k.Text70
-	side.AccentText = k.Text
-	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
-	side.Spacing = px(t, 4)
 	// Settings' item is the chosen one while its dialog shows, over the
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
@@ -263,12 +259,7 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			for _, g := range state.Groups {
 				items := func() {
 					for _, p := range g.Pages {
-						c.SetTheme(&side)
-						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Get(p.Path == *local.nav), p.Title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
-						c.SetTheme(t)
-						if p.Path == *local.nav {
-							item.Background(k.Pressed).FontWeight(600)
-						}
+						item := navItem(c, p.Path, p.Title, p.Path == *local.nav)
 						if p.Badge != "" {
 							item.Children(func() {
 								ui.Text(c, p.Badge).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Shrink(0)
@@ -294,9 +285,6 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 	ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, 10)).Gap(1).Children(func() {
 		for _, p := range state.Footer {
-			if p.Path == settingsPath && state.SettingsSelected {
-				continue // the selected settings section is already the current location; the rail keeps Settings
-			}
 			b := ui.ButtonBase(c.Key("footer"+p.Path)).Justify(ui.Start).Gap(px(t, sp2)).Padding(0, px(t, sp2)).Height(px(t, 26)).Radius(px(t, 6)).Label(p.Title)
 			switch {
 			case p.Path == settingsPath && state.SettingsSelected:
@@ -319,6 +307,25 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			noticeStack(c, notices, noticeActs)
 		})
 	}
+}
+
+// navItem is a row of the sidebar, and of Settings' column of sections.
+func navItem(c *ui.Context, path, title string, selected bool) ui.Element {
+	t := c.Theme()
+	k := tok(t)
+	// MyGo draws sidebar icons with Accent and AccentText.
+	side := *t
+	side.Accent = k.Text70
+	side.AccentText = k.Text
+	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
+	side.Spacing = px(t, 4)
+	c.SetTheme(&side)
+	item := ui.SidebarItem(c, path, navIcon(path).Get(selected), title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
+	c.SetTheme(t)
+	if selected {
+		item.Background(k.Pressed).FontWeight(600)
+	}
+	return item
 }
 
 func labColor(t *ui.Theme) ui.Color {

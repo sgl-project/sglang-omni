@@ -192,3 +192,39 @@ func TestRewritePolishFallsBack(t *testing.T) {
 		t.Errorf("requests: first model %d, fallback %d; want 1 (the polish) and 2 (polish and rewrite)", a, b)
 	}
 }
+
+// TestEndOfSpeechSendsOnlyTheWords: speech that ends in the Rewrite card is
+// cleaned up, and only its words go to the language model. The selection, the
+// typed text and the pictures, the clipboard's too, wait for the user's Send.
+func TestEndOfSpeechSendsOnlyTheWords(t *testing.T) {
+	picture := []byte{0xff, 0xd8, 'p', 0xff, 0xd9}
+	model := &fakeLLM{texts: []string{"Make it about GLM."}}
+	h := newHarness(t, &fakeFile{text: "make it about gom"}, model, func(c *Config, s *settings.Settings) {
+		c.Select = &fakeSelector{text: "the selected secret"}
+		s.Features.Rewrite.PolishInstruction = true
+		s.Privacy.SendClipboardImage, s.Privacy.SendWindow = true, true
+		c.ClipboardImage = func(context.Context) ([]byte, error) { return picture, nil }
+		c.BoxInput = func(context.Context) (string, [][]byte, error) { return "the typed secret", [][]byte{picture}, nil }
+		c.BoxSent = func() bool { return false }
+	})
+	id, err := h.m.Start(StartRequest{Kind: store.KindRewrite, Box: true, Target: slack, Said: "an earlier paragraph"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.speak(id, 5)
+	end := h.rec.wait(t)
+	if !end.Held || end.Raw != "an earlier paragraph\nMake it about GLM." || end.Selection != "the selected secret" {
+		t.Fatalf("end %s, held %v, %q, selection %q", end.State, end.Held, end.Raw, end.Selection)
+	}
+	reqs := model.requests()
+	if len(reqs) != 1 || len(reqs[0].Images) != 0 {
+		t.Fatalf("%d requests, the first with %d pictures", len(reqs), len(reqs[0].Images))
+	}
+	all := ""
+	for _, m := range reqs[0].Messages {
+		all += m.Content + "\n"
+	}
+	if !strings.Contains(all, "make it about gom") || strings.Contains(all, "secret") || strings.Contains(all, "earlier paragraph") {
+		t.Errorf("the clean-up was sent %q", all)
+	}
+}

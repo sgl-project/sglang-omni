@@ -37,7 +37,18 @@ func faceStyle(c *ui.Context, e ui.Element, radius, alpha float32) ui.Element {
 	if c.Preferences().ReduceTransparency {
 		alpha = 1
 	}
-	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha)
+	return overlaySurface(e.Fill(), tok(c.Theme()), radius, alpha).Background(faceFill(c, alpha))
+}
+
+// faceFill is the face's fill at opacity alpha. The native window's dark
+// vibrancy is gray, so pure black shows black through the face instead, as
+// the Settings preview does.
+func faceFill(c *ui.Context, alpha float32) ui.Color {
+	fill := voiceFaceFill(c.Theme(), alpha)
+	if black := ui.Hex("#000000"); c.Vibrancy() && tok(c.Theme()).Bg == black {
+		return fill.Over(black)
+	}
+	return fill
 }
 
 // Fade the top highlight into the original fill before the transcript starts.
@@ -53,7 +64,6 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Preferences().ReduceTransparency || alpha >= 1 {
 		return face
 	}
-	tint := voiceFaceFill(c.Theme(), 1)
 	// Fade only the top 18 points, including on tall result cards.
 	fade := min(float32(.06), 1-alpha, max(0, alpha-.5))
 	end := float32(18) / float32(max(18, height))
@@ -61,7 +71,7 @@ func sessionFace(c *ui.Context, e ui.Element, radius, alpha float32, height int,
 	if c.Theme().Dark {
 		rim = .32
 	}
-	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: tint.Alpha(alpha - fade), To: tint.Alpha(alpha), End: end})
+	face = face.LinearGradient(ui.LinearGradient{Angle: 180, From: faceFill(c, alpha-fade), To: faceFill(c, alpha), End: end})
 	return face.BorderLinearGradient(ui.LinearGradient{Angle: 165, From: ui.RGBA(255, 255, 255, rim), To: ui.RGBA(255, 255, 255, .06)})
 }
 
@@ -120,7 +130,7 @@ type pillLook struct {
 // that the size the user dragged the bar to leaves.
 func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 	lines := layout.LinesMax
-	if pill.Frame.W > 0 {
+	if pill.Frame.W > 0 || pill.Frame.H > 0 {
 		lines = (h-layout.LinesHeight(0))/layout.LineH + 1
 	}
 	return linesWrap(w), float32(lines * layout.LineH)
@@ -260,7 +270,7 @@ func pillWorkingCapsule(c *ui.Context, state *sessionOverlayViewState, look pill
 			if overCancel {
 				right = layout.WorkPadX
 			}
-			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
+			ui.Box(c).Absolute().Left(layout.WorkPadX).Right(right).Top(0).Bottom(0).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(word)
 		} else {
 			word()
 		}

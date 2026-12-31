@@ -1,4 +1,6 @@
 {
+  "Got it": "知道了",
+  "Press %s twice to speak and twice again to stop, or type here.": "双击 %s 说出任务，再次双击停止，或者在这里输入",
   "No final reply": "未收到最终答复",
   "Last step · %s": "最后一步 · %s",
   "Last update · %s": "上次进展 · %s",
@@ -110,7 +112,7 @@
   "Could not reach DeepSeek. Check the network.": "无法连接 DeepSeek，请检查网络",
   "Could not set up DeepSeek Harness.": "无法安装 DeepSeek Harness",
   "Could not start the task: %s": "无法开始任务：%s",
-  "Update DeepSeek Harness to %s to use tasks.": "请将 DeepSeek Harness 更新到 %s 后再使用任务功能",
+  "Update DeepSeek Harness to %s to use tasks.": "请将 DeepSeek Harness 更新到 %s 后再使用 Vocode",
   "Voxt cannot update this installation. Open DeepSeek Harness and check for updates.": "Voxt 没有更新权限，请打开 DeepSeek Harness 并检查更新",
   "Update Harness": "更新",
   "Quit DeepSeek Harness before updating.": "请退出 DeepSeek Harness 后再更新",

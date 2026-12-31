@@ -17,6 +17,8 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.kv_cache_dtype import configure_kv_cache_dtype
 from transformers import AutoProcessor, AutoTokenizer, PreTrainedTokenizerBase
 
+from sglang_omni.audio.vad import load_silero_stream
+from sglang_omni.models.minicpm_o.bootstrap import check_engine_dtype
 from sglang_omni.models.minicpm_o.components.audio_encoder import (
     AudioBatchKey,
     MiniCPMOAudioEncoder,
@@ -59,6 +61,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
@@ -81,7 +84,12 @@ logger = logging.getLogger(__name__)
 # note (Junnan Li): A session's first unit and every later unit differ in mel window and encoder history, so warm-up runs one of each.
 WARM_UP_UNITS = 2
 # note (0xtoward): these KV formats store per-block scales, so their bytes per token are not one element size.
-BLOCK_QUANTIZED_KV_CACHE_DTYPES = ("nvfp4", "fp4_mx_block16", "mxfp8")
+BLOCK_QUANTIZED_KV_CACHE_DTYPES = (
+    "nvfp4",
+    "fp4_mx_block16",
+    "fp4_e4m3_block16",
+    "mxfp8",
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -608,6 +616,13 @@ def create_perception_scheduler(
     )
 
 
+def load_speech_detector() -> None:
+    """Import silero-vad before the engine starts: the import leaves PyTorch one thread, which the first session would impose on a CPU engine."""
+    threads = torch.get_num_threads()
+    load_silero_stream()
+    torch.set_num_threads(threads)
+
+
 def create_thinker_scheduler(
     model_path: str,
     *,
@@ -627,6 +642,11 @@ def create_thinker_scheduler(
     basic_window_low_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_low_tokens,
     cut_strategy: Literal["kv_only", "replay"] = DEFAULT_WINDOW_SETTINGS.cut_strategy,
 ) -> OmniScheduler:
+    check_engine_dtype("thinker", (server_args_overrides or {}).get("dtype", dtype))
+    if current_platform.is_cpu():
+        load_speech_detector()
+    else:
+        pass
     builder = MiniCPMOThinkerEngineBuilder(
         window=MiniCPMODuplexWindow(
             sliding_window_mode=sliding_window_mode,
@@ -759,6 +779,8 @@ def create_speech_scheduler(
         else:
             pass
         validate_npu_graph_environment("MiniCPM-o Speech Flow")
+        # note (ratish): device init runs the queued internal-format switch, so this write lands last.
+        torch.npu.init()
         # note (GitWJW): NPU graph capture rejects weights loaded in internal format.
         torch.npu.config.allow_internal_format = False
     else:
