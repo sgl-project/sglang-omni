@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 31, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit da0045622ea7. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #4442 at commit b7c1f8e99a10. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -668,7 +668,10 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-checkpoint">Serve a checkpoint</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-checkpoint">Serve a checkpoint</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-an-upload">Transcribe an upload</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mtp-decoding">MTP decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compile-the-encoder">Compile the encoder</a></li>
@@ -756,6 +759,60 @@
 </table>
 </div>
 <p>Decoder CUDA graphs are enabled. Decoder compilation is unsupported in this integration; use encoder compilation to reduce launch overhead. Encoder batch size bounds activation memory separately from decoder concurrency. For longer audio or a smaller GPU, reduce the encoder batch size and choose a memory fraction that still fits the model weights.</p>
+<section id="intel-cpu">
+<h3>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h3>
+<p>Install <code class="docutils literal notranslate"><span class="pre">sglang-omni</span></code> with the <a class="reference internal" href="../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation guide</span></a>, including its <a class="reference internal" href="../other_platforms/installation_cpu.html#preload"><span class="std std-ref">tcmalloc and Intel OpenMP preload</span></a>; Nemotron Transcribe needs no extra packages. Then serve the BF16 checkpoint with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-name<span class="w"> </span>nemotron-transcribe<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>The requests below work unchanged, including <code class="docutils literal notranslate"><span class="pre">prompt</span></code>, <code class="docutils literal notranslate"><span class="pre">stream=true</span></code> and the <code class="docutils literal notranslate"><span class="pre">json</span></code>, <code class="docutils literal notranslate"><span class="pre">text</span></code> and <code class="docutils literal notranslate"><span class="pre">verbose_json</span></code> response formats. The encoder and the decoder run on CPU in BF16 without graph capture. The decoder’s attention uses SGLang’s AMX kernels. Its Mamba2 layers and its experts run as PyTorch operations, because SGLang 1.0.0 has no CPU kernels for them.</p>
+<p>Only the BF16 checkpoint is served on CPU. The FP8 and NVFP4 checkpoints stop at launch with <code class="docutils literal notranslate"><span class="pre">Invalid</span> <span class="pre">quantization</span> <span class="pre">method</span> <span class="pre">on</span> <span class="pre">CPU</span></code>, because SGLang 1.0.0 has no CPU path for their ModelOpt formats. The CPU needs AMX, and the server refuses to start without it. It also refuses any <code class="docutils literal notranslate"><span class="pre">--asr.factory.dtype</span></code> other than <code class="docutils literal notranslate"><span class="pre">bfloat16</span></code>, <code class="docutils literal notranslate"><span class="pre">--asr.tp_size</span></code> above 1, <code class="docutils literal notranslate"><span class="pre">--asr.engine.speculative_algorithm</span></code> and <code class="docutils literal notranslate"><span class="pre">--asr.engine.enable_mixed_chunk</span> <span class="pre">true</span></code> at startup: tensor parallelism, MTP decoding and mixed prefill and decode batches are not available on CPU.</p>
+<p>The process peaks at about 121 GiB of RAM while loading and then holds 92 to 94 GiB: the weights plus a 27 GiB KV pool, which is one full 73,728-token context for each of the 64 running requests. <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_running_requests</span></code> resizes the pool with it, and <code class="docutils literal notranslate"><span class="pre">--asr.engine.max_total_tokens</span></code> or <code class="docutils literal notranslate"><span class="pre">--asr.engine.kv_cache_bytes</span></code> replaces the cap.</p>
+<p>The server binds one NUMA node and starts 32 OpenMP threads on it, or a quarter of the node’s physical cores when that is fewer. More threads were slower: in a separate sweep, a 4.62-second clip took 1.65 s at 32 threads and 3.3 s at 128. <code class="docutils literal notranslate"><span class="pre">--asr.env.OMP_NUM_THREADS</span></code> overrides the count. To choose the node, set <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_CPU_NUMA_MAP=&quot;asr=1&quot;</span></code>; see <a class="reference internal" href="../other_platforms/installation_cpu.html#numa"><span class="std std-ref">NUMA placement</span></a>. Keep other busy processes off that node: they slow decoding several times over.</p>
+<p>Measured on one socket of a two-socket Intel Xeon 6980P (128 physical cores, AMX BF16) with PyTorch 2.14.0+cpu, SGLang 1.0.0 and checkpoint revision <code class="docutils literal notranslate"><span class="pre">c17667641642c4265ff2b7037dd101b7d4567634</span></code>, with the default launch above. The server was ready 107 s after launch. Each row is one run:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Request</p></th>
+<th class="head text-right"><p>Complete transcript</p></th>
+<th class="head text-right"><p>Processing time / audio time</p></th>
+<th class="head text-right"><p>WER</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">tests/data/query_to_cars.wav</span></code>, 4.62 seconds, first request</p></td>
+<td class="text-right"><p>4.03 s</p></td>
+<td class="text-right"><p>0.87</p></td>
+<td class="text-right"><p>0%</p></td>
+</tr>
+<tr class="row-odd"><td><p>The same clip, 8 more requests</p></td>
+<td class="text-right"><p>1.71 s (1.68-1.80)</p></td>
+<td class="text-right"><p>0.37</p></td>
+<td class="text-right"><p>0%</p></td>
+</tr>
+<tr class="row-even"><td><p>English speech, 61.2 seconds</p></td>
+<td class="text-right"><p>18.4 s</p></td>
+<td class="text-right"><p>0.30</p></td>
+<td class="text-right"><p>0%</p></td>
+</tr>
+<tr class="row-odd"><td><p>English speech, 180.7 seconds, <code class="docutils literal notranslate"><span class="pre">stream=true</span></code></p></td>
+<td class="text-right"><p>53.8 s, first text after 7.3 s</p></td>
+<td class="text-right"><p>0.30</p></td>
+<td class="text-right"><p>1.3%</p></td>
+</tr>
+<tr class="row-even"><td><p>English speech, 604.7 seconds</p></td>
+<td class="text-right"><p>180.7 s</p></td>
+<td class="text-right"><p>0.30</p></td>
+<td class="text-right"><p>1.3%</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>The three long recordings are SeedTTS English clips joined with 0.4-second gaps, scored against the clips’ reference text after lowercasing and removing punctuation.</p>
+<p>On the first 50 SeedTTS English clips with the <a class="reference internal" href="#benchmark-on-a-corpus"><span class="std std-ref">corpus benchmark</span></a>, one request at a time reached 1.86 RTFx at 0.44% corpus WER, with a mean latency of 2.57 s and a p95 of 3.41 s. Four concurrent requests over 40 distinct clips reached 2.47 RTFx at 0.55% corpus WER, with a mean latency of 7.78 s. Heavier concurrency and recordings longer than ten minutes have not been measured on CPU.</p>
+</section>
 </section>
 <section id="transcribe-an-upload">
 <h2>Transcribe an upload<a class="headerlink" href="#transcribe-an-upload" title="Link to this heading">#</a></h2>
@@ -867,7 +924,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\<
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pytest<span class="w"> </span>-q<span class="w"> </span>tests/unit_test/nemotron_transcribe
 </pre></div>
 </div>
-<p>CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable.</p>
+<p>CPU tests run without checkpoint downloads. CUDA tests skip when CUDA is unavailable. The Intel CPU engine contracts are in <code class="docutils literal notranslate"><span class="pre">tests/unit_test/cpu/test_nemotron_transcribe.py</span></code>.</p>
 <p>RTFx is successful audio seconds divided by elapsed wall time, excluding warmup. Short-clip throughput and normalized transcript agreement do not establish WER on a representative evaluation corpus.</p>
 </section>
 <section id="benchmark-on-a-corpus">
@@ -961,7 +1018,10 @@ python<span class="w"> </span>-m<span class="w"> </span>benchmarks<span class="w
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-checkpoint">Serve a checkpoint</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#serve-a-checkpoint">Serve a checkpoint</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#transcribe-an-upload">Transcribe an upload</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#mtp-decoding">MTP decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#compile-the-encoder">Compile the encoder</a></li>
@@ -1001,7 +1061,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Dec 31, 2026.
   <br/>
 </p>
   </div>
