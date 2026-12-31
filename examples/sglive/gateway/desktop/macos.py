@@ -1086,7 +1086,8 @@ class DesktopPage:
             self.rebuilt_page = None
         elif text is not None and await self.page_text(page) == text:
             for entry in in_page:
-                entry["page_text"] = page, text
+                leads_to = str(ax.attribute(entry["element"], "AXURL"))
+                entry["page_text"] = page, text, leads_to
         else:
             pass
 
@@ -1893,6 +1894,7 @@ class DesktopPage:
                 if listed.get("page_text") == (
                     page,
                     await self.page_text(page),
+                    str(ax.attribute(element, "AXURL")),
                 ) and not ax.is_gone(element):
                     listed["element"], expected_hits = element, hits
                     check_target()

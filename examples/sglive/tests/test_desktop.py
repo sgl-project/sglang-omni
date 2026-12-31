@@ -10803,7 +10803,7 @@ class RebuiltButton:
     def __init__(self, name: str, change: dict[str, FieldValue]) -> None:
         self.change = change
         self.shown = 0
-        self.text = {"heading": "Ticket #1041", "clock": "18:58:31 UTC", "at": "14:00"}
+        self.text = {"heading": "Ticket #1041", "clock": "PT18:58:31UTC", "at": "14:00"}
         self.reads = 0
         self.tree = {
             "app": {"AXFocusedWindow": "window"},
@@ -10824,6 +10824,10 @@ class RebuiltButton:
             },
         }
         self.tree["other page"] = {**self.tree["page"], "AXChildren": []}
+        if "link" in change:
+            self.tree["button 0"] |= {"AXRole": "AXLink", "AXURL": "/ticket/a"}
+        else:
+            pass
         if "twin" in change:
             self.tree["twin"] = {**self.tree["button 0"], "rect": (10, 70, 90, 90)}
             self.tree["page"]["AXChildren"].append("twin")
@@ -10835,6 +10839,10 @@ class RebuiltButton:
         self.shown += 1
         new = f"button {self.shown}"
         self.tree[new] = {**self.tree[old], **self.change}
+        if "link" in self.change:
+            self.tree[new]["AXURL"] = self.change["link"]
+        else:
+            pass
         self.tree["page"]["AXChildren"][0] = new
         self.tree["page"]["AXURL"] = self.change.get("AXURL", "https://camp.test/")
         self.tree["page"]["AXTitle"] = self.change.get("page title", "Mail")
@@ -10980,10 +10988,13 @@ def click_rebuilt(quartz_page, monkeypatch: pytest.MonkeyPatch):
     "change,clicks",
     [
         ({}, True),
-        ({"clock": "18:58:32 UTC"}, True),
-        ({"clock": "9:00:01 UTC"}, True),
+        ({"clock": "PT18:58:32UTC"}, True),
+        ({"clock": "PT9:00:01UTC"}, True),
         ({"at": "15:00"}, False),
         ({"heading": "Ticket #1042"}, False),
+        ({"link": "/ticket/a"}, True),
+        ({"link": "/ticket/b"}, False),
+        ({"link": None}, False),
         ({"unreadable": True}, False),
         ({"all text": " "}, False),
         ({"twin": True}, False),

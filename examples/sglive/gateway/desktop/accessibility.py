@@ -113,8 +113,9 @@ secure_input.restype = ctypes.c_bool
 Rectangle = tuple[float, float, float, float]
 # A web page, its address and its title.
 WebPage = tuple[AXUIElementRef, str, str]
-# Note (Jiaxin Deng): only with seconds, as two rows can differ in nothing but 14:00 and 15:00.
-CLOCK = re.compile(r"\b\d{1,2}:\d\d:\d\d\b")
+# Note (Jiaxin Deng): only with seconds, as two rows can differ in nothing but 14:00 and 15:00. Chrome's text has no
+# space between two blocks, so a clock can touch the word next to it.
+CLOCK = re.compile(r"(?<!\d)\d{1,2}:\d\d:\d\d(?!\d)")
 AX_CALLS: ContextVar[list[int] | None] = ContextVar("AX_CALLS", default=None)
 
 
@@ -132,8 +133,8 @@ class Control(TypedDict):
     inactive_tab: NotRequired[bool]
     # The pages of the list, only for a control that can be recognized after its page rebuilt it.
     pages: NotRequired[list[WebPage]]
-    # A page that rebuilds itself, with its text at the time of the screenshot.
-    page_text: NotRequired[tuple[WebPage, str]]
+    # A page that rebuilds itself, with its text at the time of the screenshot, and where the control leads if it is a link.
+    page_text: NotRequired[tuple[WebPage, str, str]]
 
 
 def attribute(
