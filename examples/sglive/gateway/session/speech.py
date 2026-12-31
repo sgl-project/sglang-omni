@@ -553,7 +553,7 @@ class Speech:
             self.paused_change = True
             executor = self.executor
             executor.may_act.pause()
-            await self.ask_resume_previous_task(unheard_sentence(self.chinese))
+            await self.ask_resume_previous_task(unheard_sentence(self.speaks_chinese()))
             await executor.may_act.wait()
             # Note (Jiaxin Deng): a video went on beside the task, the step was heard out again after the yes, waited
             # 72 s for words that were lost and asked again. The answer is for this step, so what came before it is void.
