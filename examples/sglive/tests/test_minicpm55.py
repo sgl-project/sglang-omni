@@ -198,6 +198,30 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         await self.say_and_call("i", "computer", spoke=False, request=again)
         assert gateway.task is not task and hooks.running()
 
+    async def test_a_change_beside_a_yes_is_no_old_request(self) -> None:
+        """Most of its words are in the request, so it was dropped and the step went on without it."""
+        hooks, gateway = self.gateway.hooks, self.gateway
+        FakeExecutor.after_confirm = asyncio.Event()
+        chinese = "把发票发给我的办公室，然后 submit 表单"
+        english = "Send the invoice to my office and submit the form"
+        for request, change in (
+            (english, "Submit the form tomorrow"),
+            (english, "Send the invoice to Alice"),
+            (english, "Don't submit the form"),
+            (chinese, "把发票发给财务"),
+            (chinese, "不要 submit 表单"),
+        ):
+            with self.subTest(change):
+                await self.say_and_call("a", "computer", request=request)
+                await self.ask_aloud()
+                task = gateway.task
+                await asyncio.gather(
+                    self.say_and_call("b", "answer", words="Yes, go ahead"),
+                    self.say_and_call("c", "computer", spoke=False, request=change),
+                )
+                assert gateway.task is not task
+                assert change in hooks.task_instruction
+
     async def test_a_yes_before_a_question_does_not_answer_it(self) -> None:
         hooks, gateway = self.gateway.hooks, self.gateway
 
