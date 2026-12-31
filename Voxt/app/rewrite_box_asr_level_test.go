@@ -31,6 +31,9 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	if !w.onTop {
 		t.Fatalf("Rewrite voice/ASR is not floating: onTop=%v", w.onTop)
 	}
+	if w.focused != 1 {
+		t.Fatalf("Rewrite opened by voice: focused %d times, want 1", w.focused)
+	}
 	boxWin := a.box.win
 	focused, raised := w.focused, w.raised
 
@@ -65,6 +68,26 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	}
 	if a.box.win != boxWin {
 		t.Fatal("fresh voice replaced the Rewrite window")
+	}
+}
+
+// Taking the front while the selection is still being copied would send the
+// ⌘C to VoxtNew instead of the user's app.
+func TestRewriteBoxVoiceTakesFocusAfterSelectionCopy(t *testing.T) {
+	a, _, _ := newBoxCoexistApp(t, "", &fakeChat{}, "make it shorter")
+	newNativeBoxWindows(t, a)
+	a.box = rewriteBox{open: true, shown: true}
+	a.sess = session.Snapshot{ID: "r1", Kind: "rewrite", State: session.Recording, ReadingSelection: true}
+	a.showBox(textEditApp, "r1")
+	boxNativeSync(a)
+	w := a.box.win.(*fakeBoxDropWindow)
+	if !w.onTop || w.focused != 0 {
+		t.Fatalf("while the selection is copied: onTop=%v, focused %d times, want floating and 0", w.onTop, w.focused)
+	}
+	a.sess.ReadingSelection = false
+	boxNativeSync(a)
+	if !w.onTop || w.focused != 1 {
+		t.Fatalf("after the copy: onTop=%v, focused %d times, want floating and 1", w.onTop, w.focused)
 	}
 }
 
