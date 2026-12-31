@@ -384,7 +384,7 @@ LIST_CONTROLS_JS = (
     "if(e.matches('select')){s.push('now '+JSON.stringify(flat(e.selectedOptions[0]?.label)));"
     "const most=100,left=e.options.length-most;"
     "s.push('options '+[...e.options].slice(0,most).map(o=>flat(o.label)).join(' | ')+(left>0?` | and ${left} more`:''))}"
-    "else if(e.matches('input[type=range]'))s.push(`now ${e.value} (${e.min||0} to ${e.max||100})`);"
+    "else if(e.matches('input[type=range]'))s.push(`now ${+e.value} (${+(e.min||0)} to ${+(e.max||100)})`);"
     "else if(field(e)){const v=e.value??e.innerText;"
     "s.push(isPrivate(e)?(v?'filled':'empty'):flat(v)?'now '+JSON.stringify(flat(v)):'empty')}"
     # A label hides what the control itself says, such as the date on a button that is called "Start date".
