@@ -20,9 +20,13 @@ from sglang_omni.profiler.comm_trace import elapsed_ms as _comm_elapsed_ms
 from sglang_omni.profiler.comm_trace import emit as _comm_trace
 from sglang_omni.profiler.comm_trace import enabled as _comm_trace_enabled
 from sglang_omni.profiler.comm_trace import now_ns as _comm_now_ns
+from sglang_omni.relay.slot_pool import (
+    ContiguousSlotAllocator,
+    SlotAllocation,
+    slots_for_size,
+)
 
 from .base import Relay, RelayOperation, register_relay
-from .slot_pool import ContiguousSlotAllocator, SlotAllocation, slots_for_size
 
 logger = logging.getLogger(__name__)
 
