@@ -995,6 +995,9 @@ class BrowserActions:
         jpeg, self.browser_zoom = await capture_viewport(self.page)
         return jpeg
 
+    def typing_paused_since(self, generation: int) -> bool:
+        return not self.may_act.is_set() or generation != self.may_act.generation
+
     def check_typing(self, page: Page, generation: int) -> None:
         if (
             self.stopped.is_set()
@@ -1089,7 +1092,8 @@ class BrowserActions:
                             (!plain && first.maxLength !== 1)) return () => 'stop';
                         const types = plain ? textTypes : [first.type];
                         let field = first, used = 0;
-                        return async character => {
+                        return async (character, retry) => {
+                            if (retry) used = 0;
                             const replace = !used && !append && first.maxLength === 1 && first.value;
                             if (!replace && field.value.length !== used) return 'changed';
                             if (!character) return 'done';
@@ -1126,24 +1130,37 @@ class BrowserActions:
             self.handles.append(check)
         for index in range(len(text) + 1):
             character = text[index : index + 1]
+            pending = self.untyped_dictation
             try:
                 result = await self.answered(
                     check.evaluate("(check, character) => check(character)", character)
                 )
+                # note (0oSigma): A pause can leave the first key counted but not typed. Recheck the same box.
+                while (
+                    pending
+                    and not self.stopped.is_set()
+                    and self.typing_paused_since(permission)
+                ):
+                    await self.may_act.wait()
+                    permission = self.may_act.generation
+                    result = await self.answered(
+                        check.evaluate("(check, key) => check(key, true)", character)
+                    )
             except PlaywrightError:
                 # note (Songyi Li): The last key can submit the form and replace the page.
                 result = "changed"
             if (
                 page is not self.page
                 or self.tabs.generation != tab
-                or self.may_act.generation != permission
+                or (pending and pending[0] != self.tabs.typing_target)
                 or self.stopped.is_set()
-                or not self.may_act.is_set()
+                or self.typing_paused_since(permission)
             ):
                 break
             elif result == "done":
                 return True
             elif result == "type":
+                self.untyped_dictation = None
                 await page.keyboard.type(character)
             elif not index:
                 return False
@@ -1165,10 +1182,18 @@ class BrowserActions:
     ) -> None:
         """inserted: the text may be one line of several, which key presses would let an editor turn into a list."""
         if number is not None:
-            page, generation = self.page, self.may_act.generation
-            before = await self.answered(number.evaluate(READ_NUMBER))
+            page, pending = self.page, self.untyped_dictation
+            reread = True
+            while reread:
+                while pending and not self.may_act.is_set():
+                    await self.may_act.wait()
+                generation = self.may_act.generation
+                before = await self.answered(number.evaluate(READ_NUMBER))
+                reread = pending is not None and self.typing_paused_since(generation)
             self.check_typing(page, generation)
-            if before is None:
+            if pending and pending[0] != self.tabs.typing_target:
+                raise PlaywrightError("The page changed before typing the amount")
+            elif before is None:
                 raise PlaywrightError("Keyboard focus changed before typing the amount")
             else:
                 previous, selected = before
@@ -1207,6 +1232,7 @@ class BrowserActions:
                 pass
         else:
             pass
+        self.untyped_dictation = None
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
