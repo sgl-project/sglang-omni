@@ -46,24 +46,53 @@ var historyUpsert = func() string {
 ON CONFLICT(id) DO UPDATE SET ` + strings.Join(set, ", ")
 }()
 
+// historyUpdate changes a row only when it is there; its last argument is the id.
+var historyUpdate = `UPDATE history SET (` + historyColumns + `) = (` +
+	strings.TrimSuffix(strings.Repeat("?, ", strings.Count(historyColumns, ",")+1), ", ") + `) WHERE id = ?`
+
 func (r *historyRepo) Put(ctx context.Context, e store.Entry) error {
-	if err := validID(e.ID); err != nil {
+	values, err := historyValues(e)
+	if err != nil {
 		return err
 	}
+	_, err = r.db.Execute(ctx, historyUpsert, values...)
+	return wrap("history "+e.ID, err)
+}
+
+func (r *historyRepo) Update(ctx context.Context, e store.Entry) error {
+	values, err := historyValues(e)
+	if err != nil {
+		return err
+	}
+	res, err := r.db.Execute(ctx, historyUpdate, append(values, e.ID)...)
+	if err != nil {
+		return wrap("history "+e.ID, err)
+	}
+	if res.Changes == 0 {
+		return fmt.Errorf("history %s: %w", e.ID, core.ErrNotFound)
+	}
+	return nil
+}
+
+// historyValues checks e and gives its row, in historyColumns' order.
+func historyValues(e store.Entry) ([]any, error) {
+	if err := validID(e.ID); err != nil {
+		return nil, err
+	}
 	if !slices.Contains(store.Kinds, e.Kind) {
-		return fmt.Errorf("history %s: kind %q: %w", e.ID, e.Kind, core.ErrInvalid)
+		return nil, fmt.Errorf("history %s: kind %q: %w", e.ID, e.Kind, core.ErrInvalid)
 	}
 	if e.Status == "" {
 		e.Status = store.StatusDone
 	}
 	if e.Audio != "" && filepath.Base(e.Audio) != e.Audio {
-		return fmt.Errorf("history %s: audio %q: %w", e.ID, e.Audio, core.ErrInvalid)
+		return nil, fmt.Errorf("history %s: audio %q: %w", e.ID, e.Audio, core.ErrInvalid)
 	}
-	_, err := r.db.Execute(ctx, historyUpsert,
+	return []any{
 		e.ID, string(e.Kind), e.CreatedAt.UnixMilli(), string(e.Status), e.Error, e.AppBundle, e.AppName, e.URLHost, e.RuleID, e.RuleName,
 		e.RawText, e.SourceText, e.PromptText, e.Result, e.TargetLang, joinDelivery(e), e.ASRProvider, e.ASRModel, e.LLMProvider, e.LLMModel,
-		e.AudioMS, e.ASRMS, e.LLMMS, e.TotalMS, e.Audio, e.RuleSource, e.SentMS, e.DSP, e.GainDB, untilMS(e.AudioUntil), e.Conversation, e.Title, e.Replaces, e.TypedText)
-	return wrap("history "+e.ID, err)
+		e.AudioMS, e.ASRMS, e.LLMMS, e.TotalMS, e.Audio, e.RuleSource, e.SentMS, e.DSP, e.GainDB, untilMS(e.AudioUntil), e.Conversation, e.Title, e.Replaces, e.TypedText,
+	}, nil
 }
 
 // joinDelivery is the delivery column: Delivery, then the app the result
