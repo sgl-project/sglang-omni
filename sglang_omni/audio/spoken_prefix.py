@@ -9,11 +9,12 @@ ENGLISH_NUMBERS: tuple[str, ...] = tuple(
     "thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split()
 )
 CHINESE_DIGITS: dict[str, int] = dict(
-    zip("零〇一二两三四五六七八九", (0, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9))
+    zip("零〇一二两兩三四五六七八九", (0, 0, 1, 2, 2, 2, 3, 4, 5, 6, 7, 8, 9))
 )
 CHINESE_MAGNITUDES: dict[str, int] = {"十": 10, "百": 100, "千": 1000}
 TEXT_UNITS = re.compile(
-    r"\d+(?:[,.\-\u2013\u2014]\d+)*|[零〇一二两三四五六七八九十百千]+|"
+    r"\d+(?:[,.\-\u2013\u2014]\d+)*|"
+    f"[{''.join(CHINESE_DIGITS)}{''.join(CHINESE_MAGNITUDES)}]+|"
     r"[a-zA-Z]+(?:[-.\u2010-\u2015’'/][a-zA-Z]+)*|[^\W_]"
 )
 WORD_JOINER = re.compile(r"[-.\u2010-\u2015’'/]")
