@@ -3,10 +3,9 @@
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal, Never, TypedDict
 
 import torch
-from typing_extensions import Never
 
 OMNI_ROLLOUT_VERSION = 1
 
