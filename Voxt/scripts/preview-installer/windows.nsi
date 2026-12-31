@@ -32,6 +32,11 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 SGLang-Omni contributors. Apach
 !define MUI_FINISHPAGE_TEXT "$(Ready)"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+; MUI checks Run by default and calls the handler only on Finish.
+!define MUI_FINISHPAGE_RUN
+!define MUI_FINISHPAGE_RUN_TEXT "$(Launch)"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchPreview
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ConfigureFinish
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -40,8 +45,12 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 SGLang-Omni contributors. Apach
 
 LangString Welcome ${LANG_ENGLISH} "This local preview uses its own app, library and credentials. Quit Voxt Preview before updating it. Your current Voxt installation stays in place.$\r$\n$\r$\nLocation: $INSTDIR"
 LangString Welcome ${LANG_SIMPCHINESE} "本地预览版使用独立的程序目录、资料库和凭据。升级前请先退出 Voxt Preview。已安装的 Voxt 会保留。$\r$\n$\r$\n安装位置为 $INSTDIR"
-LangString Ready ${LANG_ENGLISH} "Start Voxt Preview from the Start menu. Quit other copies of Voxt before using global shortcuts. Choose a speech model under Settings."
-LangString Ready ${LANG_SIMPCHINESE} "从开始菜单打开 Voxt Preview。在使用全局快捷键前，请先退出其他版本的 Voxt。首次使用时请在设置中选择语音模型。"
+LangString Ready ${LANG_ENGLISH} "Voxt Preview is installed. You can also open it later from Start. Quit other copies of Voxt before using global shortcuts."
+LangString Ready ${LANG_SIMPCHINESE} "Voxt Preview 已安装。你也可以稍后从开始菜单打开它。在使用全局快捷键前，请先退出其他版本的 Voxt。"
+LangString Launch ${LANG_ENGLISH} "Launch Voxt Preview after installation"
+LangString Launch ${LANG_SIMPCHINESE} "安装完成后启动 Voxt Preview"
+LangString LaunchFailed ${LANG_ENGLISH} "Voxt Preview was installed but could not start. Try opening it from Start."
+LangString LaunchFailed ${LANG_SIMPCHINESE} "Voxt Preview 已安装，但未能启动。请尝试从开始菜单打开。"
 LangString Locked ${LANG_ENGLISH} "Quit Voxt Preview and its local models, then try again."
 LangString Locked ${LANG_SIMPCHINESE} "请先退出 Voxt Preview 和本地模型，再试一次。"
 LangString Files ${LANG_ENGLISH} "The preview location is unrecognised or contains changed files. Keep a copy of your changes before trying again."
@@ -53,6 +62,25 @@ LangString Platform ${LANG_SIMPCHINESE} "此预览版需要 64 位 Windows。"
 LangString Verify ${LANG_ENGLISH} "Checking and installing the application files"
 LangString Verify ${LANG_SIMPCHINESE} "正在验证并安装程序文件"
 Var Mode
+
+Function ConfigureFinish
+  ; A sandbox must never open the user's Preview profile.
+  ${If} $Mode != "user"
+    ${NSD_Uncheck} $mui.FinishPage.Run
+    ShowWindow $mui.FinishPage.Run ${SW_HIDE}
+  ${EndIf}
+FunctionEnd
+
+Function LaunchPreview
+  ${If} $Mode == "user"
+  ${AndIfNot} ${Silent}
+    ClearErrors
+    Exec '"${PROGRAM}"'
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(LaunchFailed)"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
 
 !macro Init PREFIX
 Function ${PREFIX}.onInit

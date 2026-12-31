@@ -99,3 +99,36 @@ func TestStartHidden(t *testing.T) {
 		t.Error("a window that would not come back")
 	}
 }
+
+// A single click must both leave the current page and show the dictionary,
+// including when a settings section covers an already selected dictionary.
+func TestDictionaryOpensWithOneClick(t *testing.T) {
+	for _, locale := range []string{"en", "zh-Hans"} {
+		for _, rail := range []bool{false, true} {
+			for _, scale := range []float32{1, 1.25} {
+				t.Run(fmt.Sprintf("%s/rail=%t/scale=%g", locale, rail, scale), func(t *testing.T) {
+					a, _, tt := newTestApp(t)
+					i18n.SetLocale(locale)
+					tt.SetScale(scale)
+					a.setRail(rail)
+					label := i18n.T("Dictionary")
+					for _, from := range []string{"/home", "/history", "/notes", "/snippets", "/settings", "/settings/general", "/settings/appearance", "/meetings"} {
+						a.navigate(from)
+						frames(tt)
+						if got := a.shownPath(); got != from {
+							t.Fatalf("wanted to start at %s, got %s", from, got)
+						}
+						if rail {
+							clickControl(t, tt, label)
+						} else {
+							click(t, tt, label)
+						}
+						if got := a.shownPath(); got != "/dictionary" || !hasExact(tt, i18n.T("No words yet")) {
+							t.Fatalf("one click from %s showed %s without the empty dictionary", from, got)
+						}
+					}
+				})
+			}
+		}
+	}
+}
