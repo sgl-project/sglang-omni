@@ -354,6 +354,20 @@ func rewriteDesign() []designState {
 				designAbove(t, tt, dSelected)
 				designLines(t, a, tt, dField, 2)
 			}},
+		{name: "H2 dragged larger, long text beside pictures takes four lines", field: dNote, s: rec(""), do: all(chart, func(_ *testing.T, a *app) { designSize(a) }),
+			rows: rows(dHead, "预览 粘贴的图片|移除这张图片", dField, said("正在听"), dSend),
+			check: func(t *testing.T, a *app, tt *ui.Tester) {
+				if field, _ := tt.Find(dField); field.H < 60 || field.H > 90 {
+					t.Errorf("the text beside a picture is %v high", field.H)
+				}
+			}},
+		{name: "H3 dragged larger, long text leaves the answer its room", answered: true, field: dNote, do: func(_ *testing.T, a *app) { designSize(a) },
+			rows: rows(bubble, dAnswer, "复制|插入", dField, "添加|就此提问|发送|KEYS"),
+			check: func(t *testing.T, a *app, tt *ui.Tester) {
+				if field, _ := tt.Find(dField); field.H < 90 || field.H > 130 {
+					t.Errorf("the text under an answer is %v high", field.H)
+				}
+			}},
 		{name: "H3 dragged larger, Copy and Insert under the answer", answered: true, off: true, do: func(_ *testing.T, a *app) { designSize(a) },
 			rows: rows(bubble, dAnswer, "复制|插入", dField, "添加|就此提问|发送|KEYS"),
 			check: func(t *testing.T, a *app, tt *ui.Tester) {

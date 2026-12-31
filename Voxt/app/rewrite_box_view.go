@@ -381,7 +381,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		// The composer's field (boxComposer draws its face).
 		least, most := boxTextHeight(context, state)
 		lines := boxTextLines(state)
-		if state.Sized { // a higher card shows more of the text before it scrolls
+		if state.Sized && state.Card == nil && !boxHasAdded(state) { // the empty room may show more of the text
 			lines = max(lines, int(float32(state.FaceHeight)*boxTextShare/least))
 			most = float32(lines) * least
 		}
