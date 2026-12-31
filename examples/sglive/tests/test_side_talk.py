@@ -832,6 +832,7 @@ def test_side_talk_does_not_answer_a_confirmation(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("early", ["stop", "change"])
 @pytest.mark.parametrize(
     ("partials", "words", "has_older_doubt", "result", "is_sent"),
     [
@@ -858,8 +859,9 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
     has_older_doubt: bool,
     result: bool,
     is_sent: bool,
+    early: str,
 ) -> None:
-    """The router took the first words of a yes for a stop, and the step that the yes confirmed was held."""
+    """An early stop held the step of a clear yes, and after an early change of "先别" the step was sent."""
 
     async def run() -> None:
         async with session(ORDER_PAGE) as (gateway, client, page):
@@ -874,7 +876,7 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
                 return ["", *partials, words][heard]
 
             async def judge_first(http, url, model, text, *context, **options) -> str:
-                return "stop"
+                return early
 
             async def reply(prompt: str, step: int) -> str:
                 return "click 300 300 Submit order" if step == 1 else "done"
