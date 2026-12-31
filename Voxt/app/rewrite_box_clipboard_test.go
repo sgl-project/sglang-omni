@@ -76,7 +76,12 @@ func TestRewriteClipboardOnlyOnceAndNoDraft(t *testing.T) {
 	open := func(selection string) {
 		tt := hudTester(a.boxView, boxWinW, boxWinH) // draws once
 		tt.SetClipboardData(transfer.TextData("The office moves."))
+		a.sess = session.Snapshot{ID: "before", State: session.Done}
 		a.showBox(helpertest.Apps["com.tinyspeck.slackmacgap"], "s")
+		frames(tt)
+		if !a.box.clip.wanted {
+			t.Error("the clipboard was read before the session's first snapshot")
+		}
 		a.sess = session.Snapshot{ID: "s", State: session.Recording, ReadingSelection: true}
 		frames(tt)
 		if !a.box.clip.wanted {
@@ -98,11 +103,25 @@ func TestRewriteClipboardOnlyOnceAndNoDraft(t *testing.T) {
 			t.Fatalf("the card holds %+v and %q", a.box.textSegments, a.box.text)
 		}
 	}
+	a.dropBox()
+	a.askDraft = askDraft{Text: "As I said: The office moves. Tell them."}
+	open("")
+	if len(a.box.textSegments) != 0 {
+		t.Errorf("the draft's own text came again: %+v", a.box.textSegments)
+	}
 	a.box.clip.image = []byte("clip")
 	a.box.images = [][]byte{[]byte("mine"), []byte("clip")}
 	a.rememberAskDraft()
 	if got := a.askDraft.Images; !slices.EqualFunc(got, [][]byte{[]byte("mine")}, slices.Equal) {
 		t.Errorf("the draft keeps %q", got)
+	}
+	// Taken out and pasted again by the user, the picture is a draft.
+	a.box.thumbs, a.box.imageInfo = make([]*boxBitmap, 2), make([]boxImageInfo, 2)
+	a.boxRemoveImage(1)
+	a.boxAttach([]byte("clip"))
+	a.rememberAskDraft()
+	if got := len(a.askDraft.Images); got != 2 {
+		t.Errorf("the draft keeps %d pictures, want 2", got)
 	}
 }
 
@@ -121,6 +140,11 @@ func TestRewriteTakesACopiedPicture(t *testing.T) {
 			a.pump("the picture", func() bool { return !a.box.clip.wanted && a.boxPending == 0 })
 			if len(a.box.images) != tc.want || a.box.err != "" {
 				t.Errorf("%d pictures, error %q", len(a.box.images), a.box.err)
+			}
+			a.boxTakeCopiedImage() // the same one again, as beside a draft that has it
+			a.pump("the picture again", func() bool { return a.boxPending == 0 })
+			if len(a.box.images) != tc.want {
+				t.Errorf("%d pictures after the same one again", len(a.box.images))
 			}
 		})
 	}

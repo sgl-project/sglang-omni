@@ -56,7 +56,7 @@ func (a *app) boxTakeNextPictures() {
 // boxMicOff ends the card's recording and sends nothing: what was said stays
 // in the voice preview.
 func (a *app) boxMicOff() {
-	if a.sess.ID != "" && (a.sess.ID == a.box.session || a.boxDictationAsk && a.sess.ID == a.boxDictationID) {
+	if a.sess.ID != "" && (a.sess.ID == a.box.session || a.sess.ID == a.boxDictationID) {
 		a.stopSession()
 	}
 }
@@ -92,11 +92,14 @@ func (a *app) boxAskNext(target proto.App, hold string) bool {
 }
 
 // boxAskHeard takes what was said for the next turn. It stays in the voice
-// preview until the user sends it, or has already.
+// preview until the user sends it, or has already: then what is typed goes
+// also when nothing was heard.
 func (a *app) boxAskHeard(said string, send bool) {
-	a.beginNextBoxInput()
-	a.box.held = strings.TrimSpace(a.box.held + "\n" + said)
-	a.boxSync()
+	if said != "" {
+		a.beginNextBoxInput()
+		a.box.held = strings.TrimSpace(a.box.held + "\n" + said)
+		a.boxSync()
+	}
 	if !send {
 		return
 	}

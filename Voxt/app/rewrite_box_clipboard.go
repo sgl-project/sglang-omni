@@ -3,6 +3,7 @@ package main
 // What was copied before the Rewrite shortcut goes into the card by itself.
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ var boxSecretFormats = []string{"org.nspasteboard.ConcealedType", "org.nspastebo
 
 // boxTakeClipboard puts the clipboard's text or picture into the card that
 // has just opened, as a block with a cross to take it out. Text that is
-// selected too comes once, and a copied password never goes in. The user did
+// selected too, or in the draft that came back, comes once, and a copied password never goes in. The user did
 // not ask for this paste, so one that does not work says nothing.
 func (a *app) boxTakeClipboard(svc uiServices) {
 	if !a.box.open || !a.box.clip.wanted {
@@ -44,7 +45,7 @@ func (a *app) boxTakeClipboard(svc uiServices) {
 		}
 	case has(transfer.Text):
 		text := svc.ReadClipboard()
-		if strings.TrimSpace(text) == "" || boxTextTooLarge(text) || strings.TrimSpace(text) == strings.TrimSpace(a.boxSelection()) {
+		if strings.TrimSpace(text) == "" || boxTextTooLarge(text) || strings.TrimSpace(text) == strings.TrimSpace(a.boxSelection()) || strings.Contains(a.boxTextContent(), strings.TrimSpace(text)) {
 			return
 		}
 		block := a.newBoxTextSegment(text, i18n.T("Clipboard"), true)
@@ -65,6 +66,9 @@ func (a *app) boxTakeCopiedImage() {
 	helperCall(a, proto.MethodClipboardImage, proto.ClipboardImageParams{}, 3*time.Second, func(res proto.ClipboardImageResult, err error) {
 		if err != nil || res.TooLarge || len(res.JPEG) > imgconv.MaxFileBytes {
 			res.JPEG = nil
+		}
+		if slices.ContainsFunc(a.box.images, func(jpeg []byte) bool { return bytes.Equal(jpeg, res.JPEG) }) {
+			res.JPEG = nil // the draft that came back has it
 		}
 		if gen == a.boxGen {
 			a.box.clip.image = res.JPEG

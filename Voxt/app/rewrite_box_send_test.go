@@ -153,3 +153,34 @@ func TestRewriteCancelSayingMore(t *testing.T) {
 		t.Errorf("open %v, held %q", a.box.open, a.box.held)
 	}
 }
+
+// TestRewriteSayMoreWhilePolishing: the shortcut pressed while the first
+// words are still being polished records more once they are there.
+func TestRewriteSayMoreWhilePolishing(t *testing.T) {
+	set, keys, tr := fileSetup(t, "", &fakeChat{text: "Kurz."})
+	a := newSessionApp(t, script(t), set, keys)
+	front := helpertest.Apps["com.tinyspeck.slackmacgap"]
+	startSaying(a, tr, "rewrite/0", front, "in German")
+	tap(a, "rewrite/0", front)
+	a.pump("the polishing", func() bool { return a.sess.State == session.Recognizing })
+	tap(a, "rewrite/0", front)
+	a.pump("the second recording", func() bool { return a.sess.State == session.Recording })
+	tr.setText("and short")
+	a.pump("audio", func() bool { return len(a.sess.Levels) >= 5 })
+	tap(a, "rewrite/0", front)
+	a.pump("both", func() bool { return strings.Contains(a.box.held, "short") })
+	if a.box.held != "in German\nand short" {
+		t.Errorf("held %q", a.box.held)
+	}
+}
+
+// TestRewriteFailedSayMoreKeepsBothParagraphs: a send that failed after the
+// second paragraph has both in its text, and Send again sends both.
+func TestRewriteFailedSayMoreKeepsBothParagraphs(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.box = rewriteBox{open: true, shown: true, session: "s", held: "in German"}
+	a.boxEnded(session.Snapshot{ID: "s", State: session.Failed, Raw: "in German\nand short", Problem: &session.Problem{Code: session.ProblemLLM}})
+	if a.box.instruction != "in German\nand short" || a.box.held != "" {
+		t.Errorf("kept %q and %q", a.box.instruction, a.box.held)
+	}
+}

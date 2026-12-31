@@ -1,6 +1,10 @@
 package main
 
-import "github.com/sgl-project/sglang-omni/Voxt/internal/session"
+import (
+	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+)
 
 // boxEnded takes the end of one of the box's sessions (sessionEnded).
 //
@@ -50,6 +54,9 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 			a.box.instruction = s.Spoken
 		} else if s.Raw != "" {
 			a.box.instruction = s.Raw
+			if strings.HasPrefix(s.Raw, a.box.held) {
+				a.box.held = "" // Raw has it too (StartRequest.Said)
+			}
 		}
 		if s.Selection != "" {
 			a.box.selection = s.Selection

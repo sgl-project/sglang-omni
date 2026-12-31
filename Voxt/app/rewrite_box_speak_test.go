@@ -30,7 +30,11 @@ func TestDictationGoesIntoAsk(t *testing.T) {
 	if a.sess.Kind != store.KindTranscribe || a.boxDictationID != a.sess.ID || !a.box.open {
 		t.Fatalf("dictation in Ask: %s, box %v", a.sess.Kind, a.box.open)
 	}
-	tap(a, "transcribe/0", self)
+	tt := hudTester(a.boxView, boxWinW, boxWinH)
+	frames(tt)
+	if err := tt.ClickControl("Turn off the microphone"); err != nil {
+		t.Fatal(err)
+	}
 	a.pump("the dictation", func() bool { return a.sess.State.Ended() })
 	if a.box.text != "shorter" || a.answer.text != "one" || len(a.answer.turns) != 1 {
 		t.Fatalf("Ask draft=%q, answer=%q, turns=%d", a.box.text, a.answer.text, len(a.answer.turns))

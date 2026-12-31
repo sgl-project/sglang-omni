@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -80,5 +81,50 @@ func TestRewriteShortcutAsksDuringTheAnswer(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestRewriteSendBesideSpeechWithoutWords: Send while the next instruction
+// is said sends the typed text also when no word was heard. Speech that was
+// lost or cancelled sends nothing: the text stays, to send with or without it.
+func TestRewriteSendBesideSpeechWithoutWords(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		stop func(*sessionApp)
+		sent bool
+	}{
+		{"nothing heard", nil, func(a *sessionApp) { a.boxSendNow() }, true},
+		{"recognition fails", errors.New("no connection"), func(a *sessionApp) { a.boxSendNow() }, false},
+		{"cancelled", nil, func(a *sessionApp) { a.boxSendNow(); a.cancelSession() }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"A long answer, streamed in many small pieces, one after another.", "Kurz."}, chunkDelay: 100 * time.Millisecond}
+			set, keys, tr := fileSetup(t, "make it shorter", chat)
+			a := newSessionApp(t, boxScript(t), func(s *settings.Settings) {
+				set(s)
+				s.Features.Rewrite.ShowCard, s.Features.Transcribe.Enhance = true, false
+			}, keys)
+			a.pump("the answer on its way", func() bool { return a.boxSent() && a.sess.CanStop() })
+			a.box.ui.editorActive, a.box.ui.editorID = true, -1
+			startSaying(a, tr, "rewrite/0", proto.App{BundleID: selfBundleID, Name: "Voxt"}, "")
+			tr.mu.Lock()
+			tr.err = tc.err
+			tr.mu.Unlock()
+			said := a.sess.ID
+			a.typeNextInCard("in German")
+			tc.stop(a)
+			if tc.sent {
+				a.pump("the second answer", func() bool { return a.answer.open && a.answer.text == "Kurz." && !a.sess.State.Live() })
+				if last := lastUserOf(chat.requests()[1]); !strings.Contains(last, "in German") || a.boxTextContent() != "" {
+					t.Errorf("sent %q, the field holds %q", last, a.boxTextContent())
+				}
+				return
+			}
+			a.pump("the first answer", func() bool { return a.boxDictationID != said && a.bgID == "" && a.answer.open && !a.sess.State.Live() })
+			if n := len(chat.requests()); n != 1 || a.boxTextContent() != "in German" || a.boxAskSend {
+				t.Errorf("%d requests, the field holds %q", n, a.boxTextContent())
+			}
+		})
 	}
 }

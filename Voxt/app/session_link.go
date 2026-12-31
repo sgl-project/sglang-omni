@@ -367,15 +367,15 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		return
 	}
 	if s.ID != "" && s.ID == a.boxDictationID {
-		a.boxDictationID = ""
-		if s.State == session.Done && s.Result != "" && a.box.open {
-			if a.boxDictationAsk {
-				a.boxAskHeard(s.Result, a.boxAskSend)
-			} else {
-				a.insertBoxDictation(s.Result)
-			}
+		ask, send := a.boxDictationAsk, a.boxAskSend
+		a.boxDictationID, a.boxDictationAsk, a.boxAskSend = "", false, false
+		switch {
+		case s.State != session.Done || !a.box.open: // lost or cancelled speech sends nothing: what is typed waits
+		case ask:
+			a.boxAskHeard(s.Result, send)
+		case s.Result != "":
+			a.insertBoxDictation(s.Result)
 		}
-		a.boxDictationAsk, a.boxAskSend = false, false
 	}
 	if !s.Task {
 		a.titleSession(s)

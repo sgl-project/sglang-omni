@@ -93,7 +93,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: boxPlaceholder(box.quiet, selection), Subtitle: a.boxSubtitle(), VoiceLive: a.boxVoiceLive(), SubtitleError: box.err != "",
 		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing) || box.session == "" && box.instruction != ""),
-		Limit:   box.limit, FocusText: box.focusText, TakeClipboard: box.clip.wanted && !(a.sess.State.Live() && a.sess.ReadingSelection), ShowTip: box.showTip,
+		Limit:   box.limit, FocusText: box.focusText, TakeClipboard: box.clip.wanted && (box.session == "" || a.sess.ID == box.session && !(a.sess.State.Live() && a.sess.ReadingSelection)), ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
 		scale: a.prefs.Appearance.Scale,

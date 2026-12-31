@@ -31,6 +31,7 @@ package main
 // with the same instruction (StartRequest.Text).
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 
@@ -534,6 +535,9 @@ func (a *app) boxRemoveImage(i int) {
 		return
 	}
 	a.boxEditPictures(func(p *boxPictures) {
+		if bytes.Equal(p.images[i], a.box.clip.image) {
+			a.box.clip.image = nil // pasted again, it is the user's
+		}
 		p.images = slices.Delete(p.images, i, i+1)
 		p.thumbs = slices.Delete(p.thumbs, i, i+1)
 		if i < len(p.info) {
