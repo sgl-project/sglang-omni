@@ -735,20 +735,26 @@ class Routing:
         self, executor: Executor, run: Awaitable[str | Ignored | None]
     ) -> str | Ignored | None:
         """Waits for the run of a screen task and goes on with it after an error that may pass."""
-        for pause_s in TASK_RETRY_PAUSES_S:
-            try:
-                return await run
-            except Exception as exc:
-                if (
-                    self.task is not asyncio.current_task()
-                    or not may_pass(exc)
-                    or not executor.can_resume()
-                ):
-                    raise
-                logger.warning(f"Going on with the task after {failure_log_line(exc)}")
-            await asyncio.sleep(pause_s)
-            run = executor.resume()
-        return await run
+        try:
+            for pause_s in TASK_RETRY_PAUSES_S:
+                try:
+                    return await run
+                except Exception as exc:
+                    if (
+                        self.task is not asyncio.current_task()
+                        or not may_pass(exc)
+                        or not executor.can_resume()
+                    ):
+                        raise
+                    logger.warning(
+                        f"Going on with the task after {failure_log_line(exc)}"
+                    )
+                await asyncio.sleep(pause_s)
+                run = executor.resume()
+            return await run
+        finally:
+            # Its screenshots.
+            executor.broken_off = None
 
     async def answer_when_spoken_to(self, text: str, log: list[str]) -> str | None:
         return await answer_when_spoken_to(

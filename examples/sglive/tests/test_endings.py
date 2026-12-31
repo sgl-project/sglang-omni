@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -13,6 +13,7 @@ from gateway.bar.state import Bar
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.requests import LOG_PREFIX
+from gateway.executor.task_speech import TaskSpeech
 from gateway.remote import TakenOver
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
@@ -486,6 +487,54 @@ def test_a_task_goes_on_after_the_screen_could_not_be_read(
     assert actions[0]["action_id"] < actions[1]["action_id"]
 
 
+def reply_breaks_off(agent: Executor) -> None:
+    """The first reply fails after its line has run."""
+    replies = agent.deltas
+
+    async def deltas(*arguments: object, **options: object) -> AsyncIterator[str]:
+        is_first = not agent.action_id
+        async for text in replies(*arguments, **options):
+            yield text
+        if is_first:
+            raise RuntimeError("malformed stream")
+        else:
+            pass
+
+    agent.deltas = deltas
+
+
+def corrected_reply_breaks_off(agent: Executor) -> None:
+    agent.may_act.speech = TaskSpeech(corrections=["Only the first 5"])
+    reply_breaks_off(agent)
+
+
+def test_a_task_goes_on_with_its_count_and_action_ids_after_half_a_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model was told of one input less and clicked too often, and feedback changed an earlier action."""
+    events, prompts, _ = run_screen_task(
+        monkeypatch,
+        [None] * 4,
+        ["key F6\n", "key F7\n", "done Finished\n"],
+        corrected_reply_breaks_off,
+    )
+    assert of_type(events, "done")[0]["answer"] == "Finished"
+    assert [event["action_id"] for event in of_type(events, "action")] == [1, 2]
+    for count, prompt in enumerate(prompts[1:], 1):
+        assert f"Successful inputs so far: {count}." in prompt
+
+
+def test_a_task_that_has_acted_cannot_be_ignored_after_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its request was taken out of the memory as if nothing had happened."""
+    events, _, _ = run_screen_task(
+        monkeypatch, [None] * 4, ["key F6\n", "ignore\n"], reply_breaks_off
+    )
+    assert not of_type(events, "ignored")
+    assert of_type(events, "done")[0]["status"] == "failed"
+
+
 def test_a_task_whose_screen_stays_unreadable_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -494,7 +543,7 @@ def test_a_task_whose_screen_stays_unreadable_ends(
     )
     (error,) = of_type(events, "error")
     assert error["terminal"] and "Screen capture failed" in error["message"]
-    assert agent.execute.await_count == 1
+    assert agent.execute.await_count == 1 and agent.broken_off is None
 
 
 def after_a_send(agent: Executor) -> None:
