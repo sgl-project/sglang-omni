@@ -14,7 +14,7 @@ For the MiniCPM-o 5.5 Omni Agent (FC) tool-calling protocol, see [MiniCPM-o 5.5]
 
 ### Installation requirements
 
-Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu).
+Follow [Installation](../get_started/installation.md) and install the `minicpm-o` extra before starting the default speech-enabled server (for a source install, run `uv pip install --prerelease=allow -e '.[minicpm-o]'`), with the host's FFmpeg libraries available. Then run the commands on this page from the repository root. For Intel GPUs, follow the [MiniCPM-o XPU recipe](../other_platforms/installation_xpu.md#minicpm-o-45-omni-chat-and-speech-single-xpu). For Ascend, see [Ascend NPU](#ascend-npu). For Intel Xeon CPUs, see [Intel CPU](#intel-cpu).
 
 ### Start the server and check readiness
 
@@ -66,6 +66,32 @@ By default this records graphs for one stream. To replay batched Flow on Ascend,
 The shared attention window grows in proportion to the widest captured batch. Padding can change floating-point results and the generated waveform compared with eager execution. To restore single-stream capture, remove the width override and restart.
 
 The Speech worker disables NPU internal formats before loading the vocoder for this graph path. To return to eager Speech, set `--speech.enable_chunk_npu_graph false` and restart. Existing shell environment variables take precedence over stage environment settings, which is why the launch clears them.
+
+### Intel CPU
+
+MiniCPM-o 4.5 runs on Intel Xeon CPUs with AMX. Install `sglang-omni` as in the [Intel CPU installation guide](../other_platforms/installation_cpu.md); its CPU dependencies cover MiniCPM-o, so no extra is needed. A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload). The checkpoint takes 20 GB of disk.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --model-path openbmb/MiniCPM-o-4_5 --port 8000
+```
+
+Add `--text-only` for text output only, or `--variant session --enable-realtime` for [full duplex](#full-duplex). The requests on this page work unchanged: text, image, audio and video input, text and speech output, and realtime sessions. [Realtime-Venus-Omni](#realtime-venus-checkpoints) serves the session variant the same way.
+
+On an Intel Xeon 6980P (two sockets of 128 cores) with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time:
+
+| Metric | Result |
+|---|---:|
+| Text reply, first token / each later token | 0.1 s / 77 ms |
+| Image question, first token, new / cached image | 2.3 s / 0.2 s |
+| Audio question, first token | 0.1-0.3 s |
+| Text to speech, time per second of audio | 0.5 s |
+| Peak resident memory, speech server / full-duplex server | 51 GiB / 34 GiB |
+
+A full-duplex conversation works, but its speech falls behind the live audio. With all stages on one otherwise idle socket (`--talker.gpu 0 --speech.gpu 0`), each second of input took 0.2-0.4 s while the model listened and about 1.3 s while it spoke, so a 6 s reply ended 3.5 s late and shorter replies about 2-3 s late before the conversation caught up. Two conversations at once fell further behind, and so does one when other jobs use the same cores.
+
+The Thinker and the Talker run in bf16 with AMX, without graphs, `torch.compile` or async decode. The vocoder's flow runs in bf16 for chat and text to speech, where `--code2wav.factory.dtype float32` restores fp32, and in fp32 for full duplex. Each model process takes a quarter of a NUMA node's cores as OpenMP threads, at most 32: `--thinker.env.OMP_NUM_THREADS`, and the same flag for `perception`, `talker`, `code2wav` or `speech`, changes it, but 64 threads were slower than 32 in every test. The Thinker accepts 16 chat requests at a time and its KV pool holds that many contexts of 8192 tokens, 18 GiB, instead of a share of host memory; `--thinker.engine.max_running_requests`, `--thinker.engine.max_total_tokens` or `--thinker.engine.kv_cache_bytes` overrides it.
+
+SGLang runs DSpark drafts on CUDA, NPU and XPU only, so the server starts without one and refuses a draft given on the command line.
 
 ### Send a chat request
 
