@@ -110,6 +110,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Long meetings**. The Mac helper now releases temporary JSON objects after each request instead of keeping them until it quits.
 - **Quitting waits for every local speech server to stop**: the quit did not wait for a speech server you had switched away from or unloaded during a dictation or a meeting, nor for one being stopped as idle. Such a server normally exits by itself once Voxt has gone, but one that hung while stopping could keep running, with its GPU memory. Quit now stops these servers too and waits for them, ending one that does not stop.
 - **A missing speech model is not replaced by a remote service**: when a feature names an on-device speech model that is not installed (deleted, not downloaded yet, or one this computer cannot run), Voxt says the model is missing, in Transcribe, Translate, Rewrite, meetings and `Voxt transcribe`. It used to send the audio to a remote speech service set up for something else, and Home showed that service as ready.
+- **`Voxt transcribe` reports a failed write to standard output**: a script that redirects the transcript to a file now gets exit code 4 and the reason if the write fails. Before, the command reported success.
 - **The helper’s version on Windows**: Copy diagnostics shows the helper’s version, the same as Voxt’s, instead of “dev”.
 - **Dictionary terms with a remote MOSS-Transcribe-Diarize**: a hosted or self-hosted MOSS-Transcribe-Diarize service got none of the dictionary's terms. Voxt now sends the 20 most recently changed terms of at most 30 characters as hotwords, and a self-hosted server whose model is named `…/MOSS-Transcribe-Diarize` no longer has its instruction replaced by the recognition prompt.
 - A meeting no longer loses its whole speaker transcript when one short part of the recording still ran past the speech model's limit after being halved. That part keeps what the model wrote for it, and the rest of the meeting is transcribed as usual.
@@ -251,6 +252,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **长时间会议**。Mac 辅助进程现在会在每次处理完请求后释放临时 JSON 对象，无需等到进程退出。
 - **退出时会等所有本机语音识别服务停下**：在转录或会议进行中切换或卸载的语音识别模型的服务，以及正在因空闲而停止的服务，退出时不会等它们。这些服务通常会在 Voxt 退出后自行结束，但停止时卡住的服务可能一直运行并占着显存。现在退出也会停掉并等待它们，停不下来的会被强制结束。
 - **缺少的语音识别模型不会被远程服务顶替**：某个功能指定的本机语音识别模型没有安装（已删除、还没下载，或这台电脑跑不了）时，转录、翻译、改写、会议和 `Voxt transcribe` 都会提示缺少这个模型，不再把音频发给为别的用途设置的远程语音识别服务；首页也不再把那个服务显示为就绪。
+- **`Voxt transcribe` 会报告写入标准输出时的错误**：脚本把转录稿重定向到文件时，如果写入失败，命令现在会说明原因并返回退出码 4。以前会误报成功。
 - **Windows 上辅助进程的版本**：“复制诊断信息”现在显示辅助进程的版本（与 Voxt 相同），不再是“dev”。
 - **翻译会话**。关闭翻译卡片设置后，切回之前的翻译会话仍能切换和删除会话。
 - **资料库升级**（#5302）时，即使还有其他连接打开资料库，升级前的备份也能保留最近保存的更改。整库导出使用相同的备份机制，恢复时会在重启后重新校验文件，并保留本机的设备、隐私和服务配置。
