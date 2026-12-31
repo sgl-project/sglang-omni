@@ -120,6 +120,9 @@ class GazeTest(unittest.IsolatedAsyncioTestCase):
         gateway.input_target = target
         page.foreground.return_value = target
         # Typed input can replace speech while recognition is pending.
+        route = self.enterContext(
+            patch.object(gateway, "route_utterance", wraps=gateway.route_utterance)
+        )
         gateway.pending_text = "typed replacement"
         gateway.pending_text_received = None
         gateway.pending = asyncio.create_task(
@@ -128,6 +131,8 @@ class GazeTest(unittest.IsolatedAsyncioTestCase):
         await gateway.pending
         run.assert_awaited_once()
         task = run.await_args.args[0]
+        route.assert_awaited_once()
+        self.assertIsNone(route.await_args.kwargs["gaze"])
         self.assertIn("typed replacement", task)
         self.assertNotIn("current (80%, 20%)", task)
         self.assertNotIn("previous (10%, 50%)", task)

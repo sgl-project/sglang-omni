@@ -901,6 +901,7 @@ class Routing:
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
+                    gaze = None
                     VOICE.set([])
                 else:
                     pass
