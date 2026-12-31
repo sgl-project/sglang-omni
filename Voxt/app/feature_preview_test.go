@@ -76,14 +76,43 @@ func TestScaledRecordingBarPreview(t *testing.T) {
 	tt := ui.NewTester(scaledCardView(scale, func(c *ui.Context) {
 		overlayPreview(c, &state, &form)
 	}), 262, 213)
-	for _, position := range []int{0, 1} {
-		for _, mode := range []int{0, 1} {
-			form.position, form.liveLayout = position, mode
-			frames(tt)
-			stop, ok := tt.Find(i18n.T("Stop"))
-			if !ok || stop.W < scale*layout.CtrlBtn-0.01 || stop.H < scale*layout.CtrlBtn-0.01 || stop.X+stop.W > 262 || stop.Y < 0 || stop.Y+stop.H > 213 {
-				t.Errorf("position %d layout %d: Stop clipped at 125%%: %+v", position, mode, stop)
+	stopY := func() float32 {
+		t.Helper()
+		stop, ok := tt.Find(i18n.T("Stop"))
+		if !ok || stop.W < scale*layout.CtrlBtn-0.01 || stop.H < scale*layout.CtrlBtn-0.01 || stop.X < 0 || stop.X+stop.W > 262 || stop.Y < 0 || stop.Y+stop.H > 213 {
+			t.Fatalf("position %d layout %d: Stop clipped at 125%%: %+v", form.position, form.liveLayout, stop)
+		}
+		return stop.Y
+	}
+	for _, mode := range []int{0, 1} {
+		form.liveLayout = mode
+		tt.Frame()
+		tt.Advance(previewMove)
+		bottom := stopY()
+		if mode == 1 {
+			view, _ := form.preview(&state)
+			text, ok := tt.Find(view.Pill.LiveText)
+			if !ok || text.H < 4*layout.LineH*scale-0.01 {
+				t.Fatalf("expected four wrapped lines at maximum margin, got %+v", text)
 			}
+		}
+		// Switch in both directions. The four-line sample leaves less room
+		// than the selected margin, but must still move for the full duration.
+		start := bottom
+		for _, position := range []int{1, 0} {
+			form.position = position
+			tt.Frame()
+			tt.Advance(previewMove / 2)
+			mid := stopY()
+			tt.Advance(previewMove / 2)
+			end := stopY()
+			if mid <= min(start, end) || mid >= max(start, end) {
+				t.Errorf("layout %d position %d: Stop stalled, y = %v, %v, %v", mode, position, start, mid, end)
+			}
+			start = end
+		}
+		if start != bottom {
+			t.Errorf("layout %d: Stop returned to %v, want %v", mode, start, bottom)
 		}
 	}
 }

@@ -72,8 +72,11 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 			y = off
 		}
 		row := ui.Row(c.Key("place")).Absolute().Left(inset).Right(inset).Height(h).Justify(ui.Center)
-		// A newly wrapped line can make the previous position too low.
-		y = max(0, min(row.Animate("y", y, previewMove), barPreviewH-h-barPreviewNear))
+		// Animate to the visible edge so the bar doesn't stop partway through.
+		// A newly wrapped line can also put the previous position out of bounds.
+		limit := max(float32(0), barPreviewH-h-barPreviewNear)
+		target := max(0, min(y, limit))
+		y = max(0, min(row.Animate("y", target, previewMove), limit))
 		row.Top(y).Children(func() {
 			c.SetTheme(sessionCardTheme(state.Palette, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
 			ui.Box(c.Key("bar")).FillWidth().MaxWidth(w).Height(h).PassThrough().Children(func() {
