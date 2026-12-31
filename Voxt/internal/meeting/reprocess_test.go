@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -93,5 +96,90 @@ func TestReprocessKeepsOtherRecordings(t *testing.T) {
 	}
 	if _, err := os.Stat(memo); err != nil {
 		t.Fatalf("the other meeting's recording after Continue: %v", err)
+	}
+}
+
+// heldChat answers a correction once the test lets it.
+type heldChat struct{ asked, answer chan struct{} }
+
+func (c heldChat) Chat(context.Context, llm.Request) (llm.Response, error) {
+	close(c.asked)
+	<-c.answer
+	return llm.Response{Text: `[{"i": 0, "text": "Voxt is free"}]`}, nil
+}
+
+// duringASR runs during before it recognises a track.
+type duringASR struct {
+	asr.FileTranscriber
+	during func()
+}
+
+func (d duringASR) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	d.during()
+	return d.FileTranscriber.Transcribe(ctx, req)
+}
+
+// The language model can answer a correction while the meeting is transcribed
+// again. Saving it then changed the lines the pass had read, which refused the
+// whole new transcript and left the meeting interrupted.
+func TestReprocessWhileCorrecting(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db, err := sqlitestore.Open(ctx, filepath.Join(root, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := os.MkdirAll(filepath.Join(root, "memo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWAV(t, filepath.Join(root, "memo"), "mic.wav", tonePCM(rateSamples(2*time.Second)))
+	meetings := db.Meetings()
+	memo, err := meetings.CreateMeeting(ctx, store.Meeting{
+		ID: "memo", CreatedAt: time.Now(), Status: store.MeetingDone, Mode: store.MeetingModeRecording, Audio: "memo",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := meetings.AppendSegments(ctx, memo.Seq, []store.MeetingSegment{{Source: store.SegmentMic, Speaker: "me", EndMS: 900, Text: "Box is free", Final: true}}); err != nil {
+		t.Fatal(err)
+	}
+	chat, corrected := heldChat{asked: make(chan struct{}), answer: make(chan struct{})}, make(chan error, 1)
+	speech := duringASR{&seqFileASR{texts: []string{"heard again"}}, func() {
+		close(chat.answer)
+		select {
+		case err := <-corrected: // saved in the middle of the pass
+			corrected <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}}
+	mgr := meeting.NewManager(meeting.Config{
+		Store:    meetings,
+		Dir:      root,
+		Settings: func() settings.Meeting { return settings.Defaults().Features.Meeting },
+		Privacy:  func() settings.Privacy { return settings.Defaults().Privacy },
+		LLM:      func(context.Context, string) (meeting.SummaryChat, error) { return chat, nil },
+		ASR: func(context.Context, meeting.Source) (meeting.TrackASR, error) {
+			return meeting.TrackASR{Caps: speech.Caps(), File: speech}, nil
+		},
+	})
+	go func() { corrected <- mgr.CorrectTranscript(ctx, "memo") }()
+	<-chat.asked
+	if err := mgr.Reprocess(ctx, "memo"); err != nil {
+		t.Errorf("transcribing again: %v", err)
+	}
+	if err := <-corrected; err != nil {
+		t.Errorf("correcting: %v", err)
+	}
+	mt, segs, err := meetings.Meeting(ctx, "memo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, s := range segs {
+		texts = append(texts, s.Text)
+	}
+	if got := strings.Join(texts, "|"); mt.Status != store.MeetingDone || got != "heard again" {
+		t.Errorf("status %s, lines %q, want done with the new transcript", mt.Status, got)
 	}
 }
