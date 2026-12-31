@@ -691,7 +691,7 @@ class Qwen3Attention(nn.Module):
             cache = None
         if cache is not None and cache.tables is not None:
             cos = cache.tables[0][0]
-            if cos.dtype == hidden_states.dtype and cos.device == hidden_states.device:
+            if cos.dtype == hidden_states.dtype:
                 return cache.tables
         tables = (
             self.rotary_emb(hidden_states, position_ids_from_indexes(indexes, 0)),
