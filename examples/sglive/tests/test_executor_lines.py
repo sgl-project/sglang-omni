@@ -1673,6 +1673,42 @@ def test_number_field_rejects_a_separator_before_enter(
     )
 
 
+@pytest.mark.parametrize(
+    "old,last,line,values",
+    [
+        ("", "", "type 1", ["1", "", ""]),
+        ("", "", "type 123", ["1", "2", "3"]),
+        ("", "box.blur()", "type 123", ["1", "2", "3"]),
+        ("9", "", "type 123", None),
+    ],
+)
+def test_number_boxes_of_a_code_move_the_focus_on(
+    monkeypatch: pytest.MonkeyPatch,
+    old: str,
+    last: str,
+    line: str,
+    values: list[str] | None,
+) -> None:
+    """A code that went in was reported as failed, as each box passed the focus on. An old digit in a box still fails."""
+    content = f"""<form><input type=number><input type=number><input type=number value={old}></form>
+    <script>
+    const boxes = [...document.querySelectorAll('input')];
+    boxes.forEach((box, i) => box.oninput = () => {{ boxes[i + 1] ? boxes[i + 1].focus() : {last or 0}; }});
+    boxes[0].focus();
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        if values:
+            assert await page.evaluate("boxes.map(box => box.value)") == values
+            assert "FAILED:" not in texts[1]
+        else:
+            assert "FAILED:" in texts[1]
+
+    run_script(monkeypatch, [f"{line}\n", "done"], check, content)
+
+
 @pytest.mark.parametrize("command", ["type 12.50", "append .50"])
 def test_number_field_checks_the_amount_before_enter(
     monkeypatch: pytest.MonkeyPatch, command: str

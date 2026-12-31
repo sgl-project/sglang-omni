@@ -5493,6 +5493,15 @@ class ButtonDesktop(Desktop):
         self.actions.append(self.label)
 
 
+def skipped_pointer_reasons(emit: AsyncMock) -> list[list[str]]:
+    return [
+        call.args[0]["skip_reasons"]
+        for call in emit.await_args_list
+        if call.args[0]["type"] == "action_feedback"
+        and call.args[0]["status"] == "skipped"
+    ]
+
+
 @pytest.mark.parametrize(
     "line,changed,pressed",
     [
@@ -5530,11 +5539,15 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
     monkeypatch.setattr(Executor, "deltas", deltas)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     monkeypatch.setattr(browser, "SETTLE_S", 0)
-    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
     runner.may_act.set()
     assert asyncio.run(runner.run("save it")) == "looked again"
     assert page.actions == pressed
     assert ("SKIPPED" in texts[1]) == (not pressed)
+    assert skipped_pointer_reasons(emit) == (
+        [] if pressed else [["target_pixels_changed"]]
+    )
     # Every capture is of the display the step was planned on.
     assert set(page.captured) == {LargeDisplay()}
 
@@ -5671,11 +5684,15 @@ def test_a_later_click_on_a_listed_control_that_moved_is_skipped(
     monkeypatch.setattr(Executor, "deltas", deltas)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     monkeypatch.setattr(browser, "SETTLE_S", 0)
-    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
     runner.may_act.set()
     assert asyncio.run(runner.run("archive two")) == "looked again"
     assert len(page.actions) == pressed
     assert ("SKIPPED" in texts[1]) == (pressed == 1)
+    assert skipped_pointer_reasons(emit) == (
+        [["control_changed"]] if pressed == 1 else []
+    )
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
@@ -6733,24 +6750,27 @@ def test_only_chromium_is_asked_for_its_page_and_waited_for_once(
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 @pytest.mark.parametrize(
-    "guesses,then,chromium,same",
+    "guesses,approved,then,chromium,same",
     [
-        (["button"], "its text", True, True),
-        (["page"], "button", True, True),  # the page is only the first guess
-        (["its text"], "button", True, True),
-        (["button"], "other button", True, False),
-        (["button"], "its text", False, False),  # a native app does not guess
+        (["button"], "its text", "its text", True, True),
+        (["page"], "button", "button", True, True),
+        (["its text"], "button", "button", True, True),
+        (["other button"], "button", "button", True, True),
+        (["form"], "Delete forever", "Delete forever", True, True),
+        ([], "button", "other button", True, False),
+        ([], "button", "its text", False, False),  # a native app does not guess
         # A control that appears later was not checked for risk.
-        (["page"] * 6, "button", True, False),
-        (["button"], "page", True, False),
-        (["form"], "button", True, True),
-        (["form"], "Delete forever", True, False),
+        ([], "page", "button", True, False),
+        ([], "button", "page", True, False),
+        ([], "form", "button", True, True),
+        ([], "form", "Delete forever", True, False),
     ],
 )
 def test_the_first_guess_of_a_browser_is_not_a_changed_target(
     quartz_page,
     monkeypatch: pytest.MonkeyPatch,
     guesses: list[str],
+    approved: str,
     then: str,
     chromium: bool,
     same: bool,
@@ -6764,9 +6784,9 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
         "form": "page",
         "other button": "page",
     }
-    answers = iter(guesses)
+    answers, there = iter(guesses), [approved]
     monkeypatch.setattr(macos, "is_chromium", lambda pid: chromium)
-    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, there[0]))
     monkeypatch.setattr(
         ax, "label", lambda element: element if element == "Delete forever" else ""
     )
@@ -6780,6 +6800,8 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
 
     async def run() -> None:
         hits = await page.action_hits(target, click)
+        assert hits[0][0] == approved
+        there[0] = then
         await page.act(target, click, expected_hits=hits)
 
     if same:
@@ -6789,6 +6811,26 @@ def test_the_first_guess_of_a_browser_is_not_a_changed_target(
         with pytest.raises(PlaywrightError, match="Action target changed"):
             asyncio.run(run())
         assert "down" not in log
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
+@pytest.mark.parametrize("slow_end", [100, 900])
+def test_each_end_of_a_drag_waits_for_the_browsers_own_answer(
+    quartz_page, monkeypatch: pytest.MonkeyPatch, slow_end: int
+) -> None:
+    page, target, _ = quartz_page
+    monkeypatch.setattr(macos, "has_chromium_pages", lambda pid: True)
+    guesses = {100: 1, 900: 1, slow_end: 2}
+
+    def hit(_, action: dict) -> tuple[str, str]:
+        guesses[action["x"]] -= 1
+        return ("a guess" if guesses[action["x"]] >= 0 else "the target", "")
+
+    monkeypatch.setattr(page, "hit", hit)
+    monkeypatch.setattr(page, "is_page", lambda hit: False)
+    drag = {"action": "drag", "x": 100, "y": 500, "to_x": 900, "to_y": 500}
+    hits = asyncio.run(page.settled_action_hits(target, drag))
+    assert hits == (("the target", ""),) * 2
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
@@ -7371,16 +7413,17 @@ def test_a_checkout_button_clicked_by_position_asks_when_the_hit_is_the_group_ar
 def test_a_checkout_button_found_only_at_the_press_is_not_pressed(
     quartz_page, monkeypatch: pytest.MonkeyPatch, url: str, then: str, pressed: bool
 ) -> None:
-    """Chromium's first guess can be the group around the button, which was not asked about."""
+    """The button came into a group that was approved, and was not asked about."""
     page, target, log = quartz_page
     page.pointer_bar = None
     show_page(monkeypatch, url)
-    answers = iter(["form"])
-    monkeypatch.setattr(ax, "hit", lambda x, y: next(answers, then))
+    there = ["form"]
+    monkeypatch.setattr(ax, "hit", lambda x, y: there[0])
     click = {"action": "click", "x": 500, "y": 500}
 
     async def run() -> None:
         hits = await page.action_hits(target, click)
+        there[0] = then
         await page.act(target, click, expected_hits=hits)
 
     if pressed:
@@ -8721,6 +8764,25 @@ def test_a_later_click_outside_a_page_is_as_before(chromium_page, where: str) ->
     first, second = asyncio.run(run())
     assert log.count("down") == 2
     assert second == pytest.approx(first)
+
+
+@DARWIN_ONLY
+def test_the_first_guess_of_chromium_does_not_refuse_a_click(chromium_page) -> None:
+    """Each first click in a web mail was refused, as Chromium first named a button that lies behind the target."""
+    page, target, log, shown = chromium_page
+    shown.tree = TWO_BUTTONS | {"behind": ("AXButton", (12, 22, 38, 38), "page")}
+    shown.elsewhere = {"behind"}
+    click = {"action": "click", "x": 250, "y": 300}
+
+    async def run() -> None:
+        hits = await page.action_hits(target, click)
+        await page.act(target, click, expected_hits=hits)
+        shown.tree = TWO_BUTTONS | {"new": ("AXButton", (12, 22, 38, 38), "page")}
+        with pytest.raises(PlaywrightError, match="target changed"):
+            await page.act(target, click, expected_hits=hits)
+
+    asyncio.run(run())
+    assert log.count("down") == 1
 
 
 @DARWIN_ONLY
