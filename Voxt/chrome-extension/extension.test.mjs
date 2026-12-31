@@ -197,6 +197,18 @@ test('a takeover told after they went elsewhere still stops the page that was on
     assert.deepEqual([await ask(a, 'open', { url }), page.url], [null, url]);
 });
 
+test('a page that Chrome would not open leaves no task behind', async () => {
+    const { ask, open, log, hook } = fixture();
+    hook.create = () => { throw Error('No tab'); };
+    assert.equal(await open(a, 'one'), 'No tab');
+    hook.create = undefined;
+    await open(b, 'two');
+    const badge = () => log.findLast((line) => line.startsWith('badge'));
+    assert.equal(badge(), 'badge ON');
+    await ask(b, 'close', {}, 'two');
+    assert.equal(badge(), 'badge ', 'Voxt has no page in this Chrome now');
+});
+
 test('a Chrome without a window gets one, which goes unless the user is there', async () => {
     for (const watched of [false, true]) {
         const { ask, open, ours, hook } = fixture();

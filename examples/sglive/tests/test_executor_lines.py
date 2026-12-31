@@ -1015,6 +1015,38 @@ def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> N
 
 
 @pytest.mark.parametrize(
+    "line,key,value",
+    [
+        # Free text keeps the marks of a code span, also at its end.
+        ("type Run `make test`", "text", "Run `make test`"),
+        ("type 运行 `make test`", "text", "运行 `make test`"),
+        ("type use ``a`b``", "text", "use ``a`b``"),
+        ("append and then `git push`", "text", "and then `git push`"),
+        ("done The command is `ls`", "answer", "The command is `ls`"),
+        ("question Is it `main`", "text", "Is it `main`"),
+        # A wrapped line loses as many marks at its end as opened it.
+        ("`type hello`", "text", "hello"),
+        ("```type hello```", "text", "hello"),
+        ("`type Run `make test``", "text", "Run `make test`"),
+        ("```type Run `make test````", "text", "Run `make test`"),
+        ("`click 3 4 Save`", "element", "Save"),
+        # A closing fence glued to the line is no part of it.
+        ("type hello```", "text", "hello"),
+        ("done All set.```", "answer", "All set."),
+        ("done```", "answer", ""),
+        ("click 3 4 Save```", "element", "Save"),
+        ("scroll 500```", "action", "scroll"),
+        ("key Enter`", "action", "enter"),
+    ],
+)
+def test_marks_around_a_command_are_dropped_and_those_of_its_text_are_kept(
+    line: str, key: str, value: str
+) -> None:
+    assert executor_actions.is_command(line)
+    assert executor_actions.parse_action(line)[key] == value
+
+
+@pytest.mark.parametrize(
     "line,edge",
     [
         ("click 1000 500", "right"),
