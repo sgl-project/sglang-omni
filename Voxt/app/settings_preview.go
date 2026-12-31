@@ -38,16 +38,21 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 	view, style := form.preview(state)
 	box := ui.Column(c.Key("ov-preview")).Height(barPreviewH).Shrink(0).Radius(px(t, radiusCard)).Border(hairline, tok(t).Ink(.08)).Clip().Label(i18n.T("Preview of the recording bar"))
 	const inset = 16
-	// Use the bar's resize path so live text wraps at the preview width.
+	// LayoutBounds is one frame behind. A resize can keep the same line count
+	// and leave no animation to request the next frame.
 	width := box.LayoutBounds().W
+	box.Draw(func(_ *ui.Painter, r ui.Rect) {
+		if r.W != width {
+			c.Invalidate()
+		}
+	})
 	available := layout.LinesW
-	if width == 0 {
-		c.Invalidate() // Measure again after the first layout.
-	} else {
+	if width > 0 {
 		available = min(available, max(layout.PillW, int(width)-2*inset))
-		view.Pill.Frame.W = available
 	}
-	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, Measure: func(key ovSized) (ovMeasured, bool) {
+	view.Pill.Frame.W = available
+	view.Pill.Frame.H = barPreviewH - 2*barPreviewNear
+	overlay := sessionOverlayLayoutFor(&view, sessionOverlayLayoutInput{Overlay: style, SettingsPreview: true, Measure: func(key ovSized) (ovMeasured, bool) {
 		w, h := measureText(c, key)
 		return ovMeasured{w, h}, true
 	}})
@@ -68,7 +73,7 @@ func overlayPreview(c *ui.Context, state *settingsOverlayViewState, form *overla
 		}
 		row := ui.Row(c.Key("place")).Absolute().Left(inset).Right(inset).Height(h).Justify(ui.Center)
 		// A newly wrapped line can make the previous position too low.
-		y = min(row.Animate("y", y, previewMove), barPreviewH-h-barPreviewNear)
+		y = max(0, min(row.Animate("y", y, previewMove), barPreviewH-h-barPreviewNear))
 		row.Top(y).Children(func() {
 			c.SetTheme(sessionCardTheme(state.Palette, state.CardTint, style.Dark, t.Dark && t.Background == ui.Hex("#000000"), false))
 			ui.Box(c.Key("bar")).FillWidth().MaxWidth(w).Height(h).PassThrough().Children(func() {

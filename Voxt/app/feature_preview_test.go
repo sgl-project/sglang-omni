@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -46,13 +47,43 @@ func TestRecordingBarPreviewFits(t *testing.T) {
 	tt := ui.NewTester(func(c *ui.Context) {
 		overlayPreview(c, &state, &form)
 	}, 493, barPreviewH)
-	for _, width := range []int{493, 380, 700} {
+	for _, width := range []int{493, 380, 460, 209, 180, 700} {
 		tt.SetSize(width, barPreviewH)
-		frames(tt)
+		stop, found := tt.Find(i18n.T("Stop"))
+		if !found || stop.W != layout.CtrlBtn || stop.H != layout.CtrlBtn || stop.X < 16 || stop.X+stop.W > float32(width)-16 || stop.Y < 0 || stop.Y+stop.H > barPreviewH {
+			t.Errorf("Stop at width %d: %+v", width, stop)
+		}
 		view, _ := form.preview(&state)
 		r, ok := tt.Find(view.Pill.LiveText)
-		if !ok || r.X < 20 || r.X+r.W > float32(width)-16 {
+		// Widening without a line count change must not leave the old width.
+		if width == 460 && r.W <= 380 {
+			t.Errorf("stale live text after widening: %+v", r)
+		}
+		if width == 209 && r.H < 3*layout.LineH {
+			t.Errorf("sample was measured at the full bar minimum: %+v", r)
+		}
+		if !ok || r.X < 20 || r.X+r.W > float32(width)-16 || r.Y+r.H > barPreviewH {
 			t.Errorf("preview text at width %d: %+v", width, r)
+		}
+	}
+}
+
+func TestScaledRecordingBarPreview(t *testing.T) {
+	// A narrow settings pane leaves about 209 layout points at 125%.
+	const scale = 1.25
+	state := settingsOverlayViewState{Palette: "#ffc21a"}
+	form := overlayForm{liveText: true, opacity: 1, margin: overlayMargins[len(overlayMargins)-1]}
+	tt := ui.NewTester(scaledCardView(scale, func(c *ui.Context) {
+		overlayPreview(c, &state, &form)
+	}), 262, 213)
+	for _, position := range []int{0, 1} {
+		for _, mode := range []int{0, 1} {
+			form.position, form.liveLayout = position, mode
+			frames(tt)
+			stop, ok := tt.Find(i18n.T("Stop"))
+			if !ok || stop.W < scale*layout.CtrlBtn-0.01 || stop.H < scale*layout.CtrlBtn-0.01 || stop.X+stop.W > 262 || stop.Y < 0 || stop.Y+stop.H > 213 {
+				t.Errorf("position %d layout %d: Stop clipped at 125%%: %+v", position, mode, stop)
+			}
 		}
 	}
 }

@@ -62,6 +62,10 @@ func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionO
 		if input.Resizing {
 			return w, most, true
 		}
+		if input.SettingsPreview {
+			// The sample may be narrower than the minimum resizable window.
+			w, most = pill.Frame.W, pill.Frame.H
+		}
 		most -= (most - layout.LinesHeight(0)) % layout.LineH
 	}
 	measured, exact := input.Measure(liveLinesKey(text, input.Overlay.ReadingFont, linesWrap(w)))
@@ -195,6 +199,8 @@ type sessionOverlayLayoutInput struct {
 	PreviewHeights map[string]int
 	Reveal         bool
 	Resizing       bool // the recording bar's edge is held
+	// SettingsPreview uses the space in the settings pane for the sample.
+	SettingsPreview bool
 	// StablePreview keeps the preview's first width while its working title
 	// replaces the mode name.
 	StablePreview bool
