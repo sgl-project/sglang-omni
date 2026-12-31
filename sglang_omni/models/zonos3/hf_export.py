@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator
 
 import torch
 
-from sglang_omni.models.zonos3.nvfp4 import plain_expert_weights
+from sglang_omni.models.zonos3.nvfp4 import expert_suffix, plain_expert_weights
 
 EXPORT_PREFIXES = ("model.", "lm_head.", "text_lm_head.")
 TOP_LEVEL = {
@@ -61,10 +61,14 @@ def is_export_name(name: str) -> bool:
 def training_weights(
     weights: Iterable[tuple[str, torch.Tensor]],
     device: torch.device,
+    *,
+    keep_packed_experts: bool = False,
 ) -> Iterator[tuple[str, torch.Tensor]]:
-    """The export's tensors under their training names; a joined tensor is yielded once both halves arrived."""
+    """The export's tensors under their training names; a joined tensor is yielded once both halves arrived. NVFP4 experts arrive as the bf16 weights they stand for, or with keep_packed_experts as stored, each name keeping its suffix."""
     halves: dict[str, dict[int, torch.Tensor]] = {}
-    for name, tensor in plain_expert_weights(weights, device):
+    for name, tensor in (
+        weights if keep_packed_experts else plain_expert_weights(weights, device)
+    ):
         match = LAYER.fullmatch(name)
         if not is_export_name(name):
             yield name, tensor
@@ -97,7 +101,12 @@ def layer_weight(
 ) -> Iterator[tuple[str, torch.Tensor]]:
     """One layer tensor under its training name; the first half of a joined pair waits in halves."""
     prefix = f"layers.{layer}."
-    if suffix == "self_attn.temperature":
+    packed_suffix = expert_suffix(name)
+    if packed_suffix is not None:
+        yield prefix + SINGLE[
+            suffix.removesuffix(packed_suffix)
+        ] + packed_suffix, tensor
+    elif suffix == "self_attn.temperature":
         yield prefix + "attention.temp", tensor.reshape(1, -1, 1)
     elif suffix in SINGLE:
         yield prefix + SINGLE[suffix], tensor

@@ -16,7 +16,9 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe_triton_config impor
     get_moe_configs,
 )
 from sglang.srt.layers.moe.topk import StandardTopKOutput
+from sglang.srt.layers.moe.utils import get_moe_runner_backend
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
+from sglang.srt.layers.quantization.modelopt_quant import ModelOptFp4Config
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardBatch
 from sglang.srt.runtime_context import get_parallel, get_schedule
@@ -35,6 +37,13 @@ from sglang_omni.models.zonos3.backbone_kernels import (
 from sglang_omni.models.zonos3.hf_config import Zonos3Config
 from sglang_omni.models.zonos3.hf_export import training_weights
 from sglang_omni.models.zonos3.mixers import Zonos3Attention, Zonos3GatedDeltaNet
+from sglang_omni.models.zonos3.nvfp4 import (
+    BLOCK_SCALE_SUFFIX,
+    COLUMNS_PER_BLOCK,
+    GLOBAL_SCALE_SUFFIX,
+    PACKED_SUFFIX,
+    expert_suffix,
+)
 from sglang_omni.models.zonos3.reference_compression import (
     ContextSegment,
     Zonos3ContextDequantizer,
@@ -179,14 +188,28 @@ CHAT_EXPERT_MAX_TOKENS = 32
 # load to float8 e4m3 or int8 in 128 x 128 blocks with float32 block scales, activations quantized per 128 columns at
 # run time (the model on one GPU: fp8 needs an H100, int8 also runs on an A100); or "offload" (bf16 in pinned host
 # memory, each layer's experts copied into one shared GPU buffer right before the layer runs: the exact bf16 model on
-# one GPU, slowly, as a reference for the quantized ones).
+# one GPU, slowly, as a reference for the quantized ones); or "nvfp4" (a checkpoint's NVFP4 experts kept as stored, 4 bits
+# a weight, and run on bf16 activations by sglang's Marlin kernel: the model on one GPU in about a third of the bf16
+# expert memory, without requantizing).
 EXPERT_MODE = os.environ.get("ZONOS3_EXPERTS", "bf16")
 assert EXPERT_MODE in (
     "bf16",
     "fp8",
     "int8",
+    "nvfp4",
     "offload",
 ), f"ZONOS3_EXPERTS={EXPERT_MODE!r}"
+# A checkpoint's NVFP4 expert tensor suffix -> the suffix sglang's NVFP4 experts add to the weight's parameter name.
+NVFP4_PARAMETER_SUFFIXES = {
+    PACKED_SUFFIX: "",
+    BLOCK_SCALE_SUFFIX: "_scale",
+    GLOBAL_SCALE_SUFFIX: "_scale_2",
+}
+# Activation scales of sglang's NVFP4 experts, which the bf16-activation kernel does not read.
+NVFP4_UNUSED_PARAMETER_SUFFIXES = (
+    ".experts.w13_input_scale",
+    ".experts.w2_input_scale",
+)
 # The offload mode keeps the experts of layers below ZONOS3_OFFLOAD_GPU_LAYERS on the GPU (default none), so a host with
 # less memory than all the experts still runs the exact bf16 model.
 OFFLOAD_GPU_LAYERS = int(os.environ.get("ZONOS3_OFFLOAD_GPU_LAYERS", "0"))
@@ -372,6 +395,19 @@ class Zonos3LatentMoE(nn.Module):
                 activation_scheme="dynamic",
                 weight_block_size=list(QUANT_BLOCK),
             )
+        elif EXPERT_MODE == "nvfp4" and quantization_config is None:
+            quantization_config = ModelOptFp4Config(
+                is_checkpoint_nvfp4_serialized=True,
+                group_size=COLUMNS_PER_BLOCK,
+                use_per_token_activation=False,
+            )
+            # The engine builder selects Marlin; any other backend would quantize activations with scales the checkpoint does not have.
+            if not get_moe_runner_backend().is_marlin():
+                raise ValueError(
+                    f"ZONOS3_EXPERTS=nvfp4 runs on moe_runner_backend=marlin, not {get_moe_runner_backend().value}"
+                )
+            else:
+                pass
         else:
             pass
         self.experts_on_host = (
@@ -395,13 +431,19 @@ class Zonos3LatentMoE(nn.Module):
         self.expert_kernel_configs: tuple[
             tuple[int | None, dict[str, int] | None], ...
         ] = (
-            HOPPER_EXPERT_KERNEL_CONFIGS
-            if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
-            and current_platform.is_cuda()
-            and any(name in torch.cuda.get_device_name() for name in ("H100", "H200"))
+            ((None, None),)
+            if EXPERT_MODE == "nvfp4"
             else (
-                (SMALL_BATCH_EXPERT_MAX_TOKENS, self.small_batch_config),
-                (None, None),
+                HOPPER_EXPERT_KERNEL_CONFIGS
+                if self.small_batch_config is SMALL_BATCH_EXPERT_KERNEL_CONFIG
+                and current_platform.is_cuda()
+                and any(
+                    name in torch.cuda.get_device_name() for name in ("H100", "H200")
+                )
+                else (
+                    (SMALL_BATCH_EXPERT_MAX_TOKENS, self.small_batch_config),
+                    (None, None),
+                )
             )
         )
         self.is_chat_expert_kernel: bool = (
@@ -1029,7 +1071,9 @@ class Zonos3SGLangModel(nn.Module):
         rank = get_parallel().tp_rank
         loaded_names: set[str] = set()
         device = self.multi_output.weight.device
-        for checkpoint_name, tensor in training_weights(weights, device):
+        for checkpoint_name, tensor in training_weights(
+            weights, device, keep_packed_experts=EXPERT_MODE == "nvfp4"
+        ):
             if checkpoint_name.startswith(
                 UNUSED_CHECKPOINT_PREFIXES
             ) or checkpoint_name.endswith(UNUSED_CHECKPOINT_SUFFIXES):
@@ -1045,7 +1089,12 @@ class Zonos3SGLangModel(nn.Module):
                 parameter_name = f"{BACKBONE_PARAMETER_PREFIX}{parameter_name}"
             else:
                 pass
-            if EXPERT_MODE != "bf16" and parameter_name.endswith(
+            if EXPERT_MODE == "nvfp4" and ".experts." in parameter_name:
+                self.load_packed_expert_tensor(
+                    parameter_name, tensor, parameters, loaded_names
+                )
+                continue
+            elif EXPERT_MODE != "bf16" and parameter_name.endswith(
                 (".experts.w13_weight", ".experts.w2_weight")
             ):
                 self.load_expert_weight(
@@ -1077,6 +1126,7 @@ class Zonos3SGLangModel(nn.Module):
             name
             for name in set(parameters) - loaded_names - RUNTIME_PARAMETER_NAMES
             if not name.startswith(DEQUANTIZER_PARAMETER_PREFIX)
+            and not name.endswith(NVFP4_UNUSED_PARAMETER_SUFFIXES)
         }
         if missing_names:
             raise ValueError(f"checkpoint is missing {sorted(missing_names)}")
@@ -1103,6 +1153,43 @@ class Zonos3SGLangModel(nn.Module):
             ]
         else:
             self.padded_multi_output_weight = None
+
+    def load_packed_expert_tensor(
+        self,
+        parameter_name: str,
+        tensor: torch.Tensor,
+        parameters: dict[str, nn.Parameter],
+        loaded_names: set[str],
+    ) -> None:
+        """One stored tensor of an NVFP4 expert matrix (packed e2m1 codes [experts, rows, columns / 2], e4m3 block scales [experts, rows, columns / 16] or an fp32 scale per expert), copied as stored into sglang's NVFP4 experts on one GPU (no tensor parallelism)."""
+        assert (
+            get_parallel().tp_size == 1
+        ), "quantized and offload experts run on one GPU"
+        suffix = expert_suffix(parameter_name)
+        if suffix is None:
+            raise ValueError(
+                f"ZONOS3_EXPERTS=nvfp4 needs a checkpoint with NVFP4 experts; {parameter_name} is not packed"
+            )
+        else:
+            parameter_name = (
+                parameter_name.removesuffix(suffix) + NVFP4_PARAMETER_SUFFIXES[suffix]
+            )
+        parameter = parameters[parameter_name]
+        if suffix == GLOBAL_SCALE_SUFFIX and parameter.dim() == 2:
+            # The gate and up halves of a matrix share its scale.
+            tensor = tensor[:, None].expand_as(parameter)
+        else:
+            pass
+        if tensor.shape != parameter.shape or (
+            suffix != GLOBAL_SCALE_SUFFIX and tensor.dtype != parameter.dtype
+        ):
+            raise ValueError(
+                f"{parameter_name} is {tensor.dtype} {tuple(tensor.shape)}; the model "
+                f"expects {parameter.dtype} {tuple(parameter.shape)}"
+            )
+        else:
+            parameter.data.copy_(tensor)
+            loaded_names.add(parameter_name)
 
     def load_expert_weight(
         self,

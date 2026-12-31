@@ -48,7 +48,7 @@ from sglang_omni.models.zonos3.request_builders import (
     Zonos3ResultAdapter,
     Zonos3StreamOutputBuilder,
 )
-from sglang_omni.models.zonos3.sglang_model import Zonos3SGLangModel
+from sglang_omni.models.zonos3.sglang_model import EXPERT_MODE, Zonos3SGLangModel
 from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.bootstrap import InfrastructureOptions
 from sglang_omni.scheduling.engine_factory import (
@@ -328,6 +328,22 @@ class Zonos3EngineBuilder(
         else:
             pass
         resolved_server_args = resolved_view(server_args)
+        if EXPERT_MODE == "nvfp4":
+            if resolved_server_args.moe_runner_backend in (None, "auto"):
+                # The automatic backend on Blackwell also quantizes activations, with scales the checkpoint does not have.
+                override_server_args(
+                    server_args,
+                    "zonos3-nvfp4-expert-backend",
+                    moe_runner_backend="marlin",
+                )
+            elif resolved_server_args.moe_runner_backend != "marlin":
+                raise ValueError(
+                    f"ZONOS3_EXPERTS=nvfp4 runs on moe_runner_backend=marlin, not {resolved_server_args.moe_runner_backend}"
+                )
+            else:
+                pass
+        else:
+            pass
         if resolved_server_args.max_total_tokens is None:
             decode_graph_config = resolved_server_args.cuda_graph_config.decode
             graph_batch_size = max(
