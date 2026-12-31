@@ -261,8 +261,8 @@ def test_dynamic_close_resets_both_directions_and_returns_the_slot_once(
         + user_latents,
         frame_embeddings=torch.zeros(MAX_SESSIONS, 2),
     )
-    worker = SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=model))
-    runner = HaruModelRunner(worker, None)
+    runner = object.__new__(HaruModelRunner)
+    runner.model = model
     adapter = HaruSessionAdapter(
         runner,
         model_path=str(tmp_path),
@@ -342,8 +342,8 @@ def test_before_prefill_materializes_only_selected_frames_once(
         CodecConfig(
             base_channels=1,
             latent_dim=2,
-            encoder_depths=(0,) * 6,
-            decoder_depths=(0,) * 6,
+            encoder_depths=(0,) * 7,
+            decoder_depths=(0,) * 7,
         )
     )
     model = SimpleNamespace(
