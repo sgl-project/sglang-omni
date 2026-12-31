@@ -248,14 +248,11 @@ def test_runner_construction_reseeds_torch_compile_before_the_pool_is_built():
     with get_context().override_server_args(enable_torch_compile=True):
         assert get_flags().capture.enable_torch_compile is True
         get_context().override("test-engine-builder", enable_torch_compile=False)
-        with (
-            mock.patch.object(SGLModelRunner, "register_omni_model", lambda self: None),
-            mock.patch.object(
-                ModelRunner,
-                "__init__",
-                lambda self, **kwargs: compile_flags_at_base_init.append(
-                    get_flags().capture.enable_torch_compile
-                ),
+        with mock.patch.object(
+            ModelRunner,
+            "__init__",
+            lambda self, **kwargs: compile_flags_at_base_init.append(
+                get_flags().capture.enable_torch_compile
             ),
         ):
             SGLModelRunner(model_config=None, server_args=None, gpu_id=0, nccl_port=0)

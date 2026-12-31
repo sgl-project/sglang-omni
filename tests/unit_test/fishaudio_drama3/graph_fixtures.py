@@ -256,7 +256,7 @@ GREEDY_SINGLE = GraphScenario(
     sampling_mode="greedy",
     waves=[
         [GraphRequestSpec(prompt_name=prompt_name, max_new_tokens=12)]
-        for prompt_name in ["p2", "p23", "p60"]
+        for prompt_name in ["p2", "p13", "p23", "p60"]
     ],
 )
 # The batch shrinks from 8 to 1, through the padded sizes 7, 6, 5 and 3.

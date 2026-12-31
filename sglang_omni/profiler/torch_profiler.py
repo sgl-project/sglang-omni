@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
 import os
 import subprocess
 import threading
@@ -250,7 +251,8 @@ class TorchNPUProfiler(TorchProfiler):
                     torch_npu.profiler.ProfilerActivity.NPU,
                 ],
                 on_trace_ready=torch_npu.profiler.tensorboard_trace_handler(
-                    trace_path_template
+                    trace_path_template,
+                    analyse_flag=not multiprocessing.current_process().daemon,
                 ),
                 record_shapes=os.environ.get("SGLANG_TORCH_PROFILER_RECORD_SHAPES")
                 == "1",

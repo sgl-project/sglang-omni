@@ -1,4 +1,5 @@
 {
+  "Could not delete the meeting: %v": "无法删除会议：%v",
   "Include these short lines in the review?": "将这些短句加入待确认列表？",
   "Short lines can contain several voices. Review individually if unsure.": "短句里可能有多人同时说话。无法确定时，请逐句查看。",
   "Skip page": "跳过本页",

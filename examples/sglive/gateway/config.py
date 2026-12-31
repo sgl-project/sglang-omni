@@ -169,7 +169,7 @@ class Settings(BaseModel):
         "executor",
         "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=100)
+    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=300)
     approve_all: bool = option(
         False,
         "executor",
@@ -317,6 +317,7 @@ class Settings(BaseModel):
         "port",
         "cdp_port",
         "max_steps",
+        "executor_screens",
         "vad_rms",
         "reply_seconds",
         "tts_barge_in_min_seconds",

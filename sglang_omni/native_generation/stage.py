@@ -95,6 +95,8 @@ NATIVE_MAX_OUTPUTS_PER_PROMPT = 10
 
 # Largest saved output a stage with inline_media returns as bytes.
 INLINE_MEDIA_LIMIT_BYTES = 8 * 1024 * 1024
+# note (ratish): an image is stored uncompressed by default, and a large one then passes the inline limit.
+INLINE_OUTPUT_COMPRESSION = 50
 # Request metadata key of the order a stage with inline_media serves its
 # queued requests in: a number or a list of numbers, smallest first, such as
 # a deadline and an admission index. Requests without one, and equal ones,
@@ -543,13 +545,11 @@ class NativeGenerationScheduler(SimpleScheduler):
 
         These are the requests, shapes and residency probe that native's own
         server sends before it reports ready, sent through the scheduler client
-        every request of this stage uses. Native fails open without explicit
-        warmup resolutions, the only case this runs in, so a failed warmup is
-        logged and startup continues, while a worker exit fails the start. The
-        warmup image goes to a directory inside directory (the temporary
-        directory by default) removed afterwards, because native writes it to
-        a new temporary directory it never removes when input_save_path is
-        None.
+        every request of this stage uses. A failed warmup is logged and startup
+        continues, while a worker exit fails the start. The warmup image goes to
+        a directory inside directory (the temporary directory by default)
+        removed afterwards, because native writes it to a new temporary
+        directory it never removes when input_save_path is None.
         """
         from sglang.multimodal_gen.runtime.scheduler_client import sync_scheduler_client
         from sglang.multimodal_gen.runtime.server_warmup import run_sync_client_warmup
@@ -780,6 +780,14 @@ class NativeGenerationScheduler(SimpleScheduler):
             )
             self.native_requests[payload.request_id] = request
         params["output_path"] = str(request.directory)
+        if (
+            self.inline_media
+            and params.get("output_compression") is None
+            and params.get("output_quality", "default") == "default"
+        ):
+            params["output_compression"] = INLINE_OUTPUT_COMPRESSION
+        else:
+            pass
         kwargs = {"sampling_params_kwargs": params}
         armed = None
         if self.cancellation_mode == "plugin":

@@ -53,9 +53,7 @@ class Qwen3OmniMoeVisionEncoderCompat(hf_modeling.Qwen3OmniMoeVisionEncoder):
         merge_size = self.spatial_merge_size
         hidden_size = self.pos_embed.embedding_dim
         device = self.pos_embed.weight.device
-        # note (ratish): Transformers 5.6's arithmetic, kept bit for bit; the checkpoint scores lower with one-rounding
-        # bilinear. fp32 linspace coordinates (CUDA's equal the CPU's), corner weights rounded to the table dtype,
-        # the four weighted rows added in order in that dtype.
+        # note (ratish): Transformers 5.6's arithmetic, since a bf16 table scores lower with one-rounding bilinear: fp32 linspace coordinates (CUDA's equal the CPU's), then corner weights and their four weighted rows in the table's dtype, which is fp32 on CUDA.
         embeddings = []
         for frames, height, width in grid_thw:
             rows = torch.linspace(

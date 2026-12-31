@@ -21,10 +21,9 @@ from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.speculative.spec_info import SpecInput
 from sglang.srt.utils.device import is_pin_memory_available
 
-from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
-from sglang_omni.models.whisper_asr.request_builders import WhisperASRRequestData
+from sglang_omni.models.whisper_asr.model_runner import WhisperModelRunner
 from sglang_omni.models.whisper_asr.shared_cross_attention_descriptors import (
     build_decode_group_descriptors,
     write_group_descriptors_to_host_buffer,
@@ -394,7 +393,7 @@ class WhisperSharedCrossAttentionController:
         self.gated_decode_graph_runner = decode_graph_runner
 
 
-class WhisperSharedCrossAttentionModelRunner(ModelRunner[WhisperASRRequestData]):
+class WhisperSharedCrossAttentionModelRunner(WhisperModelRunner):
     """Stage grouped beam cross-attention metadata around each decode forward."""
 
     def __init__(
@@ -402,9 +401,10 @@ class WhisperSharedCrossAttentionModelRunner(ModelRunner[WhisperASRRequestData])
         tp_worker: ModelWorker,
         output_processor: SGLangOutputProcessor,
         *,
+        suppress_index: torch.Tensor,
         shared_cross_attention: WhisperSharedCrossAttentionController,
     ) -> None:
-        super().__init__(tp_worker, output_processor)
+        super().__init__(tp_worker, output_processor, suppress_index=suppress_index)
         self.shared_cross_attention: WhisperSharedCrossAttentionController = (
             shared_cross_attention
         )
