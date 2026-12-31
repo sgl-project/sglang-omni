@@ -197,7 +197,7 @@ func TestTranscribeMouseButton(t *testing.T) {
 	}
 }
 
-// Vocode has no keys at first; its row takes some, and its press style.
+// After clearing the Vocode shortcut, choose new keys and a press style.
 func TestTaskCustomShortcut(t *testing.T) {
 	a, tt, _ := newTasksApp(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.Task = settings.Hotkey{} })

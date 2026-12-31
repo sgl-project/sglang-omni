@@ -132,9 +132,9 @@ override-dependencies = [
 
 # Shared by the installer and image builds. This metadata does not install SGLang.
 [tool.sglang-omni.npu]
-sglang-version = "1.0.0"
-base-image-a3 = "lmsysorg/sglang:v1.0.0-cann9.1.0-a3@sha256:549deeb92f366645e9b86d536389695fa0f717c697708e0763d3ecf11554eb4b"
-base-image-950 = "lmsysorg/sglang:v1.0.0-cann9.1.0-950@sha256:6640d459016498c13e82a94f1be185a3f5c45e4614df8f756b7370ab93ca9715"
+sglang-version = "1.0.1"
+base-image-a3 = "lmsysorg/sglang-npu:v1.0.1-cann9.2.0-a3@sha256:00cca06db8480afff9e8f5dc53f0fb0756a26e43812646fbc86fd457dccea859"
+base-image-950 = "lmsysorg/sglang-npu:v1.0.1-cann9.2.0-950@sha256:35a2dc589c825f8f51a3e1029936e9ea8eaa47eda810320189850454803f58ef"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -1,7 +1,7 @@
 package main
 
 // The speech models' wait after Stop and error rates over the native
-// runtime's frozen corpus, what Mac Metal CI's voxt-asr suite runs every
+// runtime's frozen corpus, which Mac Metal CI measures every
 // night (.github/workflows/mac-metal-ci.yaml). VOXTNEW_EVAL_DATA is the
 // folder sglang_omni_mlx/native/ci/provision.py fills: models/ORG_NAME and
 // corpus/v1.

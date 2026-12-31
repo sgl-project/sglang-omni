@@ -116,7 +116,7 @@ func meetingOverlayLayoutModel(state meetingOverlayViewState, menu meetingMenu, 
 	switch {
 	case state.Question != nil:
 		body = meetingCardTitleH + 2 + meetingCardSubH + meetingCardAskGap + meetingCardBtnH + 12
-	case state.Saved:
+	case state.Saved, state.Unfinished:
 		body = meetingCardBtnH + 12
 	case model.MemoLines:
 		body = meetingMemoHeight(state, float32(model.FaceW-2*meetingMemoPadX))

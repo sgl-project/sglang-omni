@@ -262,7 +262,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         agent = executor.Executor("", "test", Tabs([self.page]), None, None)
         self.assertEqual(
             await agent.step_text(task, []),
-            f"Request: {task}\n\nActions already done for what the user now says:\nnone",
+            f"Request: {task}\n\nNotes:\nnone\nActions already done for what the user now says:\nnone",
         )
 
     async def test_step_0_waits_for_its_running_second_request(self) -> None:

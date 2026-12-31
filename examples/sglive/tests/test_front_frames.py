@@ -181,6 +181,8 @@ async def play(
             if at == tick and event == "reconnect":
                 gateway.reset_front()
                 gateway.front = AsyncMock()
+            elif at == tick and event == "wanted":
+                gateway.hooks.wants_frame = True
             elif at == tick:
                 is_microphone_on = event == "resume"
             else:
@@ -355,3 +357,9 @@ def test_short_resumes_do_not_fill_a_second_of_audio(gateway: Gateway) -> None:
     audio_seconds = gateway.mic_ms / 1000
     # Every change here is small, so each frame after the first has a close-up.
     assert 10 < len(images(front)) <= 2 * (audio_seconds + 1)
+
+
+@pytest.mark.parametrize("gateway", [True], indirect=True)
+def test_a_frame_that_the_hooks_want_is_sent_once(gateway: Gateway) -> None:
+    asyncio.run(play(gateway, [screen()] * 40, (20, "wanted")))
+    assert images(gateway.front) == [screen()] * 2

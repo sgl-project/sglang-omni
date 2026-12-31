@@ -168,6 +168,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        # The microphone opens without echo cancellation from now on.
+        self.raw_microphone = False
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None
@@ -599,10 +601,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             blocked
             and event["type"] == "user_text"
             and isinstance(words := event.get("text"), str)
-            and (
-                is_stop(words)
-                or (self.pending_caption and self.pending_caption[1] is event)
-            )
+            and is_stop(words)
         ):
             return
         else:
@@ -790,7 +789,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 if event.get("status") in ("failed", "stuck")
                 else EventKind.RESULT
             )
-            self.memory.record(kind, event["answer"][:200])
+            partial = event.get("partial_result", "")
+            known = f" Partial result, not a final answer: {partial}" if partial else ""
+            self.memory.record(kind, event["answer"][:200] + known[:500])
             if reason := event.get("reason"):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
@@ -798,7 +799,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 why = (
                     event.get("answer")
                     if reason == "cannot"
-                    else ending_sentence(reason, self.speaks_chinese())
+                    else ending_sentence(reason, self.speaks_chinese(), partial)
                 )
                 event = {**event, "answer": self.with_place(why)}
             else:
@@ -869,7 +870,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
-        final = self.utterance_final
         if reason == "superseded":
             pending = None
         else:
@@ -946,16 +946,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
-        if (
-            reason == "button"
-            and final is not None
-            and final.is_set()
-            and self.pending_caption
-            and self.pending_caption[0] is pending
-        ):
-            await self.broadcast(self.pending_caption[1])
-        elif typed_stop is not None:
+        if typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
                 {"type": "user_text", "text": typed_stop, "partial": False}
@@ -995,7 +986,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             # A new page may start speaking during cleanup, even after a reload.
             if (
                 not DESKTOP
-                and reason in ("button", "disconnect")
+                and reason in ("button", "bar", "disconnect")
                 and speech_generation != self.speech_generation
             ):
                 event["new_speech"] = True

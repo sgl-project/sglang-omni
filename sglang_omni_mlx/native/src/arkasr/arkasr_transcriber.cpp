@@ -105,7 +105,10 @@ ArkTranscriber::TranscribeWindow(const std::vector<float> &samples,
     mx::array next_token = mx::argmax(model_.decoder().LastLogits(
         model_.decoder().Forward(embeddings, caches)));
     mx::async_eval({next_token});
-    model_.decoder().DecodePlain(next_token, caches, 1.0f, commit, cancel);
+    omni_common::RepetitionPenalty no_penalty(
+        1.0f, model_.decoder().config().vocab_size);
+    model_.decoder().DecodePlain(next_token, caches, no_penalty, commit,
+                                 cancel);
   }
   std::vector<int> text_ids;
   std::copy_if(output_ids.begin(), output_ids.end(),

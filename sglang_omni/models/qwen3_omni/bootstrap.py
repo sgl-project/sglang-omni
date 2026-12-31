@@ -176,27 +176,8 @@ def create_thinker_scheduler(
             and resolved_server_args.speculative_eagle_topk == 1
         )
     ):
-        # note (wilsonzheng0327): SGLang's DFlash verify never applies repetition_penalty, and its EAGLE3 verify applies it once per block; each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, so the shared verify rows apply it exactly. A wider EAGLE3 tree keeps refusing it.
+        # note (wilsonzheng0327): each request verifies one linear block, a DFlash block or a topk-1 EAGLE3 chain, whose rows take repetition_penalty and presence_penalty exactly. A wider EAGLE3 tree keeps refusing them.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
-    else:
-        pass
-    if is_cuda_dflash:
-        # A selector or LiLiCorr draft samples its candidates, which MinPDFlashWorker leaves to SGLang's verify.
-        model_runner.speculative_verify_applies_min_p = (
-            model_worker.speculative_worker.selector is None
-            and model_worker.speculative_worker.lilicorr is None
-        )
-    else:
-        pass
-    if (
-        SpeculativeAlgorithm.from_string(
-            resolved_server_args.speculative_algorithm
-        ).is_eagle3()
-        and current_platform.is_cuda()
-    ):
-        # note (wilsonzheng0327): EAGLE verify does not apply min_p; drop this mask once
-        # eagle_sample filters by min_ps.
-        model_runner.speculative_verify_masks_min_p = True
     else:
         pass
 

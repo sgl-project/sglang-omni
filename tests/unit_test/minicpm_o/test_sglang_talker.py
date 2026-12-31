@@ -12,7 +12,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, Req
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.common import release_kv_cache
@@ -53,6 +54,7 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, SessionOperation, TimedChunk
 from sglang_omni.scheduling.sglang_backend.ar_session import ARSessionBridge
+from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
 
 HIDDEN = 8
 LLM_DIM = 16
@@ -149,7 +151,7 @@ def test_talker_decode_graph_writes_kv_and_scopes_paged_attention(
         token_to_kv_pool=pool,
         req_to_token_pool=None,
         page_size=2,
-        max_context_len=2,
+        max_kv_len=2,
         forward_metadata=SimpleNamespace(
             block_tables=torch.tensor([[0], [1]], dtype=torch.int32),
             seq_lens=sequence_lengths,
@@ -210,7 +212,7 @@ def test_npu_talker_graph_refreshes_page_rows_and_lengths() -> None:
         token_to_kv_pool=pool,
         req_to_token_pool=None,
         page_size=128,
-        max_context_len=4096,
+        max_kv_len=4096,
         forward_metadata=SimpleNamespace(block_tables=tables, seq_lens=lengths),
     )
     query = torch.randn(2, 12, 64, generator=generator).to(keys)
@@ -430,35 +432,83 @@ def test_talker_speculation_rejects_other_sampling_backends_before_loading(
         stages.prepare_talker_draft("missing-target", overrides, session_mode=False)
 
 
-def test_talker_request_builder_returns_inference_conditioning() -> None:
-    model = bare_model()
+class SpeechVocabulary:
+    """Token texts of a tiny MiniCPM-o vocabulary; an id without one is a word."""
+
+    token_texts = {
+        7: " ",
+        8: "\n",
+        9: " \n",
+        10: "\t",
+        30: "<|tts_bos|>",
+        31: "<|tts_eos|>",
+    }
+
+    def __len__(self) -> int:
+        return 32
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        return {text: token_id for token_id, text in self.token_texts.items()}[token]
+
+    def batch_decode(self, sequences: list[list[int]]) -> list[str]:
+        return [self.token_texts.get(token_id, "word") for (token_id,) in sequences]
+
+
+def build_speech_request(
+    model: MiniCPMOTalkerForCausalLM,
+    text_token_ids: list[int],
+    hidden_states: torch.Tensor,
+) -> SGLangARRequestData:
     builder, _ = make_talker_scheduler_adapters(
         model=model,
         codec_vocab_size=32,
         codec_eos_id=31,
-        tts_bos_token_id=30,
-        tts_eos_token_id=31,
+        tokenizer=SpeechVocabulary(),
     )
-    hidden_states = torch.randn(2, LLM_DIM, requires_grad=True)
     payload = StagePayload(
-        request_id="inference-conditioning",
+        request_id="speech",
         request=OmniRequest(inputs=None),
         data={
             "prompt": {
-                "input_ids": torch.tensor([30, 11, 12, 31]),
-                "known_tts_output_ids": [11, 12],
+                "input_ids": torch.tensor([30, *text_token_ids, 31]),
+                "known_tts_output_ids": text_token_ids,
             },
             "thinker_out": {
                 "extra_model_outputs": {"hidden_states_seq": hidden_states}
             },
         },
     )
+    return builder(payload)
+
+
+@pytest.mark.parametrize(
+    ("o5_5", "spoken_positions"), [(False, [0, 2, 4]), (True, [0, 1, 2, 3, 4, 5])]
+)
+def test_the_talker_gets_no_blank_token_but_the_single_space(
+    o5_5: bool, spoken_positions: list[int]
+) -> None:
+    """A line break given to the talker is voiced as a made-up word; without the space two numbers become one."""
+    model = bare_model(o5_5=o5_5)
+    text_token_ids = torch.tensor([11, 9, 7, 8, 12, 10])
+    hidden_states = torch.randn(6, LLM_DIM)
+
+    request = build_speech_request(model, text_token_ids.tolist(), hidden_states)
+
+    expected = model.build_condition_embeddings(
+        text_token_ids[spoken_positions], hidden_states[spoken_positions]
+    )
+    assert torch.equal(request.prefill_input_embeds, expected)
+
+
+def test_talker_request_builder_returns_inference_conditioning() -> None:
+    model = bare_model()
+    hidden_states = torch.randn(2, LLM_DIM, requires_grad=True)
     with torch.no_grad():
         expected = model.build_condition_embeddings(
             torch.tensor([11, 12]), hidden_states
         )
     with torch.enable_grad():
-        request = builder(payload)
+        request = build_speech_request(model, [11, 12], hidden_states)
     torch.testing.assert_close(request.prefill_input_embeds, expected, rtol=0, atol=0)
     assert not request.prefill_input_embeds.requires_grad
     assert request.prefill_input_embeds.grad_fn is None
@@ -470,7 +520,7 @@ class TalkerSessionScheduler:
     def __init__(self) -> None:
         self.req_to_token_pool = ReqToTokenPool(
             size=1,
-            max_context_len=TALKER_CONTEXT_LENGTH,
+            row_width=TALKER_CONTEXT_LENGTH,
             device="cpu",
             enable_memory_saver=False,
         )

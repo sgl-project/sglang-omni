@@ -469,7 +469,7 @@ def unpack_stream_chunk_batch(
         if chunk_bytes:
             data = torch.frombuffer(bytearray(chunk_bytes), dtype=dtype)
             # note (XXXXRT666): reshape can hand the GIL to a busy stage thread, and most chunks are already flat.
-            if len(shape) != 1:
+            if len(shape) != 1 or shape[0] != data.numel():
                 data = data.reshape(shape)
             else:
                 pass

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 from sglang_omni.admission import ContextExhaustedError
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -23,6 +24,7 @@ from sglang_omni.models.personaplex.request_builders import (
     apply_lm_result,
     build_lm_request,
 )
+from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 
@@ -48,7 +50,9 @@ def scheduled_req(origin: list[int], output: list[int], prefix_len: int):
 def step(runner, model, request, origin, tokens, prefix_len) -> list[torch.Tensor]:
     """Play one request: prefill from prefix_len, then decode, sampling tokens."""
     forward_batch = SimpleNamespace(
-        replace_embeds=None, input_ids=torch.zeros(len(origin) - prefix_len)
+        forward_mode=ForwardMode.EXTEND,
+        replace_embeds=None,
+        input_ids=torch.zeros(len(origin) - prefix_len),
     )
     runner.before_prefill(
         forward_batch,
@@ -297,6 +301,32 @@ def test_only_the_first_unit_sends_ids():
     assert later.req.sampling_params.max_new_tokens == 2
 
 
+def test_frames_from_another_session_node_build_the_same_unit() -> None:
+    unit = unit_payload(0, caller_codes(2), moshi=False)
+    direct = open_adapter().build(CALL, unit_chunk(0), unit)
+    caller_frames = replace(unit_chunk(0), payload=unit.data, format=CALLER_FRAMES)
+    unit.data = {}
+    received = open_adapter().build(CALL, caller_frames, unit)
+
+    assert list(received.req.origin_input_ids) == list(direct.req.origin_input_ids)
+    assert torch.equal(
+        received.talker_model_inputs["timeline"].user_frames,
+        direct.talker_model_inputs["timeline"].user_frames,
+    )
+
+
+def test_a_silencing_flag_holds_for_its_unit_only() -> None:
+    adapter = open_adapter()
+    flags = []
+    for index, is_silenced in enumerate((False, True, False)):
+        unit = unit_payload(index, caller_codes(1), moshi=False)
+        unit.data = {**unit.data, "silences_agent": is_silenced}
+        data = adapter.build(CALL, unit_chunk(index), unit)
+        flags.append(data.talker_model_inputs["silences_agent"])
+
+    assert flags == [False, True, False]
+
+
 def test_a_unit_past_the_context_fails_as_context_exhausted():
     with pytest.raises(ContextExhaustedError) as error:
         CallDriver(open_adapter(context_length=0)).build(caller_codes(1))
@@ -307,6 +337,19 @@ def test_a_unit_past_the_context_fails_as_context_exhausted():
 def test_an_empty_end_of_input_is_relayed_without_a_step():
     payload = StagePayload("end", request=OmniRequest(inputs=None), data={})
     relayed = open_adapter().finish_input(CALL, payload)
+    state = PersonaPlexState.from_dict(relayed.data)
+    assert state.codes.shape == (0, 8) and state.text == ""
+
+
+def test_an_empty_end_from_another_session_node_is_relayed_without_a_step() -> None:
+    adapter = open_adapter()
+    unit = unit_payload(1, caller_codes(0), moshi=False)
+    audio = replace(unit_chunk(1), payload=unit.data, format=CALLER_FRAMES, eos=True)
+    end = replace(audio, duration_ms=0.0)
+
+    assert not adapter.prepare_unit(CALL, audio, unit).bypass_generation
+    assert adapter.prepare_unit(CALL, end, unit).bypass_generation
+    relayed = adapter.complete_without_generation(CALL, end, unit)
     state = PersonaPlexState.from_dict(relayed.data)
     assert state.codes.shape == (0, 8) and state.text == ""
 

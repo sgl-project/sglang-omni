@@ -50,6 +50,42 @@ def test_revision_keeps_the_unchanged_part_of_the_earlier_request(
     )
 
 
+@pytest.mark.parametrize("speculate", [False, True])
+@pytest.mark.parametrize(
+    ("earlier", "request_text", "chinese"),
+    [
+        ("回复这封信，说明天见。", "Send the report.", False),
+        ("Open the inbox.", "把报告发出去。", True),
+    ],
+)
+def test_the_executor_gets_the_language_of_the_new_request(
+    speculate: bool, earlier: str, request_text: str, chinese: bool
+) -> None:
+    """The executor read the language from the task, which also holds the earlier requests."""
+    languages: list[bool] = []
+
+    async def run(self, task: str) -> None:
+        languages.append(self.chinese)
+
+    async def body() -> None:
+        gateway = Gateway()
+        gateway.tabs = Tabs([AsyncMock()])
+        gateway.broadcast = AsyncMock()
+        gateway.memory.record(EventKind.INSTRUCTION, earlier)
+        route = AsyncMock(return_value={"action": "look"})
+        with (
+            patch.object(routing, "SPECULATE", speculate),
+            patch.object(routing, "route_request", route),
+            patch.object(Executor, "run", run),
+        ):
+            gateway.start_text(request_text, time.perf_counter())
+            await asyncio.wait_for(gateway.pending, timeout=5)
+        await gateway.http.aclose()
+
+    asyncio.run(body())
+    assert languages == [chinese]
+
+
 @pytest.fixture
 def prompt_gateway() -> Iterator[Gateway]:
     gateway = Gateway()

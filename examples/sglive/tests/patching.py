@@ -79,7 +79,7 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
 
 def unfocused_page() -> AsyncMock:
     """A page without a focused control, as the executor asks for it before it types."""
-    page = AsyncMock()
+    page = AsyncMock(url="http://site/")
     page.evaluate_handle.return_value = AsyncMock(
         as_element=MagicMock(return_value=None)
     )

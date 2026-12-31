@@ -165,7 +165,7 @@
         "text": "⌃⌥S"
       },
       "problems": null,
-      "steps": 25,
+      "steps": 50,
       "approve_all": true,
       "keys_do": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
       "stop_key": {

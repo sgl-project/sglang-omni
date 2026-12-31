@@ -296,20 +296,22 @@
           "while_recording": false,
           "title": "Vocode",
           "icon": "transcribe",
-          "key_text": "未设置",
-          "trigger_text": "",
+          "key_text": "⌃⌥C",
+          "hint": "按一次开始录音，再按一次结束并查看任务草稿",
+          "trigger_text": "点按",
           "trigger": 0,
+          "triggers": true,
           "key": {
             "id": "task/0",
             "label": "Vocode",
-            "text": "未设置"
+            "text": "⌃⌥C"
           },
           "second": {
             "id": "task/0/second",
             "label": "快捷键 1: Vocode",
-            "text": "未设置"
+            "text": "⌃⌥C"
           },
-          "has_shortcut": false,
+          "has_shortcut": true,
           "needs_accessibility": false,
           "problems": null
         },
