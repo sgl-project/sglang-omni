@@ -15,6 +15,7 @@
 "Hold to speak, or tap to keep going" = "長押しで話す、またはタップで続けて録音";
 "Insert" = "挿入";
 "Insert Last" = "前回を挿入";
+"Insert Raw" = "原文を挿入";
 "Keep recording" = "閉じても録音を続ける";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d 分間の無操作でマイクを閉じました。タップして Voxt を開く";
 "Mic closes after each take. Tap to open Voxt" = "発話後にマイクを自動で閉じます。タップして Voxt を開く";
@@ -49,7 +50,6 @@
 
 "Polishing…" = "整形中…";
 "Finishing previous…" = "前の音声を処理中…";
-"Inserted raw text (polish failed)" = "原文をそのまま挿入しました（整形に失敗）";
 
 "Re-polish" = "再整形";
 "Use raw text" = "原文を使用";

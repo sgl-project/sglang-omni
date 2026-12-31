@@ -138,6 +138,7 @@ struct KeyboardFullPadView: View {
     @State private var departingRecoveryAnimated = false
     @State private var departingRecoveryStyle: RecoveryDismissStyle = .ignoredUp
     @State private var departingRecoveryToken = 0
+    @State private var repolishShakeOffset: CGFloat = 0
 
     #if os(iOS)
     init(
@@ -657,6 +658,8 @@ struct KeyboardFullPadView: View {
 
     private func recoveryStripCapsule(_ recovered: String, interactive: Bool) -> some View {
         let maxStripWidth = min(340, max(200, padSize.width - horizontalInset * 2))
+        let isRawFromPolishFailure = model.failedPolishRawText != nil && recovered == model.failedPolishRawText
+        let insertTitle = isRawFromPolishFailure ? K("Insert Raw") : K("Insert Last")
         return HStack(spacing: 8) {
             Button {
                 guard interactive else { return }
@@ -668,7 +671,7 @@ struct KeyboardFullPadView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(K("Insert Last"))
+                        Text(insertTitle)
                             .font(.system(size: 12.5, weight: .semibold))
                             .fixedSize()
                     }
@@ -911,47 +914,42 @@ struct KeyboardFullPadView: View {
                     .lineLimit(1)
             }
         } else if model.failedPolishRawText != nil {
-            HStack(spacing: 12) {
-                if model.canUndo {
-                    Button {
-                        VoxtHaptics.lightImpact()
-                        model.undo()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(theme.colors.textPrimary.color)
-                            .frame(width: 38, height: 38)
-                            .contentShape(Circle())
+            Button {
+                VoxtHaptics.lightImpact()
+                model.repolishFailedTake()
+            } label: {
+                HStack(spacing: 6) {
+                    if model.isRepolishing {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(theme.colors.onInk.color)
                     }
-                    .buttonStyle(.plain)
-                    .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
-                    .accessibilityLabel(K("Undo"))
-                    .accessibilityIdentifier("keyboard.undo")
+                    Text(K("Re-polish"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
                 }
-
-                Button {
-                    VoxtHaptics.lightImpact()
-                    model.repolishFailedTake()
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.isRepolishing {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(theme.colors.onInk.color)
+                .foregroundStyle(theme.colors.onInk.color)
+                .padding(.horizontal, 18)
+                .frame(height: 38)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(model.isRepolishing)
+            .modifier(FullPadGlassModifier(style: glassStyle, prominent: true, pressAmount: pressAmount))
+            .offset(x: repolishShakeOffset)
+            .accessibilityIdentifier("keyboard.repolish")
+            .onReceive(model.$repolishFailureToken.dropFirst()) { _ in
+                VoxtHaptics.warning()
+                guard !reduceMotion else { return }
+                Task { @MainActor in
+                    let steps: [(CGFloat, Double)] = [(-5, 0.06), (4, 0.08), (-2.5, 0.08), (0, 0.08)]
+                    for (offset, dur) in steps {
+                        withAnimation(.easeOut(duration: dur)) {
+                            repolishShakeOffset = offset
                         }
-                        Text(K("Re-polish"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .lineLimit(1)
+                        try? await Task.sleep(for: .milliseconds(Int((dur * 1000).rounded())))
                     }
-                    .foregroundStyle(theme.colors.onInk.color)
-                    .padding(.horizontal, 18)
-                    .frame(height: 38)
-                    .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
-                .disabled(model.isRepolishing)
-                .modifier(FullPadGlassModifier(style: glassStyle, prominent: true, pressAmount: pressAmount))
-                .accessibilityIdentifier("keyboard.repolish")
             }
         } else if model.canUndo {
             Button {

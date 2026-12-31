@@ -63,6 +63,7 @@ struct KeyboardAuditHostView: View {
         private let finishDelayMs: Int
         private let degradeOnFinish: Bool
         private var finishCallCount = 0
+        private var repolishCallCount = 0
         private let inputs: [AudioInputOption] = [
             AudioInputOption(id: "builtin-iphone", name: "iPhone Microphone", portType: "MicrophoneBuiltIn", isBuiltIn: true),
             AudioInputOption(id: "bt-airpods-pro", name: "AirPods Pro", portType: "BluetoothHFP", isBuiltIn: false),
@@ -135,7 +136,13 @@ struct KeyboardAuditHostView: View {
             _ rawText: String,
             onComplete: @escaping @MainActor (Result<String, Error>) -> Void
         ) -> Bool {
-            onComplete(.success("整理后的文本"))
+            repolishCallCount += 1
+            if repolishCallCount == 1 {
+                struct RepolishFail: Error {}
+                onComplete(.failure(RepolishFail()))
+            } else {
+                onComplete(.success("整理后的文本"))
+            }
             return true
         }
 

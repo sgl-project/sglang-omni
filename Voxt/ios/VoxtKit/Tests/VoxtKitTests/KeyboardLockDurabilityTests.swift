@@ -623,7 +623,7 @@ struct KeyboardLockDurabilityTests {
         #expect(modelB.recoveryText == "should not hijack field B")
     }
 
-    @Test func polishFailureInsertsRawWithWarningAndUndo() {
+    @Test func polishFailureStashesRawWithoutAutoInsert() {
         let dir = scratchDirectory()
         let ch = DictationChannel(directory: dir, name: "test.lock.polishfail.\(UUID().uuidString)")
         let backend = LockTestBackend()
@@ -637,7 +637,9 @@ struct KeyboardLockDurabilityTests {
         backend.polishDegradedHandler?("LLM timeout")
         backend.completeHandler?(.success("raw transcript text"))
 
-        #expect(input.typed == ["raw transcript text"])
-        #expect(model.caption == .warning("Inserted raw text (polish failed)", undo: true))
+        #expect(input.typed.isEmpty)
+        #expect(model.recoveryText == "raw transcript text")
+        #expect(model.failedPolishRawText == "raw transcript text")
+        #expect(!model.canUndo)
     }
 }

@@ -15,6 +15,7 @@
 "Hold to speak, or tap to keep going" = "按住说话，轻点持续录音";
 "Insert" = "插入";
 "Insert Last" = "插入上次";
+"Insert Raw" = "插入原文";
 "Keep recording" = "收起时也继续录";
 "Mic closes after %d min idle. Tap to open Voxt" = "空闲 %d 分钟已自动关麦，点此打开 Voxt 继续";
 "Mic closes after each take. Tap to open Voxt" = "说完后已自动关麦，点此打开 Voxt 继续";
@@ -49,7 +50,6 @@
 
 "Polishing…" = "正在整理…";
 "Finishing previous…" = "正在完成上一条…";
-"Inserted raw text (polish failed)" = "已直接写入原文（润色未完成）";
 
 "Re-polish" = "重新整理";
 "Use raw text" = "直接采用原文";

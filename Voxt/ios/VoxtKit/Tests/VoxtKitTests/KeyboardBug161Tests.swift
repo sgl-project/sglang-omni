@@ -81,12 +81,80 @@ import VoxtBridge
         }
     }
 
-    @Test @MainActor func repolishReplacesUneditedRawTextInPlaceWithoutDuplicating() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b161-repolish-\(UUID().uuidString)")
+    private enum MockError: Error {
+        case timeout
+    }
+
+    @Test @MainActor func polishFailureDoesNotAutoInsertAndOffersRepolishAndInsertRaw() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-no-auto-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "test.voxt.b161.repolish")
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.noauto")
+        let backend = MockInKeyboardBackend()
+        backend.degradeOnFinish = true
+        backend.finishOutcome = .success("um raw spoken text")
+
+        let input = MockTextInput()
+        input.documentContextBeforeInput = "prefix "
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        model.press()
+        model.release()
+        model.finish()
+
+        #expect(input.documentContextBeforeInput == "prefix ")
+        #expect(input.inserted.isEmpty)
+        #expect(model.recoveryText == "um raw spoken text")
+        #expect(model.failedPolishRawText == "um raw spoken text")
+        #expect(!model.canUndo)
+        #expect(model.note.isEmpty)
+    }
+
+    @Test @MainActor func repolishFailureIsRepeatableAndPreservesRawOption() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-repeat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.repeat")
+        let backend = MockInKeyboardBackend()
+        backend.degradeOnFinish = true
+        backend.finishOutcome = .success("raw spoken text")
+        backend.repolishOutcome = .failure(MockError.timeout)
+
+        let input = MockTextInput()
+        input.documentContextBeforeInput = ""
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        model.press()
+        model.release()
+        model.finish()
+
+        let token0 = model.repolishFailureToken
+        model.repolishFailedTake()
+        #expect(model.repolishFailureToken == token0 + 1)
+        #expect(input.inserted.isEmpty)
+        #expect(model.failedPolishRawText == "raw spoken text")
+        #expect(model.recoveryText == "raw spoken text")
+        #expect(model.note.isEmpty)
+
+        model.repolishFailedTake()
+        #expect(model.repolishFailureToken == token0 + 2)
+        #expect(backend.repolishCalls == ["raw spoken text", "raw spoken text"])
+        #expect(model.failedPolishRawText == "raw spoken text")
+        #expect(model.recoveryText == "raw spoken text")
+    }
+
+    @Test @MainActor func repolishSuccessInsertsOnceAndEnablesUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-repolish-ok-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.repolish.ok")
         let backend = MockInKeyboardBackend()
         backend.degradeOnFinish = true
         backend.finishOutcome = .success("um raw spoken text")
@@ -102,13 +170,11 @@ import VoxtBridge
         model.release()
         model.finish()
 
-        #expect(input.documentContextBeforeInput == "prefix um raw spoken text")
-        #expect(model.failedPolishRawText == "um raw spoken text")
-        #expect(model.canUndo)
-
         model.repolishFailedTake()
 
         #expect(backend.repolishCalls == ["um raw spoken text"])
+        #expect(input.inserted == ["Raw spoken text."])
+        #expect(input.deleteCount == 0)
         #expect(input.documentContextBeforeInput == "prefix Raw spoken text.")
         #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
@@ -118,12 +184,74 @@ import VoxtBridge
         #expect(input.documentContextBeforeInput == "prefix ")
     }
 
-    @Test @MainActor func repolishRouteAReplacesUneditedRawTextInPlace() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b161-routea-repolish-\(UUID().uuidString)")
+    @Test @MainActor func insertRawAfterPolishFailureInsertsOnceAndEnablesUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-insert-raw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "test.voxt.b161.routea.repolish")
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.insertraw")
+        let backend = MockInKeyboardBackend()
+        backend.degradeOnFinish = true
+        backend.finishOutcome = .success("raw spoken text")
+
+        let input = MockTextInput()
+        input.documentContextBeforeInput = "lead: "
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        model.press()
+        model.release()
+        model.finish()
+
+        model.insertRecovery()
+
+        #expect(input.inserted == ["raw spoken text"])
+        #expect(input.documentContextBeforeInput == "lead: raw spoken text")
+        #expect(model.recoveryText == nil)
+        #expect(model.failedPolishRawText == nil)
+        #expect(model.note.isEmpty)
+        #expect(model.canUndo)
+
+        model.undo()
+        #expect(input.documentContextBeforeInput == "lead: ")
+    }
+
+    @Test @MainActor func dismissRecoveryClearsPolishFailureStateWithoutInserting() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-dismiss-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.dismiss")
+        let backend = MockInKeyboardBackend()
+        backend.degradeOnFinish = true
+        backend.finishOutcome = .success("raw spoken text")
+
+        let input = MockTextInput()
+        input.documentContextBeforeInput = "keep"
+        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
+        model.appear()
+        defer { model.disappear() }
+
+        model.press()
+        model.release()
+        model.finish()
+
+        model.dismissRecovery()
+
+        #expect(input.documentContextBeforeInput == "keep")
+        #expect(input.inserted.isEmpty)
+        #expect(model.recoveryText == nil)
+        #expect(model.failedPolishRawText == nil)
+        #expect(!model.canUndo)
+    }
+
+    @Test @MainActor func routeAPolishFailureDoesNotAutoInsertAndSupportsRepolishAndUndo() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-routea-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.routea")
         try channel.publish(DictationState(
             phase: .ready,
             result: "",
@@ -147,23 +275,43 @@ import VoxtBridge
         ))
         model.refresh()
 
-        #expect(input.documentContextBeforeInput == "start: raw route a text")
+        #expect(input.inserted.isEmpty)
+        #expect(input.documentContextBeforeInput == "start: ")
+        #expect(model.recoveryText == "raw route a text")
         #expect(model.failedPolishRawText == "raw route a text")
-        #expect(model.canUndo)
+        #expect(!model.canUndo)
 
+        // First retry fails again: repeatable shake token increments, raw stays available.
+        let token0 = model.repolishFailureToken
         model.repolishFailedTake()
         #expect(channel.command()?.action == .repolish)
+        try channel.publish(DictationState(
+            phase: .done,
+            result: "raw route a text",
+            resultID: 2,
+            message: "Polish timed out again.",
+            aliveUntil: Date().addingTimeInterval(60),
+            polishFailed: true
+        ))
+        model.refresh()
+        #expect(model.repolishFailureToken == token0 + 1)
+        #expect(model.recoveryText == "raw route a text")
+        #expect(model.failedPolishRawText == "raw route a text")
+        #expect(input.inserted.isEmpty)
 
+        // Second retry succeeds: inserts polished text once and enables Undo.
+        model.repolishFailedTake()
         try channel.publish(DictationState(
             phase: .done,
             result: "Clean Route A text.",
-            resultID: 2,
+            resultID: 3,
             message: "",
             aliveUntil: Date().addingTimeInterval(60),
             polishFailed: false
         ))
         model.refresh()
 
+        #expect(input.inserted == ["Clean Route A text."])
         #expect(input.documentContextBeforeInput == "start: Clean Route A text.")
         #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
@@ -173,46 +321,12 @@ import VoxtBridge
         #expect(input.documentContextBeforeInput == "start: ")
     }
 
-    @Test @MainActor func repolishFallsBackToRecoveryWhenUserEditedOrMovedCaret() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b161-repolish-edit-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let channel = DictationChannel(directory: dir, name: "test.voxt.b161.repolish.edit")
-        let backend = MockInKeyboardBackend()
-        backend.degradeOnFinish = true
-        backend.finishOutcome = .success("raw spoken")
-        backend.repolishOutcome = .success("Clean spoken.")
-
-        let input = MockTextInput()
-        input.documentContextBeforeInput = ""
-        let model = KeyboardModel(channel: channel, input: input, openApp: { _ in }, inKeyboardBackend: backend)
-        model.appear()
-        defer { model.disappear() }
-
-        model.press()
-        model.release()
-        model.finish()
-
-        #expect(input.documentContextBeforeInput == "raw spoken")
-        // Simulate user typing more text after raw insertion.
-        input.documentContextBeforeInput = "raw spoken plus manual edit"
-        model.fieldChanged()
-
-        model.repolishFailedTake()
-
-        #expect(input.documentContextBeforeInput == "raw spoken plus manual edit")
-        #expect(input.deleteCount == 0)
-        #expect(model.recoveryText == "Clean spoken.")
-        #expect(model.failedPolishRawText == nil)
-    }
-
     @Test @MainActor func polishFailurePersistsAcrossBackgroundDismissAndReopen() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b161-persist-\(UUID().uuidString)")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-persist-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "test.voxt.b161.persist")
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.persist")
         let backend = MockInKeyboardBackend()
         backend.degradeOnFinish = true
         backend.deferFinish = true
@@ -227,7 +341,6 @@ import VoxtBridge
         model.press()
         model.release()
         model.finish()
-        // Dismiss while processing is still in flight, then let completion arrive off-screen.
         model.disappear()
         backend.deferredFinish?()
 
@@ -235,23 +348,25 @@ import VoxtBridge
         #expect(pending?.text == "raw background text")
         #expect(pending?.polishFailed == true)
 
-        // Simulate extension reload on the same document field.
         let reloadedInput = MockTextInput()
         reloadedInput.documentIdentifier = docID
         let reloaded = KeyboardModel(channel: channel, input: reloadedInput, openApp: { _ in }, inKeyboardBackend: backend)
         reloaded.appear()
         defer { reloaded.disappear() }
 
-        #expect(reloadedInput.documentContextBeforeInput == "raw background text")
+        // Must NOT auto-insert even on the same field when polish failed.
+        #expect(reloadedInput.inserted.isEmpty)
+        #expect(reloadedInput.documentContextBeforeInput == nil)
+        #expect(reloaded.recoveryText == "raw background text")
         #expect(reloaded.failedPolishRawText == "raw background text")
     }
 
     @Test @MainActor func fieldChangedIgnoresTransientAllNilProxyReadback() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b161-nil-readback-\(UUID().uuidString)")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("b162-nil-readback-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let channel = DictationChannel(directory: dir, name: "test.voxt.b161.nilreadback")
+        let channel = DictationChannel(directory: dir, name: "test.voxt.b162.nilreadback")
         let backend = MockInKeyboardBackend()
         backend.finishOutcome = .success("hello world")
 
@@ -268,7 +383,6 @@ import VoxtBridge
         model.finish()
         #expect(model.canUndo)
 
-        // Simulate transient UIKit layout pass where proxy briefly returns all-nil context on same docID.
         input.documentContextBeforeInput = nil
         input.documentContextAfterInput = nil
         input.selectedText = nil
@@ -283,7 +397,6 @@ import VoxtBridge
         #expect(first > 0.0 && first < 0.9)
 
         var prev = first
-        // Advance across ~65 ms at 120 Hz (8.3 ms per frame).
         for step in 2...8 {
             let t = Double(step) * (1.0 / 120.0)
             let v = smoother.advance(target: 0.9, time: t)
@@ -292,7 +405,6 @@ import VoxtBridge
         }
         #expect(prev > first)
 
-        // Verify smooth exponential decay when audio drops to 0.
         let afterDrop = smoother.advance(target: 0.0, time: 0.075)
         #expect(afterDrop > 0.0 && afterDrop < prev)
     }
@@ -311,7 +423,6 @@ import VoxtBridge
         #expect(merged1.contains(where: { $0.isBuiltIn && $0.id == "Built-In Microphone" }))
         #expect(merged1.contains(where: { !$0.isBuiltIn && $0.id == "webkit-ext:tesla model 3 hands-free" }))
 
-        // Ephemeral WebKit IDs changing across extension reload must keep identical contextKey.
         let webKitReloaded = [
             WebKitAudioDeviceSnapshot(id: "different-99", label: "iPhone Microphone", isBuiltIn: true),
             WebKitAudioDeviceSnapshot(id: "different-42", label: "Tesla Model 3 Hands-Free", isBuiltIn: false),

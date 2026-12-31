@@ -831,7 +831,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     return
                 }
                 let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
-                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                let degradedNote: String? = nil
                 channelRef?.clearRetryableInKeyboardTake()
                 channelRef?.clearInKeyboardProcessing()
                 if !finalText.isEmpty {
@@ -1329,7 +1329,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }
             } else {
                 let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
-                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                let degradedNote: String? = nil
                 channelRef?.clearRetryableInKeyboardTake()
                 channelRef?.clearInKeyboardProcessing()
                 // Persist before invoking onComplete so a deallocated VC never drops the answer.
