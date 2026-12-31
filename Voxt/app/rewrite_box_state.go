@@ -394,12 +394,8 @@ func (a *app) boxFace() (int, int) {
 }
 
 // boxFitHeight is the face's height: what its content asks for (boxFit),
-// from boxRestH up to what the screen leaves, boxFaceMaxH at most; boxFaceH
-// until it is drawn.
+// from boxRestH up to what the screen leaves, boxFaceMaxH at most.
 func (a *app) boxFitHeight() int {
-	if a.box.fitH == 0 {
-		return boxFaceH
-	}
 	most := min(boxFaceMaxH, cardUnits(a.voiceRoom(a.box.area), a.prefs.Appearance.Scale)-layout.Pad)
 	return min(max(a.box.fitH, boxRestH), max(most, boxFaceMinH))
 }

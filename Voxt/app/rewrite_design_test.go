@@ -335,13 +335,17 @@ func rewriteDesign() []designState {
 		{name: "H1 the field grows with the text, the window stays", field: "通知\n时间：下周二 15:00\n地点：三楼 301\n语气正式", s: rec(""), rows: rows(dHead, dField, said("正在听"), dSend),
 			check: func(t *testing.T, a *app, tt *ui.Tester) {
 				designRoom(t, a, tt, dField, 508, 400, 190)
-				designLines(t, a, tt, dField, 4)
+				if field, _ := tt.Find(dField); field.H < 60 || field.H > 90 {
+					t.Errorf("four lines are %v high", field.H)
+				}
 			}},
 		{name: "H2 dragged larger, long text takes a third and scrolls", field: dNote + "\n" + dNote, s: rec(""), do: func(_ *testing.T, a *app) { designSize(a) },
 			rows: rows(dHead, dField, said("正在听"), dSend),
 			check: func(t *testing.T, a *app, tt *ui.Tester) {
 				designRoom(t, a, tt, dField, 720, 520, 200)
-				designLines(t, a, tt, dField, 9)
+				if field, _ := tt.Find(dField); field.H < 520*.3 || field.H > 520*.36 {
+					t.Errorf("long text is %v high in a window of 520", field.H)
+				}
 			}},
 		{name: "H2 dragged larger, the room stays empty", selection: dSelected, field: dTyped, s: rec(dShort), do: func(_ *testing.T, a *app) { designSize(a) },
 			rows: rows(dHead, quote, dField, said(dShort), dSend),
