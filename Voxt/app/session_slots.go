@@ -451,7 +451,9 @@ func (a *app) boxInKeepWindow(target proto.App) {
 	ui := b.ui
 	ui.segmentText = nil
 	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: b.win, winShown: b.winShown, panel: b.panel, style: b.style, area: b.area, frame: b.frame, front: b.front, looked: b.looked, ui: ui, last: b.last}
-	a.restoreAskDraft()
+	a.endBoxLife()
+	unread := a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
+	a.boxTake(unread)
 }

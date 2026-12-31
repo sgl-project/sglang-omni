@@ -349,6 +349,12 @@ func (a *app) dropBox() {
 		a.closeBoxWindow()
 	}
 	a.box = rewriteBox{}
+	a.endBoxLife()
+}
+
+// endBoxLife keeps what is still under way for the box from landing in the
+// next one: another card, or another tab of the same window.
+func (a *app) endBoxLife() {
 	a.boxShare.reset()
 	a.boxShare.suppressAutomatic(false, false)
 	a.boxGen++
