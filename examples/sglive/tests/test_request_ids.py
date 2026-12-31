@@ -979,6 +979,32 @@ def test_the_oldest_conversation_is_forgotten_first(
     asyncio.run(run())
 
 
+def test_a_change_that_failed_is_told_in_the_language_of_the_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A page never sets the language of the bar, so a task that was asked for in Chinese was paused in English."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.failure = httpx.ReadTimeout("The change timed out")
+            socket.send(text("work 这份表格", "original"))
+            await until(lambda: socket.of("task"))
+            session.steps.release()
+            await until(lambda: session.acted == ["work"])
+            socket.send(text("fail", "change"))
+            await until(lambda: socket.ended() == ["change"])
+            assert "指令未能确认。原任务已暂停。" in socket.of("error")[-1]["message"]
+            question = [
+                event
+                for event in socket.of("assistant_message")
+                if event["kind"] == "question"
+            ][-1]
+            assert question["text"].startswith("原任务已暂停。是否继续？")
+            assert session.gateway.paused_change
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("failure_words", ["fail", "badreply", "judge failure"])
 @pytest.mark.parametrize(
     "resume_words", ["yes", "好的", "resume previous task", "继续原任务"]

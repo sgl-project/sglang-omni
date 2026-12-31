@@ -915,7 +915,11 @@ class Routing:
                         failure_sentence(exc, False, self.speaks_chinese())
                     )
                 else:
-                    message = failure_sentence(exc, is_recognizing, self.chinese)
+                    # Words that fail beside a task pause it, and that note is in the language of its request.
+                    chinese = (
+                        self.speaks_chinese() if self.locked_task() else self.chinese
+                    )
+                    message = failure_sentence(exc, is_recognizing, chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
             if self.task is asyncio.current_task() and self.executor:
@@ -955,7 +959,7 @@ class Routing:
                 # Note (Jiaxin Deng): the task used to go on after a failed request, also when the lost words were a stop.
                 self.paused_change = True
                 self.executor.may_act.clear()
-                message = paused_sentence(message, self.chinese)
+                message = paused_sentence(message, self.speaks_chinese())
             elif self.task is asyncio.current_task():
                 message = self.with_offer(message)
             else:
