@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from sglang.srt.layers.attention.vision import prepare_vision_attention_metadata
 from transformers.initialization import no_init_weights
 from transformers.models.qwen3_omni_moe.configuration_qwen3_omni_moe import (
@@ -90,6 +92,39 @@ class Qwen3OmniVisionEncoder(Qwen3OmniMoeVisionEncoderCompat):
                 ),
             )
         }
+
+
+class ResidualStreamLayerNorm(nn.LayerNorm):
+    """Normalizes an fp32 residual stream in fp32 and hands the result on in the weights' dtype."""
+
+    def __init__(self, norm: nn.LayerNorm) -> None:
+        super().__init__(norm.normalized_shape, eps=norm.eps, device="meta")
+        self.weight: nn.Parameter = norm.weight
+        self.bias: nn.Parameter = norm.bias
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        return F.layer_norm(
+            hidden_states,
+            self.normalized_shape,
+            self.weight.float(),
+            self.bias.float(),
+            self.eps,
+        ).to(self.weight.dtype)
+
+
+def keep_residual_stream_in_fp32(visual: Qwen3OmniMoeVisionEncoderCompat) -> None:
+    """Embed the patches and add up the layers in fp32 on CUDA; attention and MLPs keep their dtype."""
+    if current_platform.is_cuda() and visual.device.type == "cuda":
+        # note (ratish): the layers after a rounding of the residual stream amplify it; in bf16 the embeddings end 5.9 % from the exact ones, this way 3.4 %.
+        visual.patch_embed.float()
+        visual.pos_embed.float()
+        for block in visual.blocks:
+            block.norm1 = ResidualStreamLayerNorm(block.norm1)
+            block.norm2 = ResidualStreamLayerNorm(block.norm2)
+        for merger in (visual.merger, *visual.deepstack_merger_list):
+            merger.ln_q = ResidualStreamLayerNorm(merger.ln_q)
+    else:
+        pass
 
 
 def instantiate_visual(

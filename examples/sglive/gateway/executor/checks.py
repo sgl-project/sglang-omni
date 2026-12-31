@@ -32,7 +32,7 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -71,6 +71,7 @@ from gateway.executor.targets import (
     name_words,
     same_target,
 )
+from gateway.executor.task_speech import button_label, can_continue
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
@@ -120,6 +121,10 @@ class DropdownOpen(PlaywrightError):
 
 class NeedlessMark(PlaywrightError):
     """The model marked an ordinary send, so it decides again before the user is asked."""
+
+
+class SpeechChanged(PlaywrightError):
+    """New words reached the task while it was checking an action or reporting its answer."""
 
 
 class Unanswered(PlaywrightError):
@@ -809,6 +814,10 @@ class PageChecks:
         else:
             return True
 
+    async def decline(self, action: dict[str, str | int | float]) -> None:
+        self.declined = True
+        await self.emit({"type": "declined", "action": action})
+
     async def allowed(
         self,
         action: dict,
@@ -823,7 +832,12 @@ class PageChecks:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
         self.heard_out_at = None
-        await self.may_act.wait()
+        may_act = self.may_act
+        if may_act.speech is not None:
+            may_act.be_careful(False)
+        else:
+            pass
+        await may_act.wait()
         if self.stopped.is_set():
             return False
         if CLIENT:
@@ -924,7 +938,47 @@ class PageChecks:
         # no list of that wait, and the press went out 0.33 s after its first sound.
         if final:
             self.heard_out_at = SpeechCheck(limit_s=None)
-        if (final or await self.may_lose(action, pressed)) and self.hear_out:
+        careful = final or await self.may_lose(action, pressed)
+        speech = may_act.speech
+        if speech is not None:
+            # Note (Zihao Wang): hear_out already bounds the wait for an ordinary Mac click. A second wait for silence can stall the whole sequence.
+            bounded_click = (
+                MACOS
+                and careful
+                and not final
+                and self.hear_out is not None
+                and speech.clicks > 0
+                and action["action"] == "click"
+                and (
+                    button_label(action) == speech.click_label or speech.revised_choice
+                )
+                and not action.get("ask")
+                and hit is not None
+                and all(
+                    item is not None
+                    and item[1] == action.get("element")
+                    and self.page.is_named_choice(*item)
+                    for item in pressed
+                )
+            )
+            if speech.refused and (final or track_send):
+                await self.decline(action)
+                return False
+            elif (
+                (careful and not bounded_click)
+                or track_send
+                or not can_continue(action)
+                or (
+                    action["action"] == "type"
+                    and not await self.in_text_field(empty_draft=True)
+                )
+            ):
+                may_act.be_careful()
+            else:
+                pass
+        else:
+            pass
+        if careful and self.hear_out:
             # After the user's answer the step is not heard out a second time.
             if await self.hear_out(self.heard_out_at or SpeechCheck()):
                 self.heard_out_at = None
@@ -1026,12 +1080,12 @@ class PageChecks:
             else:
                 pass
             # Words spoken while the risk was judged may be a stop or a change, not an answer to a question they never saw.
-            await self.may_act.wait()
+            await may_act.wait()
             if self.stopped.is_set():
                 return False
             if (
                 decision_permission is not None
-                and decision_permission != self.may_act.generation
+                and decision_permission != may_act.generation
             ):
                 raise PlaywrightError("Press interrupted before confirmation")
             else:
@@ -1049,9 +1103,12 @@ class PageChecks:
                 and action == previous
                 and not await self.is_risky({**action, "ask": False}, focus)
             )
+            if speech is not None and (speech.pending or not may_act.is_set()):
+                raise SpeechChanged("New speech arrived before confirmation.")
+            else:
+                pass
             if not repeated and not await self.confirm(prompt):
-                self.declined = True
-                await self.emit({"type": "declined", "action": action})
+                await self.decline(action)
                 return False
             else:
                 self.confirmed = True
@@ -1200,12 +1257,14 @@ class PageChecks:
         except asyncio.TimeoutError:
             raise PlaywrightError("The page did not answer") from None
 
-    async def in_text_field(self) -> bool:
+    async def in_text_field(self, *, empty_draft: bool = False) -> bool:
         """Whether the focus is in an input or textarea, which keeps a text the way it is typed."""
+        if empty_draft:
+            check = f"e=>[{EMPTY_DRAFT}]"
+        else:
+            check = "e=>[!!e?.matches('input,textarea')]"
         try:
-            found = await self.answered(
-                self.read_pressed("e=>[!!e?.matches('input,textarea')]")
-            )
+            found = await self.answered(self.read_pressed(check))
         except PlaywrightError:
             return False
         else:

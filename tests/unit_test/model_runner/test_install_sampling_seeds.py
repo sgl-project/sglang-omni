@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 import torch
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.platforms import current_platform
@@ -21,6 +22,12 @@ else:
     top_k_top_p_sampling_from_probs = None
 
 VOCAB_SIZE = 3072
+
+
+@pytest.fixture(autouse=True)
+def published_config() -> Iterator[None]:
+    with get_context().override_server_args(enable_deterministic_inference=False):
+        yield
 
 
 def req(seed: int | None, request_id: str = "req") -> SimpleNamespace:
@@ -39,7 +46,7 @@ def seed_runner() -> ModelRunner:
 
 
 def make_forward_batch(
-    sampling_seed: torch.Tensor | None = None,
+    sampling_seeds: torch.Tensor | None = None,
     *,
     top_p: bool = False,
     top_k: bool = False,
@@ -49,11 +56,8 @@ def make_forward_batch(
     return SimpleNamespace(
         sampling_info=SimpleNamespace(
             device=device,
-            sampling_seed=sampling_seed,
-            rows_with_seed=None,
-            need_top_p_sampling=top_p,
-            need_top_k_sampling=top_k,
-            need_min_p_sampling=min_p,
+            sampling_seeds=sampling_seeds,
+            facts=SamplingFacts(need_top_p=top_p, need_top_k=top_k, need_min_p=min_p),
         )
     )
 
@@ -64,25 +68,28 @@ def test_mixed_batch_uses_a_rank_shared_fallback_only_when_seeded(min_p: bool) -
     batch = make_forward_batch(min_p=min_p)
     requests = [req(42, "seeded"), req(None, "unseeded")]
     runner.install_sampling_seeds(batch, requests)
-    seeds = batch.sampling_info.sampling_seed
+    seeds = batch.sampling_info.sampling_seeds
     assert seeds.dtype == torch.long
     assert seeds.tolist() == [
         42,
         derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
     ]
+    assert batch.sampling_info.facts.seeded
     assert requests[1].data.req.sampling_params.sampling_seed is None
 
     unseeded = make_forward_batch(min_p=min_p)
     runner.install_sampling_seeds(unseeded, [req(None), req(None)])
-    assert unseeded.sampling_info.sampling_seed is None
+    assert unseeded.sampling_info.sampling_seeds is None
 
 
 @pytest.mark.parametrize("min_p", [False, True])
-def test_does_not_clobber_subclass_installed_seed(min_p: bool) -> None:
-    preset = torch.tensor([1, 2])
-    batch = make_forward_batch(sampling_seed=preset, min_p=min_p)
-    seed_runner().install_sampling_seeds(batch, [req(42), req(42)])
-    assert batch.sampling_info.sampling_seed is preset
+def test_keeps_the_seeds_of_deterministic_inference(min_p: bool) -> None:
+    """Deterministic inference seeds every row itself, and other seeds would change its output."""
+    preset = torch.tensor([42, 42])
+    batch = make_forward_batch(sampling_seeds=preset, min_p=min_p)
+    with get_context().override_server_args(enable_deterministic_inference=True):
+        seed_runner().install_sampling_seeds(batch, [req(42), req(None)])
+    assert batch.sampling_info.sampling_seeds is preset
 
 
 def test_installs_seeded_top_k_and_top_p_on_flashinfer() -> None:
@@ -90,7 +97,7 @@ def test_installs_seeded_top_k_and_top_p_on_flashinfer() -> None:
     batch = make_forward_batch(top_p=True, top_k=True)
     with get_context().override_server_args(sampling_backend="flashinfer"):
         runner.install_sampling_seeds(batch, [req(42)])
-    assert int(batch.sampling_info.sampling_seed[0]) == 42
+    assert int(batch.sampling_info.sampling_seeds[0]) == 42
 
 
 def test_seed_tensor_cache_tracks_normalized_seeds_and_batch_changes() -> None:
@@ -100,7 +107,7 @@ def test_seed_tensor_cache_tracks_normalized_seeds_and_batch_changes() -> None:
     def install(*requests: SimpleNamespace) -> torch.Tensor:
         batch = make_forward_batch()
         runner.install_sampling_seeds(batch, list(requests))
-        return batch.sampling_info.sampling_seed
+        return batch.sampling_info.sampling_seeds
 
     seeds = install(first, second)
     assert seeds.tolist() == [2**31 - 1, 0]
@@ -123,48 +130,40 @@ def test_installs_cuda_seeds_without_a_host_wait() -> None:
         runner.install_sampling_seeds(batch, requests)
     finally:
         torch.cuda.set_sync_debug_mode(previous_mode)
-    assert batch.sampling_info.sampling_seed.is_cuda
-    assert batch.sampling_info.sampling_seed.tolist() == [
+    assert batch.sampling_info.sampling_seeds.is_cuda
+    assert batch.sampling_info.sampling_seeds.tolist() == [
         42,
         derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
     ]
 
 
-def test_replaces_seeds_the_batch_builder_filled() -> None:
-    """Seeds the batch builder filled give way to masked user seeds and rank-shared unseeded seeds."""
-    seeds_by_rank = []
-    for filler_seed in (11, 12):
-        requests = [req(-1, "negative"), req(1 << 40, "wide"), req(None, "unseeded")]
-        forward_batch = SimpleNamespace(
-            sampling_info=SamplingBatchInfo(
-                temperatures=torch.full((3, 1), 0.9),
-                top_ps=torch.ones(3),
-                top_ks=torch.full((3,), 50, dtype=torch.int32),
-                min_ps=torch.zeros(3),
-                is_all_greedy=False,
-                is_any_greedy=False,
-                need_top_p_sampling=False,
-                need_top_k_sampling=True,
-                need_min_p_sampling=False,
-                vocab_size=VOCAB_SIZE,
-                sampling_seed=torch.tensor(
-                    [-1, 1 << 40, filler_seed], dtype=torch.long
-                ),
-                rows_with_seed=[True, True, False],
-                device="cpu",
-            )
+def test_replaces_the_seeds_of_the_batch() -> None:
+    """The batch seeds every unseeded row with 0, so two of them would draw the same tokens."""
+    requests = [
+        req(-1, "negative"),
+        req(1 << 40, "wide"),
+        req(None, "first"),
+        req(None, "second"),
+    ]
+    forward_batch = SimpleNamespace(
+        sampling_info=SamplingBatchInfo(
+            vocab_size=VOCAB_SIZE,
+            device="cpu",
+            temperatures=torch.full((4, 1), 0.9),
+            top_ps=torch.ones(4),
+            top_ks=torch.full((4,), 50, dtype=torch.int32),
+            min_ps=torch.zeros(4),
+            sampling_seeds=torch.tensor([-1, 1 << 40, 0, 0], dtype=torch.long),
+            facts=SamplingFacts(need_top_k=True, seeded=True),
         )
-        seed_runner().install_sampling_seeds(forward_batch, requests)
-        seeds_by_rank.append(forward_batch.sampling_info.sampling_seed.tolist())
-    assert (
-        seeds_by_rank[0]
-        == seeds_by_rank[1]
-        == [
-            2**31 - 1,
-            0,
-            derive_sampling_seed("sglang-omni-unseeded-row", "unseeded"),
-        ]
     )
+    seed_runner().install_sampling_seeds(forward_batch, requests)
+    assert forward_batch.sampling_info.sampling_seeds.tolist() == [
+        2**31 - 1,
+        0,
+        derive_sampling_seed("sglang-omni-unseeded-row", "first"),
+        derive_sampling_seed("sglang-omni-unseeded-row", "second"),
+    ]
 
 
 @pytest.mark.accelerator

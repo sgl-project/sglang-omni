@@ -13,7 +13,8 @@ from unittest.mock import MagicMock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality
 
 import sglang_omni.models.arkasr.encoder_service as encoder_service
 from sglang_omni.models.arkasr.encoder_service import (

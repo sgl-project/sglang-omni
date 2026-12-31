@@ -187,6 +187,7 @@ async def connected(
         "LISTEN_AHEAD": False,
         "SPECULATE": speculate,
         "SESSION_LOG": tmp_path / "session.jsonl",
+        "settings": Settings(speech_in_steps=False),
         "route_request": session.route,
         "judge_for_task": judge_by(session.route),
     }.items():

@@ -38,6 +38,17 @@ else:
     pass
 
 
+def check_engine_dtype(stage_name: str, dtype: str | None) -> None:
+    """Refuse at startup a dtype every request would fail with on CPU."""
+    if current_platform.is_cpu() and dtype in ("float", "float32"):
+        raise ValueError(
+            f"The MiniCPM-o {stage_name} on CPU has no float32 path, because SGLang's "
+            f"CPU RMSNorm kernel has none; set {stage_name}.engine.dtype to bfloat16"
+        )
+    else:
+        pass
+
+
 def create_talker_scheduler(
     server_args: ServerArgs,
     gpu_id: int = 0,
@@ -133,6 +144,7 @@ def create_talker_scheduler(
     # note (MayDomine): graph sampling buffers must use the codec vocabulary size.
     codec_vocab_size = model.num_audio_tokens
     model_config.vocab_size = codec_vocab_size
+    model_config.token_id_vocab_size = codec_vocab_size
     model.sampler = model_worker.model_runner.sampler
     # note (GitWJW): Some Ascend backends keep the host mirror even when the operator disables it.
     model.use_device_lengths = (
@@ -162,8 +174,7 @@ def create_talker_scheduler(
         model=model,
         codec_vocab_size=codec_vocab_size,
         codec_eos_id=model.codec_eos_id,
-        tts_bos_token_id=tokenizer.convert_tokens_to_ids("<|tts_bos|>"),
-        tts_eos_token_id=tokenizer.convert_tokens_to_ids("<|tts_eos|>"),
+        tokenizer=tokenizer,
     )
 
     return OmniScheduler(
@@ -360,16 +371,13 @@ def create_thinker_scheduler(
     if (
         speculative_algorithm.is_dflash() or speculative_algorithm.is_dspark()
     ) and current_platform.is_cuda():
-        # note (wilsonzheng0327): SGLang's DFlash and DSpark verify never apply repetition_penalty; each request verifies one linear block, so the shared verify rows apply it exactly.
+        # note (wilsonzheng0327): each request verifies one linear block, whose rows take repetition_penalty and presence_penalty exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
     else:
         pass
     if speculative_algorithm.is_dspark():
         model_runner.speculative_ignores_request_seed = (
             not model_worker.speculative_worker.supports_request_seed
-        )
-        model_runner.speculative_verify_applies_min_p = (
-            model_worker.speculative_worker.supports_request_seed
         )
     else:
         pass

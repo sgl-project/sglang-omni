@@ -42,11 +42,11 @@ func (m *Manager) fileLocked(ctx context.Context, mt store.Meeting, elapsed time
 	m.snap.Stage = StageTranscribing
 	m.snap.Progress = 0
 	mt.Status = store.MeetingFinishing
-	m.finalizing[mt.ID] = finalPass{since: m.cfg.Now()}
+	m.beginPassLocked(mt.ID)
 	m.mu.Unlock()
 	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
 		m.mu.Lock()
-		delete(m.finalizing, mt.ID)
+		m.endPassLocked(mt.ID)
 		if m.id == mt.ID {
 			m.state, m.snap.State = StateInterrupted, StateInterrupted
 		}

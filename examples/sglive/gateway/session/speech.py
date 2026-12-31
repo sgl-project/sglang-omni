@@ -631,7 +631,12 @@ class Speech:
         else:
             pass
         if self.may_go_on() and not self.is_held_by_words():
-            self.executor.may_act.set()
+            permission = self.executor.may_act
+            # Note (Zihao Wang): finishing an older transcript cannot release a press held by newer speech.
+            if self.speech and permission.speech is not None:
+                return
+            else:
+                permission.set()
         else:
             pass
 
@@ -1060,7 +1065,9 @@ class Speech:
             else:
                 pass
             if is_judged:
-                self.first_words.feed(self.speech, len(self.speech) * seconds)
+                self.first_words.feed(
+                    self.speech, len(self.speech) * seconds, starting=starting
+                )
             else:
                 pass
             utterance = self.speech

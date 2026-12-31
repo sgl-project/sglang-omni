@@ -618,6 +618,16 @@ def native_chat_server_kwargs(
         raise ValueError("The Omni text result requires native text output")
     else:
         pass
+    if kwargs.get("allowed_media_domains") and not kwargs.get(
+        "allowed_local_media_paths"
+    ):
+        raise ValueError(
+            "engine.allowed_media_domains makes the native chat engine refuse the "
+            "media files Omni hands it. Set --allowed-media-domain on the server "
+            "instead."
+        )
+    else:
+        pass
     kwargs.update(
         model_path=model_path,
         base_gpu_id=gpu_id,

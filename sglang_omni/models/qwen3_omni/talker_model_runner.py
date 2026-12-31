@@ -646,7 +646,10 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
         device: torch.device,
         dtype: torch.dtype,
     ) -> torch.Tensor:
-        row = row.reshape(-1)
+        if row.ndim != 1:
+            row = row.reshape(-1)
+        else:
+            pass
         if row.device != device or row.dtype != dtype:
             raise RuntimeError(
                 "Talker decode rows must already match the feedback buffer "

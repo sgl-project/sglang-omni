@@ -488,10 +488,10 @@ def test_cuda_audio_encoder_matches_the_fp32_transformers_tower(
     features = torch.randn(3, config.num_mel_bins, 850)
 
     with torch.no_grad():
-        actual = model(
+        outputs = model(
             input_features=features,
             feature_attention_mask=torch.arange(850) < lengths.unsqueeze(1),
-        )["audio_embeds"]
+        )
         with sdpa_kernel(SDPBackend.MATH):
             expected = reference(
                 torch.cat(
@@ -501,4 +501,7 @@ def test_cuda_audio_encoder_matches_the_fp32_transformers_tower(
             ).last_hidden_state
 
     assert recorded_replays == replays
-    torch.testing.assert_close(actual.float(), expected, rtol=tolerance, atol=tolerance)
+    assert outputs["audio_feature_lengths"].device.type == "cpu"
+    torch.testing.assert_close(
+        outputs["audio_embeds"].float(), expected, rtol=tolerance, atol=tolerance
+    )

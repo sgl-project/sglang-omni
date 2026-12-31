@@ -105,6 +105,8 @@ Each window counts non-wait calls to the executor's `execute` and checkbox `chan
 
 `events` gives milliseconds from speech detection (from the first event if no speech was detected), the event and its detail. The script estimates the page clock offset from the shortest round trip to Chromium. A change within `clock_error_ms` of a boundary makes the affected count `null`. Missing windows are also `null`.
 
+For a correction like “check only the fifth one”, compare `checked_items_at_end` with `[5]`. If the executor returns an answer, `done_answer` follows `done` in `events` at the same timestamp.
+
 Look for `asr_request` and `asr_returned` in `events`. The first request and the first return split `pending` into `before_first_asr_request`, `waiting_for_first_asr_return` and `after_first_asr_return`. A partial request (`partial_asr`) and a regular request (`asr`) can overlap. An `asr_cancelled` or `asr_raised` event does not count as a return.
 
 A return marks the end of an HTTP call. The speaker can keep talking after a pause, so even a regular request can cover only part of the sentence. Check `user_text` for the transcript and `verdict` for the decision.

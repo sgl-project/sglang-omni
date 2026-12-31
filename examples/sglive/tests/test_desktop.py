@@ -39,6 +39,7 @@ from gateway.executor import options as executor_options
 from gateway.executor import tabs
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
 from gateway.server import local_client, own_page
 from gateway.session import bar_control, failures
 from gateway.session import options as session_options
@@ -7071,6 +7072,101 @@ def test_a_press_that_may_lose_something_waits_for_the_words(
         assert confirm.await_count == (point == "Pay")
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")
+@pytest.mark.parametrize(
+    ("name", "help_text", "parent", "held"),
+    [
+        ("Friday", "", "AXWindow", False),
+        ("Unknown", "", "AXWindow", True),
+        ("Green", "", "AXWindow", False),
+        ("Purple", "", "AXWindow", False),
+        ("Blue", "", "AXWindow", False),
+        ("Saturday", "Send", "AXWindow", True),
+        ("Friday", "", "AXSheet", True),
+        ("Friday", "", "AXWebArea", True),
+        *(
+            (name, "", "AXWindow", True)
+            for name in (
+                "Approve",
+                "Deploy",
+                "Commit",
+                "销毁",
+                "Clear all",
+                "Merge",
+                "批准",
+                "Send",
+                "Delete",
+                "Pay",
+                "OK",
+            )
+        ),
+    ],
+)
+def test_only_an_ordinary_press_can_follow_a_partial_transcript(
+    quartz_page,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    help_text: str,
+    parent: str,
+    held: bool,
+) -> None:
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    page, target, _ = quartz_page
+    page.pointer_bar = None
+    tree = {
+        "button": {
+            "AXRole": "AXButton",
+            "AXTitle": name,
+            "AXHelp": help_text,
+            "AXParent": "window",
+        },
+        "window": {"AXRole": parent},
+    }
+    monkeypatch.setattr(ax, "attribute", lambda element, key: tree[element].get(key))
+    monkeypatch.setattr(ax, "hit", lambda x, y: "button")
+    monkeypatch.setattr(page, "foreground", lambda: target)
+
+    async def run() -> None:
+        runner = Executor(
+            "", "", Tabs([page]), AsyncMock(), AsyncMock(return_value=True)
+        )
+        permission = runner.may_act
+        permission.speech = TaskSpeech()
+        permission.speech.record_click(
+            {
+                "action": "click",
+                "element": "Blue" if name in ("Unknown", "Green", "Purple") else name,
+            }
+        )
+        if name == "Green":
+            permission.speech.preview = "Switch to green."
+            permission.speech.revised = True
+            permission.speech.observe(successful_actions=1)
+            permission.speech.observed = ""
+        elif name == "Purple":
+            permission.speech.pending.append("Switch to purple.")
+            permission.speech.observe(successful_actions=1)
+            permission.speech.remember('retain ["Switch to purple."]')
+        else:
+            pass
+        permission.set()
+        permission.user_speaks()
+        permission.speech.waiting_for_words = False
+        permission.be_careful(False)
+        heard = asyncio.Event()
+        runner.hear_out = AsyncMock(side_effect=lambda check: heard.set())
+        action = {"action": "click", "x": 5, "y": 5, "element": name}
+        press = asyncio.create_task(runner.allowed(action, target))
+        await asyncio.wait_for(heard.wait(), 1)
+        assert not permission.understood.is_set()
+        assert press.done() is not held
+        permission.set()
+        assert await press
+
+    asyncio.run(asyncio.wait_for(run(), 3))
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS Accessibility")

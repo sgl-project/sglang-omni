@@ -91,7 +91,12 @@ source .venv/bin/activate
 uv pip install --prerelease=allow "sglang-omni==0.3.0"
 ```
 
-To install the latest version on the index, run `uv pip install --prerelease=allow sglang-omni`.
+To install the latest version on the index, take PyTorch's CUDA 13.4 build from the PyTorch index, because PyPI's build is for CUDA 13.2 and FlashInfer publishes no precompiled kernels for it:
+
+```bash
+uv pip install --prerelease=allow --index-strategy unsafe-best-match \
+    --extra-index-url https://download.pytorch.org/whl/cu134 sglang-omni
+```
 
 (install-from-source)=
 ### From source
