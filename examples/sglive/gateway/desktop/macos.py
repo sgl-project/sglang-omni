@@ -32,6 +32,7 @@ from gateway.desktop.macos_input import (
     FAST_HOLD_S,
     FAST_HOVER_S,
     NATIVE_DISPATCH,
+    PAGE_HOLD_S,
     InputMonitor,
     click,
     drag,
@@ -2424,7 +2425,13 @@ class DesktopPage:
                         and expected_hits[0] is not None
                         and control["role"] in ax.SAME_ANYWHERE
                         and bool(control["name"])
-                        and expected_hits[0][0] == control["element"]
+                        and control["element"]
+                        in (
+                            expected_hits[0][0],
+                            # A browser answers with the text in a button.
+                            control.get("in_page")
+                            and ax.control_around(expected_hits[0][0])[1],
+                        )
                     )
                     await click(
                         *target.point(action["x"], action["y"]),
@@ -2432,7 +2439,14 @@ class DesktopPage:
                         page_is_ours,
                         modifier_flags(held),
                         **(
-                            {"hover_s": FAST_HOVER_S, "hold_s": FAST_HOLD_S}
+                            {
+                                "hover_s": FAST_HOVER_S,
+                                "hold_s": (
+                                    PAGE_HOLD_S
+                                    if control.get("in_page")
+                                    else FAST_HOLD_S
+                                ),
+                            }
                             if fast
                             else {}
                         ),

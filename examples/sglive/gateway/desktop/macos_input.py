@@ -87,6 +87,9 @@ HOVER_S = 0.15
 HOLD_S = 0.08
 FAST_HOVER_S = 0.05
 FAST_HOLD_S = 0.04
+# Note (Jiaxin Deng): a page that replaces the button between press and release makes no click of them, and a web button
+# needs no hold.
+PAGE_HOLD_S = 0.005
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.

@@ -8135,21 +8135,35 @@ def test_a_click_hovers_and_holds_so_a_game_sees_it(quartz_page) -> None:
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
 @pytest.mark.parametrize(
-    "kind,role,modifiers,approved,fast",
+    "kind,role,modifiers,hit,in_page,hold_s",
     [
-        ("click", "button", "", True, True),
-        ("click", "button", "", False, False),
-        ("click", "canvas", "", True, False),
-        ("click", "button", "command", True, False),
-        ("double_click", "button", "", True, False),
+        ("click", "button", "", "control", False, "FAST_HOLD_S"),
+        ("click", "button", "", "control", True, "PAGE_HOLD_S"),
+        ("click", "button", "", "text", True, "PAGE_HOLD_S"),
+        ("click", "button", "", "text", False, "HOLD_S"),
+        ("click", "button", "", "other", True, "HOLD_S"),
+        ("click", "button", "", None, True, "HOLD_S"),
+        ("click", "canvas", "", "control", True, "HOLD_S"),
+        ("click", "button", "command", "control", True, "HOLD_S"),
+        ("double_click", "button", "", "control", True, "HOLD_S"),
     ],
 )
 def test_pointer_timing_requires_an_approved_control(
-    quartz_page, monkeypatch, kind, role, modifiers, approved, fast
+    quartz_page, monkeypatch, kind, role, modifiers, hit, in_page, hold_s
 ):
+    """A browser answers for most buttons with the text in them, and those were held for longest."""
     page, target, log = quartz_page
-    control = {"role": role, "name": "Save", "element": "control"}
-    hits = (("control", "Save"),) if approved else None
+    control = {
+        "role": role,
+        "name": "Save",
+        "element": "control",
+        "in_page": in_page,
+    }
+    hits = ((hit, "Save"),) if hit else None
+    around = {"text": "control"}
+    monkeypatch.setattr(
+        ax, "control_around", lambda element: ("", around.get(element, element))
+    )
     monkeypatch.setattr(page, "press_listed", AsyncMock(return_value=False))
     monkeypatch.setattr(page, "settled_action_hits", AsyncMock(return_value=hits))
     monkeypatch.setattr(macos, "is_chromium", lambda pid: False)
@@ -8162,8 +8176,9 @@ def test_pointer_timing_requires_an_approved_control(
             expected_hits=hits,
         )
     )
+    fast = hold_s != "HOLD_S"
     assert (macos_input.FAST_HOVER_S if fast else macos_input.HOVER_S) in log
-    assert (macos_input.FAST_HOLD_S if fast else macos_input.HOLD_S) in log
+    assert log[log.index("down") + 1] == getattr(macos_input, hold_s)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Quartz event injection")
