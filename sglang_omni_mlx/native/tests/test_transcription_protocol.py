@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import math
+import socket
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,39 @@ def test_a_disconnected_stream_cancels_its_transcription(
     queued.close()
     asr_server.wait_for_request_states({})
     assert asr_server.post_form({}, silent_wav(FRAME_COUNT)).status == 200
+
+
+def test_a_disconnected_request_cancels_its_transcription(
+    asr_server: SupervisedServer,
+) -> None:
+    """A client that leaves a non-streamed request must not hold the worker."""
+    boundary, body = multipart_form({"outcome": "block"}, silent_wav(FRAME_COUNT))
+    client = asr_server.open_request(
+        "/v1/audio/transcriptions", f"multipart/form-data; boundary={boundary}", body
+    )
+    asr_server.wait_for_request_states({"running": 1})
+    queued = asr_server.open_request(
+        "/v1/audio/transcriptions", f"multipart/form-data; boundary={boundary}", body
+    )
+    asr_server.wait_for_request_states({"running": 1, "queued": 1})
+    client.close()
+    queued.close()
+    asr_server.wait_for_request_states({})
+    assert asr_server.post_form({}, silent_wav(FRAME_COUNT)).status == 200
+
+
+def test_a_half_closed_request_counts_as_gone(asr_server: SupervisedServer) -> None:
+    """A client that shuts down its sending side is cancelled and sent nothing,
+    as on /v1/audio/speech."""
+    boundary, body = multipart_form({"outcome": "block"}, silent_wav(FRAME_COUNT))
+    client = asr_server.open_request(
+        "/v1/audio/transcriptions", f"multipart/form-data; boundary={boundary}", body
+    )
+    asr_server.wait_for_request_states({"running": 1})
+    client.shutdown(socket.SHUT_WR)
+    assert client.recv(65536) == b""
+    client.close()
+    asr_server.wait_for_request_states({})
 
 
 def test_shutdown_cancels_a_running_transcription(

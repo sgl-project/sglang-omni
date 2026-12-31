@@ -149,6 +149,16 @@ int HandleTranscriptions(mg_connection *connection, void *data) {
                           }
                         });
   if (!stream) {
+    const int client_socket = omni_server::ClientSocket(connection);
+    while (future.wait_for(omni_server::kClientPollInterval) !=
+           std::future_status::ready) {
+      if (omni_server::ClientLeft(client_socket)) {
+        // A client that left cancels the decode it was waiting for.
+        cancel->store(true);
+        return omni_server::kClientLeftStatus;
+      } else {
+      }
+    }
     try {
       const TranscriptionResult result = future.get();
       Json body = {{"text", result.text}};
