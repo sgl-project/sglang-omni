@@ -126,6 +126,8 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     (one `<runtime> --profile sdk` process per Session, one Session per conversation): words
 │   │                     into a running turn, plan, steps, questions, cancellation without a new model call, full
 │   │                     access, or with Config.Approve a permission request beyond the folder
+│   ├── taskcommand/      a task's command on Windows, in an app container that opens the task folder but not
+│   │                     the user's other files; DeepSeek Harness's own runner limits writes only     (leaf)
 │   ├── trust/            whether a task may take a step in the browser or a Mac app without asking: what the user
 │   │                     allowed or named in this task, or refused in this turn                       (leaf)
 │   ├── hotkey/           the shortcuts' grammar, bindings for hotkey.configure and the Carbon
