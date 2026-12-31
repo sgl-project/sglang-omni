@@ -123,3 +123,37 @@ test('a history return is redacted by the moved-address result', async () => {
     assert.doesNotMatch(said, /FAKE-CODE/);
     assert.match(said, /holds sign-in data/);
 });
+
+for (const path of [
+    '/app#access_token=FAKE-TOKEN',
+    '/dashboard#id_token=FAKE-TOKEN',
+    '/signin-oidc?code=FAKE-CODE',
+    '/redirect#refresh_token=FAKE-TOKEN',
+]) {
+    test(`an isolated browser never returns non-root sign-in data from ${path}`, async () => {
+        const d = driver(callback, base + path);
+        const tool = taskBrowser(d, false, undefined);
+        const said = await tool.run({ action: 'open', url: base + '/start' }, AbortSignal.timeout(5000));
+        assert.doesNotMatch(said, /FAKE-CODE|FAKE-TOKEN/);
+        assert.match(said, /holds sign-in data/);
+    });
+
+    test(`an isolated browser filters the non-root sign-in return link ${path}`, async () => {
+        const d = driver(base + path);
+        const tool = taskBrowser(d, false, undefined);
+        await tool.run({ action: 'open', url: base + '/mail' }, AbortSignal.timeout(5000));
+        const page = JSON.parse(await tool.run({ action: 'read', url: base + '/mail' }, AbortSignal.timeout(5000)));
+        assert.deepEqual(page.links ?? [], []);
+    });
+}
+
+test('a non-root ordinary pagination address keeps its query and links', async () => {
+    const path = '/dashboard?page_token=CAoQAA&page=2';
+    const d = driver(base + path);
+    const tool = taskBrowser(d, false, undefined);
+    const opened = await tool.run({ action: 'open', url: base + path }, AbortSignal.timeout(5000));
+    assert.equal(opened, 'Navigation started. Read the requested URL separately.');
+    const page = JSON.parse(await tool.run({ action: 'read', url: base + path }, AbortSignal.timeout(5000)));
+    assert.equal(page.text, 'Fake page');
+    assert.deepEqual(page.links, [['Ordinary page', path]]);
+});

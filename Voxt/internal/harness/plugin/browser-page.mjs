@@ -38,17 +38,20 @@ export function showingAddress(url) {
 }
 
 // What a sign-in leaves in an address. The model must not get it.
-const hasSignInKeys = (url) =>
-    [url.search, url.hash.replace(/^#[^?=&]*\?|^#/, '')].some((part) => [...new URLSearchParams(part).keys()].some((key) =>
-        /^(?:code|ticket|session(?:_?id)?|[\w-]*token|samlresponse|assertion|otp)$/i.test(key)));
+const addressHasKey = (url, key) =>
+    [url.search, url.hash.replace(/^#[^?=&]*\?|^#/, '')].some((part) => [...new URLSearchParams(part).keys()].some(name =>
+        key.test(name)));
+const hasSignInKeys = (url) => addressHasKey(url,
+    /^(?:code|ticket|session(?:_?id)?|[\w-]*token|samlresponse|assertion|otp)$/i);
 export const signInData = hasSignInKeys;
 
 // In an isolated page those same keys can be ordinary pagination or business data.
-// A login, callback or root authorization return makes them sign-in data. Without
-// a path that tells the two apart, the root return is protected by default.
-const signInReturn = /(?:^|\/)[\w-]*callback[\w-]*(?:\/|$)/i;
+// Credential keys are different and never need a callback-shaped path. A login,
+// callback or root authorization return makes the ambiguous keys sign-in data too.
+const signInReturn = /(?:^|\/)(?:[\w-]*callback[\w-]*|signin-oidc)(?:\/|$)/i;
 export const signInReturnData = (url) =>
-    (loginURL(url) || url.pathname === '/' || signInReturn.test(url.pathname)) && hasSignInKeys(url);
+    addressHasKey(url, /^(?:access_token|id_token|refresh_token|samlresponse|assertion|otp)$/i) ||
+    ((loginURL(url) || url.pathname === '/' || signInReturn.test(url.pathname)) && hasSignInKeys(url));
 
 export function loginURL(url) {
     return /^(accounts|login|signin|auth)\./i.test(url.hostname) ||
