@@ -22,6 +22,8 @@ from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 from sglang_omni.utils.json import JsonValue
 
+MAX_FLOW_BATCH = 4
+
 
 def create_preprocessing_executor(
     model_path: str, *, device: str | None = None, gpu_id: int | None = None
@@ -55,6 +57,10 @@ def create_engine_executor(
     )
 
 
+def next_segment(request_id: str, output: StagePayload) -> str:
+    return "vocoder" if output.data["speech_codes"] else "tts_engine"
+
+
 def flow_input(state: GlmTtsState) -> FlowInput:
     if (
         state.prompt_codes is None
@@ -84,7 +90,10 @@ def audio_result(
 
 def synthesize(payload: StagePayload, flow: GlmTtsFlow) -> StagePayload:
     state = load_state(payload, GlmTtsState)
-    return audio_result(payload, state, flow.synthesize(*flow_input(state)))
+    if not state.previous_codes:
+        return audio_result(payload, state, flow.synthesize(*flow_input(state)))
+    else:
+        return synthesize_batch([payload], flow)[0]
 
 
 @torch.inference_mode()
@@ -92,11 +101,28 @@ def synthesize_batch(
     payloads: list[StagePayload], flow: GlmTtsFlow
 ) -> list[StagePayload]:
     states = [load_state(payload, GlmTtsState) for payload in payloads]
-    mels = flow.predict_batch([flow_input(state) for state in states])
+    inputs = []
+    for state in states:
+        last = flow_input(state)
+        inputs.extend(
+            FlowInput(torch.tensor(codes, dtype=torch.long), *last[1:])
+            for codes in state.previous_codes
+        )
+        inputs.append(last)
+    waveforms = []
+    for start in range(0, len(inputs), MAX_FLOW_BATCH):
+        for mel in flow.predict_batch(inputs[start : start + MAX_FLOW_BATCH]):
+            waveform, _ = flow.vocoder(mel)
+            waveforms.append(waveform.squeeze(0))
     results = []
-    for payload, state, mel in zip(payloads, states, mels, strict=True):
-        waveform, _ = flow.vocoder(mel)
-        results.append(audio_result(payload, state, waveform.squeeze(0)))
+    offset = 0
+    for payload, state in zip(payloads, states, strict=True):
+        end = offset + len(state.previous_codes) + 1
+        waveform = (
+            waveforms[offset] if end == offset + 1 else torch.cat(waveforms[offset:end])
+        )
+        results.append(audio_result(payload, state, waveform))
+        offset = end
     return results
 
 
@@ -113,4 +139,6 @@ def create_vocoder_executor(
     def vocode_batch(payloads: list[StagePayload]) -> list[StagePayload]:
         return synthesize_batch(payloads, flow)
 
-    return SimpleScheduler(vocode, batch_compute_fn=vocode_batch, max_batch_size=4)
+    return SimpleScheduler(
+        vocode, batch_compute_fn=vocode_batch, max_batch_size=MAX_FLOW_BATCH
+    )

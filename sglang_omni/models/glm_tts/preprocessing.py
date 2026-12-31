@@ -10,7 +10,7 @@ import torch
 
 from sglang_omni.models.glm_tts.constants import CONTEXT_LENGTH
 from sglang_omni.models.glm_tts.reference import GlmTtsReference
-from sglang_omni.models.glm_tts.tokenizer import encode_prompt
+from sglang_omni.models.glm_tts.tokenizer import SEGMENT_TOKENS, encode_prompt
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.pipeline_state import (
     DeclarativeStateBase,
@@ -29,6 +29,8 @@ class GlmTtsState(DeclarativeStateBase):
     prompt_codes: torch.Tensor | None = wire(None, codec="typed_tensor")
     prompt_mel: torch.Tensor | None = wire(None, codec="typed_tensor")
     speaker_embedding: torch.Tensor | None = wire(None, codec="typed_tensor")
+    pending: list[tuple[list[int], int]] = field(default_factory=list)
+    previous_codes: list[list[int]] = field(default_factory=list)
     speech_codes: list[int] = field(default_factory=list)
 
 
@@ -63,9 +65,9 @@ def speech_inputs(request: OmniRequest) -> tuple[str, str, str]:
 def speech_token_limits(
     target_length: int, prompt_length: int, requested: int | None
 ) -> tuple[int, int]:
-    if target_length > 64:
+    if target_length > SEGMENT_TOKENS:
         raise ValueError(
-            "GLM-TTS request: split input into segments of at most 64 text tokens"
+            f"GLM-TTS request: split input into segments of at most {SEGMENT_TOKENS} text tokens"
         )
     else:
         pass
@@ -101,14 +103,14 @@ def preprocess(
     else:
         waveform, sample_rate = decode_audio(audio, source_name="ref_audio", mono=False)
     codes, mel, speaker = encoder.encode(waveform, sample_rate)
-    input_ids, target_length = encode_prompt(
-        tokenizer, transcript, text, codes.tolist()
-    )
+    prompts = encode_prompt(tokenizer, transcript, text, codes.tolist())
+    (input_ids, target_length), *pending = prompts
     minimum, maximum = speech_token_limits(target_length, len(input_ids), requested)
     return store_state(
         payload,
         GlmTtsState(
             input_ids=input_ids,
+            pending=pending,
             min_speech_tokens=minimum,
             max_speech_tokens=maximum,
             prompt_codes=codes,

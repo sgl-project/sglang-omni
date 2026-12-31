@@ -77,12 +77,56 @@ def normalize_sentence(text: str) -> str:
         return sentence.rstrip(".,!;:。，！；：") + ("。" if chinese else ".")
 
 
+SEGMENT_TOKENS = 64
+MAX_TARGET_TOKENS = 512
+
+
+def split_target(tokenizer: tiktoken.Encoding, text: str) -> list[list[int]]:
+    """Prefer sentence and word boundaries without splitting UTF-8 characters."""
+    normalized = normalize_sentence(text)
+    ids = tokenizer.encode_ordinary(normalized)
+    if len(ids) > MAX_TARGET_TOKENS:
+        raise ValueError(
+            f"GLM-TTS request: input exceeds {MAX_TARGET_TOKENS} target tokens"
+        )
+    elif len(ids) <= SEGMENT_TOKENS:
+        return [ids]
+    else:
+        pass
+
+    segments = []
+    while len(ids) > SEGMENT_TOKENS:
+        # note (Haoyang Ping): Leave space for terminal punctuation at a forced word boundary.
+        prefix = tokenizer.decode(ids[: SEGMENT_TOKENS - 1], errors="ignore")
+        boundaries = [
+            match.end()
+            for match in re.finditer(r"[。！？!?]|(?<!\d)\.|\.(?!\d)", prefix)
+        ]
+        if boundaries and boundaries[-1] >= len(prefix) // 2:
+            end = boundaries[-1]
+        else:
+            end = max(prefix.rfind(" "), prefix.rfind("，") + 1, prefix.rfind(", ") + 1)
+            if end < len(prefix) // 2:
+                end = len(prefix)
+            else:
+                pass
+        part = tokenizer.encode_ordinary(normalize_sentence(normalized[:end]))
+        while len(part) > SEGMENT_TOKENS:
+            end -= 1
+            part = tokenizer.encode_ordinary(normalize_sentence(normalized[:end]))
+        segments.append(part)
+        normalized = normalized[end:].lstrip()
+        ids = tokenizer.encode_ordinary(normalized)
+    segments.append(ids)
+    return segments
+
+
 def encode_prompt(
     tokenizer: tiktoken.Encoding,
     transcript: str,
     text: str,
     prompt_tokens: list[int],
-) -> tuple[list[int], int]:
+) -> list[tuple[list[int], int]]:
     """Retain the space in the first BPE call. Only target tokens set duration."""
     if not prompt_tokens or not all(
         0 <= token < SPEECH_TOKEN_COUNT for token in prompt_tokens
@@ -91,7 +135,8 @@ def encode_prompt(
     else:
         pass
     prefix = tokenizer.encode_ordinary(normalize_sentence(transcript) + " ")
-    target = tokenizer.encode_ordinary(normalize_sentence(text))
-    input_ids = prefix + target + [BEGIN_OF_AUDIO]
-    input_ids.extend(token + SPEECH_TOKEN_START for token in prompt_tokens)
-    return input_ids, len(target)
+    suffix = [BEGIN_OF_AUDIO, *(token + SPEECH_TOKEN_START for token in prompt_tokens)]
+    return [
+        (prefix + target + suffix, len(target))
+        for target in split_target(tokenizer, text)
+    ]

@@ -23,7 +23,7 @@ from sglang_omni.models.glm_tts.constants import (
     SPEECH_TOKEN_START,
     VOCAB_SIZE,
 )
-from sglang_omni.models.glm_tts.preprocessing import GlmTtsState
+from sglang_omni.models.glm_tts.preprocessing import GlmTtsState, speech_token_limits
 from sglang_omni.models.glm_tts.sampling import HISTORY_SIZE, sample_speech
 from sglang_omni.proto.request import StagePayload
 from sglang_omni.scheduling.engine_factory import GenerationDefaults, TtsEngineBuilder
@@ -80,8 +80,24 @@ def collect_speech(utterance: GlmTtsRequest) -> StagePayload:
         raise RuntimeError("GLM-TTS returned empty or invalid speech codes")
     else:
         state.speech_codes = codes
-    state.completion_tokens = len(utterance.output_ids)
-    state.speech_output_tokens = len(codes)
+    state.completion_tokens += len(utterance.output_ids)
+    state.speech_output_tokens = (state.speech_output_tokens or 0) + len(codes)
+    budget = payload.request.params.get("max_new_tokens")
+    remaining = budget - state.completion_tokens if budget is not None else None
+    if state.pending and (remaining is None or remaining > 0):
+        state.previous_codes.append(codes)
+        state.speech_codes = []
+        state.input_ids, length = state.pending.pop(0)
+        state.prompt_tokens += len(state.input_ids)
+        state.min_speech_tokens, state.max_speech_tokens = speech_token_limits(
+            length, len(state.input_ids), remaining
+        )
+    elif state.pending:
+        state.pending.clear()
+        state.finish_reason = "length"
+        return store_state(payload, state)
+    else:
+        pass
     state.finish_reason = utterance.finish_reason or ""
     return store_state(payload, state)
 

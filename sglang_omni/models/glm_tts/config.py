@@ -58,7 +58,8 @@ class GlmTtsPipelineConfig(PipelineConfig):
             factory_path=f"{FACTORIES}.create_engine_executor",
             engine=EngineArgs(kv_cache_bytes=2 * 1024**3),
             gpu=0,
-            next="vocoder",
+            next=["tts_engine", "vocoder"],
+            route_fn=f"{FACTORIES}.next_segment",
         ),
         StageConfig(
             name="vocoder",

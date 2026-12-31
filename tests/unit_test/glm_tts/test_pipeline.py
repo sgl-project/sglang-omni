@@ -30,8 +30,12 @@ from sglang_omni.models.glm_tts.preprocessing import (
 )
 from sglang_omni.models.glm_tts.reference import GlmTtsReference
 from sglang_omni.models.glm_tts.request import GlmTtsSpeechRequestValidator
-from sglang_omni.models.glm_tts.stages import synthesize
-from sglang_omni.models.glm_tts.tokenizer import load_text_tokenizer, normalize_sentence
+from sglang_omni.models.glm_tts.stages import next_segment, synthesize, synthesize_batch
+from sglang_omni.models.glm_tts.tokenizer import (
+    load_text_tokenizer,
+    normalize_sentence,
+    split_target,
+)
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.serve.speech_errors import SpeechAPIError
 
@@ -233,3 +237,82 @@ def test_long_target_rejected_even_with_explicit_output_cap() -> None:
     assert speech_token_limits(64, 100, None) == (128, 1280)
     with pytest.raises(ValueError, match="GLM-TTS request: split input"):
         speech_token_limits(65, 100, 1)
+
+
+@pytest.mark.parametrize(
+    "text", ["Hello there. " * 12, "我们一起去看灯塔。" * 7, "你" * 55, "x" * 511]
+)
+def test_segment_lengths_and_content(tmp_path: Path, text: str) -> None:
+    write_tokenizer(tmp_path)
+    tokenizer = load_text_tokenizer(str(tmp_path))
+    segments = split_target(tokenizer, text)
+    assert len(segments) > 1
+    assert all(0 < len(segment) <= 64 for segment in segments)
+    spoken = "".join(tokenizer.decode(segment, errors="strict") for segment in segments)
+    assert spoken.translate(str.maketrans("", "", " 。.")) == text.lower().translate(
+        str.maketrans("", "", " 。.")
+    )
+
+
+def test_target_token_limit(tmp_path: Path) -> None:
+    write_tokenizer(tmp_path)
+    tokenizer = load_text_tokenizer(str(tmp_path))
+    assert len(split_target(tokenizer, "x" * 63)) == 1
+    assert len(split_target(tokenizer, "x" * 64)) == 2
+    with pytest.raises(ValueError, match="512 target tokens"):
+        split_target(tokenizer, "x" * 512)
+
+
+def test_segments_preserve_budget_and_usage() -> None:
+    state = GlmTtsState(
+        input_ids=[1, 2],
+        prompt_tokens=2,
+        min_speech_tokens=2,
+        max_speech_tokens=5,
+        pending=[([3, 4, 5], 2), ([6, 7], 1)],
+    )
+    payload = StagePayload(
+        "test", OmniRequest("text", params={"max_new_tokens": 5}), state.to_dict()
+    )
+    request = build_request(payload)
+    request.output_ids.extend([SPEECH_TOKEN_START, END_OF_AUDIO])
+    output = collect_speech(request)
+    assert next_segment("test", output) == "tts_engine"
+    second = build_request(StagePayload.from_dict(output.to_dict()))
+    assert second.req.origin_input_ids == [3, 4, 5]
+    assert second.max_new_tokens == 3
+    second.output_ids.extend([SPEECH_TOKEN_START + 1] * 3)
+    output = collect_speech(second)
+    assert next_segment("test", output) == "vocoder"
+    assert output.data["previous_codes"] == [[0]]
+    assert output.data["speech_codes"] == [1, 1, 1]
+    assert output.data["prompt_tokens"] == 5
+    assert output.data["completion_tokens"] == 5
+    assert output.data["speech_output_tokens"] == 4
+    assert output.data["finish_reason"] == "length"
+
+
+def test_mixed_segment_batch_keeps_request_order() -> None:
+    payloads = []
+    for i, previous in enumerate(([[1], [2], [3], [4]], [], [[6]])):
+        state = GlmTtsState(
+            prompt_codes=torch.tensor([1]),
+            prompt_mel=torch.zeros(2, 80),
+            speaker_embedding=torch.ones(192),
+            previous_codes=previous,
+            speech_codes=[10 + i],
+        )
+        payloads.append(StagePayload(str(i), OmniRequest("text"), state.to_dict()))
+    flow = Mock(spec=GlmTtsFlow)
+    flow.predict_batch.side_effect = lambda items: [
+        item.speech_tokens.float()[None, :] for item in items
+    ]
+    flow.vocoder = Mock(side_effect=lambda mel: (mel, None))
+    results = synthesize_batch(payloads, flow)
+    assert flow.predict_batch.call_count == 2
+    for i, expected in enumerate(([1, 2, 3, 4, 10], [11], [6, 12])):
+        assert results[i].request_id == str(i)
+        assert (
+            results[i].data["audio_waveform"]
+            == torch.tensor(expected, dtype=torch.float32).numpy().tobytes()
+        )
