@@ -1,4 +1,7 @@
 {
+  "Could not switch captions. Check the meeting card.": "无法切换字幕，请查看会议卡片",
+  "The meeting is finishing. Ask for captions again when it ends.": "会议正在收尾，请在结束后重新请求字幕",
+  "Waiting for the previous captions to finish saving.": "正在等待上一段字幕保存完成",
   "A recording is already in progress. Switch to captions on the meeting card.": "录音正在进行，请在会议卡片上切换到字幕",
   "Captions stopped. Choose whether to save the recording on the meeting card.": "字幕已停止，请在会议卡片上选择是否保存录音",
   "Choose a model for SGLive in its settings.": "请在 SGLive 设置中选择模型",

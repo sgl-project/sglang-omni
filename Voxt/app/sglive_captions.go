@@ -15,8 +15,36 @@ func (a *app) sgliveCaptions(start int, action string) {
 		return
 	}
 	s := a.meetSnap
-	if s.Mode == meeting.ModeSubtitles && s.State == meeting.StateAsking {
+	if action != "hide" && action != "show" && action != "top" && action != "bottom" {
+		return
+	}
+	if s.State == meeting.StateAsking {
 		a.cardSays(i18n.T("Captions stopped. Choose whether to save the recording on the meeting card."))
+		return
+	}
+	if s.State == meeting.StateFinishing {
+		a.captionAfterFinish = nil
+		if action != "hide" {
+			if s.Mode != meeting.ModeSubtitles {
+				a.cardSays(i18n.T("The meeting is finishing. Ask for captions again when it ends."))
+				return
+			}
+			request := &captionRequest{s.ID, start, action}
+			a.captionAfterFinish = request
+			a.cardSays(i18n.T("Waiting for the previous captions to finish saving."))
+			a.later(meetingResumeFor, func() {
+				if a.captionAfterFinish == request {
+					a.captionAfterFinish = nil
+					if start == a.bar.start && a.bar.view.Phase == sgliveOpen {
+						a.cardSays(i18n.T("The meeting is finishing. Ask for captions again when it ends."))
+					}
+				}
+			})
+		}
+		return
+	}
+	if pending := a.captionSwitch; pending != nil && pending.id == s.ID {
+		pending.start, pending.action = start, action
 		return
 	}
 	if action == "hide" {
@@ -38,15 +66,13 @@ func (a *app) sgliveCaptions(start int, action string) {
 				}
 			}
 			a.hideSystemCaptions()
-		} else {
-			a.setMeetingOverlayCollapsed(true)
+		} else if s.Mode == meeting.ModeCaptions {
+			a.switchMeetingCaptions(start, action)
 		}
 		return
 	}
-	if action != "show" && action != "top" && action != "bottom" {
-		return
-	}
-	if a.meetingActive() && !s.Presenting && !a.captionStarting {
+	restore := s.ID != "" && s.ID == a.hiddenMeetingCaptions && s.Mode == meeting.ModeMeeting
+	if a.meetingActive() && !s.Presenting && !a.captionStarting && !restore {
 		a.cardSays(i18n.T("A recording is already in progress. Switch to captions on the meeting card."))
 		return
 	}
@@ -61,6 +87,10 @@ func (a *app) sgliveCaptions(start int, action string) {
 		return
 	}
 	if a.meetingActive() {
+		if restore {
+			a.switchMeetingCaptions(start, action)
+			return
+		}
 		if s.Mode == meeting.ModeSubtitles && a.meetingStopped() {
 			a.keepMeetingRecording()
 		}
@@ -111,4 +141,52 @@ func (a *app) hideSystemCaptions() {
 		return
 	}
 	a.requestMeetingFinish()
+}
+
+type captionRequest struct {
+	id     string
+	start  int
+	action string
+}
+
+// Never carry permission to start capture through a save decision or another meeting.
+func (a *app) continueCaptionRequest(s meeting.Snapshot) {
+	request := a.captionAfterFinish
+	if request == nil || s.ID == request.id && s.State == meeting.StateFinishing {
+		return
+	}
+	a.captionAfterFinish = nil
+	if s.State == meeting.StateIdle || s.ID == request.id && (s.State == meeting.StateDone || s.State == meeting.StateAsking) {
+		a.sgliveCaptions(request.start, request.action)
+	}
+}
+
+// Switch only the current meeting's presentation, leaving the saved card
+// defaults and the meeting's existing audio sources alone.
+func (a *app) switchMeetingCaptions(start int, action string) {
+	request := &captionRequest{a.meetSnap.ID, start, action}
+	a.captionSwitch = request
+	show := action != "hide"
+	a.async(func() {
+		err := a.meetMgr.SetMeetingCaptions(request.id, show)
+		a.post(func() {
+			if a.captionSwitch != request {
+				return
+			}
+			a.captionSwitch = nil
+			if a.meetSnap.ID != request.id {
+				return
+			}
+			if err != nil {
+				a.cardSays(i18n.T("Could not switch captions. Check the meeting card."))
+				return
+			}
+			if !show {
+				a.hiddenMeetingCaptions = request.id
+			}
+			if request.action != action {
+				a.sgliveCaptions(request.start, request.action)
+			}
+		})
+	})
 }

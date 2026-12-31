@@ -173,11 +173,92 @@ func TestSGLiveShortCaptionsResumeBeforeSaveQuestion(t *testing.T) {
 	s.sgliveCaptions(5, "hide")
 	s.pump("paused again", func() bool { return s.meetStop.ready })
 	s.endStoppedMeeting()
+	s.pump("saving without history", func() bool { return s.meetSnap.State == meeting.StateFinishing })
+	s.sgliveCaptions(5, "show")
 	s.pump("save question", func() bool { return s.meetSnap.State == meeting.StateAsking })
+	if s.captionAfterFinish != nil || s.notice == nil || !strings.Contains(s.notice.text, "whether to save") {
+		t.Fatal("save decision did not replace the queued request")
+	}
 	for _, op := range []string{"hide", "show"} {
 		s.sgliveCaptions(5, op)
 		if s.captionStarting || s.meetSnap.ID != id || s.meetMgr.Current().State != meeting.StateAsking {
 			t.Fatal("changed pending save decision")
 		}
+	}
+}
+
+func TestSGLiveHideMeetingCaptions(t *testing.T) {
+	s := systemCaptionSession(t)
+	s.updateSettings(func(p *settings.Settings) {
+		p.Features.Meeting.Mode = string(meeting.ModeCaptions)
+		p.Features.Meeting.Collapsed = false
+	})
+	s.startMeeting()
+	s.pump("meeting captions", func() bool { return s.meetSnap.Mode == meeting.ModeCaptions && len(s.meetSnap.Captions) > 0 })
+	id := s.meetSnap.ID
+	s.sgliveCaptions(5, "hide")
+	if s.settings.Get().Features.Meeting.Collapsed {
+		t.Fatal("hide changed saved collapse preference")
+	}
+	s.pump("caption worker stopped", func() bool { return !s.meetSnap.Presenting && s.meetSnap.Mode == meeting.ModeMeeting })
+	if s.settings.Get().Features.Meeting.Collapsed || s.meetSnap.ID != id || s.meetSnap.State != meeting.StateRecording || len(s.meetSnap.Captions) != 0 || s.settings.Get().Features.Meeting.Mode != "captions" {
+		t.Fatal("hide changed the meeting or saved mode")
+	}
+	s.sgliveCaptions(5, "show")
+	s.pump("same meeting captions", func() bool { return s.meetSnap.Mode == meeting.ModeCaptions && len(s.meetSnap.Captions) > 0 })
+	if s.meetSnap.ID != id || s.meetSnap.State != meeting.StateRecording {
+		t.Fatal("replaced meeting")
+	}
+	s.meetingFinish()
+}
+
+func TestSGLiveShowDuringCaptionFinish(t *testing.T) {
+	for _, next := range []string{"reopen", "hide", "closed bar", "timeout"} {
+		t.Run(next, func(t *testing.T) {
+			s := systemCaptionSession(t)
+			s.sgliveCaptions(5, "show")
+			s.pump("enough speech", func() bool { return !s.captionStarting && len(s.meetSnap.Segments) > 0 && !s.meetMgr.AsksAtEnd() })
+			id := s.meetSnap.ID
+			s.sgliveCaptions(5, "hide")
+			s.pump("paused", func() bool { return s.meetStop.ready })
+			s.endStoppedMeeting()
+			s.pump("saving", func() bool { return s.meetSnap.State == meeting.StateFinishing })
+			var expire func()
+			s.laterHook = func(delay time.Duration, fn func()) {
+				if delay == meetingResumeFor {
+					expire = fn
+				}
+			}
+			s.sgliveCaptions(5, "show")
+			s.sgliveCaptions(5, "bottom")
+			if expire == nil || s.notice == nil || !strings.Contains(s.notice.text, "Waiting") {
+				t.Fatal("missing queued request feedback")
+			}
+			switch next {
+			case "hide":
+				s.sgliveCaptions(5, "hide")
+			case "closed bar":
+				s.bar.start++
+			case "timeout":
+				expire()
+				if !strings.Contains(s.notice.text, "again") {
+					t.Fatal("missing timeout notice")
+				}
+			}
+			if next != "reopen" {
+				s.pump("finished", func() bool { return !s.meetingActive() })
+				if s.captionStarting || s.captionAfterFinish != nil || !s.prefs.Features.Meeting.CaptionsTop {
+					t.Fatal("stale request reopened capture or changed preferences")
+				}
+				return
+			}
+			s.pump("reopened after saving", func() bool {
+				return s.meetSnap.State == meeting.StateRecording && !s.captionStarting && s.meetSnap.ID != id
+			})
+			if s.meetSnap.Mode != meeting.ModeSubtitles || s.prefs.Features.Meeting.CaptionsTop {
+				t.Fatal("lost system-only mode or requested position")
+			}
+			s.sgliveCaptions(5, "hide")
+		})
 	}
 }
