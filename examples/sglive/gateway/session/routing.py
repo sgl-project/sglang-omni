@@ -13,11 +13,22 @@ import httpx
 import numpy as np
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import TextTooLong, press_shortcut, released_on_cancel
+from gateway.executor.browser import (
+    TIME_FIELD_FORMS,
+    TextTooLong,
+    fill_time_field,
+    press_shortcut,
+    released_on_cancel,
+)
 from gateway.executor.checks import SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import executor_headers, model_call, start_turn
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    request_options_kwargs,
+    start_turn,
+)
 from gateway.executor.speculation import Speculation
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
@@ -50,6 +61,10 @@ from gateway.session.listen_ahead import ListenAhead, norm
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ASR_URL,
+    DECISION_MODEL,
+    DECISION_REASONING,
+    DECISION_REQUEST_OPTIONS,
+    DECISION_URL,
     EXECUTOR_MODEL,
     EXECUTOR_REASONING,
     EXECUTOR_URL,
@@ -674,6 +689,7 @@ class Routing:
         else:
             pass
         self.executor.click_count = click_count
+        self.executor.chinese = self.speaks_chinese()
         if self.composing:
             self.executor.may_act.clear()
         else:
@@ -899,7 +915,11 @@ class Routing:
                         failure_sentence(exc, False, self.speaks_chinese())
                     )
                 else:
-                    message = failure_sentence(exc, is_recognizing, self.chinese)
+                    # Words that fail beside a task pause it, and that note is in the language of its request.
+                    chinese = (
+                        self.speaks_chinese() if self.locked_task() else self.chinese
+                    )
+                    message = failure_sentence(exc, is_recognizing, chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
             if self.task is asyncio.current_task() and self.executor:
@@ -939,7 +959,7 @@ class Routing:
                 # Note (Jiaxin Deng): the task used to go on after a failed request, also when the lost words were a stop.
                 self.paused_change = True
                 self.executor.may_act.clear()
-                message = paused_sentence(message, self.chinese)
+                message = paused_sentence(message, self.speaks_chinese())
             elif self.task is asyncio.current_task():
                 message = self.with_offer(message)
             else:
@@ -1053,14 +1073,15 @@ class Routing:
             async with asyncio.timeout(HEARD_LIMIT_S):
                 return await judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     text,
                     self.task_words,
                     self.task_actions,
                     await self.tabs.describe(),
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"asked": asked} if asked else {}),
                     **({"to_agent": True} if to_agent else {}),
                 )
@@ -1184,8 +1205,8 @@ class Routing:
             judging = [
                 judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     words,
                     (
                         self.task_words + self.held_change.words
@@ -1195,7 +1216,8 @@ class Routing:
                     self.task_actions,
                     screen,
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
                     **(
                         {"talk_before": talk_before}
@@ -1459,6 +1481,10 @@ class Routing:
                     )
                 else:
                     pass
+                if approves and not from_text:
+                    self.trust_answer(text)
+                else:
+                    pass
                 pending.set_result(approves)
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to
@@ -1689,6 +1715,7 @@ class Routing:
             started = time.perf_counter()
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
+            typing_target = None if DESKTOP or CLIENT else self.tabs.typing_target
             is_same_window = self.is_typed_window()
             is_busy = self.task is not None and not self.task.done()
             if recovery is not None and not self.owns_question(question_id, recovery):
@@ -1729,6 +1756,7 @@ class Routing:
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
+                executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
@@ -2112,7 +2140,9 @@ class Routing:
                             pass
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "from_text": from_text}
+                    )
                     if (
                         is_offered
                         and self.offer is None
@@ -2269,6 +2299,7 @@ class Routing:
                             pass
 
                     executor = self.make_executor(True, emit_candidate)
+                    executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
@@ -2353,7 +2384,13 @@ class Routing:
                                 self.doubt(part)
                             else:
                                 pass
-                            await self.broadcast({"type": "ignored", "text": text})
+                            await self.broadcast(
+                                {
+                                    "type": "ignored",
+                                    "text": text,
+                                    "from_text": from_text,
+                                }
+                            )
                         else:
                             raise ValueError(failure or "The change was not confirmed")
                         return
@@ -2423,7 +2460,10 @@ class Routing:
                     else:
                         pass
                 else:
-                    await self.fast(route, route_ms)
+                    if route["action"] == "type_text" and typing_target is not None:
+                        await self.fast(route, route_ms, key_target=typing_target)
+                    else:
+                        await self.fast(route, route_ms)
                     if (
                         is_offered
                         and self.offer is None
@@ -2855,8 +2895,9 @@ class Routing:
                 executor = self.executor
                 try:
                     if not DESKTOP:
-                        target = executor.tabs.typing_target
+                        target = key_target or executor.tabs.typing_target
                         limits = []
+                        generation = executor.may_act.generation
                         # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                         try:
                             async with asyncio.timeout(0.6):
@@ -2871,18 +2912,33 @@ class Routing:
                                         await asyncio.sleep(0.02)
                         except TimeoutError:
                             pass
-                        while not executor.may_act.is_set():
+                        while executor.typing_paused_since(generation):
                             await executor.may_act.wait()
                             if executor.stopped.is_set():
                                 break
+                            elif not executor.may_act.is_set():
+                                continue
                             else:
+                                generation = executor.may_act.generation
                                 limits = await executor.answered(
                                     executor.focused_field_limits()
                                 )
+                        if self.dictating:
+                            use_field, time_field = True, False
+                        else:
+                            field = await executor.answered(
+                                executor.read_pressed(
+                                    "e=>[!!e&&(e.isContentEditable||e.matches('input:read-write,textarea:read-write')),"
+                                    "e?.matches('input:read-write')?e.type:'']"
+                                )
+                            )
+                            use_field = bool(field and field[0])
+                            time_field = (
+                                len(field) == 2 and field[1] in TIME_FIELD_FORMS
+                            )
                         if executor.stopped.is_set():
                             return
                         pending = executor.untyped_dictation
-                        executor.untyped_dictation = None
                         if executor.tabs.typing_target != target or (
                             pending and pending[0] != target
                         ):
@@ -2893,9 +2949,38 @@ class Routing:
                                 else "The page changed. This sentence was not typed."
                             )
                             result = {"status": "failed", "message": answer}
+                        elif time_field:
+                            if not await fill_time_field(
+                                page, action["text"], routed_by=executor
+                            ):
+                                raise PlaywrightError(
+                                    "The field changed before typing the date or time"
+                                )
+                            else:
+                                pass
+                        elif not use_field:
+                            status = await executor.type_on_page(action["text"], target)
+                            if status != "succeeded":
+                                self.typed_target = None
+                                chinese = self.speaks_chinese()
+                                if status == "failed":
+                                    answer = (
+                                        "未输入文字，请先点击目标输入框。"
+                                        if chinese
+                                        else "Nothing was typed. Click the intended field to focus it, then try again."
+                                    )
+                                else:
+                                    answer = (
+                                        "未看到输入结果。请先检查页面，重试前点击目标输入框。"
+                                        if chinese
+                                        else "I couldn't verify the text. Check the page and click the intended field before retrying."
+                                    )
+                                result = {"status": status, "message": answer}
+                            else:
+                                pass
                         else:
                             try:
-                                await executor.check_text_length(
+                                number = await executor.check_text_length(
                                     action["text"], mode="dictate", limits=limits
                                 )
                             except TextTooLong:
@@ -2906,10 +2991,15 @@ class Routing:
                                 else:
                                     pass
                             else:
-                                await executor.enter_text(action["text"])
+                                await executor.enter_text(action["text"], number=number)
                     else:
                         await executor.enter_text(action["text"])
                 finally:
+                    # note (0oSigma): A rejected phrase can outlive its field check. Only paused words may continue.
+                    if executor.may_act.is_set():
+                        executor.untyped_dictation = None
+                    else:
+                        pass
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
                     if executor.handles:
                         await asyncio.shield(executor.release())
@@ -2974,10 +3064,19 @@ class Routing:
         )
         if more and result["status"] == "succeeded":
             return True
-        # Fast actions already record their result in memory as an action.
+        # Note (XXXXRT666): An unverified action alone reads like a successful dictation to the next request.
+        unverified = (
+            kind == "type_text" and not DESKTOP and result["status"] == "uncertain"
+        )
+        if unverified and self.task is asyncio.current_task():
+            self.memory.record(EventKind.INTERRUPTION, answer)
+        else:
+            pass
         done = {
             "type": "done",
-            "status": "stuck" if result["status"] == "failed" else "completed",
+            "status": (
+                "stuck" if result["status"] == "failed" or unverified else "completed"
+            ),
             "answer": answer,
             "dictation": self.dictating,
         }

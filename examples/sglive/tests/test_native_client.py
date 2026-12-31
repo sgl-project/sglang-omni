@@ -72,12 +72,15 @@ def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     return str(executable)
 
 
-@pytest.mark.parametrize("voice_processing", [False, True])
+@pytest.mark.parametrize(
+    "voice_processing, raw", [(False, False), (True, False), (True, True)]
+)
 @pytest.mark.parametrize("external", [False, True])
 def test_voice_processing_option_only_changes_builtin_capture_arguments(
     monkeypatch: pytest.MonkeyPatch,
     builtin_executable: str,
     voice_processing: bool,
+    raw: bool,
     external: bool,
 ) -> None:
     """Raw capture must be explicit and must not change an external helper's protocol."""
@@ -99,7 +102,7 @@ def test_voice_processing_option_only_changes_builtin_capture_arguments(
         socket = AsyncMock()
         client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
         client.socket = socket
-        activation = asyncio.create_task(client.set_microphone(True))
+        activation = asyncio.create_task(client.set_microphone(True, raw))
         try:
             if external:
                 await asyncio.wait_for(helper.started.wait(), 2)
@@ -112,7 +115,7 @@ def test_voice_processing_option_only_changes_builtin_capture_arguments(
                 executable,
                 *(
                     ["--no-voice-processing"]
-                    if not external and not voice_processing
+                    if not external and (raw or not voice_processing)
                     else []
                 ),
             )

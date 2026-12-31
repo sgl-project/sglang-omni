@@ -27,6 +27,7 @@ def test_split_mxfp4_expert_tensors_load_as_bytes(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(runtime_name, param)],
     )
     checkpoint_tensor = torch.tensor([123, 127, 131], dtype=torch.uint8)
@@ -62,6 +63,7 @@ def test_split_expert_rejects_incompatible_runtime_parameter(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=params.items,
     )
 
@@ -80,6 +82,7 @@ def test_fused_bf16_experts_keep_gate_up_shard_order() -> None:
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(runtime_name, param)],
     )
     checkpoint_tensor = torch.arange(48, dtype=torch.bfloat16).reshape(2, 4, 6)
@@ -116,6 +119,7 @@ def test_stacked_attention_requires_shard_aware_loader(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(runtime_name, runtime_parameter)],
     )
 
@@ -133,6 +137,7 @@ def test_split_expert_rejects_out_of_range_expert(suffix: str) -> None:
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_{suffix}", param)],
     )
 
@@ -155,6 +160,7 @@ def test_split_expert_rejects_float_scale_for_byte_parameter() -> None:
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_weight_scale", param)],
     )
 
@@ -179,6 +185,7 @@ def test_split_packed_weight_loads_into_fused_runtime_name(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(runtime_name, param)],
     )
     checkpoint_tensor = torch.tensor([1, 2, 3], dtype=torch.uint8)
@@ -197,6 +204,7 @@ def test_split_packed_weight_rejects_non_byte_fused_runtime_name() -> None:
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [
             (f"{EXPERT_PREFIX}.w2_weight", torch.empty(1, dtype=torch.bfloat16))
         ],
@@ -223,6 +231,7 @@ def test_split_packed_weight_rejects_float_checkpoint_tensor(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_{runtime_suffix}", param)],
     )
 
@@ -246,6 +255,7 @@ def test_split_packed_weight_rejects_mismatched_dtypes(
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(f"{EXPERT_PREFIX}.w2_weight_packed", param)],
     )
 
@@ -269,6 +279,7 @@ def test_split_packed_weight_accepts_integer_packed_format() -> None:
     thinker = SimpleNamespace(
         config=SimpleNamespace(num_experts=2),
         root_config=PretrainedConfig(),
+        is_unused_checkpoint_weight=Qwen3OmniThinkerForCausalLM.is_unused_checkpoint_weight,
         named_parameters=lambda: [(runtime_name, param)],
     )
     checkpoint_tensor = torch.zeros(1, dtype=torch.int32)

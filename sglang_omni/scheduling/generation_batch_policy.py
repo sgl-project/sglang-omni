@@ -83,6 +83,19 @@ def get_prefill_cuda_graph_backend(server_args: ServerArgs) -> str:
     return cfg.cuda_graph_config.prefill.backend
 
 
+def refuse_breakable_prefill_cuda_graph(
+    server_args: ServerArgs, model_name: str
+) -> None:
+    """Refuse a prefill graph that has no buffer for the embeddings a stage attaches."""
+    if get_prefill_cuda_graph_backend(server_args) == CudaGraphBackend.BREAKABLE:
+        raise RuntimeError(
+            f"{model_name} has not adopted the breakable prefill CUDA graph; "
+            "refusing cuda_graph_backend_prefill='breakable'"
+        )
+    else:
+        pass
+
+
 def build_default_cuda_graph_bs(max_bs: int) -> list[int]:
     max_bs = int(max_bs)
     if max_bs < 1:
@@ -215,6 +228,7 @@ class GenerationStageDefaults(TypedDict, total=False):
     disable_cuda_graph: bool
     disable_overlap_schedule: bool
     disable_radix_cache: bool
+    enable_fp32_lm_head: bool
     enable_torch_compile: bool | None
     enable_lean_attention: bool | None
     enable_mixed_chunk: bool

@@ -24,7 +24,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive** (Apple silicon, off by default): turn it on in Settings → SGLive, choose a model that sees pictures, open it from its page in the sidebar, and say what you want done. SGLive does it with the mouse and keyboard in your apps, in its own floating bar with a microphone, typing, Stop and confirmations. Voxt starts and stops it and recognizes what it hears, and macOS asks for the permissions in Voxt's name. The bar is in Chinese or English, like your Mac.
 - **SGLive: ask only about money and permanent deletion**: Settings → SGLive has a switch for it, off by default. SGLive then no longer asks when it is not sure, such as before a message.
 - **SGLive: polish what you say**: Settings → SGLive has a switch for it, off by default. What you say then goes through the text clean-up of Transcribe, and SGLive shows and uses the result, so names from your dictionary are spelled as in a dictation. Stop does not wait for that.
-- **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default stays 25.
+- **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default is now 50.
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
 - **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
@@ -77,10 +77,16 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
+- **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
+- **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
+- **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
 - **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
+- **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
+- **Meeting questions and summaries no longer undo each other**: a question asked while a summary was being written, or while the meeting was being processed, could disappear with its answer, and a new summary could go back to the old one.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -166,7 +172,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive**（Apple 芯片，默认关闭）：在“设置 → SGLive”里打开，选一个能看图片的模型，再从侧边栏的 SGLive 页面打开它，说出要做的事。SGLive 会用鼠标和键盘在你的 App 里完成，它有自己的悬浮条，可以说话、打字、停止和确认。Voxt 负责启动、关闭它并识别它听到的话，系统权限都以 Voxt 的名义申请。悬浮条跟随系统语言，显示中文或英文。
 - **SGLive：仅在支付和永久删除前确认**：在“设置 → SGLive”中开启，默认关闭。开启后，SGLive 在不确定时也不再请求确认，例如发送消息前。
 - **SGLive：整理语音指令**：在“设置 → SGLive”中开启，默认关闭。开启后，语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字，词典中的名称也会与听写时写法一致。停止指令不受影响。
-- **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认仍为 25 步。
+- **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认改为 50 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
 - **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
@@ -218,10 +224,16 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
+- **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
+- **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
+- **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
 - **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
+- **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
+- **会议的提问和总结不再互相覆盖**：总结还在写、会议还在整理时提的问题，以前可能连同回答一起消失，新写的总结也可能变回旧的。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。

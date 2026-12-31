@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.sampling.penalties import PenaltyRows, PenaltyStatePool
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.model_runner.base import ModelRunner
@@ -61,10 +62,17 @@ def test_shared_sampler_receives_only_codec_shaping(with_sglang_state, dtype):
     ]
     forward = SimpleNamespace(
         sampling_info=SimpleNamespace(
-            sampling_seed=None,
-            rows_with_seed=None,
-            penalizer_orchestrator=None,
-            acc_scaling_penalties=torch.ones(2, 4) if with_sglang_state else None,
+            penalties=(
+                PenaltyRows(
+                    pool=PenaltyStatePool(4, "cpu"),
+                    batch_size=2,
+                    rows=torch.arange(2),
+                    penalty_indices=torch.arange(2),
+                    kinds=0,
+                )
+                if with_sglang_state
+                else None
+            )
         )
     )
     result = runner.sample_next_token_ids(

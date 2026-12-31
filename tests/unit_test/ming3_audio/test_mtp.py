@@ -101,6 +101,7 @@ def test_native_prefill_rotates_audio_and_mtp_fills_every_request_tail(
     worker = EagleDraftWorker.__new__(EagleDraftWorker)
     worker.speculative_algorithm = SpeculativeAlgorithm.EAGLE
     worker.seed_dsa_topk_from_draft_extend = False
+    worker.can_split_prefill_draft_extend = False
     worker.draft_runner = SimpleNamespace(canary_manager=None, forward=forward)
     with pytest.raises(DraftForwardReached):
         worker._draft_extend_for_prefill(  # noqa: leading-underscore - Native worker entry point.

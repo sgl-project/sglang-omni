@@ -168,6 +168,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        # The microphone opens without echo cancellation from now on.
+        self.raw_microphone = False
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None
@@ -787,7 +789,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 if event.get("status") in ("failed", "stuck")
                 else EventKind.RESULT
             )
-            self.memory.record(kind, event["answer"][:200])
+            partial = event.get("partial_result", "")
+            known = f" Partial result, not a final answer: {partial}" if partial else ""
+            self.memory.record(kind, event["answer"][:200] + known[:500])
             if reason := event.get("reason"):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
@@ -795,7 +799,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 why = (
                     event.get("answer")
                     if reason == "cannot"
-                    else ending_sentence(reason, self.speaks_chinese())
+                    else ending_sentence(reason, self.speaks_chinese(), partial)
                 )
                 event = {**event, "answer": self.with_place(why)}
             else:

@@ -571,7 +571,8 @@ def test_the_commands_are_offered_only_where_they_are_needed(
         assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
         assert prompt.count(WAIT_INSTRUCTION) == 1
         plain = prompt.replace(WAIT_INSTRUCTION + "\n", "")
-        assert (plain == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+        always = executor_prompts.SYSTEM_PROMPT + executor_prompts.WHOLE_PAGE_RULES
+        assert (plain == always) == (not draw and not hold)
 
     on_page(check)
 

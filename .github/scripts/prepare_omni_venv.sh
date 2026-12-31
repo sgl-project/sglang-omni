@@ -56,13 +56,14 @@ ln -sfn "${HOST}" "./${VENV_NAME}"
 source "${VENV_NAME}/bin/activate"
 
 mapfile -t MISSING_REQUIREMENTS < <(
-  python "${SCRIPT_DIR}/omni_missing_dependencies.py" --extra minicpm-o --extra fun-cosyvoice3 --extra gpt-sovits --extra gpt-sovits-convert pyproject.toml
+  python "${SCRIPT_DIR}/omni_missing_dependencies.py" --extra minicpm-o --extra moss-speech --extra fun-cosyvoice3 --extra gpt-sovits --extra gpt-sovits-convert pyproject.toml
 )
 if [ "${#MISSING_REQUIREMENTS[@]}" -gt 0 ]; then
   echo "Installing dependencies missing from the image:"
   printf '  %s\n' "${MISSING_REQUIREMENTS[@]}"
   for requirement in "${MISSING_REQUIREMENTS[@]}"; do
-    python -m pip install "${requirement}"
+    # note (ratish): pip does not read tool.uv.sources, and only this index has the pinned CUDA build of torch.
+    python -m pip install --extra-index-url https://download.pytorch.org/whl/cu134 "${requirement}"
   done
 fi
 mapfile -t OVERRIDE_REQUIREMENTS < <(

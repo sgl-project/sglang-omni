@@ -281,6 +281,31 @@ func TestRetry(t *testing.T) {
 			t.Error("the recording went")
 		}
 	})
+	// Transcribe again on a good entry used to lose its text to a model's error.
+	for _, tc := range []struct {
+		name string
+		kind store.Kind
+		file *fakeFile
+	}{
+		{"translate keeps its result when the language model fails", store.KindTranslate, &fakeFile{text: "good morning"}},
+		{"rewrite keeps its result when the language model fails", store.KindRewrite, &fakeFile{text: "decline politely"}},
+		{"transcribe stays done when recognition fails", store.KindTranscribe, &fakeFile{err: &asr.Error{Kind: asr.KindServer}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, e := retryHarness(t, tc.file, &fakeLLM{err: errors.New("boom")}, true)
+			e.Kind, e.TargetLang, e.Status, e.Error = tc.kind, "zh-Hans", store.StatusDone, ""
+			e.RawText, e.Result, e.Title, e.LLMProvider = "the first words", "The good result", "The title", "deepseek"
+			out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})
+			if err == nil {
+				t.Fatal("the retry did not fail")
+			}
+			for _, kept := range append(h.hist.all(), out) {
+				if kept != e {
+					t.Errorf("the entry became %+v", kept)
+				}
+			}
+		})
+	}
 	t.Run("the clean-up fails", func(t *testing.T) {
 		h, e := retryHarness(t, &fakeFile{text: "x"}, &fakeLLM{err: errors.New("boom")}, false)
 		out, err := h.m.Retry(context.Background(), RetryRequest{Entry: e})

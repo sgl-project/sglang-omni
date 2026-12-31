@@ -16,6 +16,7 @@ from sglang_omni.scheduling.reference_encoder import (
     ReferenceEncodeService,
     TensorReferenceEncodeHook,
 )
+from sglang_omni.scheduling.stage_cache import StageCacheRegistry, stage_cache_scope
 
 
 class BatchHook(TensorReferenceEncodeHook[str]):
@@ -169,6 +170,34 @@ def test_one_bad_reference_does_not_fail_its_batch_peers() -> None:
         service.close()
 
 
+def test_failed_reference_releases_tensors_before_retrying_its_peer() -> None:
+    """A failed per-item encode kept its temporary tensor alive during the next encode."""
+    failed_tensors: weakref.WeakSet[torch.Tensor] = weakref.WeakSet()
+
+    class TrackingHook(BatchHook):
+        def encode_one(self, item: str) -> torch.Tensor:
+            if item == "bad":
+                tensor = self.encode(item)
+                failed_tensors.add(tensor)
+                raise ValueError("bad reference")
+            else:
+                assert not failed_tensors
+                return self.encode(item)
+
+    hook = TrackingHook()
+    hook.fail_batch = True
+    service = make_service(hook)
+    failed: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
+    peer: concurrent.futures.Future[torch.Tensor] = concurrent.futures.Future()
+    try:
+        service.complete_batch([("bad", failed), ("good", peer)])
+        with pytest.raises(ValueError, match="bad reference"):
+            failed.result()
+        assert torch.equal(peer.result(), hook.encode("good"))
+    finally:
+        service.close()
+
+
 def test_max_batch_size_caps_the_forward() -> None:
     hook = BatchHook()
     hook.gate = threading.Event()
@@ -274,6 +303,41 @@ def test_invalid_batch_settings_are_rejected() -> None:
         ReferenceEncodeService(BatchHook(), max_batch_size=0)
     with pytest.raises(ValueError, match="max_batch_wait_ms"):
         ReferenceEncodeService(BatchHook(), max_batch_wait_ms=-1)
+
+
+def test_cache_clear_waits_for_batch_after_caller_timeout() -> None:
+    """A timed-out caller could leave its encoder running while cache flush reported success."""
+    hook = BatchHook()
+    hook.gate = threading.Event()
+    registry = StageCacheRegistry()
+    with stage_cache_scope(registry):
+        service = make_service(hook, max_batch_wait_ms=0, timeout_s=0.5)
+    try:
+        with pytest.raises(concurrent.futures.TimeoutError):
+            service.get_or_encode("speaker")
+        assert hook.batch_entered.wait(timeout=5)
+        assert registry.clear() == ([], ["reference_encodings:1"])
+    finally:
+        hook.gate.set()
+        service.close()
+    assert registry.clear() == (["reference_encodings:1"], [])
+
+
+def test_cache_clear_after_worker_stops_before_enqueue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request submitted to an exited worker kept the cache busy forever."""
+    service = make_service(BatchHook(), timeout_s=0)
+    encode_leader = service.encode_leader
+
+    def close_before_enqueue(reference: str) -> torch.Tensor:
+        service.close()
+        return encode_leader(reference)
+
+    monkeypatch.setattr(service, "encode_leader", close_before_enqueue)
+    with pytest.raises(RuntimeError, match="shutting down"):
+        service.get_or_encode("speaker")
+    assert service.can_clear_cache()
 
 
 def test_uncacheable_batch_failure_raises_and_counts_failed() -> None:

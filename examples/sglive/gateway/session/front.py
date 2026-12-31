@@ -83,7 +83,11 @@ class Front:
             token = REQUEST_ID.set(None)
             try:
                 await self.broadcast(
-                    {"type": "error", "message": f"front closed: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front closed: {exc}",
+                        "terminal": False,
+                    }
                 )
             finally:
                 REQUEST_ID.reset(token)
@@ -287,7 +291,11 @@ class Front:
                             )
             except Exception as exc:
                 await self.broadcast(
-                    {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front: {type(exc).__name__}: {exc}",
+                        "terminal": False,
+                    }
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
             self.reset_front()
@@ -357,12 +365,20 @@ class Front:
             if self.front is None or self.front is not front_session:
                 images = []
             elif settings.front_frames_on_change:
+                if self.hooks.wants_frame:
+                    gate.sent = None
+                else:
+                    pass
                 # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
                 if self.mic_ms != gated_mic_ms:
                     images = gate.frames_to_send(shot, self.mic_ms / 1000)
                 else:
                     images = []
                 gated_mic_ms = self.mic_ms
+                if images:
+                    self.hooks.wants_frame = False
+                else:
+                    pass
             elif is_timer_due:
                 images = [shot]
             else:

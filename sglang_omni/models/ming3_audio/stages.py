@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import base64
 import json
+from array import array
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
 from pydantic import JsonValue
 from sglang.srt.hf_transformers import get_tokenizer
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
@@ -36,7 +37,11 @@ from sglang_omni.modules.ming_audio.thinker import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.request import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.bootstrap import create_sglang_infrastructure
+from sglang_omni.scheduling.generation_batch_policy import (
+    refuse_breakable_prefill_cuda_graph,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -48,6 +53,7 @@ from sglang_omni.speculative.dflash_draft import (
     dflash_verify_width,
     prepare_dflash_draft,
 )
+from sglang_omni.speculative.min_p_dflash import is_min_p_dflash_worker
 from sglang_omni.utils.audio import decode_audio_data_uri
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
@@ -269,6 +275,7 @@ def create_thinker_executor(
         server_args = build_sglang_server_args(
             model_path, context_length=max_seq_len, **overrides
         )
+        refuse_breakable_prefill_cuda_graph(server_args, "Ming 3 audio")
         worker, tree_cache, request_pool, token_pool, model_config = (
             create_sglang_infrastructure(
                 server_args,
@@ -300,14 +307,14 @@ def create_thinker_executor(
             top_k=parameters.get("top_k", -1),
             repetition_penalty=parameters.get("repetition_penalty", 1.0),
             presence_penalty=parameters.get("presence_penalty", 0.0),
-            sampling_seed=parameters.get("seed"),
+            sampling_seed=resolve_request_seed(parameters),
         )
         sampling.normalize(tokenizer)
         sampling.verify(model_config.vocab_size)
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=state["input_ids"].tolist(),
+            origin_input_ids=array("q", state["input_ids"].tolist()),
             sampling_params=sampling,
             vocab_size=model_config.vocab_size,
             eos_token_ids={tokenizer.eos_token_id},
@@ -351,6 +358,13 @@ def create_thinker_executor(
     ) and current_platform.is_cuda():
         # note (wilsonzheng0327, 330205812): MTP verifies one topk-1 chain and DFlash verifies one linear block per request, so the shared verify penalty applies exactly.
         model_runner.speculative_repetition_penalty_owner = "verify_logits"
+    else:
+        pass
+    speculative_worker = getattr(worker, "speculative_worker", None)
+    if speculative_algorithm.is_dflash() and is_min_p_dflash_worker(speculative_worker):
+        model_runner.speculative_ignores_request_seed = (
+            not speculative_worker.supports_request_seed
+        )
     else:
         pass
     return OmniScheduler(

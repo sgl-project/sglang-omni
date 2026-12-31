@@ -191,49 +191,29 @@ func TestFeaturePagesDoNotUseSettingsChrome(t *testing.T) {
 	for _, group := range settingsGroups() {
 		for _, id := range group.ids {
 			if slices.Contains([]string{"transcribe", "translate", "rewrite", "meetings"}, id) {
-				t.Errorf("feature section %q is repeated in the Settings directory", id)
+				t.Errorf("feature section %q is repeated in Settings' column", id)
 			}
 		}
 	}
 }
 
-// TestSettingsDirectoryAndFeatureDeepLinks covers the content-area directory,
-// its in-page return action, and legacy links to feature sections.
-func TestSettingsDirectoryAndFeatureDeepLinks(t *testing.T) {
+// TestSettingsAndFeatureDeepLinks covers links to Settings, its sections and
+// the features that left it.
+func TestSettingsAndFeatureDeepLinks(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	shipSGLive(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TasksOn, s.Features.SGLive.On = true, true })
-	a.navigate(settingsPath)
+	a.openURL("voxtnew://settings")
 	frames(tt)
-	if a.settingsOpen || a.shownPath() != settingsPath {
-		t.Fatalf("directory: settings open %v, path %q", a.settingsOpen, a.shownPath())
+	if got := a.shownPath(); got != "/settings/general" {
+		t.Errorf("the link to Settings opened %q, want General", got)
 	}
-	if !tt.HasText("General") || !tt.HasText("ASR and LLM") {
-		t.Fatalf("directory is missing grouped sections: %q", tt.Texts())
-	}
-	if tt.HasText("Find in settings") || tt.HasText("Close") {
-		t.Fatalf("directory has a dialog close/search shell: %q", tt.Texts())
-	}
-	a.navigate("/settings/general")
-	frames(tt)
-	if !a.settingsOpen || a.shownPath() != "/settings/general" {
-		t.Fatalf("section: settings open %v, path %q", a.settingsOpen, a.shownPath())
-	}
-	if !tt.HasText("Back to Settings") || !tt.HasText("Find in settings") {
-		t.Fatalf("section does not have the Settings return/search chrome: %q", tt.Texts())
-	}
-	clickControl(t, tt, "Back to Settings")
-	if a.settingsOpen || a.shownPath() != settingsPath {
-		t.Fatalf("Back to Settings went to %q (open %v)", a.shownPath(), a.settingsOpen)
-	}
-
 	for link, want := range map[string]string{
 		"transcribe":          "/transcribe",
 		"settings/transcribe": "/transcribe",
 		"lab-translate":       "/translate",
 		"settings/tasks":      "/settings/tasks",
 		"settings/sglive":     "/settings/sglive",
-		"settings":            settingsPath,
 	} {
 		a.openURL("voxtnew://" + link)
 		frames(tt)

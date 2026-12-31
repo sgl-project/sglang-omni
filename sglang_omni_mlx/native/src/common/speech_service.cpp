@@ -110,15 +110,6 @@ std::optional<std::string> OptionalText(const Json &object, const char *name,
 
 } // namespace
 
-Json FieldOr(const Json &body, const char *name, Json fallback) {
-  const auto found = body.find(name);
-  if (found == body.end() || found->is_null()) {
-    return fallback;
-  } else {
-    return *found;
-  }
-}
-
 // Note (Minyi Tang): CUDA's CreateSpeechRequest takes null as the default only
 // for the fields it types as optional, and rejects it for the rest.
 Json PresentFieldOr(const Json &body, const char *name, Json fallback) {

@@ -353,7 +353,7 @@ The SGLive in Voxt: an online recognizer that cannot work closes the bar with on
 The SGLive in Voxt: a speech model that does not load closes the bar with one sentence	L	TestSGLiveSpeechModelDoesNotLoad	No real model was broken
 The SGLive in Voxt: an utterance that is not recognized gets a notice, once for each open bar	L	TestSGLiveSpeechFailsLater	The Chinese sentence of the bar is checked in examples/sglive
 The SGLive in Voxt: hears nothing while Voxt records the microphone	L	TestSGLiveHeldByADictation	A note, a task and a try use the same microphone and are not checked one by one
-The SGLive in Voxt: hears nothing while a meeting, subtitles or a voice memo record the microphone	L	TestSGLiveHeldByAMeeting	none
+The SGLive in Voxt: its microphone goes off as a meeting, subtitles or a voice memo begins, and the shortcut turns it on during one	L	TestSGLiveDuringAMeeting	none
 The SGLive in Voxt: hears nothing of a recording that Tab makes another feature's, and its shortcut switches nothing	L	TestSGLiveHeldWhileFeaturesSwitch	The keys that SGLive types are checked in the helper's HotkeyInjectedTests
 The SGLive in Voxt: its shortcut does nothing while a shortcut is recorded	L	TestSGLiveWhileAShortcutIsRecorded	none
 The SGLive in Voxt: its notices show in the voice panel, but never in place of a recording	L	TestSGLiveInTheVoicePanel	none
