@@ -208,6 +208,33 @@ def multiply_add_halves(
     )
 
 
+@dsl_user_op
+def multiply_add_bytes(
+    total: HalfTotal,
+    first: Fragment,
+    second: tuple[cutlass.Uint32, cutlass.Uint32],
+    *,
+    loc: ir.Location | None = None,
+    ip: ir.InsertionPoint | None = None,
+) -> HalfTotal:
+    """total + first @ second on one 16 x 8 x 32 tile of E4M3 fragments, with FP16 sums."""
+    word = cutlass.Uint32.mlir_type
+    result = llvm.inline_asm(
+        llvm.StructType.get_literal([word] * 2),
+        [value.ir_value(loc=loc, ip=ip) for value in (*first, *second, *total)],
+        "mma.sync.aligned.m16n8k32.row.col.f16.e4m3.e4m3.f16 "
+        "{$0, $1}, {$2, $3, $4, $5}, {$6, $7}, {$8, $9};",
+        ",".join(["=r"] * 2 + ["r"] * 8),
+        has_side_effects=True,
+        loc=loc,
+        ip=ip,
+    )
+    return tuple(
+        cutlass.Uint32(llvm.extractvalue(word, result, [index], loc=loc, ip=ip))
+        for index in range(2)
+    )
+
+
 def multiply_tiles(
     fragments: list[Fragment],
     row: cutlass.Pointer,

@@ -243,18 +243,19 @@ V5's content encoder, bridge and WaveNet run on CuTe DSL kernels too, for conten
 
 The first start on a machine compiles the CuTe DSL kernels, which took about a minute on an H200 host. Later starts load them from `gpt_sovits_cute` under `SGLANG_CACHE_DIR`. Each GPU architecture has its own files. Keep that directory on persistent storage when servers run in containers.
 
-The kernels come in four variants:
+The kernels come in five variants:
 
 | Compute capability | GPUs | What the kernels use |
 | --- | --- | --- |
-| 8.x | A100, RTX 30 and 40 series | Multiplies within a warp, sums partly in FP16 |
-| 9.x | H100, H200 | Multiplies across four warps, overlapping launches |
-| 10.x | B200 | Multiplies within a warp, overlapping launches |
-| 12.x | RTX 50 series | Multiplies within a warp, sums partly in FP16, overlapping launches |
+| 8.0 to 8.8 | A100, RTX 30 series | Multiplies within a warp, sums partly in FP16 |
+| 8.9 | RTX 40 series | Multiplies within a warp, sums partly in FP16, FP8 projections for V5 |
+| 9.x | H100, H200 | Multiplies across four warps, overlapping launches, FP8 projections for V5 |
+| 10.x | B200 | Multiplies within a warp, overlapping launches, FP8 projections for V5 |
+| 12.x | RTX 50 series | Multiplies within a warp, sums partly in FP16, overlapping launches, FP8 projections for V5 |
 
 At startup the server reads the number of SMs of the GPU and the shared memory that a block may take, 227 KB on an H200 and 99 KB on a GeForce GPU. It cuts the decode step, the attention of the V2 Pro and V5 content encoders and the V5 flow model into blocks that fit both, so GPUs of the same capability can get different blocks. The cuts were measured on an H200 (132 SMs), an RTX 5090 (170 SMs), an RTX 5060 Ti (36 SMs), an RTX 4090 (128 SMs) and an RTX 4060 Ti (34 SMs). Other GPUs follow the same rules.
 
-The 8.x variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, and the 12.x variant on an RTX 5090 and 5060 Ti. The 10.x variant was only tested on an H200 that ran its kernels without `wgmma`, so its speed on a B200 is not known yet.
+The 8.9 variant has run on an RTX 4090 and 4060 Ti, the 9.x variant on an H200, and the 12.x variant on an RTX 5090 and 5060 Ti. The 8.0 variant was only tested on a newer GPU. The 10.x variant was only tested on an H200 that ran its kernels without `wgmma`, so its speed on a B200 is not known yet.
 
 ## Host CPU idle states
 
@@ -262,7 +263,7 @@ On hosts that let idle cores enter deep C-states such as Intel C6, each wakeup o
 
 ## V5 flow model on CuTe DSL kernels
 
-With float16 on NVIDIA GPUs with compute capability 8.0 or later, CuTe DSL kernels run the V5 flow model in place of the captured block graphs that the next section describes. The two paths share the default steps and guidance and the `--vocoder.factory.block_cache` settings. The FP8 projections of the next section run on H100 and H200 only. The kernels of the other GPUs keep float16.
+With float16 on NVIDIA GPUs with compute capability 8.0 or later, CuTe DSL kernels run the V5 flow model in place of the captured block graphs that the next section describes. The two paths share the default steps and guidance and the `--vocoder.factory.block_cache` settings. From compute capability 8.9 on, they also run the FP8 projections of the next section. The A100 and the RTX 30 series keep float16.
 
 - Sentences of different lengths lie next to each other in tiles of 64 frames, so a batch computes no padding beyond each sentence's last tile. The graphs are captured by the total number of tiles instead of by rows and frames.
 - One CUDA graph embeds the text and places the noise of a chunk. A second one covers all its steps, including the block cache's decisions, which stay on the GPU. The graphs are captured for the default steps and guidance. Other values run the same kernels without a graph.

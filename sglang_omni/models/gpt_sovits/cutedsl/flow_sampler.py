@@ -57,6 +57,7 @@ from sglang_omni.models.gpt_sovits.cutedsl.warp_transformer import (
     BLOCK_OUTPUTS,
     BLOCK_THREADS,
     CHUNK_UNITS,
+    FOLDED_UNITS,
     UNIT_CHANNELS,
     WARP_OUTPUTS,
     WarpLayout,
@@ -70,6 +71,8 @@ from sglang_omni.models.gpt_sovits.sovits_v5.cfm import MIN_GUIDANCE_RATE
 from sglang_omni.models.gpt_sovits.sovits_v5.chunking import NOISE_TEMPERATURE
 from sglang_omni.models.gpt_sovits.sovits_v5.dit import (
     BLOCK_COUNT,
+    FP8_DTYPE,
+    FP8_MAX,
     TEXT_CHANNELS,
     DiffusionTransformer,
     compute_rotary_phases,
@@ -105,6 +108,9 @@ CAPACITIES = (5, 8, 11, 16, 22, 33, 44, 66, 88, 132, 176)
 ANY_TILES = 1 << 30
 # note (XXXXRT666): the SMs of an H200, for which the limits of the layouts below are written.
 MEASURED_PROCESSORS = 132
+# note (XXXXRT666): the attention inputs of V5turbo and V5dev stay below 118 over 1 to 128 steps.
+FP8_INPUT_BOUND = 128
+HALF_SUMMED_INPUTS = FOLDED_UNITS * UNIT_CHANNELS
 LayoutChoice = Layout | WarpLayout | PositionLayout | int
 
 
@@ -131,7 +137,9 @@ class ProductChoice:
         if kernel_target().warpgroup_multiply:
             return self.warpgroup_layouts
         else:
-            return ((ANY_TILES, WarpLayout()),)
+            # note (XXXXRT666): FP8 weights take half the registers, so a warp holds those of twice the outputs. That is 10% faster on a 4090 and 3% on a 5090.
+            part_outputs = 2 * WARP_OUTPUTS if self.product.fp8 else WARP_OUTPUTS
+            return ((ANY_TILES, WarpLayout(part_outputs=part_outputs)),)
 
     def layout(self, tiles: int) -> Layout | WarpLayout:
         return pick_layout(self.layouts, tiles, block_limits())
@@ -251,7 +259,9 @@ def product_host(
             phases,
             parts,
             row_tiles,
+            weight_scale,
             product,
+            layout,
         ).launch(
             grid=(capacity, columns, 1),
             block=(BLOCK_THREADS, 1, 1),
@@ -454,7 +464,8 @@ def compile_product(product: Product, layout: Layout | WarpLayout) -> tvm_ffi.Fu
         # note (XXXXRT666): the bytes of FP8 weights go as pairs too.
         chunk = product.operand_strips, layout.outputs, STRIP_CHANNELS
     else:
-        chunk = CHUNK_UNITS, layout.outputs // UNIT_CHANNELS, 32, STRIP_CHANNELS
+        units = CHUNK_UNITS // 2 if product.fp8 else CHUNK_UNITS
+        chunk = units, layout.outputs // UNIT_CHANNELS, 32, STRIP_CHANNELS
     return compile_host(
         product_host,
         fake_states(product.inputs),
@@ -567,10 +578,18 @@ def compile_settle() -> tvm_ffi.Function:
 
 
 def pack_chunks(weight: torch.Tensor, outputs: int) -> torch.Tensor:
-    """The fragments of [blocks * outputs, inputs] as [blocks, chunks of 64 inputs, units of 16, tiles of 16 outputs, 32, 8]."""
-    fragments = pack_fragments(weight, weight.shape[0])
+    """The fragments of [blocks * outputs, inputs] as [blocks, chunks of 64 inputs, units of 16, tiles of 16 outputs, 32, 8]. FP8 weights have units of 32, whose bytes go as pairs."""
+    chunks = weight.shape[1] // CHUNK_CHANNELS
+    if weight.dtype == FP8_DTYPE:
+        fragments = pack_fragments(weight.view(torch.uint8), weight.shape[0])
+        # note (XXXXRT666): a word holds two bytes of 16 inputs and two of the next 16, as round_to_bytes makes the other operand.
+        halves = fragments.unflatten(1, (-1, 2)).unflatten(4, (4, 2))
+        fragments = halves.permute(0, 1, 3, 4, 2, 5).flatten(3).contiguous()
+        fragments = fragments.view(torch.float16)
+    else:
+        fragments = pack_fragments(weight, weight.shape[0])
     blocks = fragments.unflatten(0, (-1, outputs // UNIT_CHANNELS)).transpose(1, 2)
-    return blocks.unflatten(1, (-1, CHUNK_UNITS)).contiguous()
+    return blocks.unflatten(1, (chunks, -1)).contiguous()
 
 
 class PackedProduct:
@@ -870,11 +889,19 @@ class FlowSampler:
         for block in estimator.transformer_blocks:
             assert block.attn.fused_projection is not None
             weight, bias = block.attn.fused_projection
-            # note (XXXXRT666): mma.sync takes FP8 on some of the GPUs without wgmma only.
-            if block.attn.fp8_projection and kernel_target().warpgroup_multiply:
-                quantized, _, scale = block.attn.fp8_projection
+            if block.attn.fp8_projection and kernel_target().byte_multiply:
+                if kernel_target().warpgroup_multiply:
+                    transposed, _, scale = block.attn.fp8_projection
+                    quantized = transposed.t()
+                else:
+                    # note (XXXXRT666): mma.sync adds FP8 products in FP16, and no sum overflows with this scale. The weights of V5turbo and V5dev still span enough of E4M3 to lose no more than with the largest scale (2.6%).
+                    sums = weight.float().abs().unflatten(1, (-1, HALF_SUMMED_INPUTS))
+                    most = sums.sum(2).amax()
+                    scale = most * FP8_INPUT_BOUND / torch.finfo(torch.float16).max
+                    quantized = (weight.float() / scale).clamp_(-FP8_MAX, FP8_MAX)
+                    quantized = quantized.to(FP8_DTYPE)
                 projection = PackedProduct(
-                    QUERY_KEY_VALUE_FP8, quantized.t(), bias, float(scale)
+                    QUERY_KEY_VALUE_FP8, quantized, bias, float(scale)
                 )
             else:
                 projection = PackedProduct(QUERY_KEY_VALUE, weight, bias)

@@ -16,39 +16,52 @@ RESIDUAL_BRANCHES = 3
 
 @dataclass(frozen=True)
 class KernelTarget:
-    """What the kernels may use on the GPUs of one major compute capability. dependent_launches lets a kernel start before the one ahead of it ends, warpgroup_multiply is wgmma, and half_sums adds short products in FP16, which GeForce GPUs do twice as fast."""
+    """What the kernels may use on the GPUs from one compute capability on. dependent_launches lets a kernel start before the one ahead of it ends, warpgroup_multiply is wgmma, half_sums adds short products in FP16, which GeForce GPUs do twice as fast, and byte_multiply is mma.sync on FP8."""
 
     architecture: str
     dependent_launches: bool
     warpgroup_multiply: bool
     half_sums: bool
+    byte_multiply: bool
 
 
+# note (XXXXRT666): by the oldest compute capability, newest first. Only GPUs of the same major one share a target.
 KERNEL_TARGETS = {
-    8: KernelTarget(
-        architecture="sm_80",
-        dependent_launches=False,
-        warpgroup_multiply=False,
-        half_sums=True,
-    ),
-    9: KernelTarget(
-        architecture="sm_90a",
-        dependent_launches=True,
-        warpgroup_multiply=True,
-        half_sums=False,
-    ),
-    # note (XXXXRT666): FP16 and FP32 sums have not been compared on a B200.
-    10: KernelTarget(
-        architecture="sm_100",
-        dependent_launches=True,
-        warpgroup_multiply=False,
-        half_sums=False,
-    ),
-    12: KernelTarget(
+    (12, 0): KernelTarget(
         architecture="sm_120",
         dependent_launches=True,
         warpgroup_multiply=False,
         half_sums=True,
+        byte_multiply=True,
+    ),
+    # note (XXXXRT666): FP16 and FP32 sums have not been compared on a B200.
+    (10, 0): KernelTarget(
+        architecture="sm_100",
+        dependent_launches=True,
+        warpgroup_multiply=False,
+        half_sums=False,
+        byte_multiply=True,
+    ),
+    (9, 0): KernelTarget(
+        architecture="sm_90a",
+        dependent_launches=True,
+        warpgroup_multiply=True,
+        half_sums=False,
+        byte_multiply=True,
+    ),
+    (8, 9): KernelTarget(
+        architecture="sm_89",
+        dependent_launches=False,
+        warpgroup_multiply=False,
+        half_sums=True,
+        byte_multiply=True,
+    ),
+    (8, 0): KernelTarget(
+        architecture="sm_80",
+        dependent_launches=False,
+        warpgroup_multiply=False,
+        half_sums=True,
+        byte_multiply=False,
     ),
 }
 
@@ -61,20 +74,33 @@ class BlockLimits:
     shared_memory: int
 
 
+def find_target(capability: tuple[int, int]) -> KernelTarget | None:
+    """The newest target that GPUs of this compute capability run."""
+    return next(
+        (
+            target
+            for oldest, target in KERNEL_TARGETS.items()
+            if capability[0] == oldest[0] and capability >= oldest
+        ),
+        None,
+    )
+
+
 @cache
 def supports_cute_dsl(device: torch.device) -> bool:
     return (
         HAS_CUTE_DSL
         and device.type == "cuda"
-        and torch.cuda.get_device_capability(device)[0] in KERNEL_TARGETS
+        and find_target(torch.cuda.get_device_capability(device)) is not None
     )
 
 
 @cache
 def kernel_target() -> KernelTarget:
     """The target of the current device."""
-    major, _ = torch.cuda.get_device_capability()
-    return KERNEL_TARGETS[major]
+    target = find_target(torch.cuda.get_device_capability())
+    assert target is not None
+    return target
 
 
 @cache

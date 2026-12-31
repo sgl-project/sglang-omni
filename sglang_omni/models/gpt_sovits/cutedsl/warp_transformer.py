@@ -48,6 +48,7 @@ from sglang_omni.models.gpt_sovits.cutedsl.transformer import (
     load_late,
     load_window,
     multiply_halves,
+    round_to_bytes,
     row_keys,
     store_attended,
     tile_words,
@@ -61,10 +62,7 @@ BLOCK_WARPS = 4
 SLOTS = 2
 UNIT_CHANNELS = 16
 CHUNK_UNITS = CHUNK_CHANNELS // UNIT_CHANNELS
-# note (XXXXRT666): each of the four warps takes 32 outputs of all 64 tokens.
-WARP_STRIPS = 4
-WARP_OUTPUTS = WARP_STRIPS * STRIP_CHANNELS
-WARP_TILES = WARP_OUTPUTS // UNIT_CHANNELS
+WARP_OUTPUTS = 32
 BLOCK_OUTPUTS = BLOCK_WARPS * WARP_OUTPUTS
 TOKEN_TILES = TILE_TOKENS // 16
 # note (XXXXRT666): FP16 sums take the products of eight units before they are added to the FP32 ones.
@@ -73,10 +71,24 @@ FOLDED_UNITS = 8
 
 @dataclass(frozen=True)
 class WarpLayout:
-    """The one way in which these kernels divide a product, with the outputs that a block takes and those that a part of the sums for the next layer norm is of."""
+    """How the four warps of a block divide a tile by 128 outputs. Each takes part_outputs of them, which are also a part of the sums for the next layer norm: 32 of all 64 tokens, or 64 of half the tokens."""
 
     outputs: int = BLOCK_OUTPUTS
     part_outputs: int = WARP_OUTPUTS
+
+    @property
+    def strips(self) -> int:
+        return self.part_outputs // STRIP_CHANNELS
+
+    @property
+    def columns(self) -> int:
+        """The warps that share the outputs of a token."""
+        return self.outputs // self.part_outputs
+
+    @property
+    def token_tiles(self) -> int:
+        """How many times 16 tokens a warp takes."""
+        return TOKEN_TILES * self.columns // BLOCK_WARPS
 
 
 def load_tile(
@@ -178,9 +190,12 @@ def multiply_tile(
     norms: list[tuple[cutlass.Uint32, cutlass.Uint32]],
     affine: cutlass.Pointer,
     product: Product,
+    layout: WarpLayout,
 ) -> None:
-    """All 64 tokens times the weights of a warp, whose first are in registers. The first chunk is on its way to its slot."""
+    """The tokens of a warp times its weights, whose first are in registers. The first chunk is on its way to its slot. With FP8 a tile takes two units of 16 inputs, which are rounded after the layer norm."""
     thread, _, _ = cute.arch.thread_idx()
+    first_tile = (thread >> 5) // layout.columns * layout.token_tiles
+    joined = 2 if product.fp8 else 1
     for chunk in range(product.chunks):
         await_copies()
         # note (XXXXRT666): after this no warp reads the slot of the chunk before.
@@ -192,25 +207,39 @@ def multiply_tile(
         )
         held = weights.held()
         if chunk + 1 < product.chunks:
-            weights.load((chunk + 1) * CHUNK_UNITS)
+            weights.load((chunk + 1) * weights.ahead)
         else:
             pass
         slot = slots + chunk % SLOTS * PIECE_WORDS
-        for unit in cutlass.range_constexpr(CHUNK_UNITS):
-            for tile in cutlass.range_constexpr(TOKEN_TILES):
-                tokens = load_tile(
-                    slot + (unit * 2 * TILE_TOKENS + tile * 16) * WORDS, TILE_TOKENS
-                )
-                if cutlass.const_expr(product.normalized):
-                    tokens = normalize(
-                        tokens,
-                        norms[tile * 2 : tile * 2 + 2],
-                        affine
-                        + ((chunk * CHUNK_UNITS + unit) * 4 + (thread & 3)) * WORDS,
+        for index in cutlass.range_constexpr(weights.ahead):
+            for tile in cutlass.range_constexpr(layout.token_tiles):
+                operands = []
+                for unit in cutlass.range_constexpr(
+                    index * joined, (index + 1) * joined
+                ):
+                    tokens = load_tile(
+                        slot
+                        + (unit * 2 * TILE_TOKENS + (first_tile + tile) * 16) * WORDS,
+                        TILE_TOKENS,
+                    )
+                    if cutlass.const_expr(product.normalized):
+                        tokens = normalize(
+                            tokens,
+                            norms[tile * 2 : tile * 2 + 2],
+                            affine
+                            + ((chunk * CHUNK_UNITS + unit) * 4 + (thread & 3)) * WORDS,
+                        )
+                    else:
+                        pass
+                    operands.append(tokens)
+                if cutlass.const_expr(product.fp8):
+                    tokens = tuple(
+                        round_to_bytes(low, high)
+                        for low, high in zip(*operands, strict=True)
                     )
                 else:
-                    pass
-                multiply_strips(sums, tile * WARP_STRIPS, tokens, held[unit])
+                    tokens = operands[0]
+                multiply_strips(sums, tile * layout.strips, tokens, held[index])
         if ((chunk + 1) * CHUNK_UNITS % FOLDED_UNITS == 0) | (
             chunk + 1 == product.chunks
         ):
@@ -235,14 +264,18 @@ def warp_product_kernel(
     phases: cute.Tensor,
     parts: cutlass.Int32,
     row_tiles: cutlass.Int32,
+    weight_scale: cutlass.Float32,
     product: cutlass.Constexpr,
+    layout: cutlass.Constexpr,
 ) -> None:
-    """A tile by 128 channels of a product, whose sums for the next layer norm come in parts of 32."""
+    """A tile by 128 channels of a product."""
     release_next()
     thread, _, _ = cute.arch.thread_idx()
     block, column, _ = cute.arch.block_idx()
     group, quad, warp = (thread & 31) >> 2, thread & 3, thread >> 5
-    part = column * BLOCK_WARPS + warp
+    warp_column = warp % layout.columns
+    first_token = warp // layout.columns * layout.token_tiles * 16
+    part = column * layout.columns + warp_column
     slots = shared_array(cutlass.Uint32, SLOTS * PIECE_WORDS)
     late = shared_array(cutlass.Uint32, BLOCK_OUTPUTS // 2)
     affine = shared_array(
@@ -251,17 +284,24 @@ def warp_product_kernel(
     shared_sums = shared_array(
         cutlass.Float32, 4 * TILE_TOKENS * 2 if product.normalized else WORDS
     )
-    totals = tile_sums(TOKEN_TILES * WARP_STRIPS)
-    totals.clear_parts()
-    for strip in cutlass.range_constexpr(WARP_STRIPS):
-        word = (
-            pointer(bias, cutlass.Uint32) + (part * WARP_STRIPS + strip) * WORDS + quad
-        ).load()
-        pair = (low_half(word), high_half(word))
-        for tile in cutlass.range_constexpr(TOKEN_TILES):
-            for index in cutlass.range_constexpr(4):
-                cell = (tile * WARP_STRIPS + strip) * 4 + index
-                totals.totals[cell] = pair[index % 2]
+    totals = tile_sums(layout.token_tiles * layout.strips, fp8=product.fp8)
+    if cutlass.const_expr(product.fp8):
+        # note (XXXXRT666): the sums are scaled at the end, so the bias has to wait.
+        totals.clear()
+        load_late(late, bias, column, BLOCK_OUTPUTS // STRIP_CHANNELS)
+    else:
+        totals.clear_parts()
+        for strip in cutlass.range_constexpr(layout.strips):
+            word = (
+                pointer(bias, cutlass.Uint32)
+                + (part * layout.strips + strip) * WORDS
+                + quad
+            ).load()
+            pair = (low_half(word), high_half(word))
+            for tile in cutlass.range_constexpr(layout.token_tiles):
+                for index in cutlass.range_constexpr(4):
+                    cell = (tile * layout.strips + strip) * 4 + index
+                    totals.totals[cell] = pair[index % 2]
     if cutlass.const_expr(product.ending == Ending.GATED):
         load_late(late, gate, column, BLOCK_OUTPUTS // STRIP_CHANNELS)
     else:
@@ -270,13 +310,13 @@ def warp_product_kernel(
         load_unit_affine(affine, scale, shift, product.inputs)
     else:
         pass
-    block_words = product.inputs * BLOCK_OUTPUTS // 2
+    block_words = product.inputs * BLOCK_OUTPUTS // (4 if product.fp8 else 2)
     weights = weight_stream(
         pointer(weight, cutlass.Uint32) + column * block_words,
-        first_tile=warp * WARP_TILES,
+        first_tile=warp_column * (layout.part_outputs // UNIT_CHANNELS),
         unit_tiles=BLOCK_OUTPUTS // UNIT_CHANNELS,
-        warp_tiles=WARP_TILES,
-        ahead=CHUNK_UNITS,
+        warp_tiles=layout.part_outputs // UNIT_CHANNELS,
+        ahead=CHUNK_UNITS // 2 if product.fp8 else CHUNK_UNITS,
     )
     weights.load(0)
     await_previous()
@@ -293,22 +333,22 @@ def warp_product_kernel(
                 parts,
             )
             cute.arch.sync_threads()
-            for index in cutlass.range_constexpr(2 * TOKEN_TILES):
+            for index in cutlass.range_constexpr(2 * layout.token_tiles):
                 norms.append(
                     token_norm(
-                        shared_sums + (index * 8 + group) * 2,
+                        shared_sums + (first_token + index * 8 + group) * 2,
                         cutlass.Int32(4),
                         product.inputs,
                     )
                 )
         else:
             pass
-        multiply_tile(totals, weights, slots, inputs, norms, affine, product)
-        for index in cutlass.range_constexpr(TOKEN_TILES):
+        multiply_tile(totals, weights, slots, inputs, norms, affine, product, layout)
+        for index in cutlass.range_constexpr(layout.token_tiles):
             finish_product(
                 totals.totals,
-                index * WARP_STRIPS * 4,
-                late + warp * WARP_STRIPS * WORDS,
+                index * layout.strips * 4,
+                late + warp_column * layout.strips * WORDS,
                 hidden,
                 out,
                 sums,
@@ -316,11 +356,11 @@ def warp_product_kernel(
                 phases,
                 tile,
                 row_tiles,
-                cutlass.Float32(1.0),
+                weight_scale,
                 cutlass.Boolean(True),
-                index * 16 + group,
+                first_token + index * 16 + group,
                 part,
-                WARP_STRIPS,
+                layout.strips,
                 product,
             )
     else:
