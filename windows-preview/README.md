@@ -28,9 +28,21 @@ if ($record -cne "$expected  $file`n" -or $actual -cne $expected) { throw 'SHA-2
 3. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
 4. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
 
-The first local CUDA session may spend several minutes compiling kernels. A later run can use the cache. If startup fails, record the time, model and exact error before retrying. A longer self-check does not make the model faster.
+### Hardware compatibility
 
-The CUDA build targets `sm_89`. The test machine had an RTX 4060. Other GPUs remain unverified. Try a CPU option if needed. Online services receive the audio or text you submit. Before using SGLive screen access, close private windows and confirm what you are willing to share with the selected provider.
+Voxt Preview is available for Windows x64. You can install the app, explore its interface and test settings without a dedicated graphics card or a speech model.
+
+For speech recognition, choose a local CPU model, a compatible GPU-accelerated model or a remote speech service.
+
+- **CPU.** X-ASR Zipformer supports local recognition in English and Chinese.
+- **GPU.** CUDA acceleration requires compatible NVIDIA hardware and drivers. See [which CUDA architecture this build targets](BUILD.md#cuda-architecture).
+- **Remote service.** Configure a compatible speech service in Settings.
+
+Local speech models require a separate download. Model availability and performance depend on your system. The first CUDA model load may take several minutes while the runtime compiles and caches kernels. If startup fails, record the time, model and exact error before retrying.
+
+If you encounter a compatibility issue, please [share your results in #7231](https://github.com/sgl-project/sglang-omni/issues/7231).
+
+Online services receive the audio or text you submit. Before using SGLive screen access, close private windows and confirm what you are willing to share with the selected provider.
 
 ## What to try
 
@@ -53,20 +65,32 @@ For Cohere, select a language explicitly when testing non-English speech. Some t
 
 ## Send feedback
 
-[Post feedback in #7231](https://github.com/sgl-project/sglang-omni/issues/7231#issuecomment-new). Copy the template below. Remove names, file paths, tokens, private text and recordings. Include screenshots only after redaction.
+[Post feedback in #7231](https://github.com/sgl-project/sglang-omni/issues/7231#issuecomment-new). Copy the fields that apply to your test. Remove names, file paths, tokens, private text and recordings. Include screenshots only after redaction.
 
 ```text
-Build                 2.2.1-beta.20261231
-Windows version
-GPU, driver and display scale
-Speech model and backend (CPU, CUDA or service)
-Feature and setup (fresh install or previous version)
-Installer message or error code, if any
-Window size or cold / warm time, if relevant
+Release                  voxt-win-v2.2.1-beta.20261231
+Version shown in About
+Windows version and build
+Fresh installation or upgrade
+Previous version, if applicable
+
+Feature being tested
 Steps to reproduce
 Expected result
 Actual result
-Frequency             __ out of __ attempts
+Error message or code, if any
+Frequency                __ out of __ attempts
+
+Optional details
+Device type
+CPU and RAM
+GPU and driver version, if relevant
+Display resolution and scaling, if relevant
+Speech model or service, if applicable
+Recognition backend, if known
+Application used for dictation, if relevant
+
+Additional observations
 ```
 
 ## Update or remove

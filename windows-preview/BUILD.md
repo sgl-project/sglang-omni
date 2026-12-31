@@ -27,13 +27,17 @@ Setup, About, the helper, the installer receipt, Windows file version strings an
 
 - Build commit `aa7c4f829165d96059d89941dc3f1c07288c340b`, tree `cf691bd1ee1447a1de1829337f514e23b5ed3fc5` before the compression patch. The Preview app ID, library, credential namespace and URL scheme remain separate from regular Voxt.
 - MLX 0.32.5 at `fc344c986c4169d99f76b5d95ae6b4a58a359a63` uses seven patches across the [shared](../sglang_omni_mlx/native/scripts/mlx-patches) and [Windows](../sglang_omni_mlx/native/scripts/mlx-patches-windows) directories. The latter includes `wddm-retain-budget.patch` for [MLX #4867](https://github.com/ml-explore/mlx/pull/4867). The packaged `mlx.dll` has SHA-256 `f9d605411589acdea1a34e815e00d0874dca9fce6c64cf4aaf89fb4b3ee4eabd` and contains compiler source paths.
-- The reused native runtime was built on Windows x64, an RTX 4060, Visual Studio 2022, MSVC 14.44.35211.0, CUDA 13.5.1 (nvcc 13.5.79), cuDNN 9.23.2.1 at build time and ONNX Runtime 1.28.2.
+- The reused native runtime was built on Windows x64 using Visual Studio 2022, MSVC 14.44.35211.0, CUDA 13.5.1 (nvcc 13.5.79), cuDNN 9.23.2.1 at build time and ONNX Runtime 1.28.2.
 - Install Git Bash, CMake, Ninja, Go 1.27.5, Python 3, MyGo v0.5.5 and NSIS 3.13.
 - SGLive uses CPython 3.12.16+20261215 with [pinned dependencies](../Voxt/scripts/sglive/requirements-windows.txt). Verify SQLite against the [plugin manifest](../Voxt/third_party/mygo/plugins/sqlite/mygo-plugin.json).
 
+### CUDA architecture
+
+The packaged CUDA runtime was built with the `89-real` architecture target (`sm_89`). This target matters only when you use CUDA acceleration. Compatibility with other GPU architectures requires separate validation. For speech recognition, you can also use a local CPU model or a remote speech service.
+
 ## Prepare the runtimes
 
-Open Git Bash at the checkout root. Set `CUDNN_DIR` to the extracted cuDNN folder. The scripts replace their outputs, so use fresh directories. Set `VP_TMP` to a short writable parent path if needed. The temporary script below selects the tested `89-real` architecture instead of building for several GPUs.
+Open Git Bash at the checkout root. Set `CUDNN_DIR` to the extracted cuDNN folder. The scripts replace their outputs, so use fresh directories. Set `VP_TMP` to a short writable parent path if needed. The temporary script below selects the `89-real` target used for this release.
 
 ```bash
 set -euo pipefail
