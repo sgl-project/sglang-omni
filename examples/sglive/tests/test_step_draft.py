@@ -594,6 +594,27 @@ def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -
     prompt = str(run.bodies[-1])
     assert "The day is Saturday instead, do not submit." in prompt
     assert ("Lunch is ready" in prompt) != accepted
+    # The user is told once the model has said which words it took.
+    verdicts = [
+        (event["accepted"], event["dismissed"])
+        for (event,), _ in run.emit.await_args_list
+        if event["type"] == "speech_verdict"
+    ]
+    correction = "The day is Saturday instead, do not submit."
+    assert verdicts == ([([correction], ["Lunch is ready."])] if accepted else [])
+
+
+def test_the_user_is_told_that_the_model_dismissed_their_words() -> None:
+    run = Run([f"retain none\n{FIRST}", FIRST, "done ok"])
+    run.agent.may_act.speech = TaskSpeech(pending=["Lunch is ready."])
+    asyncio.run(run.answer())
+    run.emit.assert_any_await(
+        {
+            "type": "speech_verdict",
+            "accepted": [],
+            "dismissed": ["Lunch is ready."],
+        }
+    )
 
 
 def test_a_spoken_revision_outlasts_later_background_speech() -> None:

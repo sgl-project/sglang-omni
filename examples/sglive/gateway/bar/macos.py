@@ -32,6 +32,7 @@ from gateway.bar.state import (
     GLASS_OPACITY,
     INPUT_LINES,
     MAX_TEXT_CHARACTERS,
+    PREVIEW_LINES,
     READY,
     TEXT_SIZE,
     BarView,
@@ -46,6 +47,7 @@ from gateway.bar.state import (
     panel_origin,
     reply_view,
     start_reading,
+    without_closed,
 )
 
 MARGIN = 12
@@ -754,7 +756,7 @@ def main() -> None:
     refresh_material()
     panel.drag_start = None
     dock: float | None = None
-    dismissed_revision = -1
+    dismissed_revisions = -1, -1
     reply_timer = ReplyTimer(sys.argv)
     bar_offset_points = growth_points = 0.0
     editing_question_id: int | None = None
@@ -779,8 +781,11 @@ def main() -> None:
         )
 
     def dismiss_box() -> None:
-        nonlocal dismissed_revision
-        dismissed_revision = current_view.assistant_revision
+        nonlocal dismissed_revisions
+        dismissed_revisions = (
+            current_view.assistant_revision,
+            current_view.words_revision,
+        )
 
     def resize_capsule(
         target_screen: AppKit.NSScreen | None = None,
@@ -799,6 +804,14 @@ def main() -> None:
             else ""
         )
         preview.scroll_view.setHidden_(not words)
+        shown = preview.scroll_view.contentView().bounds()
+        end = preview.view.frame().size.height
+        # More words arrive while the user reads the first ones.
+        is_reading = (
+            bool(words)
+            and words != preview.text()
+            and shown.origin.y + shown.size.height < end - 1
+        )
         if words != preview.text():
             preview.view.setString_(words)
             preview.view.setAccessibilityLabel_(words)
@@ -822,11 +835,15 @@ def main() -> None:
             growth_points = input_height - LINE_POINTS
         elif words:
             padding = bar_points(12)
-            lines = max(
-                1, int((screen_frame[3] / 2 - BAR_HEIGHT - padding) / LINE_POINTS)
+            growth_points = (
+                preview.fit(max(1, width - 2 * inset), min(PREVIEW_LINES, half_screen))
+                + padding
             )
-            growth_points = preview.fit(max(1, width - 2 * inset), lines) + padding
             preview.move(inset, padding)
+            if is_reading:
+                preview.view.scrollPoint_(shown.origin)
+            else:
+                pass
         else:
             growth_points = 0.0
         row_bottom = growth_points if words else 0
@@ -1054,11 +1071,7 @@ def main() -> None:
             return
         else:
             pass
-        brief = (
-            current_view.brief
-            if preview.scroll_view.isHidden()
-            else current_view.preview_status
-        )
+        brief = current_view.brief
         style_button(
             status_button,
             brief,
@@ -1389,12 +1402,10 @@ def main() -> None:
             else:
                 pass
             is_question = current_view.question_id is not None
-            is_open = current_view.interactive and (
-                is_question or current_view.assistant_revision != dismissed_revision
-            )
+            is_open = current_view.interactive
             # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
             view = held_view(
-                current_view,
+                without_closed(current_view, dismissed_revisions),
                 task_box.is_in_hand(),
                 reply_box.placed[0] if reply_box.is_in_hand() else None,
             )
@@ -1420,7 +1431,7 @@ def main() -> None:
             if content is not None:
                 task_box.show(
                     content,
-                    current_view.assistant_revision,
+                    current_view.assistant_revision + current_view.words_revision,
                     not is_question,
                     capsule,
                     visible_frame(panel.screen() or AppKit.NSScreen.mainScreen()),

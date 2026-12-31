@@ -649,7 +649,7 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
         session.event(
             {"type": "assistant_message", "kind": "progress", "text": "甲：检查中"}
         )
-        assert session.box.show.call_args.args[0].text == "甲：检查中"
+        assert session.box.show.call_args.args[0].text == "整理报告\n\n甲：检查中"
         assert session.frame.size.width == 515 and session.frame.size.height == 55
         session.box.hide.reset_mock()
         session.now += 1000
@@ -661,7 +661,9 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
         session.box.hide.assert_called()
         session.box.show.assert_not_called()
         session.event({"type": "done", "answer": "报告好了。"})
-        assert session.box.show.call_args.args[0].text == "甲：检查中\n\n报告好了。"
+        assert session.box.show.call_args.args[0].text == (
+            "整理报告\n\n甲：检查中\n\n报告好了。"
+        )
 
     session.run(scenario)
 
@@ -694,7 +696,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         text, point, capsule, others = session.step.show.call_args.args
         assert (text, point) == ("步骤 1 · ✓ 点击 发送", (500, 9))
         assert capsule == (*session.origin(), 508, 48) and others == ()
-        session.box.hide.assert_called()
+        assert session.box.show.call_args.args[0].text == "整理报告"
         content, _, can_close, _, screen, point, _, box_id = (
             session.reply.show.call_args.args
         )
@@ -706,13 +708,16 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         assert content.text == "甲：好了\n\n哪份？" and content.needs and not can_close
         preview = preview_of(session.content.subviews()[1])
         session.event({"type": "speech_started"})
-        for words, partial in (("第二", True), ("第二份", False)):
-            session.event({"type": "user_text", "text": words, "partial": partial})
+        for words in ("第二", "第二份"):
+            session.event({"type": "speech_preview", "text": words})
             assert not preview.isHidden() and preview.documentView().string() == words
-        session.event({"type": "question_answered", "id": 2})
-        assert not preview.isHidden()
-        session.event({"type": "question_answered", "id": 1})
+        session.event({"type": "speech_stopped"})
+        session.event({"type": "user_text", "text": "第二份", "partial": False})
         assert preview.isHidden()
+        session.event({"type": "question_answered", "id": 2})
+        assert session.box.show.call_args.args[0].text.endswith("第二份")
+        session.event({"type": "question_answered", "id": 1})
+        assert session.box.show.call_args.args[0].text == "整理报告"
         session.event({"type": "done", "answer": "报告好了。"})
         assert session.step.show.call_args.args[0] == ""
         assert session.reply.show.call_args.args[0].text == "甲：好了\n\n报告好了。"
@@ -775,10 +780,12 @@ def test_the_native_caption_changes_its_window_at_the_release(
         for event in events:
             session.event(event)
 
-    def check(shown: Mock, hidden: Mock) -> None:
-        shown.show.assert_called()
+    def check(shown: Mock, other: Mock) -> None:
         shown.hide.assert_not_called()
-        hidden.show.assert_not_called()
+        assert "甲：好了" in shown.show.call_args.args[0].text
+        # The words of the user stay over the capsule.
+        for call in other.show.call_args_list:
+            assert other is session.box and "甲：好了" not in call.args[0].text
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
@@ -824,7 +831,10 @@ def test_a_native_failure_can_be_read_in_the_caption(
             pass
         session.event({"type": "done", "status": "stuck", "answer": "Stuck: no way"})
         shown = session.reply if has_acted else session.box
-        assert shown.show.call_args.args[0].text == "任务遇到阻碍 · Stuck: no way"
+        request = "" if has_acted else "整理报告\n\n"
+        assert shown.show.call_args.args[0].text == (
+            f"{request}任务遇到阻碍 · Stuck: no way"
+        )
         capsule = session.content.subviews()[1]
         titles = [
             str(view.attributedTitle().string())
@@ -895,16 +905,16 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
         session.event({"type": "pointer_unlock", "id": 1})
         assert document.string() == text
         session.event({"type": "speech_stopped"})
-        assert document.string() == text
-        session.event({"type": "task", "text": text, "route": "look"})
         assert scroll.isHidden() and card.isHidden()
+        assert session.box.show.call_args.args[0].text == text
+        session.event({"type": "task", "text": text, "route": "look"})
         assert capsule.frame().size == (508, 48)
         assert session.origin() == (100, 200)
         session.event(
             {"type": "assistant_message", "kind": "progress", "text": "甲：已核对"}
         )
         progress, _, _, occupied = session.box.show.call_args.args[:4]
-        assert progress.text == "甲：已核对"
+        assert progress.text == f"{text}\n\n甲：已核对"
         assert occupied[3] == AppKit.NSMaxY(capsule.frame())
 
     session.run(scenario)
@@ -943,9 +953,13 @@ def test_words_during_a_task_appear_below_the_status_line(monkeypatch, text):
         session.event({"type": "speech_started"})
         for words, partial in [("进度", True), ("进度怎么样", False)]:
             session.event({"type": "user_text", "text": words, "partial": partial})
-            assert layout() == (before[0], before[1] + 32, before[2])
             assert card.isHidden()
-            assert preview_of(capsule).documentView().string() == words
+            if partial:
+                assert layout() == (before[0], before[1] + 32, before[2])
+                assert preview_of(capsule).documentView().string() == words
+            else:
+                assert layout() == before
+                assert session.box.show.call_args.args[0].text.endswith(words)
             assert status.attributedTitle().string() not in ("", words)
             if partial:
                 session.event({"type": "speech_stopped"})
@@ -1050,7 +1064,8 @@ def test_mac_transcription_survives_the_line_limit_and_display_change(
 
     def scenario() -> None:
         session.event({"type": "session_state", "connected": True})
-        session.event({"type": "user_text", "text": text})
+        session.event({"type": "speech_started"})
+        session.event({"type": "speech_preview", "text": text})
         card, capsule, close = session.content.subviews()
         scroll = preview_of(capsule)
         assert card.isHidden() and not scroll.isHidden()
@@ -1073,6 +1088,7 @@ def test_mac_transcription_survives_the_line_limit_and_display_change(
         assert scroll.isHidden()
         session.controls.cancel_editing()
         assert not scroll.isHidden() and scroll.documentView().string() == text
+        session.event({"type": "speech_stopped"})
         session.event({"type": "task", "text": text, "route": "look"})
         assert scroll.isHidden() and card.isHidden()
         assert capsule.frame().size.height == 48
@@ -1725,5 +1741,32 @@ def test_drag_to_top_keeps_the_docked_edge_while_speaking(
                 assert AppKit.NSMidX(session.frame) == 720
             else:
                 assert AppKit.NSMaxX(session.frame) == 1440 - bar_macos.MARGIN
+
+    session.run(scenario)
+
+
+def test_live_words_scroll_after_six_lines_and_stay_where_the_user_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+
+    def say(count: int) -> None:
+        text = "\n".join(f"第 {number} 行" for number in range(count))
+        session.event({"type": "speech_preview", "text": text})
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "speech_started"})
+        scroll = preview_of(session.content.subviews()[1])
+        say(6)
+        height = scroll.frame().size.height
+        assert not scroll.hasVerticalScroller()
+        say(12)
+        assert scroll.hasVerticalScroller() and scroll.frame().size.height == height
+        # The newest words are in sight, until the user goes back to the first ones.
+        assert scroll.contentView().bounds().origin.y == height
+        scroll.documentView().scrollPoint_((0, 0))
+        say(13)
+        assert scroll.contentView().bounds().origin.y == 0
 
     session.run(scenario)

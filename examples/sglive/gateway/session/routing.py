@@ -1896,7 +1896,7 @@ class Routing:
             is_command = not (from_text or from_offer or answer_only)
             known = instant(text)
             polishing = (
-                asyncio.create_task(self.polish(text))
+                asyncio.create_task(self.polish_routed(text))
                 if POLISH
                 and is_command
                 and (known is None or known["action"] in ("type_text", "look"))
@@ -2704,6 +2704,13 @@ class Routing:
             return text
         self.record("polish_ms", (time.perf_counter() - started) * 1000)
         return cleaned.strip() or text
+
+    async def polish_routed(self, text: str) -> str:
+        """Polishes words that the router reads at the same time, and says which of the two the user still waits for."""
+        await self.broadcast({"type": "phase", "phase": "polishing"})
+        cleaned = await self.polish(text)
+        await self.broadcast({"type": "phase", "phase": "routing"})
+        return cleaned
 
     def look_head(self, entries: list[str] | None = None) -> str:
         """The part of look_task that is known before the user has said anything."""

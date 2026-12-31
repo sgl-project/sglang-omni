@@ -134,6 +134,8 @@ class TaskSpeech:
     pending: list[str] = field(default_factory=list)
     shown: list[str] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+    # The words that the last reply took as corrections and those that it dismissed, until the user is told.
+    verdict: tuple[list[str], list[str]] | None = None
 
     def reset_clicks(self) -> None:
         self.click_label = ""
@@ -310,6 +312,7 @@ class TaskSpeech:
         if first == "retain none":
             self.revised_choice = False
             self.check_progress = False
+            self.verdict = [], list(self.shown)
             self.shown.clear()
             return True
         elif not first.startswith(("retain [", 'retain "')):
@@ -352,6 +355,10 @@ class TaskSpeech:
             pass
         self.revised_choice = bool(selected) and self.total is None
         self.check_progress &= self.revised_choice
-        self.corrections.extend(words for words in self.shown if words in selected)
+        accepted = [words for words in self.shown if words in selected]
+        self.verdict = accepted, [
+            words for words in self.shown if words not in selected
+        ]
+        self.corrections.extend(accepted)
         self.shown.clear()
         return False

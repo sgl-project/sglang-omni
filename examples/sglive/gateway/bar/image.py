@@ -23,6 +23,7 @@ from gateway.bar.state import (
     PHASE_COLORS,
     PILL_HEIGHT,
     PILL_WIDTH,
+    PREVIEW_LINES,
     STEP_HEIGHT,
     STEP_WIDTH,
     TEXT_SIZE,
@@ -268,20 +269,18 @@ def command_line_height(scale: float, fonts: BarFonts) -> int:
 def command_lines(
     view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
 ) -> list[str]:
-    """The whole request, or as much of it as fits in half of the height there is."""
-    if not view.command:
+    """The newest lines of what the user is saying. The capsule on Windows does not scroll."""
+    if not view.preview:
         return []
     else:
         width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
-        lines = wrapped_lines(view.command, fonts.body, width)
+        lines = wrapped_lines(view.preview, fonts.body, width)
     if max_height is not None:
-        room = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
+        half = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
+        room = min(PREVIEW_LINES, half)
     else:
-        room = len(lines)
-    if len(lines) > room:
-        return [*lines[: room - 1], fit(lines[room - 1] + "…", fonts.body, width)]
-    else:
-        return lines
+        room = PREVIEW_LINES
+    return lines[-room:]
 
 
 def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:

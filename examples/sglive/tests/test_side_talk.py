@@ -3683,3 +3683,31 @@ def test_decision_configuration_reaches_native_judgment_entry_points(
     assert "to_agent" not in judge.await_args_list[3].kwargs
     assert judge.await_args_list[-1].kwargs["resume_question"]
     assert route.await_args.args[1:3] == (routing.EXECUTOR_URL, routing.EXECUTOR_MODEL)
+
+
+@pytest.mark.parametrize("has_bar", [True, False])
+def test_the_bar_shows_the_words_of_a_request_while_they_are_said(
+    monkeypatch: pytest.MonkeyPatch, has_bar: bool
+) -> None:
+    """Without a task nothing was read before the first pause, so the bar said no more than that it listens."""
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            samples = []
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                samples.append(options.get("sample"))
+                return "check the first three"
+
+            gateway.transcribe = transcribe
+            gateway.bar = Mock() if has_bar else None
+            await keep_talking(gateway, seconds=2.0)
+            shown = [event["text"] for event in client.of("speech_preview")]
+            if has_bar:
+                assert shown and set(shown) == {"check the first three"}
+            else:
+                # Nobody would see it, so the recognizer is left alone.
+                assert shown == samples == []
+            assert not client.of("speech_stopped") and not client.of("user_text")
+
+    asyncio.run(run())
