@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"runtime"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
@@ -30,7 +31,7 @@ func onboardingPermission(translator *i18n.Translator, state permission.State, a
 func buildOnboardingPermissions(translator *i18n.Translator, input onboardingViewStateInput) onboardingPermissionsViewState {
 	microphone := onboardingPermission(translator, input.PermissionMic, proto.PermissionMicrophone)
 	speech := onboardingPermission(translator, input.PermissionSpeech, proto.PermissionSpeechRecognition)
-	access := onboardingPermissionRowViewState{Code: "denied", Text: translator.T("Not allowed"), CanAsk: true, CanOpen: true, AskAction: proto.PermissionAccessibility, AskTooltip: translator.T("Adds Voxt to the list in System Settings")}
+	access := onboardingPermissionRowViewState{Code: "denied", Text: translator.T("Not allowed"), CanAsk: true, CanOpen: true, AskAction: proto.PermissionAccessibility, AskTooltip: translator.T("Open System Settings")}
 	if input.PermissionAccess {
 		access.Code, access.Text, access.OK, access.CanAsk, access.CanOpen = "granted", translator.T("Allowed"), true, false, false
 	}
@@ -48,7 +49,7 @@ func buildOnboardingPermissions(translator *i18n.Translator, input onboardingVie
 func buildOnboardingMore(translator *i18n.Translator, input onboardingViewStateInput) onboardingMoreViewState {
 	state := onboardingMoreViewState{}
 	current := settings.PresetOf(input.Settings.Features)
-	for _, preset := range settings.Presets {
+	for _, preset := range offeredPresets(runtime.GOOS, current) {
 		state.PresetOptions = append(state.PresetOptions, onboardingOptionViewState{ID: preset, Label: presetTitleFor(translator, preset)})
 	}
 	if current == "" {
@@ -56,7 +57,7 @@ func buildOnboardingMore(translator *i18n.Translator, input onboardingViewStateI
 	}
 	state.PresetSelected = presetTitleFor(translator, current)
 	state.PresetAbout = presetAboutFor(translator, current)
-	if current == settings.PresetFn {
+	if current == settings.PresetFn && runtime.GOOS != "windows" {
 		state.PresetWarnings = []string{
 			translator.T("Auralink uses fn too, so while it runs, both apps react to these keys."),
 			translator.T("macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard."),

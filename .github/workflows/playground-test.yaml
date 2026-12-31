@@ -3,11 +3,16 @@ name: Playground Test
 on:
   pull_request:
     # A pull request that changes only the MLX path is tested by Mac CI and Voxt CI.
-    paths-ignore:
-      - "sglang_omni_mlx/**"
-      - "Voxt/**"
-      - ".github/workflows/mac-ci.yaml"
-      - ".github/workflows/voxt*.yaml"
+    paths:
+      - "**"
+      - "!sglang_omni_mlx/**"
+      - "!Voxt/**"
+      - "!.github/workflows/mac-ci.yaml"
+      - "!.github/workflows/voxt*.yaml"
+      # The gateway plays these recordings too.
+      - "Voxt/internal/sglive/testdata/**"
+      - "Voxt/scripts/sglive/requirements.in"
+      - "Voxt/scripts/sglive/requirements-windows.in"
   workflow_dispatch:
 
 concurrency:
@@ -21,9 +26,26 @@ jobs:
   playback-test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      run_browser_guards: ${{ steps.browser_scope.outputs.run_browser_guards }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check whether SGLive browser guard tests apply
+        id: browser_scope
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_browser_guards=true" >> "${GITHUB_OUTPUT}"
+          elif ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "run_browser_guards=true" >> "${GITHUB_OUTPUT}"
+          elif git diff --quiet HEAD^1 HEAD -- examples/sglive/ .github/workflows/playground-test.yaml; then
+            echo "run_browser_guards=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_browser_guards=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -47,8 +69,79 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Test SGLive request ids
+      - name: Test SGLive client requests and gateway sessions
+        working-directory: examples/sglive
+        shell: bash
+        run: |
+          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub pytest
+          gateway_tests=(tests/test_gateway_stop.py)
+          if [[ "${{ steps.browser_scope.outputs.run_browser_guards }}" == "true" ]]; then
+            pip install pytest-asyncio
+            gateway_tests=(
+              tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
+              tests/test_router_*.py tests/test_dictation_*.py
+            )
+            # The check and lines suites launch Chromium, which this job does not install.
+            for executor_test in tests/test_executor_*.py; do
+              case "$executor_test" in
+                tests/test_executor_check.py|tests/test_executor_lines.py) continue ;;
+              esac
+              gateway_tests+=("$executor_test")
+            done
+          fi
+          python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
+            tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \
+            tests/test_shipped_packages.py tests/test_turn_timeline.py \
+            tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py
+
+  sglive-browser-guards:
+    needs: [playback-test]
+    if: needs.playback-test.outputs.run_browser_guards == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SGLive browser guard dependencies
+        id: sglive_deps
+        run: |
+          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub pytest
+          playwright_version=$(python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")
+          echo "playwright_version=${playwright_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Playwright Chromium browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.sglive_deps.outputs.playwright_version }}
+
+      - name: Install Playwright Chromium for SGLive browser guard tests
+        run: |
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+
+          with sync_playwright() as playwright:
+              browser = playwright.chromium.launch()
+              browser.close()
+          PY
+
+      - name: Test SGLive browser confirm guards and stop release
         working-directory: examples/sglive
         run: |
-          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic pytest
-          python -m pytest tests/test_request_ids.py
+          set -o pipefail
+          log_file="${RUNNER_TEMP}/sglive-browser-guards.log"
+          python -m pytest -rs tests/test_confirm_guards.py tests/test_release_on_stop.py tests/test_notes.py \
+            tests/test_executor_check.py tests/test_step_draft.py tests/test_speculate.py \
+            tests/test_page_list.py | tee "${log_file}"
+          python -m pytest -rs tests/test_browser_observation.py -k zoom | tee -a "${log_file}"
+          if grep -Fq "no Chromium for Playwright" "${log_file}"; then
+            echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."
+            exit 1
+          fi

@@ -18,10 +18,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // newFirstRunApp is the app as a newcomer opens Tasks: no DeepSeek
-// Harness, no key, not told, no shortcut. What tasks post waits in a
+// Harness, no API key, default shortcut. What tasks post waits in a
 // queue the test runs (drain).
 func newFirstRunApp(t *testing.T) (*app, *firstRunRig) {
 	t.Helper()
@@ -79,10 +80,11 @@ func blockTexts(view tasksViewState) []string {
 func TestTasksFirstRun(t *testing.T) {
 	a, r := newFirstRunApp(t)
 	view := a.tasksPageModel(time.Now())
-	if want := []string{"Install the DeepSeek Harness app for tasks (377 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
+	if want := []string{"Install the DeepSeek Harness app for tasks (376 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
-	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
+	wantHint := "Press " + uitext.HotkeyText(settings.DefaultTask) + " in any app and speak, or type here."
+	if len(view.Examples) != 4 || view.NoKeys || view.Hint != wantHint || view.Settings != "Task folder: ~/Voxt Tasks" {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 
@@ -273,7 +275,7 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}{
 		{"0.2.3", harness.ErrDesktopOld},
 		{"0.3.0-rc.1", harness.ErrDesktopOld},
-		{"0.3.1", harness.ErrDesktopUnknown},
+		{"unknown", harness.ErrDesktopUnknown},
 		{harness.DesktopVersion, harness.ErrDesktopInvalid}, // missing launcher
 	} {
 		version(tc.version)
@@ -292,14 +294,14 @@ func TestTasksDesktopRuntime(t *testing.T) {
 		t.Fatalf("runtime after update: %q, %v", got, err)
 	}
 	a.keys = &memKeys{m: map[string]string{"llm.deepseek": "sk-test"}}
-	cfg, err := a.taskConfig(a.ownTasksDir(), false, a.prefs.Features.TaskModel)
+	cfg, err := a.taskConfig(a.ownTasksDir(), a.prefs.Features.TaskModel)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.newTaskRun = nil
 	run := a.taskRunFor(cfg)
 	t.Cleanup(run.Close)
-	if err := run.SayWithBackup("hello", "", ""); err != nil {
+	if err := run.SayWithBackup("hello", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	timeout := time.After(15 * time.Second)
@@ -330,17 +332,19 @@ func TestTasksDesktopRuntime(t *testing.T) {
 	}
 }
 
-func TestTasksExperimentalSwitch(t *testing.T) {
+// Tasks shows from the first launch, with no switch in the window; the
+// settings file can leave it out.
+func TestTasksShowsByDefault(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.findHarness = func() (string, error) { return "/dsh", nil }
-	a.setTaskKeys("RightShift")
+	a.saveKeys(hotkey.Task, 0, "RightShift")
 	check := func(on bool) {
 		t.Helper()
 		frames(tt)
 		if a.settings.Get().Features.TasksOn != on || a.pageHidden(tasksPath) == on {
 			t.Fatalf("Tasks switch and sidebar disagree, want enabled=%t", on)
 		}
-		for _, id := range []string{"go/tasks", "go/settings/tasks"} {
+		for _, id := range []string{"go/tasks"} {
 			if slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == id }) != on {
 				t.Fatalf("%s visibility, want %t", id, on)
 			}
@@ -350,81 +354,28 @@ func TestTasksExperimentalSwitch(t *testing.T) {
 			t.Fatalf("task shortcut registration, want %t", on)
 		}
 	}
-	a.navigate("/settings/experimental")
-	check(false)
-	toggle := func() {
-		t.Helper()
-		if err := tt.ClickControl("Tasks with DeepSeek Harness"); err != nil {
-			t.Fatal(err)
-		}
-		frames(tt)
-	}
-	toggle()
 	check(true)
-	click(t, tt, "Open Tasks")
+	a.navigate("/settings/experiments")
+	frames(tt)
+	if _, ok := tt.Find("Sessions"); !ok || a.shownPath() != "/settings/experiments" {
+		t.Fatalf("Experiments: %q", tt.Texts())
+	}
+	a.navigate("/home")
+	click(t, tt, "Vocode")
 	if a.shownPath() != tasksPath {
-		t.Fatal("could not start setup from Experimental")
+		t.Fatal("could not start setup from the sidebar")
 	}
 	view := a.tasksPageModel(time.Now())
 	if view.Hint == "" || view.Settings != "Task folder: "+homeShort(a.tasksDir(), a.homeDir) {
 		t.Fatalf("show the shortcut only in the composer: %q, %q", view.Hint, view.Settings)
 	}
-	a.navigate("/settings/experimental")
-	frames(tt)
-	toggle()
+	setTasksOn(a, false)
 	check(false)
-	if a.router.Path() == tasksPath || a.prefs.Features.Task.Keys != "RightShift" {
-		t.Fatal("disabling Tasks must leave the page and keep the shortcut preference")
+	if a.prefs.Features.Task.Keys != "RightShift" {
+		t.Fatal("without Tasks the shortcut's preference is lost")
 	}
-	toggle()
-	check(true)
-	tt.SetSize(windowWidth, 2400)
-	a.navigate("/settings/general")
-	frames(tt)
-	for _, on := range []bool{false, true} {
-		if r, ok := tt.Find("Shown features"); ok {
-			tt.Scroll(windowWidth/2, 1200, 0, r.Y-600)
-			frames(tt)
-		}
-		if err := tt.ClickControl("Show Tasks"); err != nil {
-			t.Fatal(err)
-		}
-		check(on)
-		if a.experimentalSettingsModel().TasksOn != on || slices.Contains(a.prefs.Features.Hidden, "tasks") {
-			t.Fatal("General and Experimental must use the same Tasks preference")
-		}
-	}
-}
-
-func TestTasksCannotHidePendingWork(t *testing.T) {
-	a, tt, _ := newTasksApp(t)
-	item := send(t, a, tt, "check the report")
-	a.setFeatureShown("tasks", false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy || !a.generalSettingsModel().TasksBusy {
-		t.Fatal("hid a running task")
-	}
-	run := item.run.(*fakeTask)
-	run.services = []harness.Service{{Name: "node", PID: 4101}}
-	answer(a, item, "done")
-	a.setTasksOn(false)
-	if !a.prefs.Features.TasksOn || !a.experimentalSettingsModel().TasksBusy {
-		t.Fatal("hid the stop button while the task's service was still running")
-	}
-	click(t, tt, "Stop process 4101")
-	a.setTasksOn(false)
-	if a.prefs.Features.TasksOn || len(run.services) != 0 {
-		t.Fatal("could not turn off Tasks after stopping the service")
-	}
-	a.setTasksOn(true)
-	if a.task(item.id) != item {
-		t.Fatal("toggling Tasks lost history")
-	}
-	run.services = []harness.Service{{Name: "node", PID: 4102}}
-	a.checkTaskServices(item.id, nil)
-	run.services = nil
-	a.settingsShown("/experimental")
-	if a.tasksBusy() {
-		t.Fatal("a service that already exited blocked the switch")
+	if a.navigate(tasksPath); a.shownPath() != "/home" {
+		t.Fatalf("the hidden page opens %s", a.shownPath())
 	}
 }
 
@@ -444,7 +395,7 @@ func TestTaskKeyReturnsToDraft(t *testing.T) {
 		t.Error("the floating panel did not bring the key dialog forward")
 	}
 	frames(tt)
-	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "Tasks · deepseek-flash") ||
+	if !has(tt, "API key") || !has(tt, "Get a key") || !has(tt, "For Vocode") ||
 		slices.Contains(tt.Texts(), "Address") || slices.Contains(tt.Texts(), "Model") || slices.Contains(tt.Texts(), "Test connection") {
 		t.Error("Tasks should offer just the key, without the language model editor")
 	}
@@ -485,7 +436,7 @@ func TestTaskKeyKeepsLanguageModelSettings(t *testing.T) {
 	custom := settings.Provider{ID: taskKeyProvider, Model: "my-model", Endpoint: "https://example.org/v1"}
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{custom} })
 	a.fixTask("", taskFixKey)
-	if !has(tt, "DeepSeek in Language models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
+	if !has(tt, "DeepSeek in Models shares this key. Check its custom address before replacing the key.") || slices.Contains(tt.AccessLabels(), "Remove saved key") {
 		t.Fatal("missing shared key warning or offered key deletion")
 	}
 	a.provDlg.key = "replacement"
@@ -522,11 +473,11 @@ func TestTasksResetAndResume(t *testing.T) {
 		t.Fatal("reset hid a busy task")
 	}
 	answer(a, item, "done")
-	a.setTasksOn(false)
+	setTasksOn(a, false)
 	if item.run != nil {
 		t.Fatal("disabled feature retained dsh")
 	}
-	a.setTasksOn(true)
+	setTasksOn(a, true)
 	a.updateSettings(func(s *settings.Settings) { s.Features.TaskTold = false })
 	a.continueTask(item.id)
 	if item.run != nil || item.sending {
@@ -552,7 +503,7 @@ func TestResetWhileTasksActive(t *testing.T) {
 	}
 	click(t, tt, "Stop process 4402")
 	a.resetSettings()
-	if a.prefs.Features.TasksOn || item.run != nil || !slices.Contains(run.did, "close") {
+	if !a.prefs.Features.TasksOn || item.run != nil || !slices.Contains(run.did, "close") {
 		t.Fatal("reset did not close idle process")
 	}
 }
@@ -617,12 +568,16 @@ func checkNewerDesktop(t *testing.T, system bool) {
 		}
 		return bin
 	}
-	write(shared, "0.3.1")
+	newer := write(shared, "1.0.0")
+	if got, err := a.harnessBinary(); got != newer || err != nil {
+		t.Fatalf("newer shared desktop: %q, %v", got, err)
+	}
+	write(shared, "unknown")
 	a.tasksShown()
 	r.drain(func() bool { return a.tasks.setup.lookupErr == harness.ErrDesktopUnknown })
 	b := a.tasksPageModel(time.Now()).Blocks[0]
 	if b.Action != taskFixCompatible {
-		t.Fatalf("newer desktop: %+v", b)
+		t.Fatalf("unknown desktop: %+v", b)
 	}
 	old := installHarness
 	t.Cleanup(func() { installHarness = old })

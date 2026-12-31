@@ -22,6 +22,14 @@ FRAMES_BY_SLICES = (4, 3, 2, 2, 1, 1, 1, 1, 1)
 IMAGE_CAPABILITIES = Capabilities(
     input_modalities=("audio", "image"), image_frames_per_unit=FRAMES_BY_SLICES
 )
+RECOVERY_CAPABILITIES = Capabilities(
+    interaction="turn_based",
+    turn_control=("server_vad", None),
+    output_modalities=("text", "audio"),
+    max_granted_modalities=2,
+    supports_priority_output_control=True,
+    supports_tentative_barge_in=True,
+)
 REFERENCE = {"media_type": "audio/wav", "data": wav_reference()}
 DELEGATE_TOOL: JsonObject = {
     "type": "function",
@@ -67,6 +75,8 @@ def test_empty_update_grants_deployment_defaults() -> None:
     assert granted["native_full_duplex"] is True
     assert granted["client_commit"] is False
     assert granted["supports_priority_output_control"] is False
+    assert granted["supports_tentative_barge_in"] is False
+    assert "tentative_barge_in" not in granted
     assert granted["native_unit_ms"] == 20
     assert granted["microturn_ms"] is None
     assert granted["limits"] == asdict(limits)
@@ -153,6 +163,84 @@ def test_priority_output_control_is_explicit_and_admission_only() -> None:
             config,
             "OPEN",
             {"sglang": {"priority_output_control": False}},
+        )
+    assert exc_info.value.code == "invalid_state"
+
+
+def test_tentative_barge_in_is_opt_in_and_requires_admission_support() -> None:
+    negotiation = build_negotiation(RECOVERY_CAPABILITIES)
+    config, granted = negotiation.negotiate(
+        {},
+        "CREATED",
+        {
+            "output_modalities": ["audio"],
+            "sglang": {
+                "priority_output_control": True,
+                "tentative_barge_in": True,
+            },
+        },
+    )
+
+    assert config["sglang"]["tentative_barge_in"] is True
+    assert granted["supports_tentative_barge_in"] is True
+    assert "tentative_barge_in" not in granted
+
+    with pytest.raises(ProtocolError) as exc_info:
+        build_negotiation().negotiate(
+            {}, "CREATED", {"sglang": {"tentative_barge_in": True}}
+        )
+    assert (exc_info.value.code, exc_info.value.param) == (
+        "not_applicable",
+        "session.sglang.tentative_barge_in",
+    )
+
+    for patch, message in (
+        (
+            {
+                "output_modalities": ["audio"],
+                "sglang": {"tentative_barge_in": True},
+            },
+            "tentative barge-in requires priority output control",
+        ),
+        (
+            {
+                "output_modalities": ["text"],
+                "sglang": {
+                    "priority_output_control": True,
+                    "tentative_barge_in": True,
+                },
+            },
+            "tentative barge-in requires granted audio output",
+        ),
+    ):
+        with pytest.raises(ProtocolError, match=message) as exc_info:
+            negotiation.negotiate({}, "CREATED", patch)
+        assert (exc_info.value.code, exc_info.value.param) == (
+            "invalid_request",
+            "session.sglang.tentative_barge_in",
+        )
+
+
+def test_tentative_barge_in_freezes_turn_detection_after_admission() -> None:
+    negotiation = build_negotiation(RECOVERY_CAPABILITIES)
+    config, _ = negotiation.negotiate(
+        {},
+        "CREATED",
+        {
+            "output_modalities": ["audio"],
+            "audio": {"input": {"turn_detection": {"type": "server_vad"}}},
+            "sglang": {
+                "priority_output_control": True,
+                "tentative_barge_in": True,
+            },
+        },
+    )
+
+    with pytest.raises(ProtocolError) as exc_info:
+        negotiation.negotiate(
+            config,
+            "OPEN",
+            {"audio": {"input": {"turn_detection": None}}},
         )
     assert exc_info.value.code == "invalid_state"
 
@@ -309,7 +397,7 @@ def test_open_session_merges_patch_into_current_configuration() -> None:
         ("max_new_tokens_per_unit", 0),
         ("talker_temperature", -1.0),
         ("talker_top_k", 0),
-        ("length_penalty", 1.1),
+        ("length_penalty", 0.0),
     ],
 )
 def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
@@ -322,6 +410,17 @@ def test_invalid_sampling_is_rejected(field: str, value: JsonValue) -> None:
         "invalid_request",
         f"session.sglang.sampling.{field}",
     )
+
+
+def test_length_penalty_above_zero_is_accepted_when_declared() -> None:
+    capabilities = Capabilities(sampling_parameters=("length_penalty",))
+
+    config, granted = build_negotiation(capabilities).negotiate(
+        {}, "CREATED", {"sglang": {"sampling": {"length_penalty": 1.1}}}
+    )
+
+    assert config["sglang"]["sampling"] == {"length_penalty": 1.1}
+    assert granted["sampling_parameters"] == ["length_penalty"]
 
 
 @pytest.mark.parametrize(

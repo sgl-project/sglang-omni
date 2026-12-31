@@ -59,6 +59,57 @@ mx::array StackRows(const std::vector<mx::array> &rows) {
   return mx::concatenate(padded, 0);
 }
 
+// Causal attention of queries [batch, heads, length, head_dim] over keys and
+// values [batch, kv_heads, key_count, head_dim], over the newest window_size
+// positions when it is positive. mask is this row's in every layer without a
+// window, made by the first.
+mx::array CausalAttention(const mx::array &queries, const mx::array &keys,
+                          const mx::array &values, float scale, int window_size,
+                          [[maybe_unused]] std::optional<mx::array> &mask) {
+  const int length = queries.shape(2);
+#ifdef __APPLE__
+  return mx::fast::scaled_dot_product_attention(
+      queries, keys, values, scale, window_size,
+      length > 1 || window_size > 0 ? "causal" : "");
+#else
+  if (window_size > 0) {
+    return mx::fast::scaled_dot_product_attention(queries, keys, values, scale,
+                                                  window_size, "causal");
+  } else {
+  }
+  // Note (XXXXRT666): without cuDNN, MLX on CUDA runs attention as separate
+  // operations: it makes the causal mask again in each layer and multiplies
+  // grouped queries through lists of pointers. Here the queries that share a
+  // key head form one matrix, and the first product also scales and masks, so
+  // a decode round of MOSS launches 814 kernels instead of 1039. Launching them
+  // is most of its time, which fell from 7.6 to 6.8 ms on an H200.
+  const int batch = queries.shape(0);
+  const int kv_head_count = keys.shape(1);
+  const int key_count = keys.shape(2);
+  const int group_size = queries.shape(1) / kv_head_count;
+  const int query_count = group_size * length;
+  if (!mask.has_value()) {
+    const mx::array query_positions = mx::add(
+        mx::remainder(mx::arange(query_count, mx::int32), mx::array(length)),
+        mx::array(key_count - length));
+    mask = mx::where(
+        mx::greater_equal(mx::expand_dims(query_positions, 1),
+                          mx::expand_dims(mx::arange(key_count, mx::int32), 0)),
+        mx::array(0.0f, queries.dtype()),
+        mx::array(mx::finfo(queries.dtype()).min, queries.dtype()));
+  } else {
+  }
+  const mx::array scores = mx::addmm(
+      mx::broadcast_to(*mask, {batch, kv_head_count, query_count, key_count}),
+      mx::reshape(queries,
+                  {batch, kv_head_count, query_count, queries.shape(3)}),
+      mx::swapaxes(keys, -1, -2), scale);
+  return mx::reshape(
+      mx::matmul(mx::softmax(scores, -1, /*precise=*/true), values),
+      queries.shape());
+#endif
+}
+
 } // namespace
 
 BatchedKVCache::BatchedKVCache(
@@ -180,9 +231,11 @@ mx::array Qwen3Decoder::AttentionOutputAndMlp(const mx::array &x,
               prefix + ".mlp.down_proj"));
 }
 
-mx::array Qwen3Decoder::Layer(
-    const mx::array &x, int layer, const std::vector<int> &row_lengths,
-    const std::vector<std::vector<KVCache> *> &row_caches) const {
+mx::array
+Qwen3Decoder::Layer(const mx::array &x, int layer,
+                    const std::vector<int> &row_lengths,
+                    const std::vector<std::vector<KVCache> *> &row_caches,
+                    std::vector<std::optional<mx::array>> &row_masks) const {
   const std::string prefix = Name("layers." + std::to_string(layer));
   const mx::array normed = ProjectionInput(x, prefix + ".input_layernorm");
   const mx::array queries = Queries(normed, prefix);
@@ -203,10 +256,9 @@ mx::array Qwen3Decoder::Layer(
   const auto filled = AppendRows(keys, values, layer, row_lengths, row_caches);
   std::vector<mx::array> attended;
   for (size_t row = 0; row < row_lengths.size(); ++row) {
-    attended.push_back(mx::fast::scaled_dot_product_attention(
-        row_queries[row], filled[row].first, filled[row].second,
-        AttentionScale(), /*window_size=*/-1,
-        row_lengths[row] > 1 ? "causal" : ""));
+    attended.push_back(CausalAttention(row_queries[row], filled[row].first,
+                                       filled[row].second, AttentionScale(),
+                                       config_.sliding_window, row_masks[row]));
   }
   return AttentionOutputAndMlp(x, mx::concatenate(attended, 2), prefix);
 }
@@ -223,13 +275,14 @@ mx::array Qwen3Decoder::Forward(const mx::array &embeddings,
   const bool is_prefill = embeddings.shape(1) > kSingleGraphTokens;
   const std::vector<int> row_lengths = {embeddings.shape(1)};
   const std::vector<std::vector<KVCache> *> row_caches = {&caches};
+  std::vector<std::optional<mx::array>> row_masks(1);
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
       captured->push_back(hidden);
     } else {
     }
     const mx::array layer_input = hidden;
-    hidden = Layer(hidden, layer, row_lengths, row_caches);
+    hidden = Layer(hidden, layer, row_lengths, row_caches, row_masks);
     if (is_prefill) {
       mx::async_eval(hidden);
       mx::eval(layer_input);
@@ -252,12 +305,13 @@ Qwen3Decoder::ForwardRows(const mx::array &embeddings,
                           const std::vector<int> &capture_layers,
                           std::vector<mx::array> *captured) const {
   mx::array hidden = embeddings;
+  std::vector<std::optional<mx::array>> row_masks(row_lengths.size());
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     if (std::count(capture_layers.begin(), capture_layers.end(), layer) > 0) {
       captured->push_back(hidden);
     } else {
     }
-    hidden = Layer(hidden, layer, row_lengths, row_caches);
+    hidden = Layer(hidden, layer, row_lengths, row_caches, row_masks);
   }
   return hidden;
 }
@@ -313,12 +367,15 @@ void Qwen3Decoder::AppendKeysValuesRows(
   }
 }
 
+mx::array Qwen3Decoder::Normalize(const mx::array &hidden_states) const {
+  return checkpoint_.RmsNorm(hidden_states, Name("norm"), config_.rms_norm_eps);
+}
+
 mx::array Qwen3Decoder::LastLogits(const mx::array &hidden_states) const {
   const int length = hidden_states.shape(1);
-  const mx::array last = checkpoint_.RmsNorm(
+  const mx::array last = Normalize(
       mx::slice(hidden_states, {0, length - 1, 0},
-                {hidden_states.shape(0), length, hidden_states.shape(2)}),
-      Name("norm"), config_.rms_norm_eps);
+                {hidden_states.shape(0), length, hidden_states.shape(2)}));
   const mx::array logits = OutputProjection(last);
   return mx::reshape(logits, {logits.shape(-1)});
 }
@@ -330,8 +387,7 @@ mx::array Qwen3Decoder::Rotated(const mx::array &heads,
 }
 
 mx::array Qwen3Decoder::Logits(const mx::array &hidden_states) const {
-  const mx::array logits = OutputProjection(
-      checkpoint_.RmsNorm(hidden_states, Name("norm"), config_.rms_norm_eps));
+  const mx::array logits = OutputProjection(Normalize(hidden_states));
   return mx::reshape(logits, {hidden_states.shape(1), logits.shape(-1)});
 }
 
@@ -430,20 +486,62 @@ mx::array Qwen3Decoder::DecodeBatch(const mx::array &embeddings,
   for (int layer = 0; layer < config_.num_hidden_layers; ++layer) {
     hidden = BatchLayer(hidden, layer, caches[layer], offsets, mask);
   }
-  const mx::array normed =
-      checkpoint_.RmsNorm(hidden, Name("norm"), config_.rms_norm_eps);
+  const mx::array normed = Normalize(hidden);
   const mx::array logits = OutputProjection(normed);
   return mx::reshape(logits, {logits.shape(0), logits.shape(-1)});
 }
 
+GuessedPrefill Qwen3Decoder::PrefillWithGuesses(
+    const mx::array &embeddings, const std::vector<int> &guessed_ids,
+    std::vector<KVCache> &caches, RepetitionPenalty &repetition_penalty,
+    const std::function<bool(int)> &commit,
+    const std::vector<int> &capture_layers, std::vector<mx::array> *captured,
+    const std::atomic<bool> *cancel) const {
+  const int prompt_count = embeddings.shape(1);
+  const int guessed_count = static_cast<int>(guessed_ids.size());
+  if (guessed_count == 0) {
+    return {0, false,
+            mx::argmax(LastLogits(Forward(embeddings, caches, capture_layers,
+                                          captured, cancel)))};
+  } else {
+  }
+  // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits of the
+  // prompt's last position and of each guess check them.
+  const mx::array guesses(guessed_ids.data(), {guessed_count}, mx::int32);
+  const mx::array hidden = Forward(
+      mx::concatenate(
+          {embeddings, EmbedTokens(mx::reshape(guesses, {1, guessed_count}))},
+          1),
+      caches, capture_layers, captured, cancel);
+  const mx::array predicted = mx::argmax(
+      repetition_penalty.Apply(
+          Logits(mx::slice(hidden, {0, prompt_count - 1, 0},
+                           {1, prompt_count + guessed_count, hidden.shape(2)})),
+          guesses),
+      -1);
+  mx::eval(predicted);
+  const uint32_t *predicted_ids = predicted.data<uint32_t>();
+  int accepted_count = 0;
+  bool finished = false;
+  while (!finished && accepted_count < guessed_count &&
+         static_cast<int>(predicted_ids[accepted_count]) ==
+             guessed_ids[accepted_count]) {
+    finished = commit(guessed_ids[accepted_count]);
+    ++accepted_count;
+  }
+  repetition_penalty.Record(mx::slice(guesses, {0}, {accepted_count}));
+  for (KVCache &cache : caches) {
+    cache.Trim(guessed_count - accepted_count);
+  }
+  return {accepted_count, finished, mx::take(predicted, accepted_count, 0)};
+}
+
 void Qwen3Decoder::DecodePlain(
     mx::array &next_token, std::vector<KVCache> &caches,
-    float repetition_penalty, const std::function<bool(int)> &commit,
-    const std::atomic<bool> &cancel, const std::vector<int> &capture_layers,
+    RepetitionPenalty &repetition_penalty,
+    const std::function<bool(int)> &commit, const std::atomic<bool> &cancel,
+    const std::vector<int> &capture_layers,
     std::vector<std::vector<mx::array>> *captured) const {
-  // Note (Minyi Tang): only generated tokens are penalized, as on CUDA; the
-  // scales stay lazy so penalizing adds no host sync to the queued step.
-  mx::array penalty_by_token_id = mx::ones({config_.vocab_size}, mx::float32);
   bool finished = false;
   while (!finished) {
     if (cancel.load()) {
@@ -454,27 +552,21 @@ void Qwen3Decoder::DecodePlain(
     // Note (Jiaxin Deng): queue the next step before reading this token, so
     // the GPU decodes while the stop rules are checked.
     const mx::array embeddings = EmbedTokens(mx::reshape(token, {1, 1}));
-    mx::array logits = LastLogits(
+    const mx::array logits = LastLogits(
         Forward(embeddings, caches, capture_layers,
                 captured == nullptr ? nullptr : &captured->emplace_back()));
-    if (repetition_penalty != 1.0f) {
-      penalty_by_token_id =
-          mx::put_along_axis(penalty_by_token_id, mx::reshape(token, {1}),
-                             mx::array(repetition_penalty), 0);
-      logits = mx::astype(logits, mx::float32);
-      logits = mx::where(mx::less(logits, mx::array(0.0f)),
-                         mx::multiply(logits, penalty_by_token_id),
-                         mx::divide(logits, penalty_by_token_id));
-    } else {
-    }
-    next_token = mx::argmax(logits);
+    // Note (Minyi Tang): only generated tokens are penalized, as on CUDA; the
+    // penalty stays lazy so it adds no host sync to the queued step.
+    repetition_penalty.Record(mx::reshape(token, {1}));
+    next_token = mx::argmax(repetition_penalty.Apply(logits));
     mx::async_eval({next_token});
     finished = commit(static_cast<int>(token.item<uint32_t>()));
   }
 }
 
 std::vector<KVCache> Qwen3Decoder::NewCaches() const {
-  return std::vector<KVCache>(config_.num_hidden_layers);
+  return std::vector<KVCache>(config_.num_hidden_layers,
+                              KVCache(config_.sliding_window));
 }
 
 } // namespace omni_common

@@ -118,8 +118,8 @@ func TestLogsHover(t *testing.T) {
 	x, y := lineAt(t, tt, 2)
 	tt.Move(x, y)
 	frames(tt)
-	if got := rowFill(t, tt, 2); !near(got, k.Hover) {
-		t.Errorf("hovered row %v, want %v (plain %v)", got, k.Hover, plain)
+	if got := rowFill(t, tt, 2); !near(got, k.RowHover.Over(k.Bg)) {
+		t.Errorf("hovered row %v, want %v (plain %v)", got, k.RowHover, plain)
 	}
 	if got := rowFill(t, tt, 3); got != plain {
 		t.Errorf("the row below lit too: %v", got)
@@ -127,7 +127,7 @@ func TestLogsHover(t *testing.T) {
 	x, y = lineAt(t, tt, 4)
 	tt.Move(x, y)
 	frames(tt)
-	if rowFill(t, tt, 2) != plain || !near(rowFill(t, tt, 4), k.Hover) {
+	if rowFill(t, tt, 2) != plain || !near(rowFill(t, tt, 4), k.RowHover.Over(k.Bg)) {
 		t.Error("the hover did not follow the pointer")
 	}
 }
@@ -165,7 +165,7 @@ func TestLogsShiftAndCmd(t *testing.T) {
 	}
 	tt.Move(0, 0) // off the rows
 	frames(tt)
-	if got, want := rowFill(t, tt, 4), k.Selected.Over(k.Bg); got == plain || !near(got, want) {
+	if got, want := rowFill(t, tt, 4), k.AccentSoft.Over(k.Bg); got == plain || !near(got, want) {
 		t.Errorf("selected row %v, want %v", got, want)
 	}
 	// ⌘ takes one out and adds another.

@@ -164,6 +164,7 @@ def build_talker(device: torch.device) -> Qwen3TTSTalker:
         talker.predictor_k_cache.device
     )
     talker.predictor_rope_stores_kv = False
+    talker.frame_state = None
     talker.predictor_fused_layers = None
     talker.predictor_cutedsl_layers = None
     talker.output_codes = torch.zeros(
@@ -1159,7 +1160,7 @@ def test_a_declared_disable_also_drops_the_reference_encoder_buckets(
         lambda **kwargs: contexts.append(kwargs),
     )
 
-    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=0)
+    builder = Qwen3TtsEngineBuilder(leading_silence_mask_frames=0, async_decode=False)
     builder.dtype = "bfloat16"
     builder.before_memory_pool(
         model_worker=SimpleNamespace(model_runner=SimpleNamespace(model=FakeTalker())),
@@ -1773,12 +1774,17 @@ def test_startup_capture_builds_the_ladder_for_both_sampled_signatures():
         (bucket, *mixed) for bucket in BUCKETS if bucket >= 2
     }
 
-    assert talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0) == len(
-        expected_keys
-    )
+    assert talker.capture_predictor_graphs(
+        do_sample=True, top_k=5, top_p=1.0, semantic_top_k=50
+    ) == len(expected_keys)
     assert set(talker.predictor_graphs) == expected_keys
     assert talker.predictor_graph_startup_count == len(expected_keys)
-    assert talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0) == 0
+    assert (
+        talker.capture_predictor_graphs(
+            do_sample=True, top_k=5, top_p=1.0, semantic_top_k=50
+        )
+        == 0
+    )
     assert talker.predictor_graph_startup_count == len(expected_keys)
 
     for batch_size in BUCKETS:
@@ -1806,7 +1812,9 @@ def test_startup_set_stays_outside_the_lazy_capture_budget(
     device = torch.device("cuda")
     talker = build_talker(device)
     monkeypatch.setattr(sglang_model_module, "_PREDICTOR_GRAPH_MAX_LAZY_KEYS", 1)
-    startup = talker.capture_predictor_graphs(do_sample=True, top_k=5, top_p=1.0)
+    startup = talker.capture_predictor_graphs(
+        do_sample=True, top_k=5, top_p=1.0, semantic_top_k=50
+    )
     assert startup > 1
     layer0, hidden, positions = step_inputs(2, device)
 
@@ -1850,7 +1858,9 @@ def test_startup_capture_failure_raises_and_restores_state(
     )
 
     with pytest.raises(RuntimeError, match="simulated capture failure"):
-        talker.capture_predictor_graphs(do_sample=True, top_k=8, top_p=1.0)
+        talker.capture_predictor_graphs(
+            do_sample=True, top_k=8, top_p=1.0, semantic_top_k=50
+        )
 
     assert not talker.predictor_graphs
     assert talker.sub_batch_size == 0
@@ -1894,7 +1904,9 @@ def test_signature_rule_is_shared_by_batch_and_startup_paths(
             expected = {("argmax", 0, False, False, False)}
         talker.predictor_graphs.clear()
         startup_keys.clear()
-        talker.capture_predictor_graphs(do_sample=dosample, top_k=top_k, top_p=top_p)
+        talker.capture_predictor_graphs(
+            do_sample=dosample, top_k=top_k, top_p=top_p, semantic_top_k=50
+        )
         assert {key[1:] for key in startup_keys} == expected, (dosample, top_k, top_p)
 
     talker.prepare_decode_buffers(

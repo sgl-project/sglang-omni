@@ -1,16 +1,14 @@
 # SGLive
 
-Talk to your computer: you speak, an agent looks at the screen and operates a browser or the real macOS or Windows desktop, and
-you can change your mind or stop it at any time by voice. Speech recognition, intent routing and the optional
-full-duplex front are served by sglang-omni / SGLang; the screen executor takes any OpenAI-compatible vision model or a
-Claude model.
+Talk to your computer: you speak, an agent looks at the screen and operates a browser or the real macOS or Windows desktop, and you can change your mind or stop it at any time by voice. Speech recognition, intent routing, optional voice replies and the optional full-duplex front are served by sglang-omni / SGLang; the screen executor takes any OpenAI-compatible vision model or a Claude model.
 
 ```
  mic ─► web client ─ws─► gateway ─┬─► Qwen3-ASR       /v1/audio/transcriptions (what the user said)
- screen, captions ◄──────────────┤ ├─► Qwen3.8-27B     /v1/chat/completions     (intent routing, fast path)
-                                  │ ├─► vision model    screenshot (+ UI tree)  → action lines (--vision-model)
-                                  │ ├─► MiniCPM-o 4.5   /v1/realtime             (optional full-duplex front, --front-ws)
-                                  │ └─► Playwright Chromium (fresh profile), or the desktop with --desktop
+ screen, captions, audio ◄────────┼─► Qwen3.8-27B     /v1/chat/completions     (intent routing, fast path)
+                                  ├─► vision model    screenshot (+ UI tree)  → action lines (--vision-model)
+                                  ├─► Qwen3-TTS       /v1/audio/speech         (optional voice replies, --tts-base-url)
+                                  ├─► MiniCPM-o 4.5   /v1/realtime             (optional full-duplex front, --front-ws)
+                                  └─► Playwright Chromium (fresh profile), or the desktop with --desktop
 ```
 
 The cascade is the point: every stage is a separate OpenAI-compatible endpoint, so swapping a model is a config change.
@@ -29,12 +27,18 @@ model `wilsonzheng0327/Qwen3-ASR-1.7B-dflash` that Qwen3-ASR-1.7B loads by defau
 Gateway and client, from this folder, on the machine whose screen should be operated:
 
 ```bash
-pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic
+pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" "websockets>=15" pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub
 playwright install chromium
 python -m gateway      # then open http://127.0.0.1:8900
 ```
 
-Use **暂停预览** to pause this page's screen preview and **恢复预览** to resume it. Pausing the preview does not stop the agent or prevent it from reading the screen.
+The first start downloads a 28 MB speaker model from Hugging Face in the background, so that other people in the room do not change a task. Without a connection SGLive works as usual and listens to everybody.
+
+While a task runs, SGLive listens to the person who asked for it by voice and to those who changed it. Longer speech of others is ignored unless it names SGLive (小助手) or is a clear stop, such as "stop" or "停下来". Nobody has to record their voice first, and voices are only kept in memory. A voice cannot be told from less than a second of speech, so a short "stop" or "yes" counts whoever says it. A task that was typed listens to everybody.
+
+The page is in Chinese or English. It follows the browser's language until you choose **中文** or **English** at the top, which also works in the middle of a task.
+
+Use **Pause preview** (**暂停预览**) to pause this page's screen preview and **Resume preview** (**恢复预览**) to resume it. Pausing the preview does not stop the agent or prevent it from reading the screen.
 
 WebSocket clients receive previews by default. Send `{"type":"hello","frames":false}` to opt out on this connection, or `true` to resume. A frame already in flight can still arrive. When nobody needs previews, the gateway skips preview screenshots and tab titles. The vision executor and the optional voice front still get the screenshots they need.
 
@@ -58,42 +62,65 @@ max_steps: 40
 vocabulary: SGLang, SGLive, vLLM
 ```
 
-A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`) and the experimental switches written as `NAME=1` below are read from the environment; nothing else is.
+Semantic judgments can use a separate model and endpoint through `--decision-model` and `--decision-base-url`. See [model settings](docs/settings.md#models) for credentials and reasoning.
 
-* `--executor-base-url`, `--executor-model`: the router and fast path (default Qwen3.8-27B on :28903).
-  For a Claude router, pass `--executor-base-url https://api.anthropic.com/v1`, a `claude-*` model as `--executor-model`, and set
-  `EXECUTOR_API_KEY` to the Anthropic key; the router then omits `temperature`, which that endpoint rejects, and
-  `priority`, which is for an SGLang server.
-* Set `EXECUTOR_API_KEY` to the raw token if the Chat Completions server requires Bearer authentication. Both the router and the screenshot executor use it for requests to `--executor-base-url` in line and tools modes. Leave it unset for servers without authentication. ASR, realtime and the Anthropic SDK use separate connections.
-* `--vision-model`: the screenshot executor. A `claude-*` name uses the Anthropic API (`ANTHROPIC_API_KEY`); anything else
-  goes to `--vision-base-url`. Defaults to `--executor-model`.
-* `--vision-base-url`, `VISION_API_KEY`: a separate Chat Completions server for the screenshot executor, so the vision model can run on another host than the router. `--vision-base-url` defaults to `--executor-base-url`; `VISION_API_KEY` is used only when the two differ, otherwise `EXECUTOR_API_KEY` applies.
-* `--vision-reasoning`: a `reasoning_effort` (for example `low`) for a reasoning vision model. It replaces the thinking switch in the request and adds 2000 to `max_tokens`, since the thinking shares that budget. Unset by default, which leaves thinking on at DeepSeek's hosted API; `none` turns it off there and keeps the larger limit, which a long typed text needs.
-* `--executor-reasoning`: the same for `--executor-model`, on the requests that carry no screenshot: the router and the `LISTEN_AHEAD` check, whose `max_tokens` does not grow with `none`. Set it to `none` when DeepSeek's hosted API serves the router, which otherwise thinks before every route.
-* Set `EXPLICIT_CLICK_COUNT=1` to let the router request an explicit total of identical clicks or ordered click groups (off by default). Totals and group widths range from 2 to `--max-steps`. The executor matches ordered coordinates and model-provided names in the same tab or desktop window. For desktop `click #N`, it matches the role and native handle within the window, even when the label or button size changes. Without a handle it matches role and bounds, so resizing can reset the count and a replacement in the same place can look identical. Changes to the URL within a tab or to the page's live button text do not reset the count. Only successfully dispatched clicks advance it. Skipped inputs do not count. Failed or uncertain dispatches cancel the count. Reaching the total stops the request even if the application ignored a click. It never generates clicks. Only repeated single clicks can defer the no-effect stop. A wrong count may cut a task short or delay loop detection.
-  With `LISTEN_AHEAD=1`, an accepted draft bypasses the router result, so the executor gets no `click_count` and cannot enforce the requested total for that utterance.
-* The router accepts Chat Completions `message.tool_calls` and Qwen XML. Multiple routing calls or a length-limited reply fall back to `look`.
-* Set `SGLIVE_CLICK_SEQUENCE_HINT=1` to report consecutive rounds of identical ordered clicks within a request. From the third round the model sees the count. A round must involve two or more distinct positions. Multiple complete rounds in a reply count separately. The count is appended to existing feedback, including `NO EFFECT` and `SMALL CHANGE`. Refreshing the macOS controls alone preserves the count. Only byte-identical consecutive screenshots trigger extra guidance about possible stalls and requested repeats. Background animation can hide a stall. The count describes inputs already executed. It cannot interrupt a reply in progress, enforce a requested limit, or determine task success. Off by default.
-* Pass `--executor-style tools` for a vision model that streams function calls. The executor assembles argument fragments by index and pairs each result with its call ID. Coordinates accept numbers or numeric strings. Desktop clicks can omit the element description. The default executor still uses action lines.
-* Set `SGLIVE_REVIEW_REPEAT=1` to review a possible repeat on the second step of a request (off by default). For OpenAI-compatible line mode with multi-image support, a reply starting with the first click sequence or its final click is discarded before dispatch. If the first reply contains complete identical rounds such as A B A B, the next A B is enough to trigger review. An explicitly expected group keeps its requested width. The next step uses a fresh screen and before/after crops around the last click. This costs one extra model request within the step limit and may delay an intentional repeat. The model can still choose to repeat. Tools mode and the Claude SDK are unchanged.
-* Set `EXECUTOR_PREFILL=1` to prefill a screenshot while a click settles. In browser mode, in line style, with a non-Claude model, the executor sends an early frame with the next step's prompt and `max_tokens=1`. If the next step sends the same frame, it reuses its KV cache. When SGLang's `/v1/loads` shows other requests, nothing is sent, because on a busy server a prefill slows every session down.
-* Set `EXECUTOR_DRAFT=1` with `EXECUTOR_PREFILL=1` to let that request write its whole reply. The next step uses the finished reply only if it would send exactly the same request, with every action check and confirmation unchanged. The step's `action` and `done` events then carry `drafted`, and `cached_tokens` is the drafted request's own count, so it is low on a hit.
-* Set `LISTEN_PREFILL=1` to prefill the current screen and session text while the user speaks, so the first screenshot step mostly prefills the new words. It serves microphone requests in browser mode and line style, and only when `--vision-base-url` is a loopback or private address, so a hosted endpoint never gets these requests. Each new frame costs up to two extra image requests, and none are sent while the server has other requests. At most 12 are sent per utterance, and a request with a 0.6 s pause in it, or a correction, is more than one utterance. The gateway does not start with both this and `LISTEN_AHEAD=1`. A server with a small Mamba state pool may gain nothing.
-* Pass `--executor-notes` for requests that need facts from several pages or desktop windows. In line style, the executor can write `note TEXT` before it leaves a page or window, and every later step of the request shows all notes. The first `tab`, `goto` or `open` away from a page or window without a note is held once to ask for one, which can cost one extra step. On the desktop, a click or shortcut that already switched windows is reported next to the notes instead, so the model can go back. Notes last for one request.
-* Pass `--desktop` to operate the Mac or Windows desktop. See [Desktop setup](#desktop-setup) for permissions and additional dependencies.
-* `--asr-base-url`, `--asr-model`, `--front-ws` (off by default), `--start-url`, `--vocabulary` (names the recognizer tends to
-  mangle), `--headed` to watch the browser window (with the status bar of [Desktop setup](#desktop-setup)), `--dump-dir` to keep screenshots and the action log, `CLICK_MARK=1` to leave a ring on the page where the last click landed (browser mode),
-  `--vad-trace <file>` to log the microphone level and each transcript, with every utterance sent to ASR saved as a WAV
-  in an `utterances/` folder beside it, never deleted.
-* `--session-log-dir`: the folder for the session logs of browser mode (default `results/sessions` in this folder). Set it when the gateway runs from a folder that must not change, such as a signed Mac app.
-* `--vad-rms` (500): how loud a microphone chunk must be to count as speech. When the microphone has gone 12 s without a 0.6 s pause below it, usually because people talk nearby, speech must also be 8 times as loud as the quietest moments of those 12 s to start and 3 times to continue, so that the talkers do not hold the agent. One loud voice next to you, such as a video, and loud typing still count as your speech.
-* Set `SPECULATE=1` to start the first screenshot step while the router decides. It acts only when the route is `look` on a finished utterance and is discarded otherwise, at the cost of one extra executor request per discarded utterance.
-* Set `LISTEN_AHEAD=1` (browser mode only) to draft the first step from partial transcripts while the user is still talking. The draft runs once the utterance ends if it still matches the final transcript and the page; a step that could submit, send or delete never runs from a draft. Use it together with `SPECULATE=1`: alone, the first action comes sooner but the whole task takes longer. It needs about 1.6x the model calls of `SPECULATE=1` per voice request, and a speech recognizer that serves requests concurrently: with one that takes them one at a time, a partial still running when the user stops delays the final transcript.
+A launch argument wins over the file. A misspelled name stops the start. API keys (`EXECUTOR_API_KEY`, `DECISION_API_KEY`, `VISION_API_KEY`, `ANTHROPIC_API_KEY`, `TTS_API_KEY`) and the experimental switches written as `NAME=1` in [docs/settings.md](docs/settings.md) are read from the environment; nothing else is.
+
+What each setting does: [docs/settings.md](docs/settings.md)
+
+To run speech recognition and the router on an Apple-silicon Mac, see [docs/local-mac.md](docs/local-mac.md).
+
+Once the microphone is on, the page lists the microphones and speakers and remembers your choice. If the chosen microphone delivers no sound at all for 3 s, for example because the browser's default is a virtual device, the page says so and names it. The speaker applies to spoken replies (`--front-ws` or `--tts-base-url`); its list is hidden in a browser that cannot choose one.
+
+While SGLive works on a screen task, try saying “SGLive, what is 17 plus 26?” or “小助手，两个小时是多少分钟？”.
+If the router treats the question as unrelated to the task, SGLive can show a short answer while the task continues.
+A separate request sends just the question to the router model, without the screen, task history or tools.
+The answer appears as text only so the microphone cannot pick it up as a reply to a confirmation.
+A new utterance cancels a pending answer. Confirmations and clarification questions take precedence.
 
 Without a microphone: `python tests/voice_run.py ws://127.0.0.1:8900/ws <wav dir> form_confirm` plays recorded
 utterances at real-time pace (`tests/make_wavs.py` synthesizes them with a Qwen3-TTS server). It prints the latency from the end of speech to the first action, and with `CDP_PORT` set to the gateway's `--cdp-port`, `form_confirm`, `form_interrupt_stop`, `wiki` and `wiki_interrupt` end with `RESULT PASS` or `FAIL` read from the page. Start a new gateway for every judged run: the page and the latency samples of an earlier run stay in it.
 
 To compare executors on a task with one right answer at every step, start the gateway with `--cdp-port 9222` and run `CDP_PORT=9222 python tests/minesweeper_run.py ws://127.0.0.1:8900/ws 0 solo`. Close the web client first: the session memory is cleared only when no client is connected, so with it open the next game's model reads the clicks of the last one. The script plays one of three fixed Minesweeper boards (`0` easy, `1` medium, `2` hard), either alone (`solo`) or one requested cell at a time (`guided`, which leaves out the reasoning), and prints the first wrong click and whether the model chose the wrong cell or missed the one it named, the distance from the cell's centre, the time of each step and `RESULT PASS` or `FAIL`.
+
+Adaptive WAIT (`EXECUTOR_EVENT_DRIVEN=1`), Executor Draft (`--draft-steps`), routing speculation (`--speculate`), Listen Prefill (`LISTEN_PREFILL=1`) and Listen Ahead (`LISTEN_AHEAD=1`) are independently configurable within their supported modes. Listen Prefill can warm the multimodal prefix while the user speaks. An eligible Listen Ahead partial takes over further speculative work for that utterance. Short utterances without an eligible partial can still reuse the warmed prefix.
+
+Normal Voxt launches use persistent ScreenCaptureKit, AX batching and valid native observation reuse. Post-action Draft is enabled by default. Adaptive WAIT, Listen Prefill and Listen-Ahead are disabled by default. When explicitly enabled, eligible self-hosted Prefill takes precedence over Ahead. Hosted Prefill is disabled by policy, and opt-in Hosted Ahead has a bounded speculative request budget. Voxt filters inherited environment variables in `Voxt/internal/sglive/gateway.go`, so shell exports of experimental flags do not enable them in a standard Voxt launch.
+
+Local or private endpoints use two early settle previews and the native load guard. The first preview attempts admission, a matching second preview retries through native deduplication, and a mismatch cancels obsolete work without a replacement. Hosted endpoints sample at 0, 0.06, 0.125 and 0.25 seconds, sending at most one request after a changed page becomes still and is no longer loading. They do not query server load. Replay requires the exact committed request. Ordinary action observation works with Draft on or off. Browser line-mode terminal verification can confirm DONE after the last successful action without extending the action-capable budget.
+
+Set `EXECUTOR_EVENT_DRIVEN=1` to let explicit browser WAIT wake on a visible change, including after successful ordinary actions in the same reply. This is off by default. It applies to browser line mode with Listen Ahead, Listen Prefill and Executor Draft enabled independently. Observation pressure and a time credit that resets on confirmed progress pace repeated wakes. A first late observation remains provisional and can use one early wake per episode when ordinary credit is insufficient. That wake adds its actual saved time to the debt, subject to the existing total limit. Mixed WAITs briefly coalesce weak changes when a local action effect is still provisional. A later WAIT can add up to 0.5 seconds to its normal 1.5-second deadline to repay saved time. With two or three decisions left and outstanding debt, a WAIT with same-surface action context can continue for up to one additional WAIT timeout. Confirmed progress releases it immediately. A Pure WAIT can use the age of its observed frame to advance its first strong-only probe, retaining the original schedule if that probe cannot release. When event-driven observation is enabled, ordinary browser actions may finish settling early when the next frame provides sufficient visual evidence. The frame is reused for the next decision. Otherwise, the existing settle deadline applies. This does not change explicit WAIT accounting.
+
+### What changed while the user was speaking?
+
+With the ASR and vision servers running and `pytest` installed, try a spoken stop or a remark to someone else. Use one utterance per 16 kHz mono PCM16 WAV. The script starts its own gateway in process and opens a fresh offline Chromium page.
+
+```bash
+PYTHONPATH=. python tests/interrupt_run.py /path/to/stop.wav --after 4
+```
+
+The typed request is to check ten boxes from top to bottom. When four are checked, the next 128 ms packet starts the recording. More boxes can change before the gateway detects speech. The JSON row is `eligible` only if there was one speech onset, the original task was still active and 1–9 boxes were checked at onset. Compare `checked_at_onset`, `checked_at_decision` and `checked_at_end`. A stop can arrive after the last box was checked.
+
+Each window counts non-wait calls to the executor's `execute` and checkbox `change` events separately. A click can change the page even if cancellation prevents its `action` reply. `pending` runs from speech detection to the gateway's voice stop call or its `ignored` event. For a stop, `stopping` covers cleanup through the `stopped` notification and `after_stop` covers the remaining observation, including one second after the gateway goes idle.
+
+`events` gives milliseconds from speech detection (from the first event if no speech was detected), the event and its detail. The script estimates the page clock offset from the shortest round trip to Chromium. A change within `clock_error_ms` of a boundary makes the affected count `null`. Missing windows are also `null`.
+
+Look for `asr_request` and `asr_returned` in `events`. The first request and the first return split `pending` into `before_first_asr_request`, `waiting_for_first_asr_return` and `after_first_asr_return`. A partial request (`partial_asr`) and a regular request (`asr`) can overlap. An `asr_cancelled` or `asr_raised` event does not count as a return.
+
+A return marks the end of an HTTP call. The speaker can keep talking after a pause, so even a regular request can cover only part of the sentence. Check `user_text` for the transcript and `verdict` for the decision.
+
+Replay the same clip with one delay at a time, then both together. Compare runs with the same `checked_at_onset` and verdict.
+
+```bash
+for asr in 0 300; do
+  for click in 0 250; do
+    PYTHONPATH=. python tests/interrupt_run.py /path/to/stop.wav --after 4 \
+      --asr-delay-ms "$asr" --click-delay-ms "$click"
+  done
+done
+```
+
+Both delays default to zero. `--asr-delay-ms` holds each successful transcription response after the body arrives, including partials. `--click-delay-ms` waits before the executor's final permission check for each click after the page reaches `--after`. A stop during that wait can still prevent the click. The delays affect only this replay. To measure the resulting click intervals without speech, use a silent WAV and compare consecutive `change` events after the trigger.
 
 ### Concurrent browser sessions
 
@@ -112,6 +139,70 @@ Use `--collect-loads` on SGLang to poll `/v1/loads` with one sampler per wave, w
 
 For an independent ABBA comparison, start a fresh dedicated model server on the same GPUs for each of four runs. Use identical model, priority, cache and concurrency settings. After each startup, run the same unmeasured warm-up with `--sessions 1 --modes off`. Then run the command above with `--rounds 1` and a single mode in turn, `off`, `speculate`, `speculate`, `off`. Repeat separately with `draft` in place of `speculate`. Keep the session order fixed and record startup and memory separately. Rotating modes with `--rounds` alone keeps the server warm and does not restart it.
 
+## Sophon-Realtime v2 as the voice and the brain
+
+[Sophon-Realtime v2](https://github.com/adventists-ai/sophon-realtime) is a full-duplex speech model that thinks while it speaks. It plugs in through `--front-hooks` (`gateway/sophon.py`); point `--front-ws` at its `/v1/realtime` endpoint and pick `SOPHON_MODE` (Sophon's own options are environment variables):
+
+* `front`: the ASR, router and executor stay as they are; Sophon is the voice and is told what the executor did (in its instructions, never spoken), so what it says matches what was done.
+* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request. An approval given in a pause counts only if the user says nothing more before the utterance ends ("confirm … no, wait" does not submit), and a stop by the button drops what the voice was saying. After its own `stop_task` Sophon's reply is not cancelled, so a later call of the same round ("wait, do X instead") is never lost; the stop is confirmed by what Sophon says in that reply, or, if it says nothing within `SOPHON_STOP_FOLLOW_S` (0.5 s) and neither calls again nor hears the user, by "OK, I've stopped."
+
+```bash
+SOPHON_MODE=brain python -m gateway --port 8900 \
+  --front-hooks gateway.sophon:SophonFront --front-ws ws://<sophon-host>/v1/realtime \
+  --executor-base-url http://<sophon-host>/v1 --executor-model sophon-v2-executor
+```
+
+* The executor can be any vision model; Sophon's own thinker serves it as `sophon-v2-executor` on the same server. `SOPHON_API_KEY` is sent to `--front-ws` if set, and `SOPHON_VOICE` picks a built-in voice.
+* When a task ends, `SOPHON_ANNOUNCE` decides what is said: `smart` (default) says the executor's answer when at least `SOPHON_REPEAT_THRESHOLD` (0.5) of its words are new, not in the request or what Sophon already said, and otherwise "Done."; `quiet` says nothing for such a repeat; `all` always says the answer. Unfinished, refused and failed tasks are always announced.
+* The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
+* Tests without model services: `python -m pytest tests/test_sophon.py`.
+
+## MiniCPM-o 5.5 as the voice and the brain
+
+[MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) can do all of SGLive's work: it hears the user and speaks in one full-duplex call, and does the steps on the screen. There is no ASR and no router (`gateway/minicpm55.py`, built on Sophon's `brain` mode). This is an experiment and can miss requests: in tests with recorded speech, 13 of 64 were ignored, so say it again when nothing happens.
+
+Start its full-duplex server and its chat server from the repository root, with the model path set in both files, then the gateway from this folder:
+
+```bash
+sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml --enable-realtime --port 28950
+sgl-omni serve --config examples/configs/minicpm_o5_5_chat.yaml --port 28951
+python -m gateway --port 8900 --front-frames-on-change \
+  --front-hooks gateway.minicpm55:MiniCPMFront --front-ws ws://<duplex-host>:28950/v1/realtime \
+  --executor-base-url http://<chat-host>:28951/v1 --executor-model <name in /v1/models> --vision-reasoning low
+```
+
+* The model hears the user and decides with three tools: `computer(request)`, `answer(words)` and `stop(words)`. A call stays open until its task ends or asks something, and its result tells the model what to say.
+* The served model name must contain `minicpm-o-5.5` or a similar spelling, because the settings for this model are looked up by name (`gateway/model_profiles.py`). `--vision-reasoning low` turns its thinking on, limited to 400 tokens a step.
+* What the microphone hears is also sent to the chat server, which says whether the words were for SGLive, so that most talk to other people in the room starts no task. Everything said within 3 s of each other is judged as one talk, so pause for a moment between a talk to somebody and a request.
+* A payment or a permanent deletion waits for a yes that was meant for SGLive. A yes to somebody else, for example on the phone, does not count, and while SGLive waits, what is said within 20 s of each other is judged as one talk. When it is not clear whom the yes was for, SGLive asks again.
+* Use headphones, so that it does not hear itself.
+* Tests without model services: `python -m pytest tests/test_minicpm55.py`.
+
+## Tick executor
+
+The screenshot executor works in turns: screenshot, reply, act, look again. In the browser with action lines, each screenshot comes with a list of the controls on it and their state, and with the text that is out of sight or was on earlier pages. Passwords, codes and card numbers are left out. What appears and is gone between two screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`. A request that returns up to 0.1 s after the tick starts it late, with the screen of that moment; otherwise the tick is skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding. The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.
+
+```bash
+SGLANG_VIT_ENABLE_CUDA_GRAPH=1 python -m sglang.launch_server \
+    --model-path gui-duplex-agent/gui-duplex-agent-tick-r3991-it120 \
+    --served-model-name gui-duplex-agent-tick --dtype bfloat16 --mem-fraction-static 0.3 \
+    --context-length 65536 --max-running-requests 16 --enable-precise-embedding-interpolation \
+    --speculative-algorithm NGRAM --speculative-num-draft-tokens 20 --mm-io-worker-num 1 \
+    --host 127.0.0.1 --port 28904
+python -m gateway --executor-style tick --start-url "file://$PWD/testpage/call.html"
+```
+
+A task runs until the policy completes it, for at most 120 s. An action that can send, buy or delete asks for a confirmation as in the other styles, and a no ends the task. Every tap, press and newline is judged on its own, so a text that ends with a newline is typed before the question. While you speak nothing is decided or done. A request needs no router, but words during a task go to it, so that a remark such as "one moment" does not replace the task and an unrelated request waits until the task is over; without a router every such utterance but a filler such as "嗯" is a new request.
+
+Without the gateway, on any page:
+
+```bash
+python -m gateway.tick "The courier will call any second now. Answer the call." \
+    --start-url testpage/call.html --base-url http://127.0.0.1:28904/v1 --out episode.json
+```
+
+`testpage/call.html` rings `?at=` milliseconds after it loads (3000 by default) and can be answered only while the call is on screen, `?for=` milliseconds (1200). `bench/tick_vs_turn.py` plays it with the tick policy and the turn-based executor at the same time over several seeds and records them side by side; `testpage/code.html`, a sign-in code shown for a moment, is its other page.
+
 ## Desktop setup
 
 Use the gateway dependencies above. Install the additional packages for the machine you want to control. Desktop mode does not need a Chromium download.
@@ -119,13 +210,13 @@ Use the gateway dependencies above. Install the additional packages for the mach
 On macOS 14 or later, run these commands from this folder.
 
 ```bash
-pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
+pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-libdispatch pyobjc-framework-ScreenCaptureKit
 python -m gateway --desktop
 ```
 
-In System Settings → Privacy & Security, give the terminal or app that launches the gateway access to Accessibility, Screen & System Audio Recording, and Input Monitoring. Restart that app after granting access. The browser requests microphone permission separately.
+In System Settings → Privacy & Security, give the terminal or app that launches the gateway access to Accessibility, Screen & System Audio Recording, and Input Monitoring. Restart that app after granting access. macOS asks for the microphone the first time you turn it on.
 
-For a native-only macOS session, also pass `--native-client`. The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. The included microphone component uses system AVFoundation and is built with `swiftc` on first use. An existing compatible capture helper can instead be selected with `--native-capture-helper`. Keep `--front-ws` off in native-only mode; realtime audio playback requires the browser client.
+The floating capsule connects through a local background client, so no browser window is needed and the preview page is not served. Only one client can connect: pass `--no-native-client` to use the web page or [Voxt](../../Voxt/docs/sglive.md) instead. The web page also stays when `--client-screen` is set, with `--no-status-bar` or `--port 0`, or with a `--host` that is not a loopback or wildcard address. Microphone capture starts only when its icon is clicked; text input works while it is muted. If the floating controls exit unexpectedly, the native client stops microphone capture and disconnects. On macOS the included microphone component uses system AVFoundation voice processing to reduce speaker echo and is built with `swiftc` on first use, unless a built `sglive-native-mic` lies beside `native_client.py`, as inside Voxt. Pass `--no-native-mic-voice-processing` for raw capture with headphones or an incompatible device. An existing compatible capture helper can instead be selected with `--native-capture-helper`; its echo processing is independent of this option. The capsule also plays spoken replies (`--tts-base-url`) and the realtime front (`--front-ws`) on the default speaker.
 
 On Windows, use PowerShell.
 
@@ -134,23 +225,40 @@ pip install pynput comtypes
 python -m gateway --desktop
 ```
 
-Mac desktop mode shows one compact floating capsule when a client connects. Click its status to type a command in place, then press Enter to submit it. The single icon on the right starts or mutes listening while idle, and stops the current task while working. Hover over the capsule to reveal ×, which ends the session and closes the microphone. Drag the background to move the capsule. Esc always stops the current task. The browser preview hides duplicate controls while native controls are available and restores the sidebar if the native bar exits. On Windows, the status bar stays on the primary monitor and displays the live transcript and task status. The status bar does not activate other windows and is excluded from screen capture (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Pass `--no-status-bar` to use the browser controls instead. Headed browser mode (`--headed`) also shows the status bar, with `pyobjc-framework-Cocoa` and `pyobjc-framework-Quartz` on macOS and tkinter on Windows. A headless browser or a platform without those dependencies uses only the browser client.
+The floating capsule and its local client work as on a Mac. The included microphone component records the default input device as it is, without echo cancellation, so use headphones when sound plays, or pass `--no-tts-barge-in` so that a spoken reply does not interrupt itself. If Windows blocks the microphone, turn on Settings → Privacy & security → Microphone → Let desktop apps access your microphone.
 
-The executor can show a short progress update or ask for missing information. Subtitles appear beside the agent pointer overlay on macOS and beside its animated pointer in the browser preview. They flip to the other side near an edge and stay inside the display or preview; before the agent pointer has a position, the preview uses a quiet corner fallback. They never follow the physical mouse. Progress and successful final results disappear after eight seconds. Failures do not appear as subtitles; the existing task status remains available. Questions remain visible and pause the task until answered. Click the capsule to type a reply, or speak if microphone capture is already active. In the browser, use the existing text field. A reply continues the same task with a fresh screen observation; it is not typed into the application being controlled. Esc, stop, and session end cancel a waiting question. There is no added speech synthesis or automatic microphone activation.
+Desktop mode shows one compact floating capsule when a client connects. Click its status to type a command in place, then press Enter to submit it. The single icon on the right starts or mutes listening while idle, and stops the current task while working. × ends the session and closes the microphone; on a Mac it appears when you hover over the capsule. Drag the capsule to move it; on Windows it stays on the primary monitor. In desktop mode, Esc always stops the current task. The capsule is in Chinese or English: it follows the switch at the top of the browser page, or the language of the system with `--native-client`. The browser preview hides duplicate controls while native controls are available and restores the sidebar if the native bar exits. On Windows, the live transcript stays above the capsule. The status bar does not activate other windows and is excluded from screen capture (on Windows this needs Windows 10 version 2004 or later, and Python's tkinter). Pass `--no-status-bar` to use the browser controls instead. Headed browser mode (`--headed`) also shows the capsule and the captions while a page is connected, and the page keeps its own controls. The microphone button of the capsule then opens the microphone of the first page on this computer. It needs `pyobjc-framework-Cocoa` and `pyobjc-framework-Quartz` on macOS and tkinter on Windows. A headless browser or a platform without those dependencies uses only the browser client.
+
+The capsule has two parts: a short state (listening, thinking, working, waiting for you, stopped, done or not finished) and under it your whole request. On a Mac a long request scrolls in a panel under the capsule, and on Windows the capsule grows upward.
+
+Two captions show the rest. The main caption has everything you should read: a line for each progress update and confirmed action, answers, questions, the final reply, and why a task failed. It is over the capsule until the agent has acted on the screen, and then beside the agent's pointer, which it follows. It stays where it is while your pointer is at it, and for the rest of the task once you have dragged it. A long text scrolls. Drag its edges to change its size, or click its × to close it until there is something new; a question cannot be closed. After a task it stays until the next one has something to say. The step caption is one short line with the current step. It follows your pointer until the agent acts and then the agent's pointer, and clicks go through it. When the agent draws, the main caption is over the capsule and the step caption is hidden from the first stroke, so that neither covers the drawing. While you are asked to confirm an action, only the confirmation shows. The browser preview shows subtitles beside its animated pointer instead, and there progress and results disappear after eight seconds. Questions remain visible and pause the task until answered. Click the capsule to type a reply, or speak if microphone capture is already active. In the browser, use the existing text field. A reply continues the same task with a fresh screen observation; it is not typed into the application being controlled. Esc, stop, and session end cancel a waiting question. Voice replies are optional (`--tts-base-url`) and never activate the microphone.
 
 To try clarification, ask: “先问我需要哪个日期范围，再帮我整理这份表格。” The model should ask for the range before continuing. Replies belong to the displayed question; a late answer to an older question cannot answer a newer one. Dangerous-action confirmation remains a separate step: answering a model question does not approve sending, deleting, or paying.
 
-On Windows, a pending question wraps above the existing read-only status bar. If it exceeds the available desktop height, an ellipsis and a hint direct you to the full question in the browser. Use the browser text field or an already active microphone to answer. Ordinary clicks and keys do not cancel a task while its question is waiting; Esc still stops it, and normal physical-input interruption resumes after the answer. When a browser draft predates the current question, submitting keeps the draft for review instead of sending it to a different question; edit it before submitting again. While answering by voice, standalone fillers such as “嗯” keep the question open. An explicit “算了，打开 YouTube” or “never mind, open YouTube” cancels the old task and routes the new request; other free-form replies remain answers to the question.
+With `--no-status-bar`, use the browser text field or an already active microphone to answer; ordinary clicks and keys then do not cancel a task while its question is waiting. Esc still stops it, and normal physical-input interruption resumes after the answer. When a browser draft predates the current question, submitting keeps the draft for review instead of sending it to a different question; edit it before submitting again. While answering by voice, standalone fillers such as “嗯” keep the question open.
 
-On macOS desktop mode also displays a standard agent pointer. It animates toward completed action targets independently of dispatch, briefly presses on a successful click or twice for a double-click, and stays at the last displayed location between actions. The browser preview shows the same pointer feedback. A slow or unavailable overlay never delays input.
+Typed and spoken replies use the same cancellation and task-replacement rules. A bare “算了” or “never mind” cancels the waiting task. With any following text, these phrases stay intact as answers, including “算了，打开第二个吧” and “never mind, open YouTube”. To start another task, use an explicit marker followed by punctuation, such as “换个任务，打开 YouTube” or “new task: open YouTube”. This keeps relative choices, search-result descriptions, and phrases such as “换个任务名，叫 demo” from cancelling the current task. Ordinary answers do not invoke the router.
 
-Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS. The configured vision service receives screenshots, actions and visible control labels. If enabled, the realtime service also receives screen frames and microphone audio. Close private windows before connecting.
+On macOS, desktop mode and headed browser mode also display a standard agent pointer, which follows the pen while the agent draws. It animates toward completed action targets independently of dispatch, briefly presses on a successful click or twice for a double-click, and stays at the last displayed location between actions. The browser preview shows the same pointer feedback. A slow or unavailable overlay never delays input.
 
-On a Mac, try “打开文本编辑”, then “新建文档”, then “开始听写，今天下午三点开会” and “结束听写”. In English, say “Start dictation” and “Stop dictation”, each as a sentence of its own. The gateway uses Accessibility for named controls and editable selections, Quartz for pointer and shortcut events, and the pasteboard when a field requires pasting. A key press, click, Esc or disconnect stops a running task. For a confirmation, keep the target in front and say “确认” or “取消”. The native capsule shows these reply instructions above the complete, wrapping action description; descriptions longer than the available screen height can be scrolled. Changes to the target can invalidate the action. Confirmation uses labels and shortcuts and cannot identify every sensitive operation.
+Connect one client at `http://127.0.0.1:8900`. Keep the server on loopback and use a dedicated account. Desktop mode controls real applications. Screenshots include the entire display with the largest overlap with the foreground window on macOS; while the front app has no window, they stay on the display shown last. The configured vision service receives screenshots, actions and visible control labels. With more than one display on a Mac, it also receives the names of applications that have a window on the other displays. If enabled, the realtime service also receives screen frames and microphone audio, and the optional speech service receives the text it reads aloud (including confirmation action descriptions). Close private windows before connecting.
+
+On a Mac, try “打开文本编辑”, then “新建文档”, then “开始听写，今天下午三点开会” and “结束听写”. In English, say “Start dictation” and “Stop dictation”, each as a sentence of its own. These phrases need no model. Other wordings, such as “turn dictation on” or “关掉听写”, are left to the router model. The gateway uses Accessibility for named controls and editable selections, Quartz for pointer and shortcut events, and the pasteboard when a field requires pasting. A key press, click, Esc or disconnect stops a running task. For a confirmation, keep the target in front and say “确认” or “取消”. The native capsule shows these reply instructions above the complete, wrapping action description; descriptions longer than the available screen height can be scrolled. Changes to the target can invalidate the action. Confirmation uses labels and shortcuts and cannot identify every sensitive operation.
 
 To run checks without model services, install `pytest` and run `python -m pytest tests/test_desktop.py tests/test_session_memory.py tests/test_status_bar.py`. For an opt-in Mac smoke test, run `python -m tests.macos_run`. It opens a temporary AppKit window, captures the current display in memory, types test text, operates a checkbox and posts an unmarked Escape. Keep the keyboard and mouse idle during that test.
 
+For the [Mac desktop acceptance cases](https://github.com/sgl-project/sglang-omni/issues/5646), install Chromium with `python -m playwright install chromium` and run `python -m tests.macos_chromium_run` from this directory. Repeat with `--by-id` to start with a numbered control. The test opens a disposable Chromium window and uses the real Mac desktop, including screen capture, pointer input and the pasteboard. Keep the keyboard and mouse idle. It uses scripted replies and a local page to check clicks, typing, dictation and stop, without a model or microphone. The page counts its own clicks. The empty-space check prints the screen feedback separately because other parts of the display can change.
+
 ## How it works
+
+The code is in `gateway/`:
+
+* `server.py`: the web server and its WebSocket.
+* `session/`: what one session does. Speech, spoken phrases, routing, questions, the status bar's buttons, the realtime voice, memory and listen-ahead each have a file.
+* `executor/`: what one task does. Prompts, action parsing, screenshot comparison, page scripts, model calls, checks before an action, and clicking and typing each have a file. `executor.py` has the loop.
+* `desktop/` and `bar/`: the parts for macOS and Windows.
+* `remote.py`: the screen of a connected Voxt app, with `--client-screen`.
+
 
 * **Router** (`gateway/router.py`): each utterance goes to ASR, then one text-only call decides: stop, chat, a fast
   action (open an app, a key, dictation), or a screen task. A new or revised task cancels the old one, in-flight model
@@ -158,21 +266,33 @@ To run checks without model services, install `pytest` and run `python -m pytest
   with `--enable-priority-scheduling` it does not wait behind queued executor steps. Run that server on sglang 1.0.1 or later
   (`LLM_PYTHON` in `scripts/serve_models.sh`): 1.0.0 reuses no prefix of a request that carries a screenshot.
   With `LLM_PYTHON` set, the script also serves Qwen3.8-27B with its own MTP head as the draft model. On one H200 the first action of a spoken task then came after 694 ms instead of 794 ms (p50, one session). On 4x RTX 4090 D it costs about 1.5 GB per card, and the server takes 11 requests at once instead of 16.
-* **Executor** (`gateway/executor.py`): screenshot → a few action lines per call, each run as soon as it is complete.
+  It also records the linear-attention prefill in the CUDA graphs and, where the cards can access each other's memory, keeps screenshots on the GPU. On 4x H200 with four tasks at a time, the first action of a typed request then came after 290 ms instead of 444 ms (p50). A spoken request starts no sooner, because it waits for 0.6 s of silence. Cards without that access, such as the RTX 4090, send screenshots through the host as before. 4x RTX 4090 D are not measured.
+* **Executor** (`gateway/executor/`): screenshot → a few action lines per call, each run as soon as it is complete.
   Card games with number keys get a whole turn per call.
+  In browser mode, `draw X Y WHAT` asks the model once more, for the drawing alone, and moves the pen along the SVG
+  path it answers. When thinking is off or the server sends it apart, the first strokes are drawn while the model still
+  writes the rest. `hold X Y MS NAME` keeps the mouse button down on a control, for at most 10 seconds.
+* **Page annotations** (browser line mode): Ask to highlight a phrase, circle a word, enclose a passage or point to text with a labeled arrow. For example, `annotate arrow HTTP | protocol` points to the first visible match. Use `annotate highlight TEXT`, `annotate circle TEXT`, `annotate ring TEXT` or `annotate clear`. Marks follow ordinary HTML text as the page scrolls or reflows and disappear on navigation. Labels are visible to the page. Frames, canvas pixels and text inside shadow roots are unsupported.
+* **Desktop annotations** (`--desktop --annotate`, opt-in, Windows overlay): Shares the same `annotate` command with screen coordinates instead of DOM text: `annotate highlight X1 Y1 X2 Y2 [| LABEL]`, `annotate circle X1 Y1 X2 Y2 [| LABEL]`, `annotate arrow X1 Y1 [X2 Y2] [| LABEL]`, and `annotate clear`. Each streamed mark renders immediately onto a click-through, capture-excluded overlay (`Esc` clears it), using a platform-neutral Pillow renderer in `gateway/bar/annotate.py`.
+* **Literal text**: in line mode, `type_json JSON_STRING` enters literal text, replacing the focused browser field or typing at the native cursor. Browser mode also offers `append_json JSON_STRING` to add text at the end of the focused field. For example, `type_json "Quiz\nquestion 1 of 5\nprogress report"` enters all three lines without asking a question or showing a progress message. Multiline text must use the corresponding JSON-string form; existing single-line text commands remain supported. A JSON string accidentally written after plain `type` or `append` receives corrective feedback instead of entering its quotes and escaped newlines. In browser mode, a text of more than about 40 characters is typed in parts while the model is still writing it, and typing ends as soon as its field loses the keyboard focus. An editor that is not an `input` or `textarea` gets an `append` in one go, and a text whose lines it did not keep is typed again at once when it is complete. When the reply breaks off inside such a text, the parts before the break stay in the field and the model is asked to continue after them. An incomplete JSON string of which nothing was typed yet, and always on the desktop, enters nothing and asks the model to retry with shorter complete chunks. Browser line breaks, including a trailing newline, are inserted as text rather than pressing Enter. Tool and XML modes keep their existing text fields.
 * **Model messages**: `progress TEXT` reports an observed milestone, and `question TEXT` asks for missing information. Tool mode has matching `progress` and `question` functions with a `text` argument. A question ends the current model stream before waiting for a reply and discards the remaining actions from that response. The next observation includes the reply and the task's clarification history. The gateway binds each reply to its question and owning executor; stop and cancellation take priority.
 * **Warm-up** (`gateway/warmup.py`): when the gateway starts, it sends the model servers a few small requests, with blank screenshots and silence, so that yours does not meet a cold server. It runs once, so start the servers first, and it ends for good when you speak or type. Only servers at `localhost` or a loopback or private IP address are warmed, because a hosted endpoint may charge for each request. A chat server whose `/v1/loads` shows other requests within 0.2 s is skipped.
-* **Session memory** (`gateway/memory.py`): what was said and done in the session so far. The newest 16 events stay word for word, and the router reads only those, as before. The executor reads all of it: an older request folds to its instruction, in full, and one line for its outcome, and consecutive dictation folds to one line. Over the size limit of 2000 characters the memory gives up interrupted requests first, then dictation, then the detail of outcomes (a finished request keeps a `you: done` line), and the oldest instructions last. No model is called for this. The memory is cleared when the last client disconnects.
-* **Status bar** (`gateway/bar.py`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
-* **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, or saying "停" / "等等" / "stop".
-* **Confirmation** pauses actions recognized as send, post, submit, order, transfer, delete or pay. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
+* **Session memory** (`gateway/session/memory.py`): when the router decides whether the executor needs the session, it reads the same bounded history the executor would get. Only an explicit no for `look_back` leaves that history out. After a stop or a question, during a task, when dictation continues in the same window, and with `LISTEN_AHEAD`, the executor keeps the history and the router reads only the 16 most recent events. The history includes older requests, each folded to its original instruction, answered clarification questions with their replies, and one line for the outcome. Progress messages drop out and consecutive dictation folds to one line. To stay within 2000 characters, the memory gives up the oldest folded question and reply together first, then interrupted requests, dictation, the detail of finished outcomes (keeping a `you: done` line), and finally the oldest instructions. No model is called for this. A client can name the conversation of a request, and each conversation then has a memory of its own. The memory is cleared when the last client disconnects.
+* **Status bar** (`gateway/bar/`): in desktop mode the page with the captions is behind the application being operated, so a small process of its own draws them above every window. The gateway sends it the events it sends the client. A browser started with `--headed` gets the same bar.
+* **Emergency stop**: the STOP button, Esc, a physical key, click or scroll on the desktop, a tap on a window that takes mouse input, or saying "停" / "等等" / "stop".
+* **Confirmation** pauses only what spends money or cannot be undone: a payment, an order, a transfer of money, a permanent deletion, or a second press of the same Send button. On a checkout or payment page, known by its address in the browser mode and on a Mac, it also pauses any button except one that leaves the page, such as Back or Cancel, and Enter in a one-line field. In line mode the model can also put `ask` in front of an action (`ask click X Y Subscribe`). That only adds a question, and only where the screen mentions a cost or a loss, or cannot be read. A marked Send goes back to the model once, and asks if the model marks it again. `--approve-all` drops the questions about a screen that cannot be read and about marked sends, never those about money or a permanent deletion. Answering a question with "我确认一切" or "don't ask me again" does the same for the rest of that task. It does not answer a question about money or a permanent deletion. Moving to the Trash and closing a window do not ask. Only a plain yes ("确认", "好的", "yes", "OK") approves; any
   other reply declines and is not taken as a new request. The browser mode also accepts a button click.
+* **System dialogs** on a Mac or Windows: while the OS asks for a permission, a password, UAC elevation, SmartScreen or credentials, only the user may answer. The
+  gateway then takes no picture and does nothing, and the task ends with a sentence that says so. The dialogs are known by the
+  process or system dialog window class that shows them (`gateway/desktop/system_prompts.py`), and on Windows also when the input desktop switches to the secure desktop. The question whether an app may send notifications is not among them, because the same
+  process shows every notification.
 * **Who may connect**: only the page the gateway serves, or a script, which sends no `Origin`. From the same machine that
   page must be opened as `localhost`, `127.0.0.1` or `::1`, so a local reverse proxy with another host name is refused.
-* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile. `--desktop`
+* **Isolation**: in browser mode the gateway drives only the Chromium it launched, with an empty profile unless `--browser-profile` names one. `--desktop`
   operates your real desktop; run it on a machine and account you are willing to hand over.
 
 ## Results, gaps
 
 * Measured latency, executor model bench and what is not verified: [docs/RESULTS.md](docs/RESULTS.md)
+* Everyday browser tasks that compare two versions or settings of the gateway: [bench/common_tasks](bench/common_tasks/README.md)
 * What sglang-omni lacks for this to be a first-class feature: [docs/GAPS.md](docs/GAPS.md)

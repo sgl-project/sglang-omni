@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // mic.*: the apps recording from an audio input now, from Core Audio's
@@ -9,24 +10,34 @@ public struct MicWatchParams: Codable, Sendable {
     /// hosts are the names of processes that mark a meeting (Zoom's
     /// aomhost): MicUsers.hosts lists those that run.
     public var hosts: [String]?
+    /// slides are bundle ids of apps that present: with them the result has
+    /// playing and presenting too.
+    public var slides: [String]?
 
-    public init(on: Bool, hosts: [String]? = nil) {
+    public init(on: Bool, hosts: [String]? = nil, slides: [String]? = nil) {
         self.on = on
         self.hosts = hosts
+        self.slides = slides
     }
 }
 
 /// mic.watch's result and mic.changed's params: the processes recording
 /// from an input, by pid, each with its pid and bundle id only; and, when
 /// the watch named hosts, those of them that run while an app records
-/// (none while none does).
+/// (none while none does). When it named slides, playing are the processes
+/// running an output, and presenting the one of slides that has a window as
+/// large as its screen.
 public struct MicUsers: Codable, Sendable, Equatable {
     public var apps: [App]
     public var hosts: [MicHost]?
+    public var playing: [App]?
+    public var presenting: String?
 
-    public init(apps: [App] = [], hosts: [MicHost]? = nil) {
+    public init(apps: [App] = [], hosts: [MicHost]? = nil, playing: [App]? = nil, presenting: String? = nil) {
         self.apps = apps
         self.hosts = hosts
+        self.playing = playing
+        self.presenting = presenting
     }
 }
 
@@ -71,7 +82,13 @@ public func procArgs(_ raw: [UInt8]) -> [String] {
     return args
 }
 
-/// A process as Core Audio lists it: whether it runs an input now.
+/// Whether a window with bounds fills one of screens, as a presentation does.
+public func fillsScreen(_ bounds: CGRect, screens: [CGRect]) -> Bool {
+    screens.contains { abs(bounds.minX - $0.minX) < 1 && abs(bounds.minY - $0.minY) < 1 && bounds.width >= $0.width - 1 && bounds.height >= $0.height - 1 }
+}
+
+/// A process as Core Audio lists it: whether it runs an input now (or, for
+/// playing, an output).
 public struct AudioProcess: Equatable, Sendable {
     public var pid: Int32
     public var bundleId: String?

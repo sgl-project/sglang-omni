@@ -69,4 +69,7 @@ async def main(url: str) -> None:
         )
 
 
+# The lines quote the gateway's events, Chinese transcripts among them; written to a file or a pipe on Windows, stdout
+# would otherwise use the locale encoding and the first such line would end the log with an error.
+sys.stdout.reconfigure(encoding="utf-8")
 asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "ws://127.0.0.1:8900/ws"))

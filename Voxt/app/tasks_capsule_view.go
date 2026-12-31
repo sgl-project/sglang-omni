@@ -4,6 +4,8 @@ import (
 	"math"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
@@ -11,7 +13,7 @@ import (
 // tone, and the line.
 func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look taskPanelLook, dismiss func()) ui.Element {
 	color := toneColor(k, capsule.Tone)
-	face := overlaySurface(ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), k, panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
+	face := voiceFace(c, ui.ButtonBase(c.Key("panel-capsule")).Shrink(0), panelCapsuleH/2, look.Alpha).Height(panelCapsuleH).Label(capsule.Text)
 	// The overlay's notice, as it looks (overlay_face.go): its padding,
 	// icon slot and text; it stays and changes as the tasks go.
 	face.Padding(0, layout.PillPadX-layout.Border).MaxWidth(panelCapsuleW)
@@ -28,10 +30,13 @@ func panelCapsule(c *ui.Context, capsule *taskPanelCapsule, k *tokens, look task
 				}
 			})
 			ui.Text(c, capsule.Text).FontSize(layout.NoticeSize).TextColor(k.Text).SingleLine().Ellipsis("…").MinWidth(0)
+			if capsule.Sends {
+				ui.Icon(c, icons.UploadMinimalistic.Linear).Size(14, 14).TextColor(k.Accent).Label(i18n.T("Sending the screen")).Shrink(0)
+			}
 			switch {
 			case capsule.Hint != "" && capsule.Tone == toneNeed:
 				// The one capsule the user must see at once: its key in the accent.
-				ui.Text(c, capsule.Hint).FontSize(11).FontWeight(600).TextColor(ui.RGB(255, 255, 255)).Padding(1, 6).Radius(5).Background(k.Accent).SingleLine().Shrink(0)
+				ui.Text(c, capsule.Hint).FontSize(11).FontWeight(600).TextColor(k.OnAccent).Padding(1, 6).Radius(5).Background(k.Accent).SingleLine().Shrink(0)
 			case capsule.Hint != "":
 				ui.Text(c, capsule.Hint).FontSize(11).TextColor(k.Text2).Padding(1, 6).Radius(5).Background(ovInk(c, 0.1)).SingleLine().Shrink(0)
 			}

@@ -10,7 +10,8 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).parent))
 import shared_run
-from gateway import executor, server
+from gateway.executor import executor, tabs
+from gateway.session import gateway, routing
 
 
 class SharedRunTest(unittest.IsolatedAsyncioTestCase):
@@ -87,14 +88,15 @@ class SharedRunTest(unittest.IsolatedAsyncioTestCase):
         browser = MagicMock()
         browser.new_context = new_context
         client = httpx.AsyncClient
+
+        def fake_client(**kwargs: object) -> httpx.AsyncClient:
+            return client(transport=httpx.MockTransport(route))
+
         with (
-            patch.object(server, "SPECULATE", False),
+            patch.object(routing, "SPECULATE", False),
             patch.object(executor.Executor, "run", finish),
-            patch.object(
-                httpx,
-                "AsyncClient",
-                lambda **kwargs: client(transport=httpx.MockTransport(route)),
-            ),
+            patch.object(httpx, "AsyncClient", fake_client),
+            patch.object(gateway, "ModelClient", fake_client),
         ):
             rows = await shared_run.batch(browser, 3, 3, False, shared_run.ServerLoad())
         self.assertEqual(polls, ["/v1/loads"])
@@ -114,7 +116,7 @@ class SharedRunTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(session.http.aclose)
         page = AsyncMock()
         page.evaluate.return_value = ["Amber"]
-        session.tabs = executor.Tabs([page])
+        session.tabs = tabs.Tabs([page])
         row = await session.measure(0, 0)
         self.assertEqual(row.status, "timeout")
         self.assertFalse(row.correct)

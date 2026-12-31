@@ -6,8 +6,11 @@ import sys
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from gateway.model_profiles import model_profile
+from patching import FakeObservation, patch_all
 from PIL import Image
 from playwright.async_api import Error as PlaywrightError
 
@@ -15,11 +18,11 @@ pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="macOS pointer 
 
 
 def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
-    monkeypatch.setattr(executor, "MACOS", True)
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
     target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
 
     async def run() -> None:
@@ -39,9 +42,21 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
                 ]
             ),
         )
+        page.title = AsyncMock(return_value="Test window")
+        page.apps_on_other_screens = Mock(return_value=[])
+        page.screen_stream = Mock(generation=0)
+        page.observation.side_effect = (
+            lambda target, permission, current: FakeObservation(
+                page, target, permission
+            )
+        )
+        page.windows_on_screen = Mock(return_value="")
+        page.stop_capture = AsyncMock()
         emit = AsyncMock()
         agent = Executor("", "test", Tabs([page]), emit, AsyncMock(return_value=True))
         agent.allowed = AsyncMock(return_value=True)
+        agent.listed_place = Mock(return_value=None)
+        agent.moved_on = AsyncMock(return_value=False)
         agent.screen_note = AsyncMock(return_value="")
         actions = iter(
             [
@@ -83,13 +98,81 @@ def test_drag_and_scroll_event_coordinates(monkeypatch: pytest.MonkeyPatch) -> N
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "model", ["deepseek-chat", "claude-sonnet-5", "Qwen/Qwen3.8-27B"]
+)
+def test_a_scroll_at_a_place_on_a_moving_page(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """The model's coordinates reach the display and its history, and an animation under them holds nothing up."""
+    from gateway.desktop import macos
+
+    patch_all(monkeypatch, "executor", "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    monkeypatch.setattr(browser, "SETTLE_S", 0)
+    target = macos.Target(5, 6, (100, 200, 1100, 1000), 1, (100, 200, 1100, 1000), 0)
+    place = "960 512" if model_profile(model).pixel_coordinates else "750 500"
+    texts = []
+
+    def shot(**kwargs) -> bytes:
+        shade = 255 if page.screenshot.await_count % 2 else 0
+        frame = io.BytesIO()
+        Image.new("L", target.image_size, shade).save(frame, "JPEG")
+        return frame.getvalue()
+
+    async def deltas(client, image, text):
+        texts.append(text)
+        yield f"scroll {place} 300 ticket list\n" if len(texts) == 1 else "done ok\n"
+
+    page = Mock(
+        foreground=Mock(return_value=target),
+        focus=Mock(return_value=1),
+        screenshot=AsyncMock(side_effect=shot),
+        title=AsyncMock(return_value="Tickets"),
+        page_ready=AsyncMock(return_value=False),
+        elements=AsyncMock(return_value=[]),
+        pointer_position=Mock(return_value=(350, 500)),
+        apps_on_other_screens=Mock(return_value=[]),
+        windows_on_screen=Mock(return_value=""),
+        action_hits=AsyncMock(return_value=(None,)),
+        buttons_within=Mock(return_value=[]),
+        security_switch=Mock(return_value=None),
+        act=AsyncMock(return_value={"desktop_point": (850, 600)}),
+    )
+    page.title = AsyncMock(return_value="Test window")
+    page.screen_stream = Mock(generation=0)
+    page.observation.side_effect = lambda target, permission, current: FakeObservation(
+        page, target, permission
+    )
+    page.stop_capture = AsyncMock()
+    emit = AsyncMock()
+
+    async def run() -> None:
+        agent = Executor("", model, Tabs([page]), emit, AsyncMock(return_value=True))
+        monkeypatch.setattr(agent, "deltas", deltas)
+        agent.may_act.set()
+        assert await agent.run("Sort the tickets") == "ok"
+
+    asyncio.run(run())
+    action = {"action": "scroll", "x": 750, "y": 500, "dy": 300}
+    assert [call.args[1] for call in page.act.await_args_list] == [action]
+    events = [call.args[0] for call in emit.await_args_list]
+    started = next(event for event in events if event["type"] == "action_started")
+    assert started["desktop_point"] == (850, 600)
+    assert started["px"] == (960, 512)
+    assert f"scroll {place} 300 ticket list" in texts[1]
+
+
 def test_actual_pointer_and_accessibility_click(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from gateway import macos
+    from gateway.desktop import macos
 
     target = macos.Target(5, 6, (-1000, 0, 0, 800), 1, (-1000, 0, 0, 800), 0)
     page = macos.DesktopPage.__new__(macos.DesktopPage)
+    page.clicked = {}
+    page.dispatching = False
+    page.action_generation = 0
     page.check = Mock()
     page.monitor = Mock(generation=target.generation)
     event = object()

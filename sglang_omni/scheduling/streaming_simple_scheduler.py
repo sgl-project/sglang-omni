@@ -512,6 +512,7 @@ class StreamingSimpleScheduler:
                 self.record_completed_non_streaming_request_id(msg.request_id)
                 continue
             valid.append(msg)
+        valid = [msg for msg in valid if not self.is_aborted(msg.request_id)]
         if not valid:
             return
         else:
@@ -612,9 +613,12 @@ class StreamingSimpleScheduler:
         request_id: str,
         payload: StagePayload,
     ) -> None:
-        with self.abort_lock:
-            self.aborted_request_ids.discard(request_id)
         with self.state_lock:
+            # note (shichangs): Abort can finish between dispatch and acquiring the state lock.
+            if self.is_aborted(request_id):
+                return
+            else:
+                pass
             self.completed_non_streaming_request_ids.discard(request_id)
             self.stream_payloads[request_id] = payload
             self.on_streaming_new_request(request_id, payload)
@@ -627,6 +631,10 @@ class StreamingSimpleScheduler:
     def handle_stream_chunk(self, request_id: str, item: object) -> None:
         item = self.validate_stream_chunk_item(request_id, item)
         with self.state_lock:
+            if self.is_aborted(request_id):
+                return
+            else:
+                pass
             for out in self.on_stream_chunk(request_id, item):
                 if not self.is_aborted(request_id):
                     self.outbox.put(out)
@@ -659,7 +667,9 @@ class StreamingSimpleScheduler:
 
     def handle_stream_done(self, request_id: str) -> None:
         with self.state_lock:
-            if request_id not in self.stream_payloads:
+            if self.is_aborted(request_id):
+                return
+            elif request_id not in self.stream_payloads:
                 if request_id in self.completed_non_streaming_request_ids:
                     return
                 else:

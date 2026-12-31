@@ -7,12 +7,16 @@ import asyncio
 import io
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from gateway import executor
-from gateway.executor import Executor, Tabs
+from gateway.executor import browser as executor_browser
+from gateway.executor import options
+from gateway.executor.executor import Executor
+from gateway.executor.tabs import Tabs
+from patching import FakeObservation, patch_all
 from PIL import Image, ImageDraw
 from playwright.async_api import async_playwright
 
@@ -84,8 +88,8 @@ PAGE_TASKS = {
     ),
     "two_apps_sum": PageTask(
         [CALCULATOR_PAGE, ANSWER_PAGE],
-        ["tab 2", "click 300 300 answer\ntype 42", "click 300 600 Save"],
-        ["tab 2", "click 300 300 answer\ntype 41", "click 300 600 Save"],
+        ["note 42\ntab 2", "click 300 300 answer\ntype 42", "click 300 600 Save"],
+        ["note 42\ntab 2", "click 300 300 answer\ntype 41", "click 300 600 Save"],
         "[typed.every(value => '42'.startsWith(value)), saved]",
         [True, ["42"]],
     ),
@@ -98,6 +102,10 @@ class Target:
     display_id: int = 1
     size: tuple[int, int] = (1000, 1000)
     image_size: tuple[int, int] = (1000, 1000)
+
+    @property
+    def window(self) -> str:
+        return self.application
 
     def point(self, x: int, y: int) -> tuple[float, float]:
         return x / 1000 * self.size[0], y / 1000 * self.size[1]
@@ -117,11 +125,23 @@ class ScriptedMac:
     focused: str = ""
     texts: dict[str, str] = field(default_factory=dict)
     log: list[str] = field(default_factory=list)
+    dispatch_timing: dict = field(default_factory=dict)
+    screen_stream: SimpleNamespace = field(
+        default_factory=lambda: SimpleNamespace(generation=0)
+    )
+
+    def observation(
+        self, target: Target, permission: int, is_current
+    ) -> FakeObservation:
+        return FakeObservation(self, target, permission)
+
+    async def stop_capture(self, generation=None) -> None:
+        pass
 
     CONTROLS = {
         "Calculator": {"17 + 25": (300, 300)},
         "Notes": {"Note": (300, 300), "Save": (300, 600)},
-        "Mail": {"Message": (300, 300), "Send": (300, 600)},
+        "Shop": {"Message": (300, 300), "Pay now": (300, 600)},
         "Board": DOTS,
         "Update": {"Restart": (300, 600)},
     }
@@ -146,6 +166,18 @@ class ScriptedMac:
         name = self.control(action["x"], action["y"]) if "x" in action else ""
         return (name, name) if name else None
 
+    def presses_checkout(self, hit: tuple[str, str], enter: bool = False) -> bool:
+        return False
+
+    def may_lose(self, element, activates: bool, named: str) -> bool:
+        return False
+
+    def buttons_within(self, target, action: dict, hits: tuple, controls) -> list:
+        return []
+
+    def security_switch(self, target, action, hits, controls, entry) -> None:
+        return None
+
     def same_hits(self, target, before: tuple, after: tuple) -> bool:
         return before == after
 
@@ -162,6 +194,12 @@ class ScriptedMac:
 
     def in_place(self, target: Target, control: dict, action: dict) -> bool:
         return self.control(action["x"], action["y"]) == control["name"]
+
+    def apps_on_other_screens(self) -> list[str]:
+        return []
+
+    def windows_on_screen(self, size: tuple[int, int]) -> str:
+        return ""
 
     async def title(self) -> str:
         return self.application
@@ -197,7 +235,7 @@ class ScriptedMac:
             self.log.append(start + self.control(action["to_x"], action["to_y"]))
         elif kind == "click":
             self.focused = self.control(action["x"], action["y"])
-            if self.focused in ("Save", "Send", "Restart"):
+            if self.focused in ("Save", "Pay now", "Restart"):
                 self.log.append(f"{self.focused} {self.texts}")
         else:
             raise AssertionError(f"no task uses {kind}")
@@ -225,8 +263,8 @@ DESKTOP_TASKS = {
         ["type milk", "key Command+s"],
         ["Command+s {'Note': 'milk'}"],
     ),
-    "desktop_send_declined": DesktopTask(
-        "Mail",
+    "desktop_payment_declined": DesktopTask(
+        "Shop",
         ["click #1\ntype hello", "click #2"],
         ["click #1\ntype hello", "key Command+s"],
         [],
@@ -234,7 +272,7 @@ DESKTOP_TASKS = {
     ),
     "desktop_window_comes_to_front": DesktopTask(
         "Notes",
-        ["click #1\ntype milk", "click #2", "open Notes", "click #2"],
+        ["click #1\ntype milk", "click #2", "note milk\nopen Notes", "click #2"],
         ["click #1\ntype milk", "click #2", "click #1", "open Notes", "click #2"],
         ["Save {'Note': 'milk'}"],
         interruption=update_comes_to_front,
@@ -242,13 +280,23 @@ DESKTOP_TASKS = {
     "two_apps_sum_on_desktop": DesktopTask(
         "Calculator",
         ["open Notes", "click #1\ntype 42", "click #2"],
-        ["click #1\ntype 42", "open Notes", "click #2"],
+        ["click #1\ntype 42", "note 42\nopen Notes", "click #2"],
         ["Save {'Note': '42'}"],
     ),
     "two_apps_drawing_and_note": DesktopTask(
         "Board",
-        ["drag 200 250 550 200", "open Notes", "click #1\ntype joined", "click #2"],
-        ["drag 200 250 700 700", "open Notes", "click #1\ntype joined", "click #2"],
+        [
+            "drag 200 250 550 200",
+            "note joined\nopen Notes",
+            "click #1\ntype joined",
+            "click #2",
+        ],
+        [
+            "drag 200 250 700 700",
+            "note joined\nopen Notes",
+            "click #1\ntype joined",
+            "click #2",
+        ],
         ["12", "Save {'Note': 'joined'}"],
     ),
     "drawing_join_dots_on_desktop": DesktopTask(
@@ -266,7 +314,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
-    monkeypatch.setattr(executor, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
 
 
 async def run_replies(
@@ -276,13 +324,17 @@ async def run_replies(
     interrupt: Callable[[], None] | None = None,
 ) -> None:
     class ScriptedExecutor(Executor):
-        turns = 0
+        scripted_steps = 0
 
         async def deltas(self, client, image: str, text: str):
-            self.turns += 1
-            if self.turns == 2 and interrupt is not None:
+            self.scripted_steps += 1
+            if self.scripted_steps == 2 and interrupt is not None:
                 interrupt()
-            yield replies[self.turns - 1] if self.turns <= len(replies) else "done"
+            yield (
+                replies[self.scripted_steps - 1]
+                if self.scripted_steps <= len(replies)
+                else "done"
+            )
 
     runner = ScriptedExecutor(
         "", "local", Tabs(pages), AsyncMock(), AsyncMock(return_value=confirmed)
@@ -302,7 +354,7 @@ def test_page_task(name: str, is_wrong: bool) -> None:
                 browser = await playwright.chromium.launch()
             except Exception as exc:
                 pytest.skip(f"no Chromium for Playwright: {exc}")
-            context = await browser.new_context(viewport=executor.VIEWPORT)
+            context = await browser.new_context(viewport=options.VIEWPORT)
             pages = []
             for content in task.pages:
                 page = await context.new_page()
@@ -322,8 +374,8 @@ def test_desktop_task(
     monkeypatch: pytest.MonkeyPatch, name: str, is_wrong: bool
 ) -> None:
     task = DESKTOP_TASKS[name]
-    monkeypatch.setattr(executor, "DESKTOP", True)
-    monkeypatch.setattr(executor, "MACOS", True)
+    patch_all(monkeypatch, "executor", "DESKTOP", True)
+    patch_all(monkeypatch, "executor", "MACOS", True)
     mac = ScriptedMac(task.application)
 
     asyncio.run(
