@@ -74,7 +74,7 @@ class Questions:
             )
             result = await pending
             if result:
-                self.resume_unheard()
+                self.resume_paused()
             else:
                 self.confirm_declined = True
             return result
@@ -125,7 +125,7 @@ class Questions:
             and not self.question_owner[1].done()
         )
 
-    async def ask_resume_previous_task(self) -> None:
+    async def ask_resume_previous_task(self, why: str = "") -> None:
         owner = self.locked_task()
         if (
             not self.paused_change
@@ -153,7 +153,7 @@ class Questions:
             {
                 "type": "assistant_message",
                 "kind": "question",
-                "text": paused_task_instruction(self.chinese),
+                "text": why + paused_task_instruction(self.chinese),
                 "id": self.question_id,
                 "resume": True,
             }
@@ -195,6 +195,7 @@ class Questions:
             monitor.client_process_id = self.client_process_id
         try:
             text = question.strip()
+            asked_at = time.monotonic()
             self.memory.record(EventKind.QUESTION, text)
             await self.broadcast(
                 {
@@ -204,7 +205,12 @@ class Questions:
                     "id": question_id,
                 }
             )
-            return await pending
+            await self.hooks.on_question(text)
+            answer = await pending
+            # The task stood still while it waited, so the time that doubted words hold a send starts now.
+            for part in [part for part, since in self.doubted if since >= asked_at]:
+                self.doubt(part)
+            return answer
         finally:
             if self.pending_question is pending:
                 self.pending_question = None
@@ -279,7 +285,7 @@ class Questions:
                 self.cancel_held_change()
                 self.cancel_question()
                 if answer:
-                    self.resume_unheard()
+                    self.resume_paused()
                 else:
                     await self.stop("voice")
             finally:
@@ -332,7 +338,7 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
-                self.resume_unheard()
+                self.resume_paused()
                 if from_text and self.tts is not None:
                     await self.tts.stop_answered_question(pending)
                 else:

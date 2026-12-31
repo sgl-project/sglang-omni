@@ -1794,8 +1794,12 @@ def model_only_counts(
     ), scored
 
 
+MODEL_SUBSET_PARTITIONS = 4
+
+
+@pytest.mark.parametrize("partition", range(MODEL_SUBSET_PARTITIONS))
 def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_case(
-    tmp_path: Path, remembered_wording: None
+    tmp_path: Path, remembered_wording: None, partition: int
 ) -> None:
     """rescore asks its questions from the scoring of every finding, the audit's included, while model_only counted as waiting only what its own scoring left undecided, so answering a question rescore asked could move model_only counts the gate had taken as settled, and a finding model_only alone left undecided waited with no question at all. A question rescore asked about the audit's finding, and a stale verdict it listed on one, did not wait either, so answering it could take a label from a model finding the gate had taken as settled.
 
@@ -1830,16 +1834,16 @@ def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_
         for size in range(3)
         for audit in itertools.combinations(audit_findings, size)
     ]
+    model_subsets = [
+        present
+        for size in range(1, 4)
+        for present in itertools.combinations(scope, size)
+    ]
+    # Stride across sizes so each worker gets a share of the expensive triples.
+    partition_subsets = model_subsets[partition::MODEL_SUBSET_PARTITIONS]
     seen: set[str] = set()
     for index, (audit, present) in enumerate(
-        itertools.product(
-            audit_subsets,
-            [
-                present
-                for size in range(1, 4)
-                for present in itertools.combinations(scope, size)
-            ],
-        )
+        itertools.product(audit_subsets, partition_subsets)
     ):
         report = make_report(
             [

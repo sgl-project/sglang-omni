@@ -9,18 +9,15 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import torch
-from haru.audio import decode_audio, prepare_reference
-from haru.config import CodecConfig, HaruConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec
-from haru.prompt import Prompt
-from haru.prompt import build_prompt as uncached_build_prompt
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
-from sglang_omni.models.haru.prompt import build_prompt
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.model_config import BackboneConfig, CodecConfig, HaruConfig
+from sglang_omni.models.haru.prompt import Prompt, build_prompt
 from sglang_omni.scheduling.stage_cache import StageOutputCache
 
-CONFIG = HaruConfig()
+CONFIG = HaruConfig(lm=BackboneConfig(hidden_size=64, vocab_size=128))
 TOKENIZER = Tokenizer(WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
 
 
@@ -68,17 +65,12 @@ def test_cache_miss_and_hit_match_the_uncached_prompt(
     codec: VibeVoiceCodec, samples: int | None
 ) -> None:
     reference_wav = None if samples is None else voice_wav(samples)
-    reference = (
-        None
-        if reference_wav is None
-        else torch.from_numpy(prepare_reference(decode_audio(reference_wav)))
-    )
     cache = StageOutputCache(max_bytes=1024 * 1024)
     for seed in [29, 113, 29]:
         expected_generator = torch.Generator().manual_seed(seed)
         actual_generator = torch.Generator().manual_seed(seed)
-        expected = uncached_build_prompt(
-            CONFIG, codec, TOKENIZER, "", reference, True, expected_generator
+        expected = cached_prompt(
+            codec, reference_wav, expected_generator, StageOutputCache(max_bytes=0)
         )
         actual = cached_prompt(codec, reference_wav, actual_generator, cache)
         for prompt_field in fields(expected):
@@ -129,7 +121,8 @@ def test_disabled_oversized_and_evicted_references_are_encoded_again(
 def test_failed_decode_is_not_retained(codec: VibeVoiceCodec) -> None:
     cache = StageOutputCache(max_bytes=1024)
     with patch(
-        "sglang_omni.models.haru.prompt.decode_audio", side_effect=ValueError("bad WAV")
+        "sglang_omni.models.haru.prompt.decode_voice_reference",
+        side_effect=ValueError("bad WAV"),
     ):
         with pytest.raises(ValueError, match="bad WAV"):
             cached_prompt(codec, b"bad", torch.Generator(), cache)

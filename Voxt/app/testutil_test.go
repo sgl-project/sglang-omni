@@ -76,6 +76,8 @@ func TestMain(m *testing.M) {
 		crashInTest(dir) // shell_crash_test.go
 	}
 	runListModels = failListModels
+	// The Models page has the same rows on every system the tests run on.
+	offersKeepResident = func() bool { return true }
 	meetingFixtureAdapt = adaptMeetingFixtureTestdata
 	omniRuns = func(string) bool { return true } // the tests are of every model, as on macOS
 	omniWarmOnInstall = false                    // and a model loads at its first use, as there

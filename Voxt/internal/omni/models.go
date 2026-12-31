@@ -362,8 +362,9 @@ func (s Spec) clone() Spec {
 // launchArgs are the server's flags for the model, after the common ones:
 // Qwen3-ASR's live cadence and cache limit (the other servers refuse flags
 // they lack); cacheLimit: the server knows --cache-limit-mb
-// (Runtime.cacheLimitKnown).
-func (s Spec) launchArgs(cacheLimit bool) []string {
+// (Runtime.cacheLimitKnown); keepResident: it keeps the model's weights
+// in memory while idle (Runtime.keepResident).
+func (s Spec) launchArgs(cacheLimit, keepResident bool) []string {
 	args := []string{"--model-kind", s.Kind}
 	if a := s.ASR; a != nil && s.Kind == kindQwen3ASR {
 		args = append(args,
@@ -372,6 +373,9 @@ func (s Spec) launchArgs(cacheLimit bool) []string {
 			"--max-segment-seconds", ftoa(a.MaxSegment.Seconds()))
 		if cacheLimit && a.CacheMB > 0 {
 			args = append(args, "--cache-limit-mb", itoa(a.CacheMB))
+		}
+		if keepResident {
+			args = append(args, "--keep-weights-resident", "on")
 		}
 	}
 	return args

@@ -171,7 +171,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             "✓ Mail sent.",
         ),
         (
-            [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
+            [
+                LOOK,
+                {"type": "done", "answer": ""},
+                {"type": "ignored", "text": "嗯", "from_text": True},
+            ],
             Phase.IDLE,
             "Ignored: not a request",
         ),
@@ -1284,7 +1288,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
         "Understanding your request…",
     )
     ignored = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert (ignored.phase, ignored.status) == (Phase.IDLE, "Ignored: not a request")
+    assert (ignored.phase, ignored.status) == (failed.phase, failed.status)
 
     bar.apply(LOOK)
     bar.apply({"type": "confirm_request", "action": CLICK["action"]})
@@ -1292,7 +1296,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
     assert aborted.phase is Phase.FAILED and not aborted.confirming
     assert not bar.is_looking
     after_abort = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert after_abort.phase is Phase.IDLE
+    assert (after_abort.phase, after_abort.status) == (aborted.phase, aborted.status)
 
 
 @pytest.mark.parametrize(

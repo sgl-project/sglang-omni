@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import math
 import os
+import platform
+import struct
 from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import Protocol
@@ -22,6 +25,14 @@ logger = logging.getLogger(__name__)
 
 GPU_LOCAL_CPUS_ENV = "SGLANG_OMNI_BIND_GPU_LOCAL_CPUS"
 LAUNCHER_CPUS_ENV = "SGLANG_OMNI_LAUNCHER_CPUS"
+SCHEDULER_SLICE_ENV = "SGLANG_OMNI_SCHEDULER_SLICE_US"
+DEFAULT_SCHEDULER_SLICE_US = 100
+# sched_setattr has no libc wrapper; its number and that of sched_getattr follow the machine.
+SCHED_ATTR_SYSCALLS = {"x86_64": (314, 315), "aarch64": (274, 275)}
+# size, policy, flags, nice, priority, runtime, deadline, period
+SCHED_ATTR_FORMAT = "IIQiIQQQ"
+SCHED_OTHER = 0
+PROC_SELF_TASKS = Path("/proc/self/task")
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
 _PROC_SELF_CGROUP = Path("/proc/self/cgroup")
 PCI_DEVICES_ROOT = Path("/sys/bus/pci/devices")
@@ -261,9 +272,12 @@ class ThreadBudgetPlatform(Protocol):
 
 
 def compute_thread_defaults(
-    stage_name: str, model_stages: Container[str], platform: ThreadBudgetPlatform
+    stage_name: str,
+    model_stages: Container[str],
+    platform: ThreadBudgetPlatform,
+    pools: int = CPU_NODE_POOLS,
 ) -> dict[str, str]:
-    """OpenMP default for a pipeline's model stages on CPU."""
+    """OpenMP default for a pipeline's model stages on CPU, with a node's cores split over *pools* OpenMP pools."""
     if platform.is_cpu() and stage_name in model_stages:
         node_cores = platform.get_process_thread_budget()
         cores = effective_cpu_count()
@@ -272,9 +286,7 @@ def compute_thread_defaults(
         else:
             pass
         return {
-            "OMP_NUM_THREADS": str(
-                min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
-            )
+            "OMP_NUM_THREADS": str(min(max(cores // pools, 1), CPU_STAGE_MAX_THREADS))
         }
     else:
         return {}
@@ -392,3 +404,50 @@ def gpu_local_affinity(logical_gpu_ids: Iterable[int]) -> frozenset[int] | None:
     else:
         pass
     return frozenset(target)
+
+
+def shorten_scheduler_slice() -> bool:
+    """Give every thread of this process a short scheduler slice, which threads started later inherit.
+
+    A thread that waits for a device by yielding loses its CPU for one slice at each yield, about 3 ms by default. The share of the CPU stays the same and no privilege is needed. Linux honors the slice from 6.12 on. SGLANG_OMNI_SCHEDULER_SLICE_US sets it in microseconds; 0 keeps the kernel's own.
+    """
+    slice_us = int(os.environ.get(SCHEDULER_SLICE_ENV, DEFAULT_SCHEDULER_SLICE_US))
+    if slice_us <= 0 or platform.machine() not in SCHED_ATTR_SYSCALLS:
+        return False
+    else:
+        set_attributes, get_attributes = SCHED_ATTR_SYSCALLS[platform.machine()]
+    libc = ctypes.CDLL(None, use_errno=True)
+    attributes = ctypes.create_string_buffer(struct.calcsize(SCHED_ATTR_FORMAT))
+    for task in PROC_SELF_TASKS.iterdir():
+        thread_id = int(task.name)
+        if libc.syscall(get_attributes, thread_id, attributes, len(attributes), 0):
+            continue
+        else:
+            size, policy, flags, nice, priority, *_ = struct.unpack(
+                SCHED_ATTR_FORMAT, attributes.raw
+            )
+        if policy != SCHED_OTHER:
+            continue
+        else:
+            struct.pack_into(
+                SCHED_ATTR_FORMAT,
+                attributes,
+                0,
+                size,
+                policy,
+                flags,
+                nice,
+                priority,
+                slice_us * 1000,
+                0,
+                0,
+            )
+        if libc.syscall(set_attributes, thread_id, attributes, 0):
+            logger.warning(
+                f"Keeping the default scheduler slice: {os.strerror(ctypes.get_errno())}"
+            )
+            return False
+        else:
+            pass
+    logger.info(f"Scheduler slice of this process's threads: {slice_us} us")
+    return True
