@@ -130,6 +130,7 @@ func (a *app) boxPasteClipboardTextAt(text string, index, start, end int) {
 }
 
 func (a *app) boxReadInputFile(path string) {
+	a.beginNextBoxInput()
 	gen := a.boxGen
 	seq := a.boxReserve()
 	source := filepath.Base(path)
@@ -238,6 +239,7 @@ func (a *app) boxConvertedLanding(gen, seq int, landing boxLanding) {
 			a.box.err = land.errText
 			a.boxSendQueued = false
 		} else {
+			a.beginNextBoxInput() // the answer can have started since it was added
 			if land.text != "" {
 				a.boxAddFileText(land.text, land.source)
 			}

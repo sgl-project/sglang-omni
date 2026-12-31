@@ -14,9 +14,6 @@ import (
 func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	quiet = s.ID == a.box.session && !a.boxAnswered() && s.Problem != nil &&
 		(s.Problem.HeardNothing() || s.Problem.Code == session.ProblemTooShort)
-	unsent := s.ID != "" && s.ID == a.box.unsent && s.State == session.Cancelled
-	interrupted := a.box.interrupting && (unsent || s.State == session.Done)
-	a.box.unsent, a.box.interrupting = "", false
 	switch s.ID {
 	case a.box.session:
 		a.box.session = ""
@@ -25,6 +22,11 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	default:
 		return false
 	}
+	// Note (Jiaxin Deng): after the guard, as another session, a dictation
+	// say, can end between the user's Send and the end of the answer it stops.
+	unsent := s.ID != "" && s.ID == a.box.unsent && s.State == session.Cancelled
+	interrupted := a.box.interrupting && (unsent || s.State == session.Done)
+	a.box.unsent, a.box.interrupting = "", false
 	more := a.box.sayMore
 	a.box.sayMore = false
 	switch {

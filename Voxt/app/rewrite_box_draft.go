@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -32,6 +33,13 @@ func (a *app) rememberAskDraft() {
 	}
 	if a.boxSent() {
 		a.askDraft.Images = nil
+	}
+	a.askDraft.Images = append(a.askDraft.Images, a.box.next.images...)
+	a.askDraft.Images = a.askDraft.Images[:min(len(a.askDraft.Images), boxMaxImages)]
+	if a.box.held != "" {
+		// Note (Jiaxin Deng): as text, which the user can edit or take out; a
+		// card that opens records, and its words would replace held.
+		a.askDraft.Text = strings.TrimSpace(a.box.text + "\n" + a.box.held)
 	}
 	a.persistAskDraft()
 }
