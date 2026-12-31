@@ -122,6 +122,22 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
             throw SpeechError.notOffline(locale.identifier)
         }
         let chunks = Self.splitChunks(input.recording)
+        return try await transcribeChunks(
+            chunks,
+            recognizer: recognizer,
+            locale: locale,
+            language: input.language,
+            terms: input.terms
+        )
+    }
+
+    func transcribeChunks(
+        _ chunks: [Recording],
+        recognizer: SFSpeechRecognizer,
+        locale: Locale,
+        language: String?,
+        terms: [Term]
+    ) async throws -> String {
         var parts: [String] = []
         for chunk in chunks {
             try Task.checkCancellation()
@@ -130,7 +146,8 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
                     chunk,
                     recognizer: recognizer,
                     locale: locale,
-                    terms: input.terms
+                    language: language,
+                    terms: terms
                 )
                 let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
@@ -141,7 +158,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
                 continue
             }
         }
-        let joined = Self.joinTranscriptParts(parts, language: input.language)
+        let joined = Self.joinTranscriptParts(parts, language: language)
         guard !joined.isEmpty else {
             throw SpeechError.noSpeech
         }
@@ -231,6 +248,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
         _ recording: Recording,
         recognizer: SFSpeechRecognizer,
         locale: Locale,
+        language: String?,
         terms: [Term]
     ) async throws -> String {
         try Task.checkCancellation()
@@ -244,6 +262,7 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
         request.contextualStrings = Array(terms.map(\.term).prefix(100))
         let box = TaskBox()
         let once = Once()
+        let transcriptBox = LockedAppleSpeechTranscript(language: language)
         let timeoutTask = Task {
             try? await Task.sleep(for: .seconds(60))
             guard !Task.isCancelled else { return }
@@ -253,25 +272,49 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let task = recognizer.recognitionTask(with: request) { result, error in
-                    if let result, result.isFinal {
-                        let text = result.bestTranscription.formattedString
-                        box.finish()
-                        once.run { text.isEmpty ? continuation.resume(throwing: SpeechError.noSpeech) : continuation.resume(returning: text) }
+                    if let result {
+                        let span = AppleSpeechSegmentSpan(segments: result.bestTranscription.segments)
+                        let snapshot = transcriptBox.update(result.bestTranscription.formattedString, span: span)
+                        if result.isFinal {
+                            box.finish()
+                            once.run {
+                                snapshot.isEmpty
+                                    ? continuation.resume(throwing: SpeechError.noSpeech)
+                                    : continuation.resume(returning: snapshot)
+                            }
+                        }
                     } else if let error {
+                        let salvaged = transcriptBox.text
                         // Apple reports a recording without speech as an error.
                         let nsError = error as NSError
                         let noSpeech = nsError.domain == "kAFAssistantErrorDomain" && [203, 1110].contains(nsError.code)
                         box.finish()
-                        once.run { continuation.resume(throwing: noSpeech ? SpeechError.noSpeech : error) }
-                    } else if result == nil {
+                        once.run {
+                            if !salvaged.isEmpty {
+                                continuation.resume(returning: salvaged)
+                            } else {
+                                continuation.resume(throwing: noSpeech ? SpeechError.noSpeech : error)
+                            }
+                        }
+                    } else {
+                        let salvaged = transcriptBox.text
                         box.finish()
-                        once.run { continuation.resume(throwing: SpeechError.noSpeech) }
+                        once.run {
+                            salvaged.isEmpty
+                                ? continuation.resume(throwing: SpeechError.noSpeech)
+                                : continuation.resume(returning: salvaged)
+                        }
                     }
                 }
                 if !box.set(task, recognizer: recognizer, cancel: {
                     once.run { continuation.resume(throwing: CancellationError()) }
                 }, onTimeout: {
-                    once.run { continuation.resume(throwing: SpeechError.unavailable(locale.identifier)) }
+                    let salvaged = transcriptBox.text
+                    once.run {
+                        salvaged.isEmpty
+                            ? continuation.resume(throwing: SpeechError.unavailable(locale.identifier))
+                            : continuation.resume(returning: salvaged)
+                    }
                 }) {
                     task.cancel()
                     once.run { continuation.resume(throwing: CancellationError()) }
@@ -365,21 +408,186 @@ public struct AppleSpeechEngine: StreamingSpeechEngine {
     }
 }
 
+struct AppleSpeechSegmentSpan: Equatable, Sendable {
+    var start: TimeInterval
+    var end: TimeInterval
+
+    init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
+
+    init?(segments: [SFTranscriptionSegment]) {
+        guard let first = segments.first, let last = segments.last else { return nil }
+        let start = first.timestamp
+        let end = last.timestamp + last.duration
+        guard end > 0 else { return nil }
+        self.start = start
+        self.end = end
+    }
+}
+
+/// Preserves earlier transcript segments across `SFSpeechRecognizer` mid-session resets
+/// (triggered by pauses or Apple's ~10 s recognizer resets in both streaming and URL tasks).
+struct AppleSpeechTranscript: Sendable {
+    private let language: String?
+    private var committed: [String] = []
+    private var current = ""
+    private var currentSpan: AppleSpeechSegmentSpan?
+    private var lastCommittedEnd: TimeInterval?
+
+    init(language: String?) {
+        self.language = language
+    }
+
+    var text: String {
+        var parts = committed
+        if !current.isEmpty {
+            parts.append(current)
+        }
+        return AppleSpeechEngine.joinTranscriptParts(parts, language: language)
+    }
+
+    var isEmpty: Bool {
+        text.isEmpty
+    }
+
+    mutating func update(_ rawText: String, span: AppleSpeechSegmentSpan? = nil) -> String {
+        let incoming = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !incoming.isEmpty else {
+            return text
+        }
+        guard !current.isEmpty else {
+            current = incoming
+            currentSpan = span
+            return text
+        }
+        // Collapse cumulative finals that re-emit the entire session from t=0.
+        if !committed.isEmpty {
+            let committedText = AppleSpeechEngine.joinTranscriptParts(committed, language: language)
+            let startsFromEarlierTime = span == nil || lastCommittedEnd == nil || (span?.start ?? 0) < (lastCommittedEnd ?? 0) - 0.15
+            if startsFromEarlierTime && incoming.lowercased().hasPrefix(committedText.lowercased()) {
+                committed.removeAll(keepingCapacity: true)
+                lastCommittedEnd = nil
+                current = incoming
+                currentSpan = span
+                return text
+            }
+        }
+        if isRestart(from: current, currentSpan: currentSpan, to: incoming, newSpan: span) {
+            committed.append(current)
+            if let oldEnd = currentSpan?.end {
+                lastCommittedEnd = oldEnd
+            }
+            current = incoming
+            currentSpan = span
+        } else {
+            current = incoming
+            if let span {
+                currentSpan = span
+            }
+        }
+        return text
+    }
+
+    private func isRestart(
+        from old: String,
+        currentSpan oldSpan: AppleSpeechSegmentSpan?,
+        to new: String,
+        newSpan: AppleSpeechSegmentSpan?
+    ) -> Bool {
+        if let oldSpan, let newSpan {
+            let segmentDuration = oldSpan.end - oldSpan.start
+            let startAdvance = newSpan.start - oldSpan.start
+            let nonOverlappingGap = newSpan.start >= oldSpan.end - 0.15
+            return nonOverlappingGap && startAdvance >= 0.5 && (segmentDuration >= 0.5 || newSpan.start - oldSpan.end >= 0.35)
+        }
+        let normOld = Self.normalizedForOverlap(old)
+        let normNew = Self.normalizedForOverlap(new)
+        let overlaps = Self.hasRevisionOverlap(normOld, normNew)
+        if oldSpan != nil {
+            // Once a segment is time-stabilized, a disjoint volatile partial or a sharp contraction indicates a new utterance.
+            if !overlaps {
+                return true
+            }
+            return normOld.count >= 4 && normNew.count * 2 <= normOld.count
+        }
+        if overlaps {
+            return false
+        }
+        if normNew.count < normOld.count {
+            return true
+        }
+        return newSpan != nil && normOld.count >= 2 && (lastCommittedEnd != nil || normOld.count >= 6)
+    }
+
+    private static func normalizedForOverlap(_ text: String) -> String {
+        let filtered = text.lowercased().unicodeScalars.filter {
+            !CharacterSet.whitespacesAndNewlines.contains($0) &&
+            !CharacterSet.punctuationCharacters.contains($0)
+        }
+        return String(String.UnicodeScalarView(filtered))
+    }
+
+    private static func hasRevisionOverlap(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        let minLen = min(a.count, b.count)
+        let threshold = min(3, max(1, minLen / 2))
+        if commonPrefixCount(a, b) >= threshold {
+            return true
+        }
+        if commonPrefixCount(String(a.reversed()), String(b.reversed())) >= threshold {
+            return true
+        }
+        if minLen >= 2 && (a.contains(b) || b.contains(a)) {
+            return true
+        }
+        return false
+    }
+
+    private static func commonPrefixCount(_ a: String, _ b: String) -> Int {
+        var count = 0
+        for (ca, cb) in zip(a, b) {
+            if ca != cb { break }
+            count += 1
+        }
+        return count
+    }
+}
+
+private final class LockedAppleSpeechTranscript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var transcript: AppleSpeechTranscript
+
+    init(language: String?) {
+        self.transcript = AppleSpeechTranscript(language: language)
+    }
+
+    var text: String {
+        lock.withLock { transcript.text }
+    }
+
+    func update(_ rawText: String, span: AppleSpeechSegmentSpan?) -> String {
+        lock.withLock { transcript.update(rawText, span: span) }
+    }
+}
+
 /// Streams 16 kHz mono Float samples into `SFSpeechAudioBufferRecognitionRequest`,
 /// automatically rolling over every 45 s so long voice notes never hit Apple's 60 s cap.
-private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked Sendable {
-    private let recognizer: SFSpeechRecognizer
+final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked Sendable {
+    private let recognizer: SFSpeechRecognizer?
     private let requireOffline: Bool
     private let language: String?
     private let contextualStrings: [String]
     private let maxSegmentSamples: Int
     private let format: AVAudioFormat
+    private let startsRecognitionTask: Bool
 
     private let lock = NSLock()
     private var completedParts: [String] = []
     private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
     private var currentTask: SFSpeechRecognitionTask?
-    private var currentPartial = ""
+    private var currentTranscript: AppleSpeechTranscript
     private var currentFinal: String?
     private var currentError: Error?
     private var currentDone = false
@@ -390,7 +598,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     private var settleTask: Task<Void, Never>?
     private var onPartial: (@Sendable (String) -> Void)?
     /// After `endAudio()`, Apple's on-device recognizer often holds `isFinal` for 4-8 s
-    /// even when `currentPartial` has already stabilized; settle quickly once unchanged.
+    /// even when the transcript has already stabilized; settle quickly once unchanged.
     private static let endOfSpeechSettle: Duration = .milliseconds(650)
 
     func setPartialHandler(_ onPartial: @escaping @Sendable (String) -> Void) {
@@ -398,12 +606,16 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     }
 
     init?(
-        recognizer: SFSpeechRecognizer,
+        recognizer: SFSpeechRecognizer?,
         requireOffline: Bool,
         language: String?,
         terms: [Term],
-        maxSegmentSamples: Int
+        maxSegmentSamples: Int,
+        startsRecognitionTask: Bool = true
     ) {
+        if startsRecognitionTask && recognizer == nil {
+            return nil
+        }
         guard let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: Double(Recording.sampleRate),
@@ -418,7 +630,11 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         self.contextualStrings = Array(terms.map(\.term).prefix(100))
         self.maxSegmentSamples = max(Recording.sampleRate, maxSegmentSamples)
         self.format = format
-        openSegmentLocked()
+        self.startsRecognitionTask = startsRecognitionTask
+        self.currentTranscript = AppleSpeechTranscript(language: language)
+        if startsRecognitionTask {
+            openSegmentLocked()
+        }
     }
 
     func append(_ samples: ArraySlice<Float>) async throws {
@@ -457,13 +673,15 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
                     }
                 }
             }
-            let req: SFSpeechAudioBufferRecognitionRequest? = lock.withLock {
-                guard !cancelled else { return nil }
+            let (req, startsTask): (SFSpeechAudioBufferRecognitionRequest?, Bool) = lock.withLock {
+                guard !cancelled else { return (nil, false) }
                 samplesInSegment += chunk.count
-                return currentRequest
+                return (currentRequest, startsRecognitionTask)
             }
-            guard let req else { throw CancellationError() }
-            req.append(buffer)
+            if startsTask {
+                guard let req else { throw CancellationError() }
+                req.append(buffer)
+            }
         }
     }
 
@@ -516,7 +734,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         request.contextualStrings = contextualStrings
 
         currentRequest = request
-        currentPartial = ""
+        currentTranscript = AppleSpeechTranscript(language: language)
         currentFinal = nil
         currentError = nil
         currentDone = false
@@ -525,13 +743,31 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         settleTask = nil
         samplesInSegment = 0
 
-        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            self?.handleCallback(result: result, error: error)
+        if startsRecognitionTask, let recognizer {
+            let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+                self?.handleCallback(result: result, error: error)
+            }
+            currentTask = task
         }
-        currentTask = task
     }
 
     private func handleCallback(result: SFSpeechRecognitionResult?, error: Error?) {
+        let text = result?.bestTranscription.formattedString
+        let span = result.flatMap { AppleSpeechSegmentSpan(segments: $0.bestTranscription.segments) }
+        handleRecognitionUpdate(
+            text: text,
+            span: span,
+            isFinal: result?.isFinal ?? false,
+            error: error
+        )
+    }
+
+    func handleRecognitionUpdate(
+        text rawText: String?,
+        span: AppleSpeechSegmentSpan? = nil,
+        isFinal: Bool,
+        error: Error? = nil
+    ) {
         let pending: [CheckedContinuation<String, Error>]
         let outcome: Result<String, Error>?
         var partialSnapshot: String?
@@ -539,29 +775,27 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
         var shouldRescheduleSettle = false
         var previousSettle: Task<Void, Never>?
         lock.lock()
-        if let result {
-            let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-            let changed = !text.isEmpty && text != currentPartial
-            if !text.isEmpty {
-                currentPartial = text
-            }
+        if let rawText {
+            let previousText = currentTranscript.text
+            let updatedText = currentTranscript.update(rawText, span: span)
+            let changed = !updatedText.isEmpty && updatedText != previousText
             if changed, let cb = onPartial {
                 var combined = completedParts
-                combined.append(text)
+                combined.append(updatedText)
                 partialSnapshot = AppleSpeechEngine.joinTranscriptParts(combined, language: language)
                 partialCallback = cb
             }
-            if result.isFinal {
-                currentFinal = text
+            if isFinal {
+                currentFinal = updatedText
                 currentDone = true
                 endingSegment = false
                 previousSettle = settleTask
                 settleTask = nil
                 pending = waiters
                 waiters = []
-                outcome = text.isEmpty ? .failure(SpeechError.noSpeech) : .success(text)
+                outcome = updatedText.isEmpty ? .failure(SpeechError.noSpeech) : .success(updatedText)
             } else {
-                if endingSegment && !currentPartial.isEmpty {
+                if endingSegment && !updatedText.isEmpty {
                     shouldRescheduleSettle = true
                 }
                 pending = []
@@ -572,7 +806,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             endingSegment = false
             previousSettle = settleTask
             settleTask = nil
-            let salvaged = currentPartial
+            let salvaged = currentTranscript.text
             pending = waiters
             waiters = []
             if !salvaged.isEmpty {
@@ -590,7 +824,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             endingSegment = false
             previousSettle = settleTask
             settleTask = nil
-            let salvaged = currentPartial
+            let salvaged = currentTranscript.text
             pending = waiters
             waiters = []
             outcome = salvaged.isEmpty ? .failure(SpeechError.noSpeech) : .success(salvaged)
@@ -613,7 +847,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
 
     private func scheduleEndOfSpeechSettle() {
         let old: Task<Void, Never>? = lock.withLock {
-            guard endingSegment, !currentDone, !cancelled, !currentPartial.isEmpty else { return nil }
+            guard endingSegment, !currentDone, !cancelled, !currentTranscript.isEmpty else { return nil }
             let prev = settleTask
             let delay = Self.endOfSpeechSettle
             settleTask = Task { [weak self] in
@@ -628,7 +862,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
 
     private func resolveOnSettledPartial() {
         let (task, pending, outcome): (SFSpeechRecognitionTask?, [CheckedContinuation<String, Error>], Result<String, Error>?) = lock.withLock {
-            guard endingSegment, !currentDone, !cancelled, !currentPartial.isEmpty else {
+            let settled = currentTranscript.text
+            guard endingSegment, !currentDone, !cancelled, !settled.isEmpty else {
                 return (nil, [], nil)
             }
             currentDone = true
@@ -637,8 +872,8 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             let t = currentTask
             let w = waiters
             waiters = []
-            currentFinal = currentPartial
-            return (t, w, .success(currentPartial))
+            currentFinal = settled
+            return (t, w, .success(settled))
         }
         guard let outcome else { return }
         task?.cancel()
@@ -650,7 +885,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
     private func finishCurrentSegment(timeout: Duration) async throws -> String {
         let (req, hasSamples, hasPartial): (SFSpeechAudioBufferRecognitionRequest?, Bool, Bool) = lock.withLock {
             endingSegment = true
-            return (currentRequest, samplesInSegment > 0, !currentPartial.isEmpty)
+            return (currentRequest, samplesInSegment > 0, !currentTranscript.isEmpty)
         }
         req?.endAudio()
         guard hasSamples else {
@@ -677,8 +912,9 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
                     if let text = currentFinal, !text.isEmpty {
                         return .success(text)
                     }
-                    if !currentPartial.isEmpty {
-                        return .success(currentPartial)
+                    let salvaged = currentTranscript.text
+                    if !salvaged.isEmpty {
+                        return .success(salvaged)
                     }
                     return .failure(currentError ?? SpeechError.noSpeech)
                 }
@@ -698,7 +934,7 @@ private final class LiveAppleSpeechSession: StreamingSpeechSession, @unchecked S
             let t = currentTask
             let w = waiters
             waiters = []
-            let salvaged = currentPartial
+            let salvaged = currentTranscript.text
             let res: Result<String, Error> = salvaged.isEmpty
                 ? .failure(SpeechError.unavailable("live stream timeout"))
                 : .success(salvaged)
