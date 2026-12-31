@@ -44,6 +44,9 @@ type shellKeyActions interface {
 	openPalette()
 	// navigate goes to a page (⌘1–⌘5, ⌘,).
 	navigate(path string)
+	// toggleSidebar switches between the full sidebar and the icon rail
+	// (⌘B).
+	toggleSidebar()
 	// toggleLogsPanel shows or hides the logs panel (⇧⌘L).
 	toggleLogsPanel()
 }

@@ -141,8 +141,8 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
 | `appearance.openingMillis` | integer | `2000` | 3000, 2000, 1000 | In this file only: Settings → How it works lists it once changed, and puts it back |
-| `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | The sidebar’s own button |
-| `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button |
+| `appearance.rail` | bool | `false` | `true` shows the sidebar as icons only | The sidebar’s own button, ⌘B |
+| `appearance.railChosen` | bool | `false` | the user chose names and icons | The sidebar’s own button, ⌘B |
 | `appearance.sidebarHidden` | array of strings | absent | Sidebar links hidden by Settings → Appearance → Features in the sidebar (`notes`, `transcribe`, `translate`, `rewrite`, `meetings`, `tasks`, `sglive`, `dictionary`, `snippets`). Hiding a link preserves shortcuts and saved data. Use Enable or disable features in the picker to switch off a feature. Pending approvals and an open SGLive bar temporarily restore their links. |
 | `appearance.sidebarWidth` | number | `0` | 0 (default) or 170–320 (clamped) | Dragging the sidebar's edge |
 | `appearance.historyDetailWidth` | number | `0` | 0 (default) or 290–350 (clamped) | Dragging the edge of History's detail panel |

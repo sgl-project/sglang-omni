@@ -226,6 +226,7 @@ Keep the session row when returning to an existing translation	L	TestDeleteSessi
 Clear all sessions without deleting history	L	TestClearSessionsKeepsHistory	Presentation of the native confirmation dialog is checked by hand
 Sessions come back after a restart while history is kept	L	TestSessionsSurviveRestart	none
 Sidebar update control (bar and icon-rail button) and menu bar tray update action	L	TestSidebarUpdateControlAndTray	none
+Sidebar: ⌘B switches between the full sidebar and icons only, also from a narrow window's automatic icons	L	TestAutoRail	none
 Meeting detection	M	TestMacE2EMeetingDetectLive	Requires a prepared real Zoom microphone test or meeting, or Chrome using its microphone on the chosen tab (docs/manual-test.md, 15.3a)
 Meeting detection	L	TestChatHoldSurvivesMute	Real Lark microphone ownership while muted and a shorter hold still require a joined call in docs/manual-test.md
 Meeting detection	L	TestTranscribeSaysNothingOfMeetings	none

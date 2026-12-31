@@ -75,6 +75,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 			{"⌘1 … ⌘5", translator.T("Home, History, Notes, Meetings, Dictionary")},
 			{"⌘,", translator.T("Settings")},
 			{"⌘[  ⌘]", translator.T("Back, forward")},
+			{"⌘B", translator.T("Expand or collapse the sidebar")},
 			{"⇧⌘L", translator.T("Show or hide the logs panel")},
 			{"?", translator.T("Keyboard shortcuts")},
 			{"Esc", translator.T("Close a dialog or popover")},

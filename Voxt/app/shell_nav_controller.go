@@ -60,6 +60,11 @@ func (a *app) setRail(on bool) {
 	a.updateSettings(func(s *settings.Settings) { s.Appearance.Rail, s.Appearance.RailChosen = on, true })
 }
 
+// toggleSidebar switches to the layout not shown now (⌘B). It goes by
+// railMode, not the saved choice: in a narrow window the rail can show
+// without the user having chosen it.
+func (a *app) toggleSidebar() { a.setRail(!a.railMode()) }
+
 // sidebarWidthChanged is the user's resize of the sidebar, once the drag
 // rested (the view times it): the settings keep the width.
 func (a *app) sidebarWidthChanged(width float64) {

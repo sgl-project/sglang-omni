@@ -69,4 +69,5 @@ func (host *meetingDemoHost) copyLogLines(seqs []uint64) { host.record("copyLogL
 func (host *meetingDemoHost) openLogFile()               { host.record("openLogFile") }
 func (host *meetingDemoHost) closeLogsPanel()            { host.record("closeLogsPanel") }
 func (host *meetingDemoHost) runCommandID(id string)     { host.record("runCommandID %s", id) }
+func (host *meetingDemoHost) toggleSidebar()             { host.record("toggleSidebar") }
 func (host *meetingDemoHost) toggleLogsPanel()           { host.record("toggleLogsPanel") }

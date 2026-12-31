@@ -169,6 +169,10 @@
               "title": "Back, forward"
             },
             {
+              "keys": "⌘B",
+              "title": "Expand or collapse the sidebar"
+            },
+            {
               "keys": "⇧⌘L",
               "title": "Show or hide the logs panel"
             },
