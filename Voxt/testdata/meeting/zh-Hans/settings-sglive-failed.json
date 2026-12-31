@@ -129,22 +129,6 @@
           "label": "Anthropic · claude-fable-5-2"
         },
         {
-          "code": "openai gpt-5.4-mini",
-          "label": "OpenAI · gpt-5.4-mini"
-        },
-        {
-          "code": "openai gpt-5-mini",
-          "label": "OpenAI · gpt-5-mini"
-        },
-        {
-          "code": "openai gpt-5.4",
-          "label": "OpenAI · gpt-5.4"
-        },
-        {
-          "code": "openai gpt-5.2",
-          "label": "OpenAI · gpt-5.2"
-        },
-        {
           "code": "openai gpt-4.1-mini",
           "label": "OpenAI · gpt-4.1-mini"
         },
@@ -159,6 +143,14 @@
         {
           "code": "openai gpt-4o-mini",
           "label": "OpenAI · gpt-4o-mini"
+        },
+        {
+          "code": "openai gpt-5-mini",
+          "label": "OpenAI · gpt-5-mini"
+        },
+        {
+          "code": "openai gpt-5.2",
+          "label": "OpenAI · gpt-5.2"
         }
       ],
       "screen": {
