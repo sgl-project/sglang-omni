@@ -511,7 +511,8 @@ class MiniCPMFront(SophonFront):
         return "yes" in await self.ask_chat(IS_FOR_PAGE_PROMPT, question)
 
     async def write_down(self, sound: dict) -> str:
-        shown = await self.shown_words()
+        # During a task the page can put its own words in a remark to somebody else, and a yes to them would then confirm a payment.
+        shown = "" if self.running() else await self.shown_words()
         page = ON_SCREEN.format(shown) if shown else ""
         return await self.ask_chat(
             None, sound, page + TRANSCRIBE + (SPELL if page else "")

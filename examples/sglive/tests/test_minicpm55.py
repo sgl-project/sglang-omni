@@ -510,6 +510,10 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             assert hooks.talk_for() == minicpm55.SGLIVE
             await hear("assistant", "assistant", during="nobody")
             assert hooks.talk_for() == minicpm55.OTHERS
+            # The page puts no words of its own in what is judged during a task.
+            with patch.object(gateway.tabs, "words", AsyncMock()) as shown:
+                await hear("nobody", "nobody", during="nobody")
+                shown.assert_not_awaited()
             # With an open question, the words are judged as an answer to it.
             gateway.pending_question, hooks.question = object(), "Which one?"
             await hear("nobody", "nobody", during="task")
