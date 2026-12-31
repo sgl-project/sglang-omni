@@ -29,7 +29,7 @@ func buildSettingsSections(translator *i18n.Translator) []settingsSectionCatalog
 		{"general", translator.T("General"), "General language menu bar tray taskbar login"},
 		{"shortcuts", translator.T("Shortcuts"), "Shortcuts hotkeys keys fn"},
 		{"languages", translator.T("Languages"), "Languages language Chinese English"},
-		{"appearance", translator.T("Appearance"), "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"},
+		{"appearance", translator.T("Appearance"), "Appearance theme color palette background presets transparency size sidebar overlay style position opacity corners recording pill"},
 		{"audio", translator.T("Microphone and sound"), "Audio microphone input device sounds silence"},
 		{"privacy", translator.T("Privacy"), "Privacy history audio logs"},
 		{"storage", translator.T("History and storage"), "Storage disk data folder reset"},

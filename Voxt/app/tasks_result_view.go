@@ -40,7 +40,7 @@ func taskResultsContent(rows func() []taskResultRow, scroll *ui.ScrollState, act
 }
 
 func taskResultsView(c *ui.Context, rows []taskResultRow, actions taskResultActions, style meetingOverlayFaceStyle, scroll *ui.ScrollState) {
-	theme := sessionCardTheme(style.palette, style.cardTint, style.dark, false, true)
+	theme := sessionCardThemeWithBackground(style.palette, style.background, style.cardTint, style.dark, false, true)
 	c.SetTheme(theme)
 	defer c.Root().Background(ui.Transparent)
 	if len(rows) == 0 {

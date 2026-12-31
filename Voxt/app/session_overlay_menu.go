@@ -88,7 +88,7 @@ func (a *app) syncLangMenu() {
 				}
 				return *a.ov.projection.view.Menu
 			},
-			func() string { return a.prefs.Appearance.Palette },
+			func() (string, string) { return a.prefs.Appearance.Palette, a.prefs.Appearance.Background },
 			func() bool { return a.prefs.Overlay.Dark },
 			a,
 			&a.ov.ui,

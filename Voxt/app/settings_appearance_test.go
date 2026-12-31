@@ -19,6 +19,11 @@ import (
 )
 
 func TestAppearancePalette(t *testing.T) {
+	// This test covers the fallback picker; the native panel has its own test.
+	previous := showSystemColorPanel
+	t.Cleanup(func() { showSystemColorPanel = previous })
+	showSystemColorPanel = func(ui.Color, func(ui.Color)) bool { return false }
+
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/appearance")
 	frames(tt)
@@ -249,21 +254,22 @@ func TestCustomColourChangesOnlyTheGreen(t *testing.T) {
 		for g := range 9 {
 			for b := range 9 {
 				seed := fmt.Sprintf("#%02x%02x%02x", min(r*32, 255), min(g*32, 255), min(b*32, 255))
-				for _, dark := range []bool{false, true} {
-					k := paletteTokens(seed, dark)
+				for _, mode := range []struct{ dark, black bool }{{false, false}, {true, false}, {true, true}} {
+					dark := mode.dark
+					k := paletteTokensMode(seed, dark, mode.black)
 					th := ui.Theme{Dark: dark}
-					styleTheme(&th, seed)
+					styleThemeMode(&th, seed, mode.black)
 					if *tok(&th) != *k {
-						t.Fatalf("%s dark=%t: theme lost its custom color", seed, dark)
+						t.Fatalf("%s dark=%t black=%t: theme lost its custom color", seed, dark, mode.black)
 					}
 					if contrastRatio(k.AccentInk, k.Bg) < 4.5 || contrastRatio(k.OnAccent, k.Accent) < 4.5 {
-						t.Fatalf("%s dark=%t: unreadable accent", seed, dark)
+						t.Fatalf("%s dark=%t black=%t: unreadable accent", seed, dark, mode.black)
 					}
-					plain, base := *k, paletteTokens("", dark)
+					plain, base := *k, paletteTokensMode("", dark, mode.black)
 					plain.Accent, plain.AccentHover, plain.AccentPressed, plain.OnAccent = base.Accent, base.AccentHover, base.AccentPressed, base.OnAccent
 					plain.AccentInk, plain.Live, plain.AccentSoft = base.AccentInk, base.Live, base.AccentSoft
 					if plain != *base {
-						t.Fatalf("%s dark=%t: changed more than the green", seed, dark)
+						t.Fatalf("%s dark=%t black=%t: changed more than the green", seed, dark, mode.black)
 					}
 				}
 			}

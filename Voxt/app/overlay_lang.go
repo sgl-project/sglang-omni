@@ -57,14 +57,15 @@ func pillMenuFrame(pill mygo.Rectangle, top bool, rows int) mygo.Rectangle {
 	return mygo.Rectangle{X: x - layout.Pad, Y: y - layout.Pad, Width: ovLangW + 2*layout.Pad, Height: height + 2*layout.Pad}
 }
 
-func sessionLanguageMenuContent(state func() sessionMenuViewState, palette func() string, dark func() bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
+func sessionLanguageMenuContent(state func() sessionMenuViewState, palette func() (string, string), dark func() bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) func(*ui.Context) {
 	return func(context *ui.Context) {
-		sessionLanguageMenuView(context, state(), palette(), dark(), actions, local)
+		accent, background := palette()
+		sessionLanguageMenuView(context, state(), accent, background, dark(), actions, local)
 	}
 }
 
-func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, palette string, dark bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
-	context.SetTheme(overlayTheme(palette, dark))
+func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, palette, background string, dark bool, actions sessionOverlayActions, local *sessionOverlayLocalUI) {
+	context.SetTheme(overlayThemeColors(palette, background, dark, false))
 	defer context.Root().Background(ui.Transparent)
 	k := tok(context.Theme())
 	ui.Column(context).Fill().Padding(layout.Pad).Children(func() {

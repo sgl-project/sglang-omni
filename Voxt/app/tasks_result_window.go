@@ -211,7 +211,7 @@ func (a *app) drawTaskResults() {
 	}
 	if n.win == nil {
 		content := taskResultsContent(func() []taskResultRow { return n.rows }, &n.scroll, a, func() meetingOverlayFaceStyle {
-			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, cardTint: a.prefs.Appearance.CardTint, dark: a.prefs.Overlay.Dark, scale: a.prefs.Appearance.Scale}
+			return meetingOverlayFaceStyle{alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), palette: a.prefs.Appearance.Palette, cardTint: a.prefs.Appearance.CardTint, background: a.prefs.Appearance.Background, dark: a.prefs.Overlay.Dark, scale: a.prefs.Appearance.Scale}
 		})
 		scaled := scaledCardFrame(frame, scale)
 		opts := floatingWindowOptions("Voxt", scaled.Width, scaled.Height, content)

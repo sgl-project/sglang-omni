@@ -44,12 +44,13 @@ type meetingOverlayAnimation struct {
 }
 
 type meetingOverlayFaceStyle struct {
-	alpha    float32
-	cardTint string
-	palette  string
-	font     string
-	dark     bool // note (luojiaxuan): settings.Overlay.Dark
-	scale    float64
+	alpha      float32
+	cardTint   string
+	palette    string
+	background string
+	font       string
+	dark       bool // note (luojiaxuan): settings.Overlay.Dark
+	scale      float64
 }
 
 func meetingOverlayContent(
@@ -75,7 +76,7 @@ func meetingOverlayView(
 	style meetingOverlayFaceStyle,
 ) {
 	strip, row := state.Shape == meetingShapeStrip, model.Radius == meetingPillRadius
-	c.SetTheme(overlayTheme(style.palette, style.dark || strip))
+	c.SetTheme(sessionCardThemeWithBackground(style.palette, style.background, style.cardTint, style.dark || strip, false, false))
 	defer c.Root().Background(ui.Transparent)
 	if !animation.motion {
 		c.DisableAnimations()

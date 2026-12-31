@@ -267,6 +267,10 @@ func (host *meetingDemoHost) setPaletteColor(color string) {
 	host.record("setPaletteColor %s", color)
 }
 
+func (host *meetingDemoHost) setPaletteColors(accent, background string) {
+	host.record("setPaletteColors %s %s", accent, background)
+}
+
 func (host *meetingDemoHost) setMuteOutput(on bool) { host.record("setMuteOutput %t", on) }
 
 func (host *meetingDemoHost) setProxyMode(mode int) { host.record("setProxyMode %d", mode) }

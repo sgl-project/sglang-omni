@@ -307,6 +307,7 @@ func (a *app) currentSessionOverlayLayout() sessionOverlayLayout {
 	model.Alpha = layout.FaceAlpha(a.prefs.Overlay.Opacity)
 	model.Palette = a.prefs.Appearance.Palette
 	model.CardTint = a.prefs.Appearance.CardTint
+	model.Background = a.prefs.Appearance.Background
 	model.ReadingFont = settings.ResolveFont(a.prefs.Appearance.Font)
 	model.DarkFace = a.prefs.Overlay.Dark
 	model.BlackFace = a.prefs.Appearance.Theme == settings.ThemeBlack

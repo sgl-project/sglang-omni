@@ -29,7 +29,7 @@
       {
         "id": "appearance",
         "title": "外观",
-        "english": "Appearance theme color palette transparency size sidebar overlay style position opacity corners recording pill"
+        "english": "Appearance theme color palette background presets transparency size sidebar overlay style position opacity corners recording pill"
       },
       {
         "id": "audio",
@@ -258,7 +258,40 @@
         }
       ],
       "palette": "#b25280",
-      "default_palette": "#0d9384"
+      "default_palette": "#0d9384",
+      "background": "",
+      "presets": [
+        {
+          "id": "default",
+          "name": "经典",
+          "accent": "#0d9384",
+          "background": ""
+        },
+        {
+          "id": "teal",
+          "name": "青绿",
+          "accent": "#0d9384",
+          "background": "#eaf5f1"
+        },
+        {
+          "id": "midnight",
+          "name": "午夜",
+          "accent": "#2bcfac",
+          "background": "#101817"
+        },
+        {
+          "id": "violet",
+          "name": "紫罗兰",
+          "accent": "#6b4fd8",
+          "background": "#f3efff"
+        },
+        {
+          "id": "amber",
+          "name": "琥珀",
+          "accent": "#a35a00",
+          "background": "#fff5df"
+        }
+      ]
     }
   }
 }
