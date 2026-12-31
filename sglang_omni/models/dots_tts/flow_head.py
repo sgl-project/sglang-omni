@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 else:
     pass
 
+DECODE_STREAM_DEVICE_TYPES = frozenset({"cuda", "xpu"})
+XPU_GRAPH_MAX_BATCH = 1
+
 
 @dataclass
 class DotsFlowState:
@@ -117,7 +120,7 @@ class DotsTTSFlowHead(nn.Module):
         self.tail: DotsTtsAcousticTail | None = None
         self.batched_nfe: int | None = None
         self.eos_pinned: torch.Tensor | None = None
-        self.eos_event: torch.cuda.Event | None = None
+        self.eos_event: torch.cuda.Event | torch.xpu.Event | None = None
         self.batched_eos_pinned: torch.Tensor | None = None
         self.batched_eos_event: torch.cuda.Event | None = None
         self.batched_eos_host: list[bool] | None = None
@@ -219,6 +222,9 @@ class DotsTTSFlowHead(nn.Module):
                 fm_hidden_size=self.fm_hidden_size,
                 mode=self.mode,
                 dit_patch_capacity=dit_patch_capacity,
+                max_graph_batch=(
+                    XPU_GRAPH_MAX_BATCH if parameter.device.type == "xpu" else None
+                ),
             ),
             device=parameter.device,
             dtype=parameter.dtype,
@@ -649,9 +655,11 @@ class DotsTTSFlowHead(nn.Module):
         latent_patch = self.io.denormalize(normalized_patch)
         emit = not state.drop_regenerated_prompt_patch
         # note (0xtoward): The vocoder can read the patch on another stream as soon as the EOS check returns.
-        if latent_patch.device.type == "cuda" and (emit or should_check_eos):
+        if latent_patch.device.type in DECODE_STREAM_DEVICE_TYPES and (
+            emit or should_check_eos
+        ):
             if self.eos_event is None:
-                self.eos_event = torch.cuda.Event()
+                self.eos_event = torch.get_device_module(latent_patch.device).Event()
             else:
                 pass
             self.eos_event.record()

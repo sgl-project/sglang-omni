@@ -49,21 +49,32 @@ def resolver() -> Iterator[ModuleType]:
 
 
 @pytest.mark.parametrize(
-    "model_target,preset,test_path",
+    "model_target,stage_name,preset,test_path",
     [
-        ("ark-asr", "ark", "tests/unit_test/arkasr"),
-        ("qwen3-asr", "qwen3", "tests/unit_test/qwen3_asr"),
-        ("whisper-asr", "whisper", "tests/unit_test/whisper_asr"),
+        ("ark-asr", "asr_seedtts", "ark", "tests/unit_test/arkasr"),
+        ("qwen3-asr", "asr_seedtts", "qwen3", "tests/unit_test/qwen3_asr"),
+        ("whisper-asr", "asr_seedtts", "whisper", "tests/unit_test/whisper_asr"),
+        ("qwen3-tts", "tts", "qwen3-tts", "tests/unit_test/qwen3_tts"),
+        (
+            "qwen3-tts-custom-voice",
+            "tts",
+            "qwen3-tts-custom-voice",
+            "tests/unit_test/qwen3_tts",
+        ),
     ],
 )
-def test_intel_xpu_and_a_listed_asr_model_target_test_that_model_on_h100_and_xpu(
-    resolver: ModuleType, model_target: str, preset: str, test_path: str
+def test_intel_xpu_and_a_listed_model_target_test_that_model_on_h100_and_xpu(
+    resolver: ModuleType,
+    model_target: str,
+    stage_name: str,
+    preset: str,
+    test_path: str,
 ) -> None:
     labels_by_target = resolver.build_labels_by_target()
     labels = labels_by_target["intel-xpu"] | labels_by_target[model_target]
     plan = resolver.resolve_ci_plan(labels, seed="1")
     assert resolver.select_workflows(labels) == frozenset({"Omni CI", "XPU CI"})
-    assert plan.preset_by_stage_name["asr_seedtts"] == preset
+    assert plan.preset_by_stage_name[stage_name] == preset
     assert plan.intel_xpu_test_paths == (test_path,)
 
 
@@ -72,8 +83,11 @@ def test_intel_xpu_and_a_listed_asr_model_target_test_that_model_on_h100_and_xpu
     [
         ["run-qwen3-asr-1.7b"],
         ["run-whisper-large-v3"],
+        ["run-qwen3-tts-12hz-1.7b-base"],
+        ["run-qwen3-tts-12hz-1.7b-customvoice"],
         ["run-intel-xpu-ci"],
         ["run-intel-xpu-ci", "run-fun-asr-nano-2512"],
+        ["run-intel-xpu-ci", "run-higgs-tts-3-4b"],
     ],
 )
 def test_xpu_ci_runs_model_tests_only_for_a_listed_model_with_the_xpu_label(

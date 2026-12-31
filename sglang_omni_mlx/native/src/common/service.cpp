@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/service.h"
 
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+#define getpid _getpid
+#else
 #include <signal.h>
 #include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -71,13 +77,14 @@ struct Arguments {
 };
 
 // The kind the last --model-kind names, the first by default; nullptr for
-// another. Every flag but --supervised takes a value, which is skipped.
+// another. Every flag but --supervised and --full-precision takes a value,
+// which is skipped.
 const ServedKind *NamedKind(int argc, char **argv,
                             const std::vector<ServedKind> &kinds) {
   std::optional<std::string> name;
   for (int i = 1; i + 1 < argc; ++i) {
     const std::string flag = argv[i];
-    if (flag == "--supervised") {
+    if (flag == "--supervised" || flag == "--full-precision") {
       continue;
     } else if (flag == "--model-kind") {
       name = argv[i + 1];
@@ -201,12 +208,14 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
   const auto started = std::chrono::steady_clock::now();
   // Note (Jiaxin Deng): stop signals go to one waiting thread, not to
   // whichever thread happens to run.
+#ifndef _WIN32
   sigset_t stop_signals;
   sigemptyset(&stop_signals);
   for (const int signal_number : {SIGTERM, SIGINT, SIGHUP, SIGQUIT})
     sigaddset(&stop_signals, signal_number);
   pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
   signal(SIGPIPE, SIG_IGN);
+#endif
 
   Arguments arguments;
   try {
@@ -216,11 +225,23 @@ int Serve(int argc, char **argv, const std::vector<ServedKind> &kinds) {
     return 2;
   }
   StopSignal stop;
+#ifdef _WIN32
+  // Note (Jiaxin Deng): console control events stand in for POSIX stop signals.
+  static StopSignal *console_stop = nullptr;
+  console_stop = &stop;
+  SetConsoleCtrlHandler(
+      [](DWORD) -> BOOL {
+        console_stop->Set("signal");
+        return TRUE;
+      },
+      TRUE);
+#else
   std::thread([&stop, stop_signals]() {
     int signal_number = 0;
     sigwait(&stop_signals, &signal_number);
     stop.Set("signal");
   }).detach();
+#endif
   if (arguments.supervised) {
     std::thread([&stop]() {
       std::string line;

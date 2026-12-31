@@ -404,11 +404,33 @@ def test_a_non_reclaiming_capture_leaves_both_caches_alone(
         assert waited == [ambient_stream] * 3, (module_name, waited)
 
 
+def test_only_xpu_declines_graph_replay_after_offload_remaps_its_pages() -> None:
+    """The Level Zero driver faults appending a graph whose pages were remapped."""
+    assert CUDAOmniPlatform().supports_graph_replay_after_memory_remap() is True
+    assert XPUOmniPlatform().supports_graph_replay_after_memory_remap() is False
+
+
 def test_npu_platform_opts_only_mimi_into_decode_graphs() -> None:
     platform = NPUOmniPlatform()
     assert platform.enable_mimi_decode_graph() is True
     # #1721: the Higgs TTS codec keeps its eager NPU vocoder policy.
     assert platform.enable_codec_decode_graph() is False
+
+
+@pytest.mark.parametrize(
+    ("platform", "captures_decode", "captures_encode"),
+    [
+        (XPUOmniPlatform(), True, True),
+        (CUDAOmniPlatform(), True, False),
+        (NPUOmniPlatform(), True, False),
+        (CPUOmniPlatform(), False, False),
+    ],
+)
+def test_platforms_choose_which_mimi_directions_they_capture(
+    platform: OmniPlatform, captures_decode: bool, captures_encode: bool
+) -> None:
+    assert platform.enable_mimi_decode_graph() is captures_decode
+    assert platform.enable_mimi_encode_graph() is captures_encode
 
 
 def test_npu_platform_serves_zonos2_bf16_without_torch_compile() -> None:

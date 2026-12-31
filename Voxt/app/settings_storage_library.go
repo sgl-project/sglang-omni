@@ -22,7 +22,7 @@ import (
 var chooseLibraryFile = func(a *app, then func(string)) {
 	go func() {
 		files, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: a.win, Title: i18n.T("Import library"),
-			Filters: []mygo.FileFilter{{Name: i18n.T("Voxt library"), Extensions: []string{"voxtlibrary"}}}})
+			Filters: []mygo.FileFilter{{Name: i18n.T("Voxt library or settings"), Extensions: []string{"voxtlibrary", "voxtsettings"}}}})
 		if err != nil || len(files) == 0 {
 			return
 		}
@@ -59,6 +59,13 @@ func (a *app) importLibrary(withKeys bool) {
 			return
 		}
 		x := &a.transferUI
+		if strings.EqualFold(filepath.Ext(src), ".voxtsettings") {
+			x.defaults()
+			x.clearDraft()
+			x.legacyPath, x.expanded, x.needsPassword = src, true, false
+			a.importSettings(src, nil, true)
+			return
+		}
 		x.busy = true
 		dir := a.dataDir()
 		a.async(func() {
@@ -111,7 +118,7 @@ func readLibraryAPIKeys(ring keyring, p settings.Providers) (map[string]string, 
 	for account := range libraryAccounts(p) {
 		value, err := ring.Get(account)
 		if err != nil {
-			return nil, errors.New(i18n.T("Could not read API keys from the Keychain."))
+			return nil, errors.New(i18n.Platform("Could not read API keys from the Keychain.", "Could not read API keys from the Credential Manager."))
 		}
 		if value != "" {
 			keys[account] = value
@@ -128,7 +135,7 @@ func (a *app) importLibraryKeys(keys *datadir.LibraryKeys) {
 		a.post(func() {
 			a.loadKeyMasks(added)
 			if failed {
-				a.toast(i18n.T("Library imported. Some API keys could not be saved to the Keychain."))
+				a.toast(i18n.Platform("Library imported. Some API keys could not be saved to the Keychain.", "Library imported. Some API keys could not be saved to the Credential Manager."))
 				return
 			}
 			if skipped {

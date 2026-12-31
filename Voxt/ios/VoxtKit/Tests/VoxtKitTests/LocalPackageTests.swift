@@ -309,6 +309,28 @@ extension LocalEnginesTests {
         #expect(m["q4b.gguf"]?.0 == 3 && m["qasr06am/vocab.bin"] != nil)
     }
 
+    /// A new version with other file names (the 4B from Core ML to Core AI) leaves none of the old ones in its part:
+    /// one left in makes the part refused. The other parts' files stay.
+    @Test func anInstallRemovesWhatTheNewVersionNoLongerHas() throws {
+        let fm = FileManager.default, root = scratchDirectory(), src = root.appendingPathComponent("Import"), models = root.appendingPathComponent("Models")
+        defer { try? fm.removeItem(at: root) }
+        try makeSplitPackage(src)
+        for old in ["qasr06am/dec_14-28.mlmodelc/weights/weight.bin", "qasr06am/dec_0-14.mlmodelc/weights/old.bin", "coreml-4b-am/embed.f16"] {
+            let url = models.appendingPathComponent(old)
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: url)
+        }
+        let weight = src.appendingPathComponent("qasr06am/dec_0-14.mlmodelc/weights/weight.bin")
+        try Data("a".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == ["qasr06am/dec_0-14.mlmodelc/weights/weight.bin"])
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path), "not before the new version is complete")
+        try Data("abc".utf8).write(to: weight)
+        #expect(try LocalInstall.prepare(from: src, to: models) == [])
+        #expect(!fm.fileExists(atPath: models.appendingPathComponent("qasr06am/dec_14-28.mlmodelc").path))
+        #expect(LocalInstall.problem(models, [LocalInstall.asr]) == nil)
+        #expect(fm.fileExists(atPath: models.appendingPathComponent("coreml-4b-am/embed.f16").path), "a part the install does not bring is not touched")
+    }
+
     /// H3: a file is hashed once per size and modification time. Same bytes count and time, different content: the
     /// stamp answers (so a launch does not re-hash GB); a new time makes it hash again and find the change.
     @Test func aVerifiedFileIsNotHashedAgain() throws {
@@ -389,7 +411,7 @@ extension LocalEnginesTests {
         #expect(try launch(killed: 1) == .released(.idle))
         let left = try launch(killed: 2)
         #expect(left.logKey == "failed" && left.reason?.contains("ended during") == true)
-        #expect(SpeechSettings.action(LocalEngines.readiness) == L("Try again"))
+        #expect(LocalModelStatus.action(LocalEngines.readiness) == L("Try again"))
         LocalEngines.forgetFailures?()  // Try again
         #expect(LocalInstall.killedLoads(dir) == nil && LocalInstall.unfinishedLoads(dir) == 0)
     }
@@ -399,7 +421,7 @@ extension LocalEnginesTests {
     @Test func a4BInstalledWithMoreMemoryIsLeftOutWithLittle() async throws {
         let fm = FileManager.default, root = scratchDirectory(), models = root.appendingPathComponent("Models"), src = root.appendingPathComponent("Small")
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? fm.removeItem(at: root)
@@ -418,11 +440,12 @@ extension LocalEnginesTests {
         }
         let full = try pack(models, embed: "full"), small = try pack(src, embed: "small")
         func launch(_ build: ModelsFixture, little: Bool) throws -> ModelDownloader {
-            LocalEngines.oneModelAtATime = little
+            LocalEngines.littleMemory = little
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: build.catalogData, baseURL: build.base.absoluteString,
-                                                                   models: models, root: root.appendingPathComponent("staging"), configuration: configuration))
+                                                                   models: models, root: root.appendingPathComponent("staging"), configuration: configuration,
+                                                                   freeBytes: unlimitedFreeBytes))
             LocalInstall.register(models: models, downloaded: downloader.readyFolder, refused: { ModelDownloader.refusedCleanup(in: models, catalog: build.catalogData) })
             return downloader
         }
@@ -430,7 +453,7 @@ extension LocalEnginesTests {
         #expect(LocalEngines.readiness.cleanup == .released(.idle))
         // Builds that list no 4B, or cannot download, leave it out too; the matching 4B needs no download address.
         let ownCatalog = full.catalogData
-        LocalEngines.oneModelAtATime = true
+        LocalEngines.littleMemory = true
         let recognition = try makeModelsFixture(root.appendingPathComponent("recognition"), files: ["qasr06am/config.json": Data("{}".utf8)])
         for catalog in [nil, Data("{".utf8), recognition.catalogData] {
             #expect(ModelDownloader.forBuild(catalog: catalog, baseURL: nil, models: models) == nil)
@@ -463,12 +486,12 @@ extension LocalEnginesTests {
         let staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
         let mark = LocalInstall.loadMark(staged)
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.update { $0 = LocalReadiness() }
             try? FileManager.default.removeItem(at: mark)
         }
         for little in [false, true] {
-            LocalEngines.oneModelAtATime = little
+            LocalEngines.littleMemory = little
             let cache = LocalInstall.Cache(refused: { little ? .notInstalled : nil })
             let models = try cache.models(folder: staged, cleanup: true)
             for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading || cache.loadInFlight { try await Task.sleep(nanoseconds: 5_000_000) }
@@ -502,7 +525,7 @@ extension LocalEnginesTests {
     /// Little memory, on real models: the recognition and the 4B are never in memory together. The 4B is tried once and
     /// leaves; a take's clean-up brings it in; the end of the take brings the recognition back, and the next recording is
     /// heard whole. A 4B that ended the app in a take counts until a take ends. One that fails to load in a take leaves
-    /// the recognised text and the recognition working.
+    /// the recognised text and the recognition working. When the storage is full, it loads again only after 2 GB are freed.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXT_STAGED"] != nil))
     func withLittleMemoryTheModelsTakeTurns() async throws {
         let fm = FileManager.default, staged = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXT_STAGED"]!)
@@ -510,11 +533,11 @@ extension LocalEnginesTests {
         for name in try fm.contentsOfDirectory(atPath: staged.path) where !name.hasPrefix(".") {
             try fm.createSymbolicLink(at: folder.appendingPathComponent(name), withDestinationURL: staged.appendingPathComponent(name).resolvingSymlinksInPath())
         }
-        LocalEngines.oneModelAtATime = true
+        LocalEngines.littleMemory = true
         try "1".write(to: LocalInstall.loadMark(folder), atomically: true, encoding: .utf8)  // ended in a take before
         LocalInstall.register(models: folder)
         defer {
-            LocalEngines.oneModelAtATime = false
+            LocalEngines.littleMemory = false
             LocalEngines.factory = nil; LocalEngines.prepare = nil; LocalEngines.forgetFailures = nil; LocalEngines.relieveMemory = nil
             LocalEngines.update { $0 = LocalReadiness() }
             try? fm.removeItem(at: folder)
@@ -556,11 +579,49 @@ extension LocalEnginesTests {
         #expect(try await models.run { stream.live.samples.count } == 80000)
         #expect(try await inMemory() == [true, false])
 
-        try fm.removeItem(at: four)  // its next load fails
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
+        LocalEngines.freeStorage = { 300 << 20 }
+        LocalEngines.purgeableStorage = { nil }
+        defer { (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
+        let away = folder.appendingPathComponent("away")
+        try fm.moveItem(at: four, to: away)  // its next load fails
         #expect(try await loaded.cleanup?.answer(request).text.isEmpty == true)
         loaded.ended?()
         #expect(try await inMemory() == [true, false] && !models.cleans)
         #expect(LocalInstall.unfinishedLoads(folder) == 0)
+
+        try fm.moveItem(at: away, to: four)
+        func nextRecording() async throws -> LocalReadiness.Model {
+            _ = try await LocalEngines.shared(speech).value
+            return LocalEngines.readiness.cleanup
+        }
+        for free in [300 << 20, 1536 << 20] as [Int64] {
+            LocalEngines.freeStorage = { free }
+            let state = try await nextRecording()
+            #expect(PackageProblem(state.reason ?? "") == .noSpace, "\(free >> 20) MB free: \(state)")
+        }
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        #expect(try await nextRecording() == .loading)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(LocalEngines.readiness.cleanup == .ready)
+
+        // the recognition fails to come back on a full phone: the rest of the take does not try again, nor do the next
+        // recordings until 2 GB are freed
+        #expect(try await LocalEngines.shared(speech).value.cleanup?.answer(request).finishReason != nil)
+        #expect(try await inMemory() == [false, true])
+        LocalEngines.freeStorage = { 300 << 20 }
+        let ears = folder.appendingPathComponent(LocalInstall.asr)
+        try fm.moveItem(at: ears, to: away)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        try fm.moveItem(at: away, to: ears)
+        await #expect(throws: LocalEngineError.self) { try await models.run { _ = try models.recognizer() } }
+        LocalEngines.freeStorage = { 1536 << 20 }
+        await #expect(throws: LocalEngineError.self) { try await LocalEngines.shared(speech).value }
+        #expect(PackageProblem(LocalEngines.readiness.asr.reason ?? "") == .noSpace, "\(LocalEngines.readiness.asr)")
+        LocalEngines.freeStorage = { (300 << 20) + (2 << 30) }
+        let back = (try await LocalEngines.shared(speech).value.speech as! LocalSpeechEngine).models
+        #expect(LocalEngines.readiness.asr == .ready && back !== models)
+        for _ in 0..<12000 where LocalEngines.readiness.cleanup == .loading { try await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     /// Device 12-21: a compile that runs out of storage still leaves ~1.3 GB of system data outside the app, and retries
@@ -568,7 +629,9 @@ extension LocalEnginesTests {
     /// time, until free storage has grown by 2 GB or Try again; other failures keep their backoff.
     @Test func aLoadThatRanOutOfStorageWaitsForSpace() throws {
         let dir = scratchDirectory(), t = Date(timeIntervalSince1970: 1_700_000_000)
-        defer { try? FileManager.default.removeItem(at: dir); LocalEngines.freeStorage = { nil } }
+        let storage = (LocalEngines.freeStorage, LocalEngines.purgeableStorage)
+        defer { try? FileManager.default.removeItem(at: dir); (LocalEngines.freeStorage, LocalEngines.purgeableStorage) = storage }
+        LocalEngines.purgeableStorage = { nil }
         try makeASRPackage(dir.appendingPathComponent("qasr06am"))  // passes the shape check, fails in Core ML
         let cache = LocalInstall.Cache()
         cache.now = { t }
@@ -581,12 +644,13 @@ extension LocalEnginesTests {
         }
         #expect(load(free: 300 << 20, at: t) == .noSpace)
         #expect(LocalEngines.readiness.asr == .failed(LocalEngines.readiness.asr.reason!, retryAt: nil), "no set time")
-        // 1.5 GB free is no longer noSpace (loadFailure's 1 GB): a load now would fail as loadFailed
-        #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace, "not loaded: not 2 GB more")
-        #expect(load(free: (300 << 20) + (2 << 30), at: t + 3600) == .loadFailed, "2 GB more: loaded")
+        #expect(load(free: 1536 << 20, at: t + 3600) == .noSpace)
+        #expect(LocalEngines.readiness.asr.reason?.contains("300 MB free") == true, "not loaded: not what it lacks more")
+        #expect(load(free: 4 << 30, at: t + 3600) == .loadFailed, "2 GB more, enough for its compile: loaded")
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         cache.forgetFailures()  // Try again
-        #expect(load(free: 1536 << 20, at: t + 7200) == .loadFailed)
+        #expect(load(free: 1536 << 20, at: t + 7200) == .noSpace)
+        #expect(LocalEngines.readiness.asr.reason?.contains("1536 MB free") == true, "loaded again")
         cache.forgetFailures()
         #expect(load(free: 300 << 20, at: t + 7200) == .noSpace)
         #expect(load(free: nil, at: t + 9000) == .loadFailed, "free storage unreadable: the backoff applies, so the wait ends")
@@ -613,11 +677,14 @@ extension LocalEnginesTests {
         #expect(launch("/a/Documents/Models", "Build 1"), "no launch recorded: a delete would make the same path compile again")
         #expect(launch("/a/Documents/Models", "Build 1"), "same path and build: the entries still match")
         #expect(!launch("/a/Documents/Models", "Build 2"), "OS updated")
+        // A new launch treats any cache still being removed as a leftover from a killed process.
+        // Finish this normal cleanup before simulating the next launch.
+        try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 1 }
         try fill()
         #expect(!launch("/b/Documents/Models", "Build 2"), "the container moved")
         try await require { ((try? String(contentsOf: events.url, encoding: .utf8)) ?? "").split(separator: "\n").count == 2 }
         let lines = try String(contentsOf: events.url, encoding: .utf8).split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as! [String: Any] }
-        #expect(Set(lines.compactMap { $0["why"] as? String }) == ["os_updated", "models_moved"], "each delete logs in the background, in any order")
+        #expect(Set(lines.compactMap { $0["why"] as? String }) == ["os_updated", "models_moved"], "each delete logs in the background")
         #expect(lines.allSatisfy { $0["e"] as? String == "compile_cache_cleared" && $0["freed_mb"] as? Int == 3 })
     }
 

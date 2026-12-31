@@ -78,9 +78,11 @@ class VideoRecordingProcessor(RecordingProcessor):
         audio_parts: list[list[int]] | None = None,
         max_slice_nums: int | None = None,
         use_image_id: bool | None = None,
+        downsample_mode: str | None = None,
     ) -> ProcessorOutput:
         self.max_slice_nums = max_slice_nums
         self.use_image_id = use_image_id
+        self.downsample_mode = downsample_mode
         return super().__call__(
             prompt_text,
             images=images,
@@ -551,7 +553,7 @@ def test_top_level_video_question_audio_retains_legacy_inputs(
     assert video_processor.max_slice_nums == 1
     assert video_processor.use_image_id is False
     image_cache_key = result.data["mm_inputs"]["image"]["cache_key"]
-    assert image_cache_key.endswith("|policy=video-v1")
+    assert image_cache_key.endswith("|policy=video-v1|downsample=16x")
     assert (
         result.data["encoder_inputs"]["image_encoder"]["cache_key"] == image_cache_key
     )
@@ -690,6 +692,26 @@ def test_video_frame_sizes_match_converted_images(layout: str) -> None:
     assert video_frame_sizes(video) == [frame.size for frame in video_to_images(video)]
 
 
+def test_pil_gets_the_values_of_a_planar_video_in_byte_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PIL copied each frame of a planar video value by value under the GIL, 0.5 s a clip, which slowed every stage of the process."""
+    frames_in_byte_order: list[bool] = []
+    build_image = Image.fromarray
+
+    def record_frame(frame: npt.NDArray[np.uint8]) -> Image.Image:
+        frames_in_byte_order.append(frame.flags.c_contiguous)
+        return build_image(frame)
+
+    monkeypatch.setattr(Image, "fromarray", record_frame)
+    video = torch.arange(2 * 3 * 5 * 7, dtype=torch.float32).reshape(2, 3, 5, 7)
+
+    images = video_to_images(video)
+
+    assert frames_in_byte_order == [True, True]
+    np.testing.assert_array_equal(np.stack(images), video.permute(0, 2, 3, 1).numpy())
+
+
 def test_malformed_video_error_is_classified_as_bad_request() -> None:
     """The OpenAI error mapper only sees the text this path raises."""
     with pytest.raises(ValueError) as raised:
@@ -785,6 +807,7 @@ def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
         audio_parts: list[list[int]] | None = None,
         max_slice_nums: int | None = None,
         use_image_id: bool | None = None,
+        downsample_mode: str | None = None,
     ) -> ProcessorOutput:
         recorded_images.append(images)
         return original_call(
@@ -796,6 +819,7 @@ def test_warm_image_cache_uses_frame_sizes_for_top_level_videos(
             audio_parts=audio_parts,
             max_slice_nums=max_slice_nums,
             use_image_id=use_image_id,
+            downsample_mode=downsample_mode,
         )
 
     monkeypatch.setattr(VideoRecordingProcessor, "__call__", record_call)
@@ -1478,6 +1502,23 @@ def test_cuda_image_packing_matches_reference(
             torch.testing.assert_close(
                 actual_slice.cpu(), expected_slice, rtol=0, atol=0
             )
+        # The checkpoint processor expands each image sentinel into the token
+        # count these fields carry, so they must match the reference exactly.
+        if "grids" in expected:
+            assert actual["grids"] == [
+                [[int(x) for x in grid] for grid in per_batch]
+                for per_batch in expected["grids"]
+            ]
+        if "source_image_visual_tokens" in expected:
+            assert actual["source_image_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["source_image_visual_tokens"]
+            ]
+        if "patch_visual_tokens" in expected:
+            assert actual["patch_visual_tokens"] == [
+                [int(x) for x in per_image]
+                for per_image in expected["patch_visual_tokens"]
+            ]
 
 
 def test_cpu_processor_preserves_reference(

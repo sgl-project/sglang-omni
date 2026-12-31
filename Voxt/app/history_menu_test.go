@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -35,6 +36,18 @@ func seedMenuHistory(t *testing.T, a *app) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// rowMeta is the line under the entry id, which tells failed rows apart.
+func rowMeta(t *testing.T, a *app, id string) string {
+	t.Helper()
+	for _, row := range a.historyPageModel(time.Now()).Rows {
+		if row.ID == id {
+			return row.Meta
+		}
+	}
+	t.Fatalf("no row %s", id)
+	return ""
 }
 
 // openMenu right-clicks the row showing text and returns its menu.
@@ -67,19 +80,20 @@ func TestEntryMenuItems(t *testing.T) {
 	seedHistory(t, a)
 	seedMenuHistory(t, a)
 	a.navigate("/history")
+	frames(tt)
 	for _, c := range []struct {
 		row  string
 		want []string
 	}{
 		// Done, the recognised text differs from the result, a recording.
 		{"Let's move the design review to Thursday afternoon.",
-			[]string{"Copy", "Copy recognised text", "Show details", "Show recording in Finder", "Transcribe again", "-", "Delete"}},
+			[]string{"Copy", "Copy recognised text", "Show details", i18n.Platform("Show recording in Finder", "Show recording in File Explorer"), "Transcribe again", "-", "Delete"}},
 		// Done, the result is the recognised text: one Copy.
 		{"Buy milk and eggs.", []string{"Copy", "Show details", "-", "Delete"}},
 		// Failed after recognition: Copy copies the recognised text.
-		{"llm.balanced: the language model stopped", []string{"Copy", "Show details", "-", "Delete"}},
+		{rowMeta(t, a, histFailedRaw), []string{"Copy", "Show details", "-", "Delete"}},
 		// Failed with no text: Copy is there, disabled.
-		{"asr.accurate: the speech server stopped answering (15s)", []string{"Copy", "Show details", "-", "Delete"}},
+		{rowMeta(t, a, histFailed), []string{"Copy", "Show details", "-", "Delete"}},
 	} {
 		if got := openMenu(t, tt, c.row); !slices.Equal(got, c.want) {
 			t.Errorf("%s: menu %q, want %q", c.row, got, c.want)
@@ -90,7 +104,7 @@ func TestEntryMenuItems(t *testing.T) {
 	}
 
 	// A failed entry's Copy copies what was recognised.
-	openMenu(t, tt, "llm.balanced: the language model stopped")
+	openMenu(t, tt, rowMeta(t, a, histFailedRaw))
 	choose(t, tt, "Copy")
 	if got := tt.Clipboard(); got != "call the dentist on monday" {
 		t.Errorf("clipboard = %q", got)
@@ -125,7 +139,7 @@ func TestEntryMenuActions(t *testing.T) {
 	}
 	fallback := keptInFallbackFolder(t, a, histInserted+".wav")
 	openMenu(t, tt, row)
-	choose(t, tt, "Show recording in Finder")
+	choose(t, tt, i18n.Platform("Show recording in Finder", "Show recording in File Explorer"))
 	if want := fallback; len(revealed) != 1 || revealed[0] != want {
 		t.Errorf("revealed %v, want %s", revealed, want)
 	}
@@ -201,10 +215,10 @@ func TestHistoryRowKeys(t *testing.T) {
 	if got := tt.Clipboard(); got != "Let's move the design review to Thursday afternoon.\nI'll send the new agenda tonight." {
 		t.Errorf("the Copy command copied %q", got)
 	}
-	// The row still takes clicks: a second one hides the details.
+	// The row still takes clicks: a second one keeps the details beside the list.
 	click(t, tt, "Let's move the design review to Thursday afternoon.")
-	if a.histUI.sel != "" {
-		t.Errorf("still selected: %q", a.histUI.sel)
+	if a.histUI.sel != histInserted {
+		t.Errorf("selected: %q", a.histUI.sel)
 	}
 	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
@@ -214,7 +228,7 @@ func TestHistoryRowKeys(t *testing.T) {
 	click(t, tt, "Cancel")
 	// No text at all: ⌘C copies nothing.
 	tt.SetClipboard("before")
-	click(t, tt, "asr.accurate: the speech server stopped answering (15s)")
+	click(t, tt, rowMeta(t, a, histFailed))
 	tt.Key(ui.Cmd, ui.KeyC)
 	tt.Command("copy")
 	frames(tt)

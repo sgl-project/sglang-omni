@@ -34,17 +34,17 @@ func call[T any](t *testing.T, c *Calls, id, method string, params any) replyOf[
 	return r
 }
 
-func TestCallPresetsLeaveOutSignIn(t *testing.T) {
+func TestCallPresetsIncludesSignIn(t *testing.T) {
 	r := call[[]Preset](t, &Calls{}, "", MethodPresets, nil)
 	if r.Error != nil || len(r.Result) == 0 {
 		t.Fatalf("reply = %+v", r)
 	}
-	ids := map[string]bool{}
+	byID := map[string]Preset{}
 	for _, p := range r.Result {
-		ids[p.ID] = true
+		byID[p.ID] = p
 	}
-	if ids["codex"] || !ids["openai"] || !ids["custom"] || !ids["ollama"] {
-		t.Fatalf("presets %v: want the key and local services, not the ChatGPT sign-in", ids)
+	if !byID["codex"].SignIn || byID["openai"].ID == "" || byID["custom"].ID == "" || byID["ollama"].ID == "" {
+		t.Fatalf("presets %v: want codex sign-in alongside key and local services", byID)
 	}
 }
 

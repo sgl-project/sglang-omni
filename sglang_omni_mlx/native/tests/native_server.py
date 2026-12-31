@@ -6,9 +6,11 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import math
 import os
 import select
 import socket
+import struct
 import subprocess
 import time
 import uuid
@@ -219,6 +221,38 @@ def silent_wav(
         writer.setsampwidth(2)
         writer.setframerate(sample_rate)
         writer.writeframes(b"\0\0" * frame_count * channel_count)
+    return output.getvalue()
+
+
+def float_wav(samples: list[float]) -> bytes:
+    """32-bit float samples in a 16 kHz mono WAV file."""
+    data = struct.pack(f"<{len(samples)}f", *samples)
+    rate = VOXT_SAMPLE_RATE
+    return (
+        b"RIFF"
+        + struct.pack("<I", 36 + len(data))
+        + b"WAVEfmt "
+        + struct.pack("<IHHIIHH", 16, 3, 1, rate, rate * 4, 4, 32)
+        + b"data"
+        + struct.pack("<I", len(data))
+        + data
+    )
+
+
+def tone_pcm(seconds: int) -> bytes:
+    return b"".join(
+        struct.pack("<h", round(3276 * math.sin(0.05 * index)))
+        for index in range(seconds * VOXT_SAMPLE_RATE)
+    )
+
+
+def tone_wav(seconds: int) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(VOXT_SAMPLE_RATE)
+        writer.writeframes(tone_pcm(seconds))
     return output.getvalue()
 
 

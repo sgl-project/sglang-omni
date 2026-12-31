@@ -70,6 +70,13 @@ final class PasteCheckTests: XCTestCase {
         XCTAssertEqual(restoreTime(FieldReading(length: 4, selection: nil), at: 240), 240)
     }
 
+    /// Where the element tells nothing, a paste nobody asked the text of went nowhere.
+    func testBlindOutcome() {
+        XCTAssertEqual(PasteChecker.blindOutcome(asked: false, ours: true), PasteCheck.unchanged)
+        XCTAssertEqual(PasteChecker.blindOutcome(asked: true, ours: true), PasteCheck.unknown)
+        XCTAssertEqual(PasteChecker.blindOutcome(asked: false, ours: false), PasteCheck.unknown, "someone wrote over it: it cannot tell")
+    }
+
     func testState() {
         XCTAssertNil(FieldReading(length: nil, selection: nil).state)
         XCTAssertEqual(FieldReading(length: nil, selection: caret0).state, FieldState(length: 0, selection: caret0))

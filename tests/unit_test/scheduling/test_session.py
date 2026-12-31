@@ -17,12 +17,9 @@ import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
 from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
-from sglang.srt.managers.schedule_batch import (
-    FINISH_ABORT,
-    FINISH_LENGTH,
-    Req,
-    ReqKvInfo,
-)
+from sglang.srt.managers.req import Req, ReqKvInfo
+from sglang.srt.managers.req_types import FINISH_ABORT, FINISH_LENGTH
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -30,7 +27,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 from sglang.srt.mem_cache.allocator.swa import SWATokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import MatchPrefixParams, MatchResult
-from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, MHATokenToKVPool
 from sglang.srt.mem_cache.swa_memory_pool import SWAKVPool
 from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -67,6 +64,7 @@ from sglang_omni.scheduling.sglang_backend.ar_session import (
     BridgeSession,
     SessionUnit,
 )
+from sglang_omni.scheduling.sglang_backend.history_cut import HistoryCut
 from sglang_omni.scheduling.sglang_backend.request_data import (
     EmbeddingSpan,
     SGLangARRequestData,
@@ -646,6 +644,8 @@ def test_context_exhaustion_releases_append_unit() -> None:
         rid=request_id,
         origin_input_ids=[1] * 8191,
         origin_input_ids_unpadded=[1] * 8191,
+        multimodal_inputs=None,
+        bidir_prefix_len=-1,
         sampling_params=SimpleNamespace(max_new_tokens=1),
     )
     unit = SessionUnit(
@@ -677,7 +677,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
     scheduler.mark_running_request_aborted.return_value = False
     scheduler.mark_request_finished_immediately.return_value = []
     scheduler.init_req_max_new_tokens = Mock()
-    scheduler.max_req_input_len = 8190
+    scheduler.max_req_input_len = 8189
     scheduler.model_config = SimpleNamespace(context_len=8192)
     scheduler.active_session_unit = MethodType(
         OmniScheduler.active_session_unit, scheduler
@@ -717,7 +717,7 @@ def test_context_exhaustion_releases_append_unit() -> None:
 def speculative_admission_scheduler(
     enable_plain_fallback: bool = False,
 ) -> OmniScheduler[SGLangARRequestData]:
-    """An AR scheduler with a DFlash draft and an 8191-token request limit."""
+    """An AR scheduler with a DFlash draft and an 8192-token request limit."""
     scheduler = object.__new__(OmniScheduler)
     scheduler.enable_overlap = False
     scheduler.scheduler_thread_id = None
@@ -746,7 +746,7 @@ def speculative_admission_scheduler(
     scheduler.decode_batch_states = {}
     scheduler.previous_pending_decode = None
     scheduler.async_pending = None
-    scheduler.result_queue = deque()
+    scheduler.inflight_steps = InflightSteps()
     scheduler.request_finished_callback = None
     scheduler.abort_callback = None
     scheduler.prompt_cache_epoch = 0
@@ -756,8 +756,8 @@ def speculative_admission_scheduler(
     scheduler.sliding_window_size = None
     scheduler.chunked_prefill_size = None
     scheduler.max_new_tokens_limit = None
-    scheduler.max_req_len = 8191
-    scheduler.max_req_input_len = 8190
+    scheduler.max_req_len = 8192
+    scheduler.max_req_input_len = 8189
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 16384
     scheduler.model_config = SimpleNamespace(context_len=8192, vocab_size=128)
@@ -779,6 +779,7 @@ def speculative_admission_scheduler(
         evictable_size=lambda: 0,
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
     scheduler.session_controller = Mock()
     scheduler.session_bridge = None
@@ -800,7 +801,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
     expected_new_tokens: int | None,
 ) -> None:
     """Speculative session appends clamp max_new_tokens by the draft reserve and emit ContextExhaustedError once input plus reserve no longer fits."""
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     request_id = "append-spec"
     identity = SessionIdentity("session-spec")
     sampling_params = SamplingParams(
@@ -849,7 +850,7 @@ def test_speculative_session_append_clamps_by_reserve_and_exhausts_context(
         assert output.type == "error"
         assert isinstance(output.data, ContextExhaustedError)
         assert str(output.data).startswith("context_exhausted:")
-        assert "limit 8174" in str(output.data)
+        assert "limit 8173" in str(output.data)
         assert not bridge.units_by_request_id
         assert bridge.sessions[identity.id].unit is None
         scheduler.session_controller.get.return_value.abort_req.assert_called_once()
@@ -872,7 +873,7 @@ def test_speculative_request_outside_a_session_leaves_the_draft_reserve(
     expected_new_tokens: int | None,
 ) -> None:
     """A request outside a session gets a budget that leaves the draft reserve, unless plain fallback takes it."""
-    monkeypatch.setattr(omni_scheduler_module, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(omni_scheduler_module, "get_decode_ahead", lambda: 16)
     scheduler = speculative_admission_scheduler(enable_plain_fallback)
     request = Req(
         rid="spec-request",
@@ -1054,30 +1055,28 @@ def test_a_session_history_at_its_capacity_fills_the_request_row_exactly() -> No
     bridge.create_session_request(payload, SGLangARRequestData(req=request))
     history_capacity = adapter.plan_history_cut.call_args.args[3]
 
-    size_check = SimpleNamespace(
-        draft_worker=None,
-        max_req_len=100,
-        max_total_num_tokens=1024,
-        page_size=1,
-        token_to_kv_pool_allocator=None,
-        model_config=SimpleNamespace(context_len=128),
-    )
+    size_check = speculative_admission_scheduler()
+    size_check.draft_worker = None
+    size_check.max_req_len = 100
+    size_check.max_req_input_len = 97
+    errors = []
+    granted_token_counts = []
     with get_context().override_server_args():
-        errors = [
-            OmniScheduler.request_kv_capacity_error(
-                size_check,
-                Req(
-                    "joined",
-                    "",
-                    [0] * (history_length + 1),
-                    SamplingParams(max_new_tokens=4),
-                    vocab_size=100,
-                ),
+        for history_length in (history_capacity, history_capacity + 1):
+            joined_request = Req(
+                "joined",
+                "",
+                [0] * (history_length + 1),
+                SamplingParams(max_new_tokens=4),
+                vocab_size=100,
             )
-            for history_length in (history_capacity, history_capacity + 1)
-        ]
+            errors.append(size_check.request_kv_capacity_error(joined_request))
+            joined_data = SGLangARRequestData(req=joined_request)
+            assert size_check.prepare_request_limits(joined_data) is None
+            granted_token_counts.append(joined_data.max_new_tokens)
     assert errors[0] is None
     assert errors[1] is not None
+    assert granted_token_counts == [4, 3]
 
 
 def test_session_kv_snapshot_reports_the_window_cursor_of_a_sliding_window_session(
@@ -1675,6 +1674,107 @@ def test_ar_bridge_rewind_below_the_last_prompt_keeps_that_prefix_and_drops_the_
         session.committed_fill_len,
     ) == (kept_token_count, kept_token_count, kept_token_count)
     assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [FIRST_UNIT_AUDIO_SPAN]
+
+
+def test_ar_bridge_hybrid_rewind_releases_the_slot_for_re_prefill() -> None:
+    """A hybrid rewind cannot truncate linear-attention state, so it releases the slot and its record, and the next unit re-prefills the kept history with its media spans."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    bridge, unit, payload = rewinding_bridge(
+        session,
+        record,
+        prompt_length,
+        [FIRST_UNIT_AUDIO_SPAN, SECOND_UNIT_AUDIO_SPAN],
+    )
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+
+    assert bridge.prepare_unit(unit, payload) is False
+
+    bridge.bridge_scheduler.tree_cache.release_session.assert_called_once_with(
+        NATIVE_SESSION_ID
+    )
+    third = session.create_req(
+        tokenized_unit("unit-2", THIRD_UNIT_IDS), None, NATIVE_VOCAB_SIZE
+    )
+    assert third.to_finish is None
+    assert list(third.origin_input_ids) == [
+        *FIRST_UNIT_IDS,
+        *FIRST_UNIT_OUTPUT_IDS,
+        *SECOND_UNIT_IDS,
+        *THIRD_UNIT_IDS,
+    ]
+    assert (record.kv_committed_len, record.kv_allocated_len) == (
+        prompt_length + COMMITTED_PAST_PROMPT,
+        prompt_length + ALLOCATED_PAST_PROMPT,
+    )
+    assert bridge.sessions[NATIVE_SESSION_ID].embedding_spans == [
+        FIRST_UNIT_AUDIO_SPAN,
+        SECOND_UNIT_AUDIO_SPAN,
+    ]
+    bridge.bridge_scheduler.session_controller.close.assert_not_called()
+
+
+def test_ar_bridge_hybrid_history_cut_moves_full_attention_kv_when_kv_only() -> None:
+    """A kv_only hybrid history cut moves its full-attention KV rows in place, keeps the recurrent state slot, and does not release the session."""
+    session, prompt_length = spoken_native_session()
+    record = ReqKvInfo(
+        req_pool_idx=0,
+        cache_protected_len=0,
+        kv_committed_len=prompt_length + COMMITTED_PAST_PROMPT,
+        kv_allocated_len=prompt_length + ALLOCATED_PAST_PROMPT,
+        mamba_pool_idx=torch.tensor([2]),
+    )
+
+    class FakeHybridKVPool:
+        def __init__(self) -> None:
+            self.full_attention_layer_id_mapping = {3: 0, 7: 1}
+            self.size = 16
+            self.page_size = 1
+            self.key_buffer = [torch.zeros(17, 1, 2) for _ in range(2)]
+            self.value_buffer = [torch.ones(17, 1, 2) for _ in range(2)]
+
+        def get_key_buffer(self, layer_id: int) -> torch.Tensor:
+            return self.key_buffer[self.full_attention_layer_id_mapping[layer_id]]
+
+        def get_value_buffer(self, layer_id: int) -> torch.Tensor:
+            return self.value_buffer[self.full_attention_layer_id_mapping[layer_id]]
+
+    bridge, _, _ = rewinding_bridge(session, record, prompt_length, [])
+    freed: list[tuple[int, int]] = []
+    request_rows = torch.arange(1, 17, dtype=torch.int32).view(1, -1)
+    tree_cache = SimpleNamespace(
+        page_size=1,
+        session_records=lambda: {NATIVE_SESSION_ID: record},
+        release_session=Mock(),
+        free_kv_row=lambda kv, ranges: freed.extend(ranges),
+        req_to_token_pool=SimpleNamespace(req_to_token=request_rows),
+    )
+    bridge.bridge_scheduler.tree_cache = tree_cache
+    bridge.bridge_scheduler.req_to_token_pool = Mock(spec=HybridReqToTokenPool)
+    bridge.bridge_scheduler.token_to_kv_pool_allocator = SimpleNamespace(
+        get_kvcache=lambda: FakeHybridKVPool()
+    )
+    bridge.adapter.cuts_hybrid_history_in_place = Mock(return_value=True)
+    bridge.adapter.shift_key_positions = Mock(side_effect=lambda keys, distances: keys)
+    cut = HistoryCut(
+        ((len(FIRST_UNIT_IDS), len(FIRST_UNIT_IDS) + len(FIRST_UNIT_OUTPUT_IDS)),)
+    )
+
+    bridge.drop_history(bridge.sessions[NATIVE_SESSION_ID], session, cut)
+
+    tree_cache.release_session.assert_not_called()
+    assert bridge.adapter.shift_key_positions.call_count == 2
+    assert all(
+        torch.equal(call.args[1], torch.tensor([3] * 6))
+        for call in bridge.adapter.shift_key_positions.call_args_list
+    )
+    assert freed == [(9, prompt_length + ALLOCATED_PAST_PROMPT)]
+    assert (record.kv_committed_len, record.kv_allocated_len) == (9, 9)
+    assert record.mamba_pool_idx is not None and int(record.mamba_pool_idx[0]) == 2
 
 
 @pytest.mark.parametrize(

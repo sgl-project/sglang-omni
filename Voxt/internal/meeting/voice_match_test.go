@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +22,8 @@ func TestVoiceAssignmentIsOneToOne(t *testing.T) {
 	// Voice 1 can use either center, voice 2 can use only the first.
 	centers := []voiceVector{{1}, {0, 1}}
 	local := []voiceVector{{0.8, 0.6 + 0.01}, {1}}
-	got := assignVoices(local, centers)
-	if got != [8]int{2, 1} || assignVoices(local, centers[:1]) != [8]int{0, 1} {
+	got := assignVoices(local, centers, nil)
+	if !slices.Equal(got, []int{2, 1}) || !slices.Equal(assignVoices(local, centers[:1], nil), []int{0, 1}) {
 		t.Fatalf("wrong global assignment: %v", got)
 	}
 }
@@ -32,9 +33,9 @@ func TestVoiceMatchingBoundaries(t *testing.T) {
 		{Source: SourceMic, Speaker: "me", End: 10 * time.Second},
 		{Source: SourceSystem, Speaker: "s1", End: time.Second},
 		{Source: SourceSystem, Speaker: "s1", Start: time.Second, End: 2 * time.Second},
-		{Source: SourceSystem, Speaker: "s2", End: time.Second},
+		{Source: SourceSystem, Speaker: "s2", Start: 2 * time.Second, End: 3 * time.Second},
 		{Source: SourceSystem, Speaker: "s2", mtdChunk: 1, Start: 3 * time.Second, End: 18 * time.Second},
-		{Source: SourceSystem, mtdChunk: 1, End: 20 * time.Second},
+		{Source: SourceSystem, mtdChunk: 1, Start: 18 * time.Second, End: 20 * time.Second},
 	}
 	pcm := make([]byte, 20*asr.BytesPerSecond)
 	permission, revoke := context.WithCancel(t.Context())
@@ -413,6 +414,9 @@ func TestVoiceMatchingReprocess(t *testing.T) {
 				if err := m.Reprocess(ctx, mt.ID); err != nil {
 					t.Fatal(err)
 				}
+				if pass == 0 && (len(d.requests) != 2 || !strings.Contains(d.requests[1].Prompt, "earlier part") || !strings.Contains(d.requests[1].Prompt, "second turn")) {
+					t.Fatal("voice matching must preserve the original MOSS transcript context")
+				}
 				saved, rows, err := repo.Meeting(ctx, mt.ID)
 				remote := labeledSystemTrack(rows)
 				if err != nil || len(remote) != 4 || pass > 0 && !maps.Equal(speakerNames(saved.Speakers), names) {
@@ -519,7 +523,88 @@ func TestVoiceModelRejectsWrongWeights(t *testing.T) {
 	if err := os.Truncate(path, 28281164); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenVoiceModel(os.Args[0], path); err == nil {
+	if _, err := OpenVoiceModel(os.Args[0], path, false); err == nil {
 		t.Fatal("accepted unverified model")
+	}
+}
+
+type cancelVoiceSave struct {
+	store.Meetings
+	revoke context.CancelFunc
+	calls  int
+}
+
+func (s *cancelVoiceSave) SaveMatchedTracks(ctx context.Context, mt store.Meeting, previous []store.MeetingSegment, tracks map[store.SegmentSource]store.MatchedTrack) (bool, error) {
+	s.calls++
+	if s.calls == 1 {
+		s.revoke()
+		return false, context.Canceled
+	}
+	return s.Meetings.SaveMatchedTracks(ctx, mt, previous, tracks)
+}
+
+func TestIndependentVoiceSave(t *testing.T) {
+	for _, mode := range []string{"matched", "revoked during save", "no evidence", "all anchored on error"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cfg, repo, mt, _ := overlapFixture(t, 2, 12, nil, nil)
+			permission, revoke := context.WithCancel(ctx)
+			defer revoke()
+			model := &VoiceModel{consent: permission}
+			cfg.VoiceModel = func() *VoiceModel { return model }
+			proposed := voicePass{independent: true, model: model, labels: map[int]string{0: "s1", 1: "s1", 2: "s161", 3: "s161"}}
+			rows := []Segment{voiceTurn(0, "s1", 0, 3), voiceTurn(1, "s1", 3, 6), voiceTurn(40, "s161", 6, 9), voiceTurn(41, "s165", 9, 12)}
+			if mode == "all anchored on error" {
+				rows[2].Speaker, rows[3].Speaker = "s1", "s1"
+				proposed.matchFailed, proposed.labels = true, nil
+			}
+			var warnings []string
+			cfg.Warn = func(s string) { warnings = append(warnings, s) }
+			before := slices.Clone(rows)
+			interrupted := &cancelVoiceSave{Meetings: repo, revoke: revoke}
+			if mode == "revoked during save" {
+				cfg.Store = interrupted
+			}
+			if mode == "no evidence" {
+				proposed.labels = nil
+			}
+			if err := proposed.save(ctx, cfg, mt, nil, map[Source][]Segment{SourceSystem: rows}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "revoked during save" && interrupted.calls != 2 {
+				t.Fatal("expected one transcript-only retry")
+			}
+			_, saved, err := repo.Meeting(ctx, mt.ID)
+			if err != nil || len(saved) != 4 || !slices.Equal(rows, before) {
+				t.Fatal(err, saved)
+			}
+			want := []string{"s1", "s1", "", ""}
+			if mode == "matched" {
+				want[2], want[3] = "s2", "s2"
+				if len(warnings) != 0 {
+					t.Fatal(warnings)
+				}
+			} else if len(warnings) != 1 {
+				t.Fatalf("expected a single warning, got %q", warnings)
+			} else if mode == "all anchored on error" {
+				want[2], want[3] = "s1", "s1"
+				if strings.Contains(warnings[0], "blank") {
+					t.Fatal(warnings)
+				}
+			}
+			for i, row := range saved {
+				if row.Speaker != want[i] || row.Text != rows[i].Text {
+					t.Fatal(i, row)
+				}
+			}
+		})
+	}
+}
+
+func TestVoiceAssignmentThreshold(t *testing.T) {
+	for _, score := range []float64{.5999, .6001} {
+		v := voiceVector{float32(score), float32(math.Sqrt(1 - score*score))}
+		if got := assignVoices([]voiceVector{v}, []voiceVector{{1}}, nil); (got[0] == 1) != (score > .60) {
+			t.Fatal(score, got)
+		}
 	}
 }

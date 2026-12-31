@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import math
+from array import array
 from dataclasses import dataclass
 from typing import TypedDict
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.personaplex.architecture import (
@@ -27,6 +28,7 @@ from sglang_omni.models.personaplex.payload_types import PersonaPlexState
 from sglang_omni.models.personaplex.sampling import AudioSampling
 from sglang_omni.models.personaplex.timeline import (
     Timeline,
+    build_moshi_prompt_frames,
     build_prompt_frames,
     build_timeline,
 )
@@ -154,7 +156,8 @@ class LMInputs(TypedDict, total=False):
     """The model runner's state for one request, or for every unit of one session.
 
     timeline through pending_frames are set when the request is built, and
-    num_samples for an offline request; the runner adds the rest.
+    num_samples for an offline request; silences_agent for each session unit; the
+    runner adds the rest.
     """
 
     timeline: Timeline
@@ -163,6 +166,7 @@ class LMInputs(TypedDict, total=False):
     frames: list[torch.Tensor]
     pending_frames: list[torch.Tensor]
     num_samples: int
+    silences_agent: bool
     decode_feedback: DecodeFeedback
     prefill_forced: torch.Tensor
     audio_generator: torch.Generator
@@ -207,6 +211,10 @@ def lm_sampling_params(
 def timeline_from_state(
     state: PersonaPlexState, user_codes_UK: torch.Tensor
 ) -> Timeline:
+    if state.moshi:
+        return build_timeline(build_moshi_prompt_frames(), user_codes_UK.to(torch.long))
+    else:
+        pass
     voice_codes = state.voice_codes
     prompt = build_prompt_frames(
         voice_frames=int(state.voice_frames),
@@ -276,7 +284,7 @@ def build_lm_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=input_ids,
+        origin_input_ids=array("q", input_ids),
         sampling_params=lm_sampling_params(
             sampling, max_new_tokens=timeline.num_frames, vocab_size=vocab_size
         ),
@@ -300,10 +308,10 @@ def apply_lm_result(data: SGLangARRequestData) -> StagePayload:
     frames = data.talker_model_inputs["frames"]
     timeline = data.talker_model_inputs["timeline"]
     # note (LinzeShi): Audio finishes one step after its undelayed text token.
-    text_ids = [int(timeline.prefill_tokens[-1, 0])] + [
-        int(token) for token in data.output_ids
-    ]
-    state.text_ids = text_ids[: len(frames)]
+    text_ids = [int(timeline.prefill_tokens[-1, 0])]
+    text_ids.extend(int(token) for token in data.output_ids[:-1])
+    # note (Chen Cheng): A Moshi request's first forward completes no frame.
+    state.text_ids = text_ids[len(text_ids) - len(frames) :]
     state.codes = torch.stack(frames) if frames else torch.zeros(0, 8, dtype=torch.long)
     for name in (
         "waveform",

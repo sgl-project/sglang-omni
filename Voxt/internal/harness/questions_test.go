@@ -1,3 +1,5 @@
+//go:build !windows
+
 package harness
 
 import (
@@ -25,11 +27,13 @@ func TestInvalidQuestionsAreCancelled(t *testing.T) {
 func TestQueuedAnswerAtStop(t *testing.T) {
 	for _, action := range []string{"send", "stop", "close"} {
 		t.Run(action, func(t *testing.T) {
-			var w strings.Builder
-			s := New(Config{})
-			s.snap.State = Working
+			f := newFactsSession(t, Config{})
+			s, w, p := f.s, &f.out, f.s.p
+			if action != "send" {
+				s.p = nil // no process to stop
+			}
 			s.ask(Ask{Questions: []Question{{ID: "city", Text: "Where?"}}},
-				asked{p: &process{conn: newConn(&w)}, rpc: []byte("1"), request: "q"})
+				asked{p: p, rpc: []byte("1"), request: "q"})
 			gate := make(chan struct{})
 			s.do(func() { <-gate })
 			var receipts []bool
@@ -48,9 +52,32 @@ func TestQueuedAnswerAtStop(t *testing.T) {
 			close(gate)
 			s.wait(func() {})
 			want := action == "send"
-			if len(receipts) != 1 || receipts[0] != want || strings.Contains(w.String(), "Paris") != want {
+			if len(receipts) != 1 || receipts[0] != want || strings.Contains(w.String(), "Paris") != want || (len(f.said("more")) == 1) != want {
 				t.Fatalf("receipt %v, SDK got %q", receipts, w.String())
 			}
 		})
+	}
+}
+
+// Words that the plugin did not take must not reach the model, and the user
+// must not lose the question.
+func TestUndeliveredAnswerAsksAgain(t *testing.T) {
+	f := newFactsSession(t, Config{})
+	f.refuse = "more"
+	f.s.ask(Ask{Questions: []Question{{ID: "city", Text: "Where?"}}}, asked{p: f.s.p, rpc: []byte("1"), request: "q"})
+	ask := f.s.Snapshot().Asks[0].ID
+	for _, delivered := range []bool{false, true} {
+		var receipts []bool
+		if err := f.s.ForwardAnswer(ask, map[string]string{"city": "Paris"}, func(ok bool) { receipts = append(receipts, ok) }); err != nil {
+			t.Fatal(err)
+		}
+		f.wait()
+		now := f.s.Snapshot()
+		if len(receipts) != 1 || receipts[0] != delivered || (now.State == Working) != delivered || (len(now.Asks) == 0) != delivered || strings.Contains(f.out.String(), "Paris") != delivered || !delivered && f.out.Len() > 0 {
+			t.Fatalf("delivered %t: %v %s %+v %s", delivered, receipts, now.State, now.Asks, f.out.String())
+		}
+		f.mu.Lock()
+		f.refuse = ""
+		f.mu.Unlock()
 	}
 }

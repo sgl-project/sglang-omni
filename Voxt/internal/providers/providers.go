@@ -69,7 +69,7 @@ func put(list []settings.Provider, p settings.Provider) []settings.Provider {
 // features that use it (they go back to automatic).
 func Remove(s *settings.Settings, id string) {
 	s.Providers.LLM = slices.DeleteFunc(slices.Clone(s.Providers.LLM), func(p settings.Provider) bool { return p.ID == id })
-	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature} {
+	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature, &s.Features.Meeting.Feature} {
 		if f.LLM == id {
 			f.LLM = ""
 		}
@@ -206,7 +206,12 @@ func ChatGPTTokens(sess *codexauth.Session) llm.TokenSource {
 		case err != nil:
 			return llm.Credential{}, err
 		}
-		return llm.Credential{Token: c.Access, AccountID: c.AccountID}, nil
+		return llm.Credential{
+			Token:            c.Access,
+			AccountID:        c.AccountID,
+			BaseURL:          c.BaseURL,
+			OmitCodexHeaders: c.Mode == codexauth.ModeSIWC,
+		}, nil
 	}
 }
 
@@ -271,6 +276,23 @@ func Test(ctx context.Context, p settings.Provider, key string, client *http.Cli
 	}
 	res.Err = err
 	return res
+}
+
+// TestPictures checks that a setup's model sees pictures: one small request
+// with a generated picture (llm.Sight).
+func TestPictures(ctx context.Context, p settings.Provider, key string, client *http.Client) TestResult {
+	res := TestResult{At: time.Now()}
+	b, err := NewLLM(p, key, client)
+	if err == nil {
+		res.Latency, err = llm.Sight(ctx, b)
+	}
+	res.Err = err
+	return res
+}
+
+// PicturesLog is TestLog for TestPictures.
+func PicturesLog(p settings.Provider, res TestResult, key string) (level, msg string) {
+	return testLog(fmt.Sprintf("picture test of remote language model %s (model %s)", p.ID, Model(p)), res, key)
 }
 
 // Models lists the models a setup's server has (llm.OpenAI.Models).

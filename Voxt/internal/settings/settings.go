@@ -34,6 +34,7 @@ type Settings struct {
 	Privacy        Privacy        `json:"privacy"`
 	Audio          Audio          `json:"audio"`
 	Overlay        Overlay        `json:"overlay"`
+	Panel          Panel          `json:"panel"` // panel.go
 	Features       Features       `json:"features"`
 	AppEnhancement AppEnhancement `json:"appEnhancement"`
 	Dictionary     Dictionary     `json:"dictionary"`
@@ -69,36 +70,12 @@ type General struct {
 	// HideDock leaves VoxtNew out of the Dock (Voxt 1.x's "Show in Dock"
 	// off); the menu bar icon is then on, so that VoxtNew can be reached.
 	HideDock bool `json:"hideDock,omitempty"`
+	// KeepOnTop keeps the main window above other apps' windows.
+	KeepOnTop bool `json:"keepOnTop,omitempty"`
 	// CopyResult leaves each finished result on the clipboard: a paste
 	// does not restore what was there, and a result the answer card shows
 	// is copied too (Voxt 1.x's "Also copy result to clipboard").
 	CopyResult bool `json:"copyResult,omitempty"`
-}
-
-// Appearance: the main window's visual settings.
-type Appearance struct {
-	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
-	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
-	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
-	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
-	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
-	// Opening plays Voxt's mark at each start of the app (on by default),
-	// in OpeningMillis: one of OpeningLengths.
-	Opening       bool `json:"opening"`
-	OpeningMillis int  `json:"openingMillis"`
-	// Rail shows the sidebar as icons only. Without it the sidebar is
-	// automatic (icons only in a narrow window) unless RailChosen: the
-	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default); ClosedSections the sidebar sections the
-	// user closed.
-	Rail               bool     `json:"rail,omitempty"`
-	RailChosen         bool     `json:"railChosen,omitempty"`
-	SidebarWidth       float64  `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64  `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	ClosedSections     []string `json:"closedSections,omitempty"`
-	// LookingBackClosed folds Home's Looking back to its title row.
-	LookingBackClosed bool `json:"lookingBackClosed,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
@@ -115,17 +92,14 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// the language model, with the text (session/window.go); off by
-	// default.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// SendClipboardImage sends the picture on the clipboard with
-	// Rewrite's text to the language model (session/window.go); off by
-	// default.
-	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
-	// SendClipboardImageWithSelection deliberately includes that picture
-	// with selected text too; off unless the user turns it on, in fresh
-	// installs and in documents migrated from before version 5 alike.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
+	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 
@@ -139,10 +113,8 @@ type Audio struct {
 	DeviceNames map[string]string `json:"deviceNames,omitempty"`
 	// MuteOutput mutes the default output device while recording (after
 	// the start cue, until the recording stops), unmuting only what
-	// VoxtNew muted (internal/outmute, Auralink's, 10-17). Nil until the
-	// user chooses: on (MuteOn), for older documents too, without a
-	// migration (no version wrote it: the P1 placeholder's false was
-	// omitted). Sounds plays a cue when recording starts and another when
+	// Voxt muted. Leave other apps audible unless the user opts in.
+	// Sounds plays a cue when recording starts and another when
 	// it stops. StartSound and StopSound are those cues, as choices of
 	// actnowkit's sounds package: "" the default (one of the ActNow
 	// family's sounds), "none", "system:<name>" for a macOS system sound,
@@ -178,8 +150,8 @@ type Audio struct {
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's
-// choice, else on.
-func (a Audio) MuteOn() bool { return a.MuteOutput == nil || *a.MuteOutput }
+// choice, else off.
+func (a Audio) MuteOn() bool { return a.MuteOutput != nil && *a.MuteOutput }
 
 // Clean tunes the sound processing of what a speech model gets of a
 // recording (internal/dsp, pure DSP, no model): a high-pass filter (80
@@ -276,12 +248,12 @@ type Overlay struct {
 }
 
 // DefaultOpacity and DefaultRadius are the overlay face's: translucent
-// over the blurred material behind it, its corners round (version 3,
-// near Voxt's 82 % and 24; version 2's were 0.72 and 16, version 1's 1
-// and 16).
+// over the blurred material behind it (version 3, near Voxt's 82 %;
+// version 2's was 0.72, version 1's 1), its corners the design's
+// radius.card (24 before).
 const (
 	DefaultOpacity = 0.8
-	DefaultRadius  = 24
+	DefaultRadius  = 16
 )
 
 // Hotkey is one binding of a feature: the keys ("RightOption",
@@ -324,28 +296,6 @@ type Dictionary struct {
 	// (internal/learn). On for a fresh install; a document older than
 	// version 7 left it out when off, so it stays off there (Migrate).
 	Learn bool `json:"learn"`
-}
-
-// Setup: the first-run guide.
-type Setup struct {
-	Done bool `json:"done,omitempty"`
-	// Tried is the legacy flag for Home's removed Try area. Keep loading
-	// old settings without changing their meaning.
-	Tried bool `json:"tried,omitempty"`
-	// RewriteBoxOpens counts successful input-box opens, capped at three;
-	// RewriteBoxTipDismissed independently hides the guidance for good.
-	RewriteBoxOpens        int  `json:"rewriteBoxOpens,omitempty"`
-	RewriteBoxTipDismissed bool `json:"rewriteBoxTipDismissed,omitempty"`
-	// SessionSwitchTotal counts every session switch and SessionReturns
-	// those that came back to a session holding a card: how often people
-	// go back and forth (#4005). They stay on this Mac.
-	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
-	SessionReturns     int `json:"sessionReturns,omitempty"`
-	// SystemAudio is what Voxt last found of macOS's System Audio
-	// Recording, which no call reads: "" before it asked, "granted" or
-	// "denied" as the helper's self-test heard, "asked" when the test could
-	// not tell (Settings → Permissions).
-	SystemAudio string `json:"systemAudio,omitempty"`
 }
 
 // Updates: what the updater offers (Settings → About → Updates). With an
@@ -397,6 +347,7 @@ const (
 	// DefaultNote is the note shortcut's default, Voxt 1.x's: right
 	// Command tapped alone, which no ActNow app has.
 	DefaultNote = "RightCommand"
+	DefaultTask = "Control+Option+C"
 )
 
 // Defaults returns the settings of a fresh install.
@@ -404,23 +355,41 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
-			TaskAsk:        true,
+			TasksOn: true, TaskPermission: TaskAutomatic,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Task:           Hotkey{Keys: DefaultTask, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
 			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
 			ReturnFinishes: true,
 		},
 		AppEnhancement: AppEnhancement{Enabled: true},
 		Dictionary:     Dictionary{Enabled: true, ASRHints: true, Glossary: true, Learn: true},
+		Setup:          Setup{PicksHoldOnce: true},
+	}
+}
+
+// migrateReadingFont keeps the old system-sans choice in stored documents.
+// Fresh installs start with serif; an existing empty or absent value stays
+// sans even when it used to be only the implicit default.
+func migrateReadingFont(data []byte, s *Settings) {
+	var doc struct {
+		Appearance struct {
+			Font string `json:"font"`
+		} `json:"appearance"`
+	}
+	// Migrate has already decoded data successfully.
+	_ = json.Unmarshal(data, &doc)
+	if doc.Appearance.Font == "" {
+		s.Appearance.Font = FontDefault
 	}
 }
 
@@ -431,6 +400,8 @@ func Migrate(data []byte) (Settings, error) {
 	if len(data) == 0 {
 		return s, nil
 	}
+	// An omitted task shortcut in a saved document can mean the user cleared it.
+	s.Features.Task = Hotkey{}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Defaults(), err
 	}
@@ -441,16 +412,23 @@ func Migrate(data []byte) (Settings, error) {
 		// 1's default); version 3: 0.8 (version 2's was 0.72).
 		s.Overlay.Opacity = DefaultOpacity
 	}
-	if s.Version < 3 && s.Overlay.Radius == 16 {
-		s.Overlay.Radius = DefaultRadius // version 3: rounder, as Voxt's
+	if s.Overlay.Radius == 24 {
+		// The default of versions 3 to 8, written into every document and on
+		// no settings page. Not a new version: an older Voxt refuses those.
+		s.Overlay.Radius = DefaultRadius
 	}
 	if s.Version < 4 {
 		migrateShortcuts(&s.Features)
 	}
+	s.Features.TaskPermission = TaskMode(s.Features.TaskPermission)
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
+	migratePanelPlace(&s)
+	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migrateTaskAccount(data, &s.Features)
+	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)
 	if s.Version < 6 {

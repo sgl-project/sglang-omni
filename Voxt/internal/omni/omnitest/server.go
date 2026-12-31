@@ -42,18 +42,34 @@ func Main() {
 			os.Exit(2)
 		}
 	}
+	if keep := arg(args, "--keep-weights-resident"); keep != "" && (o.Older || keep != "on" && keep != "off") {
+		if o.Older {
+			fmt.Fprintln(os.Stderr, "unknown argument --keep-weights-resident")
+		} else {
+			fmt.Fprintln(os.Stderr, "--keep-weights-resident must be on or off")
+		}
+		os.Exit(2)
+	}
 	if o.NoDraft && arg(args, "--draft-model-path") != "" {
 		fmt.Fprintln(os.Stderr, "unknown argument --draft-model-path")
 		os.Exit(2)
 	}
-	record(o, Record{Event: "launch", Args: args, Binary: filepath.Base(os.Args[0])})
+	binName := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	record(o, Record{Event: "launch", Args: args, Binary: binName})
 	emit := func(v map[string]any) {
 		b, _ := json.Marshal(v)
 		fmt.Fprintf(os.Stdout, "%s\n", b)
 	}
+	if slices.Contains(o.NoGPUBinaries, binName) {
+		emit(map[string]any{"event": "failed", "reason": "model load failed: no usable NVIDIA GPU: none found"})
+		os.Exit(1)
+	}
 	switch o.Mode {
 	case ModeFail:
 		emit(map[string]any{"event": "failed", "reason": "model load failed: fake"})
+		os.Exit(1)
+	case ModeNoGPU:
+		emit(map[string]any{"event": "failed", "reason": "model load failed: no usable NVIDIA GPU: none found"})
 		os.Exit(1)
 	case ModeHang:
 		for {
@@ -99,6 +115,11 @@ func Main() {
 	go func() { _ = http.Serve(ln, mux) }()
 	emit(map[string]any{"event": "ready", "host": "127.0.0.1", "port": ln.Addr().(*net.TCPAddr).Port,
 		"model_name": "fake-" + kind, "server_pid": os.Getpid(), "startup_s": 0.01})
+	if o.Mode == ModeDeaf {
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
 	sc := bufio.NewScanner(os.Stdin)
 	for sc.Scan() {
 		if strings.Contains(sc.Text(), `"shutdown"`) {
@@ -155,6 +176,15 @@ func final(o Opts, w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	case ModeCrashFinal:
+		if o.ExitDelay > 0 {
+			// Error the Final to the client so its lease releases (idle)
+			// before the process exits (unloaded): the in-use crash's
+			// otherwise racy idle-first order then happens every run.
+			_, _ = io.WriteString(w, `data: {"type":"error","error":{"type":"server_error","code":"transcription_failed","message":"Transcription failed."}}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			flush()
+			time.Sleep(o.ExitDelay)
+		}
 		os.Exit(3)
 	}
 	for end := time.Now().Add(o.Delay); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {

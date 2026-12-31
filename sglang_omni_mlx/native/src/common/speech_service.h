@@ -24,6 +24,7 @@
 
 namespace speech_service {
 
+using omni_server::FieldOr;
 using omni_server::Json;
 
 struct SpeechResult {
@@ -62,8 +63,6 @@ struct SpeechJob {
   std::function<SpeechResult(const SpeechContext &)> synthesize;
 };
 
-// body's field, or fallback when it is missing or null.
-Json FieldOr(const Json &body, const char *name, Json fallback);
 // body's field, null included, or fallback when it is missing.
 Json PresentFieldOr(const Json &body, const char *name, Json fallback);
 // The model field; throws std::invalid_argument unless it is a string or

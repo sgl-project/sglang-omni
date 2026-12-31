@@ -95,6 +95,8 @@ NATIVE_MAX_OUTPUTS_PER_PROMPT = 10
 
 # Largest saved output a stage with inline_media returns as bytes.
 INLINE_MEDIA_LIMIT_BYTES = 8 * 1024 * 1024
+# note (ratish): an image is stored uncompressed by default, and a large one then passes the inline limit.
+INLINE_OUTPUT_COMPRESSION = 50
 # Request metadata key of the order a stage with inline_media serves its
 # queued requests in: a number or a list of numbers, smallest first, such as
 # a deadline and an admission index. Requests without one, and equal ones,
@@ -543,13 +545,11 @@ class NativeGenerationScheduler(SimpleScheduler):
 
         These are the requests, shapes and residency probe that native's own
         server sends before it reports ready, sent through the scheduler client
-        every request of this stage uses. Native fails open without explicit
-        warmup resolutions, the only case this runs in, so a failed warmup is
-        logged and startup continues, while a worker exit fails the start. The
-        warmup image goes to a directory inside directory (the temporary
-        directory by default) removed afterwards, because native writes it to
-        a new temporary directory it never removes when input_save_path is
-        None.
+        every request of this stage uses. A failed warmup is logged and startup
+        continues, while a worker exit fails the start. The warmup image goes to
+        a directory inside directory (the temporary directory by default)
+        removed afterwards, because native writes it to a new temporary
+        directory it never removes when input_save_path is None.
         """
         from sglang.multimodal_gen.runtime.scheduler_client import sync_scheduler_client
         from sglang.multimodal_gen.runtime.server_warmup import run_sync_client_warmup
@@ -692,7 +692,7 @@ class NativeGenerationScheduler(SimpleScheduler):
         with self.abort_lock:
             request = self.native_requests.get(request_id)
             if request_id in self.aborted:
-                self.aborted.discard(request_id)
+                self.aborted.pop(request_id, None)
                 if request is not None and request.result is result:
                     self.native_requests.pop(request_id)
                     discarded = request
@@ -780,6 +780,14 @@ class NativeGenerationScheduler(SimpleScheduler):
             )
             self.native_requests[payload.request_id] = request
         params["output_path"] = str(request.directory)
+        if (
+            self.inline_media
+            and params.get("output_compression") is None
+            and params.get("output_quality", "default") == "default"
+        ):
+            params["output_compression"] = INLINE_OUTPUT_COMPRESSION
+        else:
+            pass
         kwargs = {"sampling_params_kwargs": params}
         armed = None
         if self.cancellation_mode == "plugin":
@@ -924,6 +932,7 @@ def create_generation_scheduler(
     runtime_gpu_ids: list[int] | None = None,
     server_args_overrides: dict[str, object] | None = None,
     inline_media: bool = False,
+    worker_plugins: dict[str, str] | None = None,
 ) -> NativeGenerationScheduler:
     """Start native generation for this stage.
 
@@ -932,14 +941,9 @@ def create_generation_scheduler(
     those routes from this process. When the native server arguments select
     native's server warmup, the stage runs it before it reports ready, as
     native's own server does, with its input under output_dir."""
-    from sglang_omni.utils.device import resolve_concrete_device
+    from sglang_omni.utils.device import resolve_native_device_index
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.index is None:
-        raise ValueError("Native generation requires an indexed accelerator")
-    else:
-        pass
-    gpu_id = concrete_device.index
+    gpu_id = resolve_native_device_index(device, gpu_id)
     if multiprocessing.current_process().daemon:
         raise RuntimeError("Native generation requires allow_child_processes=true")
     else:
@@ -972,11 +976,11 @@ def create_generation_scheduler(
     server_args = ServerArgs.from_kwargs(**kwargs)
     handshake = (
         tempfile.mkdtemp(prefix="sglang-omni-native-")
-        if kwargs["num_gpus"] == 1
+        if kwargs["num_gpus"] == 1 or worker_plugins
         else None
     )
     try:
-        with cancellation.activation_environment(handshake):
+        with cancellation.activation_environment(handshake, worker_plugins or {}):
             generator = DiffGenerator.from_server_args(server_args)
         if handshake is not None and os.path.exists(
             cancellation.handshake_path(handshake, 0)

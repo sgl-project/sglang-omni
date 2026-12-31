@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 const stagePrefix = ".dsh-install-"
@@ -19,7 +18,7 @@ const stageMarker = ".voxt-install-v1"
 // The lock covers the download, extraction and swap. A copied marker or
 // a renamed directory isn't proof that the directory is our scratch space.
 func stageIdentity(dir string, info os.FileInfo) string {
-	return fmt.Sprintf("%s:%d", filepath.Base(dir), info.Sys().(*syscall.Stat_t).Ino)
+	return fmt.Sprintf("%s:%d", filepath.Base(dir), inode(info))
 }
 
 func markInstall(dir string) (*os.File, error) {
@@ -31,7 +30,7 @@ func markInstall(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+	if err = tryLock(lock); err == nil {
 		_, err = lock.WriteString(stageIdentity(dir, info))
 	}
 	if err != nil {
@@ -68,7 +67,7 @@ func cleanInstall(dir string) {
 	}
 	defer root.Close()
 	info, err := root.Stat(".")
-	if err != nil || info.Mode().Perm() != 0700 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+	if err != nil || info.Mode().Perm() != 0700 || !ownedByMe(info) {
 		return
 	}
 	id := stageIdentity(dir, info)
@@ -76,12 +75,12 @@ func cleanInstall(dir string) {
 	if err != nil || !marker.Mode().IsRegular() || marker.Size() != int64(len(id)) {
 		return
 	}
-	lock, err := root.OpenFile(stageMarker, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	lock, err := root.OpenFile(stageMarker, readNoFollow, 0)
 	if err != nil {
 		return
 	}
 	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+	if tryLock(lock) != nil {
 		return
 	}
 	data, err := io.ReadAll(io.LimitReader(lock, int64(len(id)+1)))

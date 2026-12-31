@@ -29,16 +29,20 @@ func cardMarkdown(context *ui.Context, local *sessionOverlayLocalUI, text ovSize
 		Font:                text.font,
 		FontSize:            text.size,
 		Text:                color,
-		Muted:               ovInk(context, 0.6),
-		Link:                tok(context.Theme()).Accent,
+		Muted:               ovInk(context, 0.5),
+		Link:                tok(context.Theme()).AccentInk,
 		QuoteBar:            ovInk(context, 0.24),
-		QuoteText:           ovInk(context, 0.6),
+		QuoteText:           ovInk(context, 0.5),
 		Rule:                ovCardRule(context),
 		CodeBackground:      ovInk(context, 0.1),
 		CodeBlockBackground: ovInk(context, 0.06),
 		CodeBlockBorder:     ovInk(context, 0.1),
 		TableBorder:         ovInk(context, 0.12),
 		TableHeader:         ovInk(context, 0.06),
+	}
+	if text.long() {
+		options.Theme.LineHeight = float32(layout.CardLongLine) / layout.CardLongSize
+		options.Theme.BlockSpacing = float32(layout.CardParaGap) / layout.CardLongSize
 	}
 	options.Reveal = &mdReveal
 	var element ui.Element

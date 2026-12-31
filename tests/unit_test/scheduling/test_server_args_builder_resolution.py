@@ -64,6 +64,23 @@ def test_builder_record_is_resolved_with_the_cuda_graph_config_declared(
     assert cuda_graph_config.prefill.backend == Backend.DISABLED
 
 
+@pytest.mark.parametrize(
+    ("option", "value"), [("lora_paths", ["my=adapter"]), ("enable_lora", True)]
+)
+def test_builder_rejects_lora_with_prefill_graphs_disabled(
+    tmp_path: Path, option: str, value: list[str] | bool
+) -> None:
+    """An engine with prefill graphs disabled silently served the base model."""
+    with pytest.raises(ValueError, match=option):
+        build_sglang_server_args(
+            write_mini_llama_checkpoint(tmp_path),
+            context_length=2048,
+            device="cuda",
+            cuda_graph_backend_prefill="disabled",
+            **{option: value},
+        )
+
+
 def test_accessors_read_the_declared_cuda_graph_config(tmp_path: Path) -> None:
     server_args = build_sglang_server_args(
         write_mini_llama_checkpoint(tmp_path),
@@ -220,6 +237,7 @@ def test_gpu_compat_env_defaults_match_sglang_flashinfer_arch(
         sglang_device.torch.cuda, "get_device_capability", lambda *_: capability
     )
     monkeypatch.setattr(sglang_device, "is_flashinfer_available", lambda: True)
+    monkeypatch.setattr(sglang_device.current_platform, "is_cuda", lambda: True)
     # note (Junnan Li): setenv registers the key, so the value set_cuda_arch writes is undone.
     monkeypatch.setenv("FLASHINFER_CUDA_ARCH_LIST", "")
     sglang_device.set_cuda_arch()

@@ -9,7 +9,11 @@ from typing import Literal
 import torch
 
 from sglang_omni.models.amphionlive.frame_payloads import ReplyDoneReason
-from sglang_omni.models.amphionlive.fusion import YIELD_CONTROL_SLOT, DuplexHeads
+from sglang_omni.models.amphionlive.fusion import (
+    BFLOAT16_AUTOCAST_DEVICE_TYPES,
+    YIELD_CONTROL_SLOT,
+    DuplexHeads,
+)
 from sglang_omni.models.amphionlive.reply_text import ParsedToolCall
 from sglang_omni.models.amphionlive.thinker_state import AmphionLiveSessionState
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
@@ -122,7 +126,9 @@ def fuse_system_prefix(
     with (
         torch.inference_mode(),
         torch.autocast(
-            device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+            device.type,
+            dtype=torch.bfloat16,
+            enabled=device.type in BFLOAT16_AUTOCAST_DEVICE_TYPES,
         ),
     ):
         system_tensor = torch.tensor([system_ids], dtype=torch.long, device=device)
@@ -161,7 +167,9 @@ def materialize_prefill_fusion_batch(
     embedding_dtype = embed_layer.weight.dtype
     prefix_blocks_per_unit: list[list[torch.Tensor]] = [[] for _ in pending_units]
     with torch.autocast(
-        device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
+        device.type,
+        dtype=torch.bfloat16,
+        enabled=device.type in BFLOAT16_AUTOCAST_DEVICE_TYPES,
     ):
         for unit_index, unit_data in enumerate(pending_units):
             plan = unit_data.prefill_plan
@@ -286,6 +294,15 @@ def materialize_prefill_fusion_batch(
         else:
             new_fusion_rows = slot_row
         assert int(new_fusion_rows.shape[0]) == plan.expected_new_positions
+        if state.frame_starts is not None:
+            state.frame_starts.append(
+                (
+                    state.position_count + state.dropped_positions,
+                    len(state.fusion_rows) + state.dropped_rows,
+                )
+            )
+        else:
+            pass
         state.fusion_rows.append(new_fusion_rows)
         state.position_count += plan.expected_new_positions
         if state.replay_barge_in:

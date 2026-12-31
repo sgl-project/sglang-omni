@@ -215,6 +215,14 @@ class ImageGenerationParams(BaseModel):
         return self
 
 
+class ChatTemplateKwargs(BaseModel):
+    """Chat template switches; unknown ones are ignored."""
+
+    enable_thinking: bool | None = None
+    # Most tokens a thought may take before the answer must start.
+    thinking_budget: int | None = Field(default=None, ge=1)
+
+
 class ChatCompletionRequest(BaseModel):
     """OpenAI-compatible chat completion request."""
 
@@ -234,9 +242,20 @@ class ChatCompletionRequest(BaseModel):
     max_completion_tokens: int | None = Field(default=None, ge=1)
     stop: str | list[str] | None = None
     seed: int | None = None
+    num_beams: int | None = Field(default=None, ge=1)
+    beam_width: int | None = Field(default=None, ge=1)
+    beam_search_diversity_rate: float | None = None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: bool | str | None = None
+    logprobs: bool | None = None
+    enable_thinking: bool | None = None
 
     # Streaming
     stream: bool = False
+
+    # Read by MiniCPM-o's chat; other models ignore it.
+    chat_template_kwargs: ChatTemplateKwargs | None = None
 
     # Multi-modal output control
     modalities: list[str] | None = None  # e.g. ["text", "audio"]
@@ -262,6 +281,9 @@ class ChatCompletionRequest(BaseModel):
     video_total_pixels: int | None = None
     use_audio_in_video: bool | None = None
 
+    # Per-request multimodal processor overrides (vLLM OpenAI extension)
+    mm_processor_kwargs: dict[str, object] | None = None
+
     # Per-stage sampling overrides (sglang-omni specific)
     stage_sampling: dict[str, dict[str, object]] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
@@ -278,6 +300,14 @@ class ChatCompletionRequest(BaseModel):
     request_id: str | None = None
     user: str | None = None
 
+    @property
+    def thinking(self) -> bool | None:
+        """The thinking switch in either spelling; None when the request leaves it open."""
+        if self.enable_thinking is not None or self.chat_template_kwargs is None:
+            return self.enable_thinking
+        else:
+            return self.chat_template_kwargs.enable_thinking
+
     @model_validator(mode="after")
     def validate_input_present(self) -> ChatCompletionRequest:
         if not self.messages and not (self.audios or self.images or self.videos):
@@ -287,6 +317,22 @@ class ChatCompletionRequest(BaseModel):
         else:
             pass
         return self
+
+    @model_validator(mode="after")
+    def validate_beam_width(self) -> ChatCompletionRequest:
+        if (
+            self.num_beams is not None
+            and self.beam_width is not None
+            and self.num_beams != self.beam_width
+        ):
+            raise ValueError("num_beams and beam_width must agree when both are set")
+        else:
+            pass
+        return self
+
+    @property
+    def effective_beam_width(self) -> int | None:
+        return self.num_beams if self.num_beams is not None else self.beam_width
 
     @property
     def effective_max_tokens(self) -> int | None:
@@ -331,6 +377,7 @@ class ChatCompletionStreamDelta(BaseModel):
 
     role: str | None = None
     content: str | None = None
+    reasoning_content: str | None = None
     audio: ChatCompletionAudio | None = None
 
 
@@ -369,6 +416,28 @@ class RolloutSamplingParams(BaseModel):
     seed: int | None = None
     max_new_tokens: int | None = Field(default=None, ge=1)
     max_tokens: int | None = Field(default=None, ge=1)
+    num_beams: int | None = Field(default=None, ge=1)
+    beam_width: int | None = Field(default=None, ge=1)
+    beam_search_diversity_rate: float | None = None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: bool | str | None = None
+
+    @model_validator(mode="after")
+    def validate_beam_width(self) -> RolloutSamplingParams:
+        if (
+            self.num_beams is not None
+            and self.beam_width is not None
+            and self.num_beams != self.beam_width
+        ):
+            raise ValueError("num_beams and beam_width must agree when both are set")
+        else:
+            pass
+        return self
+
+    @property
+    def effective_beam_width(self) -> int | None:
+        return self.num_beams if self.num_beams is not None else self.beam_width
 
 
 class RolloutMessage(BaseModel):
@@ -602,6 +671,12 @@ class CreateSpeechRequest(BaseModel):
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
 
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
+
     # Per-stage overrides (sglang-omni specific)
     stage_params: dict[str, dict[str, object]] | None = None
 
@@ -645,6 +720,11 @@ class SpeechBatchItem(BaseModel):
     prepend_silence: object = None
     condition_buckets: object = None
     condition_values: object = None
+    cfg_value: object = None
+    inference_timesteps: object = None
+    min_len: object = None
+    streaming_prefix_len: object = None
+    reference_mode: object = None
     stage_params: object = None
 
 
@@ -685,6 +765,11 @@ class CreateSpeechBatchRequest(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 
@@ -769,6 +854,11 @@ class SpeechStreamSessionConfig(BaseModel):
     prepend_silence: bool | None = None
     condition_buckets: dict[str, int | None] | None = None
     condition_values: dict[str, float | None] | None = None
+    cfg_value: float | None = Field(default=None, ge=0.0)
+    inference_timesteps: int | None = Field(default=None, gt=0)
+    min_len: int | None = Field(default=None, ge=0)
+    streaming_prefix_len: int | None = Field(default=None, gt=0)
+    reference_mode: Literal["ref_continuation"] | None = None
     stage_params: dict[str, dict[str, object]] | None = None
 
 

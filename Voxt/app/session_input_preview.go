@@ -25,6 +25,10 @@ func answerTextPreview(text, label string) answerInputPreview {
 
 func answerInputPreviews(snapshot session.Snapshot, box *rewriteBox) []answerInputPreview {
 	if snapshot.Kind != store.KindRewrite {
+		// A dictation or a translation to go over a selection quotes it.
+		if snapshot.Replace && snapshot.Over != "" {
+			return []answerInputPreview{answerTextPreview(snapshot.Over, i18n.T("Selected text"))}
+		}
 		return nil
 	}
 	boxOwned := snapshot.ImageHint == "box" && box != nil && (snapshot.ID == box.session || snapshot.ID == box.sending)

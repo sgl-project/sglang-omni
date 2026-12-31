@@ -11,6 +11,7 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/vad"
 )
@@ -37,6 +38,12 @@ func FinalizePass(ctx context.Context, cfg Config, mt store.Meeting, onProgress 
 	current, previous, err := cfg.Store.Meeting(ctx, mt.ID)
 	if err != nil {
 		return err
+	}
+	if global := cfg.ASR; global != nil { // every track's request below carries the meeting's context
+		cfg.ASR = func(ctx context.Context, src Source) (TrackASR, error) {
+			ta, err := global(ctx, src)
+			return ta.withContext(current.Context), err
+		}
 	}
 	if cfg.keepLive { // the live transcript is the final one: the meeting is only filed
 		if err := (voicePass{}).save(ctx, cfg, current, previous, nil); err != nil {
@@ -231,7 +238,9 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 				return nil, err
 			}
 			if d != nil {
-				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, onProgress)
+				independent := voices != nil && voices.model != nil && voices.model.independentChinese &&
+					voices.model.consent.Err() == nil && rate == asr.SampleRate && ts.kept == nil && lang.Canonical(req.Lang) == "zh"
+				segs, err := diarizeTrack(ctx, src, scriptedDiarizer{d, ta.Script, ta.Spoken}, req, rate, pcm, speech, independent, onProgress)
 				if err != nil {
 					return nil, err
 				}
@@ -242,10 +251,13 @@ func finalizeTrack(ctx context.Context, cfg Config, dir string, src Source, ts *
 					segs = []Segment{}
 				}
 				if voices != nil && voices.model != nil && rate == asr.SampleRate {
-					voices.labels, err = voices.model.match(ctx, segs, pcm)
-					if err != nil && cfg.Warn != nil && voices.model.consent.Err() == nil {
-						cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+					match := voices.model.match
+					if independent {
+						voices.independent = true
+						match = voices.model.matchIndependent
 					}
+					voices.labels, err = match(ctx, segs, pcm)
+					voices.matchFailed = err != nil && voices.model.consent.Err() == nil
 				}
 				return segs, nil
 			}

@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"runtime/debug"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
@@ -17,14 +15,17 @@ import (
 
 // Methods Call answers.
 const (
-	MethodLanguages     = "languages"
-	MethodPresets       = "presets"
-	MethodSpeechPresets = "speech.presets"
-	MethodProcess       = "process"
-	MethodTestProvider  = "provider.test"
-	MethodTestSpeech    = "speech.test"
-	MethodTranscribe    = "speech.transcribe"
-	MethodAudioClean    = "audio.clean"
+	MethodLanguages      = "languages"
+	MethodPresets        = "presets"
+	MethodSpeechPresets  = "speech.presets"
+	MethodProcess        = "process"
+	MethodTestProvider   = "provider.test"
+	MethodTestSpeech     = "speech.test"
+	MethodTranscribe     = "speech.transcribe"
+	MethodSpeechPlan     = "speech.plan"
+	MethodLLMPlan        = "llm.plan"
+	MethodAudioClean     = "audio.clean"
+	MethodComposePrompts = "compose.prompts"
 )
 
 // Error is a failed call's error: a message for the user's log and a
@@ -62,9 +63,49 @@ const (
 )
 
 // reply is every call's answer: Result, or Error.
+// RotatedKey carries any rotated single-use refresh token (e.g. OpenAI Codex)
+// on BOTH success and error/cancel replies so the host Keychain never loses it.
 type reply struct {
-	Result any    `json:"result,omitempty"`
-	Error  *Error `json:"error,omitempty"`
+	Result     any    `json:"result,omitempty"`
+	Error      *Error `json:"error,omitempty"`
+	RotatedKey string `json:"rotatedKey,omitempty"`
+}
+
+type rotatedKeyCarrier interface {
+	rotatedKeyValue() string
+}
+
+type rotatedKeyError struct {
+	err        error
+	rotatedKey string
+}
+
+func (e *rotatedKeyError) Error() string           { return e.err.Error() }
+func (e *rotatedKeyError) Unwrap() error           { return e.err }
+func (e *rotatedKeyError) rotatedKeyValue() string { return e.rotatedKey }
+
+func attachRotatedKey(err error, rotatedKey string) error {
+	if err == nil || rotatedKey == "" {
+		return err
+	}
+	return &rotatedKeyError{err: err, rotatedKey: rotatedKey}
+}
+
+func extractRotatedKey(result any, err error) string {
+	if err != nil {
+		var carrier rotatedKeyCarrier
+		if errors.As(err, &carrier) {
+			if k := carrier.rotatedKeyValue(); k != "" {
+				return k
+			}
+		}
+	}
+	if carrier, ok := result.(rotatedKeyCarrier); ok {
+		if k := carrier.rotatedKeyValue(); k != "" {
+			return k
+		}
+	}
+	return ""
 }
 
 // Calls runs calls by id, so that one can be cancelled while it runs.
@@ -73,11 +114,12 @@ type reply struct {
 type Calls struct {
 	HTTP *http.Client
 
-	mu        sync.Mutex
-	running   map[string]context.CancelFunc
-	cancelled map[string]struct{}
-	streams   map[string]*activeStream
-	newASR    func(StreamStartRequest, *http.Client) (asr.Provider, error)
+	mu          sync.Mutex
+	running     map[string]context.CancelFunc
+	cancelled   map[string]struct{}
+	streams     map[string]*activeStream
+	summaryJobs map[string]*activeSummaryJob
+	newASR      func(StreamStartRequest, *http.Client) (asr.Provider, error)
 }
 
 // Call runs method with its JSON params and returns the JSON reply. id
@@ -89,7 +131,6 @@ func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 	defer done()
 	defer func() {
 		if rec := recover(); rec != nil {
-			log.Printf("voxtcore: recovered panic in %s: %v\n%s", method, rec, debug.Stack())
 			out, _ = json.Marshal(reply{Error: &Error{
 				Code:    CodeInternal,
 				Message: fmt.Sprintf("internal error: %v", rec),
@@ -106,6 +147,7 @@ func (c *Calls) Call(id, method string, params []byte) (out []byte) {
 		result, err = c.dispatch(ctx, method, params)
 	}
 	var r reply
+	r.RotatedKey = extractRotatedKey(result, err)
 	if err != nil {
 		r.Error = errorOf(ctx, err)
 	} else {
@@ -210,6 +252,20 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
+	case MethodLibraryRead:
+		var req LibraryPath
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		useSQLite(req.SQLite)
+		return ReadLibrary(ctx, req.Path, req.Snippets)
+	case MethodLibraryWrite:
+		var req LibraryWrite
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		useSQLite(req.SQLite)
+		return struct{}{}, WriteLibrary(ctx, req.Path, req.Library)
 	case MethodTranscribe:
 		var req SpeechRequest
 		if err := decode(params, &req); err != nil {
@@ -220,12 +276,62 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 			err = speechError{err}
 		}
 		return res, err
-	case MethodAudioClean:
-		var req AudioCleanRequest
+	case MethodDiarize:
+		var req SpeechRequest
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		return CleanAudio(req)
+		res, err := Diarize(ctx, req, c.httpClient())
+		if err != nil {
+			err = speechError{err}
+		}
+		return res, err
+	case MethodMeetingSummarize:
+		var req MeetingSummaryRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return SummarizeMeeting(ctx, req, c.httpClient())
+	case MethodMeetingSummarizeStart:
+		var req MeetingSummaryRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizeStart(req)
+	case MethodMeetingSummarizePoll:
+		var req MeetingSummaryPollRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizePoll(ctx, req)
+	case MethodMeetingSummarizeCancel:
+		var req MeetingSummaryCancelRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return c.meetingSummarizeCancel(req), nil
+	case MethodMeetingFollowUp:
+		var req MeetingFollowUpRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return FollowUpMeeting(ctx, req, c.httpClient())
+	case MethodSpeechPlan:
+		var req ASRPlanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		res, err := ResolveASRPlan(req)
+		if err != nil {
+			err = speechError{err}
+		}
+		return res, err
+	case MethodLLMPlan:
+		var req LLMPlanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return ResolveLLMPlan(req)
 	case MethodWarmup:
 		var req WarmupRequest
 		if err := decode(params, &req); err != nil {
@@ -255,7 +361,112 @@ func (c *Calls) dispatch(ctx context.Context, method string, params []byte) (any
 		if err := decode(params, &req); err != nil {
 			return nil, err
 		}
-		return c.streamCancel(req), nil
+		return c.streamCancel(ctx, req), nil
+	case MethodAudioClean:
+		var req AudioCleanRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return CleanAudio(req)
+	case MethodComposePrompts:
+		var req ComposePromptsRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return ComposePrompts(req), nil
+	case MethodCodexAuthStart:
+		var req CodexAuthStartRequest
+		if len(params) > 0 {
+			_ = json.Unmarshal(params, &req)
+		}
+		return codexAuthStart(req, c.httpClient())
+	case MethodCodexAuthWait:
+		var req CodexAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthWait(ctx, req, c.httpClient())
+	case MethodCodexAuthExchange:
+		var req CodexAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthExchange(ctx, req, c.httpClient())
+	case MethodCodexAuthCancel:
+		var req CodexAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		codexAuthCancel(req)
+		return struct{}{}, nil
+	case MethodCodexAuthStatus:
+		var req CodexAuthStatusRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return codexAuthStatus(req), nil
+	case MethodProviderAuthStart:
+		var req ProviderAuthStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthStart(req, c.httpClient())
+	case MethodProviderAuthWait:
+		var req ProviderAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthWait(ctx, req, c.httpClient())
+	case MethodProviderAuthExchange:
+		var req ProviderAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return providerAuthExchange(ctx, req, c.httpClient())
+	case MethodProviderAuthCancel:
+		var req ProviderAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		providerAuthCancel(req)
+		return struct{}{}, nil
+	case MethodMCPOAuthStart:
+		var req MCPOAuthStartRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthStart(ctx, req, c.httpClient())
+	case MethodMCPOAuthWait:
+		var req MCPOAuthWaitRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthWait(ctx, req, c.httpClient())
+	case MethodMCPOAuthExchange:
+		var req MCPOAuthExchangeRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthExchange(ctx, req, c.httpClient())
+	case MethodMCPOAuthRefresh:
+		var req MCPOAuthRefreshRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpOAuthRefresh(ctx, req, c.httpClient())
+	case MethodMCPOAuthCancel:
+		var req MCPOAuthCancelRequest
+		_ = json.Unmarshal(params, &req)
+		mcpOAuthCancel(req)
+		return struct{}{}, nil
+	case MethodMCPToolsList:
+		var req MCPToolsListRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpToolsList(ctx, req, c.httpClient())
+	case MethodMCPToolsCall:
+		var req MCPToolsCallRequest
+		if err := decode(params, &req); err != nil {
+			return nil, err
+		}
+		return mcpToolsCall(ctx, req, c.httpClient())
 	default:
 		return nil, &Error{Code: CodeMethod, Message: fmt.Sprintf("unknown method %q", method)}
 	}
@@ -299,6 +510,8 @@ func errorOf(ctx context.Context, err error) *Error {
 			return &Error{Code: CodeConfig, Message: err.Error()}
 		}
 		return &Error{Code: CodeSpeech, Message: err.Error()}
+	case isProviderSignedOut(err):
+		return providerSignedOutError(err)
 	case errors.As(err, &model):
 		switch model.Code {
 		case llm.CodeConfig, llm.CodeUnknown, llm.CodeNoKey, llm.CodeAuth: // the settings to fix

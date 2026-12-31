@@ -36,6 +36,8 @@ _CONFIG_MODEL_TYPE_TO_ARCH = {
     "dots_tts": "DotsTTSForConditionalGeneration",
     "qwen3_tts": "Qwen3TTSForConditionalGeneration",
     "voxtral_tts": "VoxtralTTSForConditionalGeneration",
+    "voxcpm": "voxcpm",
+    "voxcpm2": "voxcpm2",
     "zonos2": "Zonos2ForCausalLM",
     "personaplex": "PersonaPlexForCausalLM",
 }
@@ -290,6 +292,10 @@ def try_resolve_arch_from_raw_config(
         return "IndexEchoS2ST"
     elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
+    elif raw.get("model_name") == "LLaDA3.0-Live" and isinstance(
+        raw.get("component_paths"), dict
+    ):
+        return "LLaDA3LiveForConditionalGeneration"
     else:
         pass
 
@@ -518,7 +524,7 @@ def try_resolve_arch_from_auk_layout(
             cached = hf_hub_download(
                 repo_id=model_path, filename=filename, revision=revision
             )
-        except Exception:
+        except Exception:  # noqa: S112  # probe next candidate config filename
             continue
         architecture = auk_architecture_from_config(cached)
         if architecture is not None:
