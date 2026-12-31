@@ -396,6 +396,8 @@ class ModelCalls:
     turns: Sequence[Turn] = ()
     asked = told = Asked()
     began_s: float = 0.0
+    # The conversation of a run that broke off, until it is resumed or forgotten.
+    broken_off: tuple[Sequence[Turn], Asked, float] | None = None
     turn_at_s: float = 0.0
     # The older turns with a screenshot, and the request for notes on them that runs beside the steps.
     notes_request: tuple[Sequence[Turn], asyncio.Task[str]] | None = None
@@ -496,12 +498,21 @@ class ModelCalls:
         return NOTES and not self.kept_screens
 
     @asynccontextmanager
-    async def conversation(self, client: httpx.AsyncClient) -> AsyncIterator[None]:
-        """The screens of one request: none from the request before it, and none left in memory after it."""
-        self.turns, self.told, self.began_s = [], Asked(), time.monotonic()
+    async def conversation(
+        self, client: httpx.AsyncClient, resumed: bool = False
+    ) -> AsyncIterator[None]:
+        """The screens of one request: none from the request before it, and after it none but those in broken_off."""
+        if resumed and self.broken_off is not None:
+            self.turns, self.told, self.began_s = self.broken_off
+        else:
+            self.turns, self.told, self.began_s = [], Asked(), time.monotonic()
+        self.broken_off = None
         self.notes_client = client
         try:
             yield
+        except Exception:
+            self.broken_off = self.turns, self.told, self.began_s
+            raise
         finally:
             if self.notes_request is not None:
                 self.notes_request[1].cancel()
@@ -1487,6 +1498,11 @@ class ModelCalls:
             ]
         else:
             lines = [f"{REQUEST}{self.clarified_task(task)}"]
+            if history:
+                # The first step broke off before its screen was kept.
+                lines += ["Input sent so far, with what was seen of it:", *history]
+            else:
+                pass
         text = "\n".join(lines) + "\n"
         self.asked = Asked(text, len(history), len(self.clarifications))
         window = await self.tabs.describe_for_executor(self.coordinate_range)

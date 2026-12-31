@@ -79,11 +79,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **Repeated words from MOSS-Transcribe-Diarize** (#7123): when it got stuck on a word or a number in a short or unclear recording, the whole run was inserted, such as `2.0.0.1.1.1.1.1.1.1.1.1.1`. One copy of a repeated word is now kept, and a run of digits alone is left out.
 - **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
 - **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
+- **End of a long sentence**: speech is cut after 7 seconds without a pause, and when you stopped within about a second of the cut, the last words were dropped without a notice. This affected `Voxt transcribe` and live meeting text from speech models that take whole recordings.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
+- **Repeated replies in meetings**: a short reply said twice in a row, with a pause between ("Yes." … "Yes."), was in the final transcript only once, and a line could lose its first words when the line before ended with them.
 - **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
 - **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
@@ -229,11 +232,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **MOSS-Transcribe-Diarize 输出成串的重复内容**（#7123）：录音很短或听不清时，它有时会一直重复同一个词或数字，整串都会被插入，例如 `2.0.0.1.1.1.1.1.1.1.1.1.1`。现在重复的词只留一份，只有数字的重复内容不再插入。
 - **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
 - **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
+- **长句的结尾**：连续说话超过 7 秒会自动切开；如果切开后不到一秒就说完了，最后几个字会丢掉，也没有提示。`Voxt transcribe` 和会议的实时文字（使用按整段录音识别的语音模型时）都受影响，现在会保留。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
+- **会议里重复的回答**：隔一会儿又说了一遍的短句（“好的。”……“好的。”），以前在最终转录稿里只剩一句；如果一句话的开头和上一句的结尾相同，这几个字也会丢。现在都会保留。
 - **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
 - **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。

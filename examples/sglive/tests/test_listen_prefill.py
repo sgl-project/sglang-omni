@@ -10,7 +10,7 @@ from array import array
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
-from gateway import config
+from gateway.config import Settings
 from gateway.executor import browser, executor, prompts
 from gateway.executor.requests import data_url
 from gateway.executor.tabs import Tabs
@@ -550,8 +550,7 @@ class ListenPrefillTest(unittest.IsolatedAsyncioTestCase):
         await self.assert_no_leak()
 
     async def test_correction_of_a_held_task_claims_the_screen(self) -> None:
-        # Only a correction routed separately replaces the executor and claims its screen.
-        self.patch("session", "settings", config.Settings(speech_in_steps=False))
+        self.patch("session", "settings", Settings(speech_in_steps=False))
         self.step_gate.clear()
         await self.gateway.on_mic(LOUD)
         await self.silence(5)

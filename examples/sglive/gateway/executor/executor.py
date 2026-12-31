@@ -441,6 +441,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     approved_desktop_hits: tuple | None = None
     approved_desktop_text_focus: object | None = None
     approved_rebuilt_field: bool = False
+    # Where the run is, so that one that broke off can go on from there (resume).
+    task: str = field(default="", init=False)
+    history: list[str] = field(default_factory=list, init=False)
+    step: int = field(default=0, init=False)
+    action_id: int = field(default=0, init=False)
+    successful_actions: int = field(default=0, init=False)
     # The latest usage of the current step's request; streamed on every chunk, so an early stop still has it.
     usage: dict = field(default_factory=dict)
     screen: ScreenPrefill | None = None
@@ -593,7 +599,33 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         else:
             return result
 
-    async def run(self, task: str) -> str | Ignored | None:
+    def can_resume(self) -> bool:
+        """Whether a run that broke off can go on without doing anything twice.
+
+        Not after a send, a deletion or a payment, and not when the error came in the middle of an action or a
+        listen-ahead draft has acted: what that did is not in the history. A run that never began has no task.
+        """
+        return (
+            STYLE == "line"
+            and bool(self.task)
+            and not self.stopped.is_set()
+            and not self.irreversible
+            and self.cut_off_action is None
+            and not (self.drafted and self.drafted.done() and self.drafted.result())
+        )
+
+    async def resume(self) -> str | Ignored | None:
+        """Goes on with the run that broke off: a new look at the screen, with the history and the steps left."""
+        self.drafted = self.prefill = self.screen = None
+        # The next run would count the clicks from the start.
+        self.click_count = None
+        self.history.append(
+            "progress An internal error interrupted the task here. The lines above say what was done; "
+            "do not repeat it. Look at the screen and go on from there"
+        )
+        return await self.run(self.task, resumed=True)
+
+    async def run(self, task: str, *, resumed: bool = False) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         speech = self.may_act.speech
         deferred_progress: list[str] = []
@@ -643,7 +675,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
             else:
                 pass
-            self.speech_context = update.observe(successful_actions)
+            self.speech_context = update.observe(self.successful_actions)
             return True
 
         async def complete(
@@ -678,7 +710,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         observed_wait_index = None
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
-        successful_actions = 0
         remaining: list[PlannedClick] = []
         plan_surface = None
         plan_shot = b""
@@ -696,7 +727,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
         self.seen_lines = {}
-        history: list[str] = []
+        if not resumed:
+            self.task, self.history = task, []
+            self.step = self.action_id = self.successful_actions = 0
+        else:
+            pass
+        history = self.history
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
         # Actions after which the control list changed.
@@ -729,7 +765,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_batch: list[tuple[int, int]] = []
         repetitions = 0
         last_fence = None
-        action_id = 0
         last_screen_action_id = None
         last_context = None
         last_screen_history_index: int | None = None
@@ -741,7 +776,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         async with (
             client_context as client,
             self.drawing(),
-            self.conversation(client),
+            self.conversation(client, resumed),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -752,10 +787,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             lost_replies = 0
             terminal_eligible = False
             retried_speech_step = -1
-            steps_left = list(range(MAX_STEPS, -1, -1))
+            steps_left = list(range(MAX_STEPS, self.step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
-                step = steps_left.pop()
+                step = self.step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
                     if DESKTOP or CLIENT or STYLE != "line" or not terminal_eligible:
@@ -770,7 +805,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         self.used_draft = False
                     pending_frame = None
                     review = None
-                elif self.noted and not action_id:
+                elif self.noted and not self.action_id:
                     # note (Yanchuan Tang): so far only notes or a held switch, and a run started ahead of the router may still be dropped.
                     await self.may_act.wait()
                     if self.stopped.is_set():
@@ -1844,7 +1879,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 await self.emit(
                                     {
                                         "type": "action_feedback",
-                                        "action_id": action_id,
+                                        "action_id": self.action_id,
                                         "action": metric.action,
                                         "status": "failed" if failure else "skipped",
                                         "message": history[-1],
@@ -1859,7 +1894,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 await self.emit(
                                     {
                                         "type": "action_text",
-                                        "action_id": action_id,
+                                        "action_id": self.action_id,
                                         "action": metric.action,
                                     }
                                 )
@@ -2029,11 +2064,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     f"{line}   FAILED: there is no control #{action['id']}"
                                 )
                                 results.append(history[-1])
-                                action_id += 1
+                                self.action_id += 1
                                 await self.emit(
                                     {
                                         "type": "action_feedback",
-                                        "action_id": action_id,
+                                        "action_id": self.action_id,
                                         "step": step,
                                         "action": action,
                                         "status": "failed",
@@ -2099,11 +2134,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 else:
                                     pass
                             history.append(failure)
-                            action_id += 1
+                            self.action_id += 1
                             await self.emit(
                                 {
                                     "type": "action_feedback",
-                                    "action_id": action_id,
+                                    "action_id": self.action_id,
                                     "step": step,
                                     "action": action,
                                     "status": "failed",
@@ -2208,7 +2243,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             break
                         if action["action"] == "ignore" and (
                             self.accept_request is not None
-                            or (step == 0 and len(calls) == communication_results + 1)
+                            or (
+                                step == 0
+                                and len(calls) == communication_results + 1
+                                # What the reply that broke off did is no longer in calls.
+                                and not (resumed and self.action_id)
+                            )
                         ):
                             return IGNORED
                         if action["action"] == "cannot":
@@ -2270,7 +2310,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         )
                         if send_seen_late:
-                            successful_actions = max(successful_actions, 1)
+                            self.successful_actions = max(self.successful_actions, 1)
                         if (
                             action["action"] == "done"
                             and send_needs_check
@@ -2298,7 +2338,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             break
                         if (
                             action["action"] == "done"
-                            and successful_actions == 0
+                            and self.successful_actions == 0
                             and SAYS_SENT.search(
                                 SAYS_NOT_SENT.sub("", action.get("answer") or guessed)
                             )
@@ -2385,11 +2425,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 f"SKIPPED: the active window {changed}{retype}"
                             )
                             results.append(history[-1])
-                            action_id += 1
+                            self.action_id += 1
                             await self.emit(
                                 {
                                     "type": "action_feedback",
-                                    "action_id": action_id,
+                                    "action_id": self.action_id,
                                     "step": step,
                                     "action": action,
                                     "status": "skipped",
@@ -2425,7 +2465,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 self.image_pixel(action),
                             )
                         await accept()
-                        action_id += 1
+                        self.action_id += 1
                         pixel = self.image_pixel(action) if "x" in action else None
                         if pixel is None or not all(
                             0 <= action[axis] <= 1000 for axis in ("x", "y")
@@ -2474,7 +2514,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         await self.emit(
                             {
                                 "type": "action_started",
-                                "action_id": action_id,
+                                "action_id": self.action_id,
                                 "step": step,
                                 "action": action.copy(),
                                 "px": pixel,
@@ -2560,7 +2600,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.emit(
                                 {
                                     "type": "action_feedback",
-                                    "action_id": action_id,
+                                    "action_id": self.action_id,
                                     "action": action,
                                     "status": "skipped",
                                     "message": message,
@@ -2579,7 +2619,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.emit(
                                 {
                                     "type": "action_feedback",
-                                    "action_id": action_id,
+                                    "action_id": self.action_id,
                                     "action": action,
                                     "status": "skipped",
                                     "message": history[-1],
@@ -2740,7 +2780,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             await self.emit(
                                 {
                                     "type": "action_feedback",
-                                    "action_id": action_id,
+                                    "action_id": self.action_id,
                                     "action": action,
                                     "status": "skipped",
                                     "message": history[-1],
@@ -3004,7 +3044,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 results[-1] = history[-1]
                         self.cut_off_action = None
                         if status == "succeeded" and action["action"] != "wait":
-                            successful_actions += 1
+                            self.successful_actions += 1
                             terminal_result_count = len(results)
                         if (
                             status == "succeeded"
@@ -3103,7 +3143,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 "desktop_point": desktop_point,
                                 "desktop_end_point": desktop_end_point,
                                 "execution_method": execution_method,
-                                "action_id": action_id,
+                                "action_id": self.action_id,
                                 "status": status,
                                 "message": message,
                                 "failed": status == "failed",
@@ -3375,7 +3415,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     last_screen_history_index = len(history) - 1
                     last_screen_tool_id = None
                 last_screen_action_id = (
-                    action_id
+                    self.action_id
                     if len(results) - communication_results == 1
                     and last_screen_result.endswith("   ok")
                     else None
