@@ -77,6 +77,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
+- **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
 - **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
@@ -223,6 +224,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
+- **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
 - **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
