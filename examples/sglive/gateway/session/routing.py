@@ -736,7 +736,9 @@ class Routing:
         self.delegate_received_at = None
         previous_executor = self.executor
         self.executor = executor or self.make_executor(
-            vision, self.on_executor_event, listen_part=listen_part
+            vision,
+            self.on_executor_event,
+            **({"listen_part": listen_part} if listen_part is not None else {}),
         )
         if previous_executor is not None and previous_executor is not self.executor:
             previous_executor.is_superseded = True
@@ -1895,7 +1897,11 @@ class Routing:
                         await adopted.wait()
                     await self.on_executor_event(event)
 
-                executor = self.make_executor(True, emit, listen_part=listen_part)
+                executor = self.make_executor(
+                    True,
+                    emit,
+                    **({"listen_part": listen_part} if listen_part is not None else {}),
+                )
                 executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
@@ -2446,7 +2452,13 @@ class Routing:
                             pass
 
                     executor = self.make_executor(
-                        True, emit_candidate, listen_part=listen_part
+                        True,
+                        emit_candidate,
+                        **(
+                            {"listen_part": listen_part}
+                            if listen_part is not None
+                            else {}
+                        ),
                     )
                     executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate

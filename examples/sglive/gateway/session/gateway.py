@@ -25,6 +25,7 @@ from gateway.executor.requests import (
     DIRECT_LOOPBACK,
     LOG_PREFIX,
     LOOPBACK_HOSTS,
+    TURN,
     is_own_server,
 )
 from gateway.model_profiles import model_profile
@@ -569,12 +570,30 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         else:
             pass
         text = json.dumps(event, ensure_ascii=False, default=str)
+        turn = TURN.get()
+        listen_action = (
+            event["type"] == "action"
+            and turn is not None
+            and turn.listen_id is not None
+        )
+        listen_diagnostic = (
+            event.get("origin") == "listen_prefill"
+            or (event["type"] == "model_call" and event.get("listen_id") is not None)
+            or listen_action
+        )
         if event["type"] not in ("frame", "tts_audio") and (
-            DUMP_DIR or settings.session_log_dir or not DESKTOP
+            DUMP_DIR or not DESKTOP or (settings.session_log_dir and listen_diagnostic)
         ):
-            # Every session leaves a record, so a bad run can be diagnosed afterwards.
+            # Explicit desktop session logging records Listen diagnostics without screen dumps.
+            log_text = text
+            if listen_action:
+                log_text = json.dumps(
+                    {**event, "listen_id": turn.listen_id, "turn": turn.id},
+                    ensure_ascii=False,
+                    default=str,
+                )
             with open(SESSION_LOG, "a", encoding="utf-8") as log:
-                log.write(f"{time.time():.3f} {text}\n")
+                log.write(f"{time.time():.3f} {log_text}\n")
         else:
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
