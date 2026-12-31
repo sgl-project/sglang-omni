@@ -600,6 +600,76 @@ final class VoxtUITests: XCTestCase {
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "recovery pass 8b expected insertedCount == 1")
             kbApp.terminate()
         }
+
+        // 9. Polish failure never auto-inserts raw text: single prominent Re-polish CTA + upper Insert Raw strip,
+        // repeatable retry keeps both options alive, and both polished result and Insert Raw offer Undo.
+        do {
+            // 9a. Retry fails once (keeps both options, docText stays empty), second retry succeeds -> Undo clears.
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-polishFail"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "polishFail missing audit.keyboardSlot")
+            let openPad = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "polishFail failed to start recording")
+            openPad.tap()
+
+            let insertRawBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
+            let repolishBtn = kbApp.buttons["keyboard.repolish"].firstMatch
+            let undoBtn = kbApp.buttons["keyboard.undo"].firstMatch
+            XCTAssertTrue(repolishBtn.waitForExistence(timeout: 3.0), "polishFail must show Re-polish button")
+            XCTAssertTrue(insertRawBtn.waitForExistence(timeout: 2.0), "polishFail must offer Insert Raw strip")
+            XCTAssertFalse(undoBtn.exists, "polishFail must NOT show Undo before anything is inserted")
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "polishFail must NOT auto-insert raw text")
+
+            // First retry fails: repeatable -> BOTH Re-polish and Insert Raw remain visible, docText still empty.
+            repolishBtn.tap()
+            XCTAssertTrue(repolishBtn.waitForExistence(timeout: 2.0), "Re-polish must stay available after failed retry")
+            XCTAssertTrue(insertRawBtn.waitForExistence(timeout: 2.0), "Insert Raw must stay available after failed retry")
+            XCTAssertFalse(undoBtn.exists, "Undo must stay hidden after failed retry")
+            XCTAssertEqual(kbApp.staticTexts["audit.docText"].label, "", "failed retry must leave docText empty")
+
+            snap("kb-audit-polish-fail-clean", in: kbApp)
+
+            // Second retry succeeds -> inserts polished text ONCE and shows single Undo pill.
+            repolishBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "整理后的文本", timeout: 3.0), "Re-polish success must insert once cleanly")
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "Undo must appear after Re-polish success")
+            XCTAssertFalse(repolishBtn.exists, "Re-polish must clear after success")
+            undoBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "Undo after Re-polish must clear docText")
+            kbApp.terminate()
+        }
+
+        do {
+            // 9b. Tap Insert Raw directly -> inserts raw text once cleanly and enables Undo.
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-polishFail"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "polishFail 9b missing audit.keyboardSlot")
+            let openPad = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "polishFail 9b failed to start")
+            openPad.tap()
+
+            let insertRawBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
+            let undoBtn = kbApp.buttons["keyboard.undo"].firstMatch
+            XCTAssertTrue(insertRawBtn.waitForExistence(timeout: 3.0), "polishFail 9b missing Insert Raw strip")
+            insertRawBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "原始识别文本", timeout: 2.0), "Insert Raw must insert raw text once")
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "Undo must appear after Insert Raw")
+            undoBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "Undo after Insert Raw must clear docText")
+            kbApp.terminate()
+        }
     }
 
     func test0OnboardingStepsShowAllFourScreens() {
@@ -940,8 +1010,8 @@ final class VoxtUITests: XCTestCase {
         app.buttons["providers.add.save"].tap()
         dismissSystemPasswordPrompt()
         XCTAssertTrue(until(8) { !app.buttons["providers.add.save"].exists }, "Add provider sheet should dismiss after Save")
-        dismissSystemPasswordPrompt()
         sleep(1)
+        dismissSystemPasswordPrompt(wait: 2.0)
         XCTAssertTrue(customRow.waitForExistence(timeout: 8), "Custom provider should appear after Save")
         swipeTo(customRow, in: app, named: "providers.configured.custom")
         customRow.tap()
@@ -1215,7 +1285,7 @@ final class VoxtUITests: XCTestCase {
             app.buttons["providers.add.save"].tap()
             dismissSystemPasswordPrompt()
             XCTAssertTrue(until(8) { !app.buttons["providers.add.save"].exists }, "Add Soniox sheet should dismiss after Save")
-            dismissSystemPasswordPrompt()
+            dismissSystemPasswordPrompt(wait: 1.5)
             XCTAssertTrue(existingSoniox.waitForExistence(timeout: 8), "Soniox account should appear after Save")
         }
         tab(2)
@@ -1454,23 +1524,36 @@ final class VoxtUITests: XCTestCase {
         snap("keyboard-full-access", in: settings)
     }
 
-    private func dismissSystemPasswordPrompt() {
+    @discardableResult
+    private func dismissSystemPasswordPrompt(wait: TimeInterval = 0) -> Bool {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let candidates = ["Not Now", "以后再说", "以后", "暫不"]
-        for host in [springboard, app!] {
-            for title in candidates {
-                let alertBtn = host.alerts.buttons[title].firstMatch
-                if alertBtn.exists {
-                    alertBtn.tap()
-                    return
-                }
-                let btn = host.buttons[title].firstMatch
-                if btn.exists && btn.isHittable {
-                    btn.tap()
-                    return
+        let deadline = Date().addingTimeInterval(wait)
+        repeat {
+            for host in [springboard, app!] {
+                for title in candidates {
+                    let alertBtn = host.alerts.buttons[title].firstMatch
+                    if alertBtn.exists {
+                        alertBtn.tap()
+                        return true
+                    }
+                    let sheetBtn = host.sheets.buttons[title].firstMatch
+                    if sheetBtn.exists {
+                        sheetBtn.tap()
+                        return true
+                    }
+                    let btn = host.buttons[title].firstMatch
+                    if btn.exists && btn.isHittable {
+                        btn.tap()
+                        return true
+                    }
                 }
             }
-        }
+            if Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+        } while Date() < deadline
+        return false
     }
 
     private func swipeTo(_ row: XCUIElement, in screen: XCUIApplication, named title: String) {
@@ -1479,6 +1562,10 @@ final class VoxtUITests: XCTestCase {
             if row.exists {
                 let frame = row.frame
                 if !frame.isEmpty && frame.minX.isFinite && frame.minY.isFinite && row.isHittable { return }
+            }
+            if row.exists && !row.isHittable && dismissSystemPasswordPrompt() {
+                Thread.sleep(forTimeInterval: 0.3)
+                continue
             }
             screen.swipeUp()
         }

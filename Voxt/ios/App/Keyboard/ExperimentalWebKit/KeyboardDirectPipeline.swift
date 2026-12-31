@@ -831,14 +831,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     return
                 }
                 let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
-                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                let degradedNote: String? = nil
                 channelRef?.clearRetryableInKeyboardTake()
                 channelRef?.clearInKeyboardProcessing()
                 if !finalText.isEmpty {
                     channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
                         text: finalText,
                         documentID: nil,
-                        note: degradedNote
+                        note: degradedNote,
+                        polishFailed: transcribePolishDegraded
                     ))
                 }
                 await MainActor.run {
@@ -1328,7 +1329,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }
             } else {
                 let transcribePolishDegraded = (feature == .transcribe && config.transcribeCleanup && !warningText.isEmpty)
-                let degradedNote = transcribePolishDegraded ? "Inserted raw text (polish failed)" : nil
+                let degradedNote: String? = nil
                 channelRef?.clearRetryableInKeyboardTake()
                 channelRef?.clearInKeyboardProcessing()
                 // Persist before invoking onComplete so a deallocated VC never drops the answer.
@@ -1336,7 +1337,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
                         text: cleaned,
                         documentID: nil,
-                        note: degradedNote
+                        note: degradedNote,
+                        polishFailed: transcribePolishDegraded
                     ))
                 }
                 await MainActor.run {

@@ -15,6 +15,7 @@
 "Hold to speak, or tap to keep going" = "बोलने के लिए दबाए रखें, या जारी रखने के लिए टैप करें";
 "Insert" = "डालें";
 "Insert Last" = "पिछला डालें";
+"Insert Raw" = "मूल डालें";
 "Keep recording" = "रिकॉर्डिंग जारी रखें";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d मिनट निष्क्रिय रहने पर माइक बंद हो गया। Voxt खोलने के लिए टैप करें";
 "Mic closes after each take. Tap to open Voxt" = "हर रिकॉर्डिंग के बाद माइक बंद हो जाता है। Voxt खोलने के लिए टैप करें";
@@ -49,7 +50,6 @@
 
 "Polishing…" = "सँवार रहे हैं…";
 "Finishing previous…" = "पिछला पूरा हो रहा है…";
-"Inserted raw text (polish failed)" = "मूल टेक्स्ट जोड़ा गया (सुधार विफल)";
 
 "Re-polish" = "फिर सुधारें";
 "Use raw text" = "मूल टेक्स्ट लें";

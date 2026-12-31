@@ -166,7 +166,7 @@ import VoxtBridge
         }
     }
 
-    @Test @MainActor func repolishAfterFailureOffersSafeRecoveryWithoutOverwriting() throws {
+    @Test @MainActor func repolishAfterFailureOffersRawAndInsertsPolishedOnce() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-repolish-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -187,16 +187,18 @@ import VoxtBridge
         model.release()
         model.finish()
 
-        #expect(input.inserted == ["um raw spoken text"])
+        #expect(input.inserted.isEmpty)
         #expect(model.failedPolishRawText == "um raw spoken text")
-        #expect(model.recoveryText == nil)
+        #expect(model.recoveryText == "um raw spoken text")
+        #expect(!model.canUndo)
 
         model.repolishFailedTake()
         #expect(backend.repolishCalls == ["um raw spoken text"])
-        // Never overwrites already-typed text; offers polished text via recovery pill instead.
-        #expect(input.inserted == ["um raw spoken text"])
-        #expect(model.recoveryText == "Raw spoken text.")
+        #expect(input.inserted == ["Raw spoken text."])
+        #expect(input.documentContextBeforeInput == "Raw spoken text.")
+        #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
+        #expect(model.canUndo)
     }
 
     @Test @MainActor func polishFailureOffersRepolishEvenWhenUILabClassic() throws {
@@ -247,8 +249,9 @@ import VoxtBridge
         ))
         model.refresh()
 
-        #expect(input.inserted == ["raw route a text"])
+        #expect(input.inserted.isEmpty)
         #expect(model.failedPolishRawText == "raw route a text")
+        #expect(model.recoveryText == "raw route a text")
 
         model.repolishFailedTake()
         #expect(channel.command()?.action == .repolish)
@@ -263,10 +266,12 @@ import VoxtBridge
         ))
         model.refresh()
 
-        // Must land in safe non-overwriting recovery pill rather than typing again.
-        #expect(input.inserted == ["raw route a text"])
-        #expect(model.recoveryText == "Clean Route A text.")
+        // Inserts polished text once after retry succeeds and enables Undo.
+        #expect(input.inserted == ["Clean Route A text."])
+        #expect(input.documentContextBeforeInput == "Clean Route A text.")
+        #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
+        #expect(model.canUndo)
     }
 
     @Test @MainActor func undoSurvivesDelayedReadBackAndTrimmedContext() throws {

@@ -15,6 +15,7 @@
 "Hold to speak, or tap to keep going" = "길게 눌러 말하거나 탭하여 계속 녹음";
 "Insert" = "삽입";
 "Insert Last" = "이전 내용 삽입";
+"Insert Raw" = "원문 삽입";
 "Keep recording" = "닫혀도 계속 녹음";
 "Mic closes after %d min idle. Tap to open Voxt" = "%d분 대기 후 마이크가 닫혔습니다. 탭하여 Voxt 열기";
 "Mic closes after each take. Tap to open Voxt" = "말한 뒤 마이크가 자동으로 닫힙니다. 탭하여 Voxt 열기";
@@ -49,7 +50,6 @@
 
 "Polishing…" = "다듬는 중…";
 "Finishing previous…" = "이전 항목 마무리 중…";
-"Inserted raw text (polish failed)" = "원문을 바로 넣었습니다 (다듬기 실패)";
 
 "Re-polish" = "다시 다듬기";
 "Use raw text" = "원문 사용";

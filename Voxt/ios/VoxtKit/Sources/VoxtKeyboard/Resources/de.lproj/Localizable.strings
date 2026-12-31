@@ -15,6 +15,7 @@
 "Hold to speak, or tap to keep going" = "Zum Sprechen halten oder zum Fortfahren tippen";
 "Insert" = "Einfügen";
 "Insert Last" = "Letztes einfügen";
+"Insert Raw" = "Original einfügen";
 "Keep recording" = "Weiter aufnehmen";
 "Mic closes after %d min idle. Tap to open Voxt" = "Mikrofon schließt nach %d Min. Inaktivität. Tippen, um Voxt zu öffnen";
 "Mic closes after each take. Tap to open Voxt" = "Mikrofon schließt nach jeder Aufnahme. Tippen, um Voxt zu öffnen";
@@ -49,7 +50,6 @@
 
 "Polishing…" = "Wird verfeinert…";
 "Finishing previous…" = "Vorherige wird fertiggestellt…";
-"Inserted raw text (polish failed)" = "Rohtext eingefügt (Überarbeitung fehlgeschlagen)";
 
 "Re-polish" = "Erneut glätten";
 "Use raw text" = "Rohtext nutzen";

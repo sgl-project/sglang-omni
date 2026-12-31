@@ -95,13 +95,13 @@ public final class KeyboardModel: ObservableObject {
 
     private struct Insertion {
         let text: String
-        let replaced: String?
+        var replaced: String?
         var after: Field
     }
 
     private struct PendingUndoCandidate {
         let text: String
-        let replaced: String?
+        var replaced: String?
         let documentID: UUID?
         let insertedAt: Date
     }
@@ -152,6 +152,8 @@ public final class KeyboardModel: ObservableObject {
     @Published public private(set) var failedPolishRawText: String?
     /// True while a user-initiated re-polish request is in flight.
     @Published public private(set) var isRepolishing = false
+    /// Monotonic counter incremented when a user-initiated re-polish fails again so the UI triggers tactile + shake feedback without extra text.
+    @Published public private(set) var repolishFailureToken: Int = 0
     /// Delay before offering the slow-polish "Use raw text" escape hatch.
     public var slowPolishDelay: Duration = .milliseconds(2500)
     /// Injectable clock so race-condition cooldown tests advance deterministically.
@@ -248,7 +250,7 @@ public final class KeyboardModel: ObservableObject {
     /// True when awaiting a Route A `.repolish` response so it lands in the safe non-overwriting recovery pill.
     private var awaitingRepolishResult = false
     /// Result completed while the keyboard was temporarily dismissed during in-keyboard processing.
-    private var pendingInKeyboardResult: (text: String, documentID: UUID?, note: String?)?
+    private var pendingInKeyboardResult: (text: String, documentID: UUID?, note: String?, polishFailed: Bool)?
     /// Persisted failed Route B take available for unified in-keyboard Retry across reloads.
     private var retryableInKeyboardTake: RetryableInKeyboardTake?
     /// Sticky error from the most recent failed in-keyboard dictation so the 1s poll never wipes it.
@@ -342,6 +344,9 @@ public final class KeyboardModel: ObservableObject {
             if let pendingNote = pending.note, !pendingNote.isEmpty {
                 note = pendingNote
             }
+            if pending.polishFailed {
+                failedPolishRawText = pending.text
+            }
         }
         if recoveryText == nil {
             syncRetryableInKeyboardTake(now: now)
@@ -350,6 +355,11 @@ public final class KeyboardModel: ObservableObject {
             guard let self else { return }
             if self.availableInputs != inputs {
                 self.availableInputs = inputs
+            }
+            let persisted = self.channel?.resolvedPreferredAudioInput(for: inputs)?.uid
+            let nextPref = persisted ?? self.channel?.state()?.preferredInputID
+            if self.preferredInputID != nextPref {
+                self.preferredInputID = nextPref
             }
         }
         syncAudioInputSelection(state: channel?.state())
@@ -419,14 +429,21 @@ public final class KeyboardModel: ObservableObject {
         if usingInKeyboardBackend && inKeyboardProcessing {
             show(.processing(translating: choice == .translate))
         } else if input.isReadyForInput, let pending = peekPendingInKeyboardResult() {
-            let sameField = pending.documentID != nil && input.documentIdentifier?.uuidString == pending.documentID
-            if sameField {
-                insert(pending.text, at: Field(input), acknowledgeOnSuccess: true)
+            if pending.polishFailed {
+                persistRecovery(pending.text, documentID: nil, note: nil, polishFailed: true)
+                failedPolishRawText = pending.text
+                note = ""
             } else {
-                persistRecovery(pending.text, documentID: nil, note: pending.note)
-            }
-            if let pendingNote = pending.note, !pendingNote.isEmpty {
-                note = pendingNote
+                let sameField = pending.documentID != nil && input.documentIdentifier?.uuidString == pending.documentID
+                if sameField {
+                    insert(pending.text, at: Field(input), acknowledgeOnSuccess: true)
+                } else {
+                    persistRecovery(pending.text, documentID: nil, note: pending.note, polishFailed: false)
+                }
+                failedPolishRawText = nil
+                if let pendingNote = pending.note, !pendingNote.isEmpty {
+                    note = pendingNote
+                }
             }
             show(.ready)
         } else if let persisted = channel?.peekInKeyboardProcessing(now: now) {
@@ -837,13 +854,22 @@ public final class KeyboardModel: ObservableObject {
                 case .success(let text):
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let dismissNote = wasStoppedByDismiss ? Self.dismissStoppedNote(language: self.language) : ""
-                    let polishNote = wasPolishDegraded ? Self.K("Inserted raw text (polish failed)", language: self.language) : ""
-                    let effectiveNote = !polishNote.isEmpty ? polishNote : dismissNote
                     if trimmed.isEmpty {
                         self.channel?.clearPendingInKeyboardResult()
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.empty")
                         self.inKeyboardError = "No speech was heard."
                         self.show(.failed("No speech was heard."))
+                    } else if wasPolishDegraded {
+                        // Never auto-insert unpolished raw text; stash it so the user can retry Re-polish repeatedly or tap Insert Raw.
+                        self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.polish_degraded", detail: "chars=\(trimmed.count)")
+                        self.inKeyboardError = nil
+                        self.persistRecovery(trimmed, documentID: nil, note: nil, polishFailed: true)
+                        self.failedPolishRawText = trimmed
+                        self.note = ""
+                        if wasResumedAfterDismiss || wasStoppedByDismiss {
+                            self.showPausedWhileClosedPill = true
+                        }
+                        self.show(.ready)
                     } else if self.onScreen && self.input.isReadyForInput {
                         let sameField = !wasStoppedByDismiss
                             || (self.recordingDocumentID != nil && self.input.documentIdentifier == self.recordingDocumentID)
@@ -854,24 +880,26 @@ public final class KeyboardModel: ObservableObject {
                             self.insert(trimmed, at: Field(self.input))
                         } else {
                             self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count) reason=field_changed")
-                            let noteOpt = effectiveNote.isEmpty ? nil : effectiveNote
+                            let noteOpt = dismissNote.isEmpty ? nil : dismissNote
                             self.persistRecovery(trimmed, documentID: nil, note: noteOpt)
                         }
                         if wasResumedAfterDismiss || wasStoppedByDismiss {
                             self.showPausedWhileClosedPill = true
                         }
-                        if !polishNote.isEmpty {
-                            self.note = polishNote
-                            self.failedPolishRawText = trimmed
-                        } else if !dismissNote.isEmpty && !wasResumedAfterDismiss && !wasStoppedByDismiss {
+                        if !dismissNote.isEmpty && !wasResumedAfterDismiss && !wasStoppedByDismiss {
                             self.note = dismissNote
                         }
                         self.show(.ready)
                     } else {
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.recovery", detail: "chars=\(trimmed.count)")
                         self.inKeyboardError = nil
-                        let noteOpt = effectiveNote.isEmpty ? nil : effectiveNote
-                        self.persistRecovery(trimmed, documentID: self.recordingDocumentID?.uuidString, note: noteOpt)
+                        let noteOpt = dismissNote.isEmpty ? nil : dismissNote
+                        self.persistRecovery(
+                            trimmed,
+                            documentID: self.recordingDocumentID?.uuidString,
+                            note: noteOpt,
+                            polishFailed: false
+                        )
                         self.show(.ready)
                     }
                 case .failure(let error):
@@ -929,16 +957,20 @@ public final class KeyboardModel: ObservableObject {
         show(.ready)
     }
 
-    /// Clears the recovery pill and removes persisted recovery state.
+    /// Clears the recovery pill and removes persisted recovery state (and any failed-polish raw stash).
     public func dismissRecovery() {
+        failedPolishRawText = nil
+        note = ""
         clearPersistedRecovery(acknowledgeHost: true)
     }
 
-    /// Inserts the recovered transcript at the current caret; keeps persisted recovery
+    /// Inserts the recovered transcript (or stashed raw ASR text) at the current caret; keeps persisted recovery
     /// intact until insertion is confirmed (or re-persists if the host silently rejects).
     public func insertRecovery() {
         guard let text = recoveryText, !text.isEmpty, input.isReadyForInput else { return }
         recoveryText = nil
+        failedPolishRawText = nil
+        note = ""
         insert(text, at: Field(input), allowRetryAndRecovery: true, acknowledgeOnSuccess: true)
     }
 
@@ -986,11 +1018,16 @@ public final class KeyboardModel: ObservableObject {
                     self.channel?.clearRetryableInKeyboardTake()
                     self.retryableInKeyboardTake = nil
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let polishNote = wasPolishDegraded ? Self.K("Inserted raw text (polish failed)", language: self.language) : ""
                     if trimmed.isEmpty {
                         self.channel?.clearPendingInKeyboardResult()
                         self.inKeyboardError = "No speech was heard."
                         self.show(.failed("No speech was heard."))
+                    } else if wasPolishDegraded {
+                        self.inKeyboardError = nil
+                        self.persistRecovery(trimmed, documentID: nil, note: nil, polishFailed: true)
+                        self.failedPolishRawText = trimmed
+                        self.note = ""
+                        self.show(.ready)
                     } else if self.onScreen && self.input.isReadyForInput {
                         self.inKeyboardError = nil
                         let sameField = take.documentID == nil
@@ -999,16 +1036,17 @@ public final class KeyboardModel: ObservableObject {
                             self.channel?.clearPendingInKeyboardResult()
                             self.insert(trimmed, at: Field(self.input))
                         } else {
-                            self.persistRecovery(trimmed, documentID: nil, note: polishNote.isEmpty ? nil : polishNote)
-                        }
-                        if !polishNote.isEmpty {
-                            self.note = polishNote
-                            self.failedPolishRawText = trimmed
+                            self.persistRecovery(trimmed, documentID: nil, note: nil, polishFailed: false)
                         }
                         self.show(.ready)
                     } else {
                         self.inKeyboardError = nil
-                        self.persistRecovery(trimmed, documentID: take.documentID, note: polishNote.isEmpty ? nil : polishNote)
+                        self.persistRecovery(
+                            trimmed,
+                            documentID: take.documentID,
+                            note: nil,
+                            polishFailed: false
+                        )
                         self.show(.ready)
                     }
                 case .failure(let error):
@@ -1234,6 +1272,11 @@ public final class KeyboardModel: ObservableObject {
         liveTranscript = ""
         hadLiveTranscriptInCurrentTake = false
         awaitingRepolishResult = false
+        if isRepolishing {
+            isRepolishing = false
+            show(.ready)
+            return
+        }
         if usingInKeyboardBackend || inKeyboardProcessing {
             inKeyboardBackend?.cancel()
             usingInKeyboardBackend = false
@@ -1279,13 +1322,15 @@ public final class KeyboardModel: ObservableObject {
         send(.useRaw)
     }
 
-    /// Re-runs LLM polish on the raw text from a degraded take and offers the result
-    /// via the safe non-overwriting recovery pill (`Insert`). Works across both Route B
-    /// (in-keyboard backend) and Route A (alive container host).
+    /// Re-runs LLM polish on the stashed raw text after a failed polish run. Repeatable:
+    /// if a retry fails again, keeps both `Re-polish` and `Insert Raw` available and bumps
+    /// `repolishFailureToken` for physical error shake + haptic feedback.
     public func repolishFailedTake() {
         guard let raw = failedPolishRawText, !isRepolishing else { return }
         if let backend = inKeyboardBackend, backend.isAvailable {
             isRepolishing = true
+            note = ""
+            show(.processing(translating: choice == .translate))
             let started = backend.repolishRawText(raw) { [weak self] outcome in
                 guard let self else { return }
                 self.isRepolishing = false
@@ -1293,24 +1338,31 @@ public final class KeyboardModel: ObservableObject {
                 case .success(let polished):
                     let trimmed = polished.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else {
-                        self.note = Self.K("Inserted raw text (polish failed)", language: self.language)
+                        self.failedPolishRawText = raw
+                        self.persistRecovery(raw, documentID: nil, note: nil, polishFailed: true)
+                        self.note = ""
+                        self.repolishFailureToken &+= 1
+                        self.show(.ready)
                         return
                     }
-                    self.failedPolishRawText = nil
-                    self.note = ""
-                    self.persistRecovery(trimmed, documentID: nil, note: nil)
+                    self.deliverRepolishedText(trimmed)
                     self.show(.ready)
                 case .failure:
-                    self.note = Self.K("Inserted raw text (polish failed)", language: self.language)
+                    self.failedPolishRawText = raw
+                    self.persistRecovery(raw, documentID: nil, note: nil, polishFailed: true)
+                    self.note = ""
+                    self.repolishFailureToken &+= 1
                     self.show(.ready)
                 }
             }
             if started { return }
             isRepolishing = false
+            show(.ready)
         }
         if let channel, let state = channel.state(), state.isAlive(at: Date()), send(.repolish) != nil {
             isRepolishing = true
             awaitingRepolishResult = true
+            note = ""
             show(.processing(translating: choice == .translate))
         }
     }
@@ -1461,20 +1513,38 @@ public final class KeyboardModel: ObservableObject {
         show(.recording(0))
     }
 
+    /// Inserts the newly polished result once cleanly (since failed runs never auto-insert raw text),
+    /// or stores it in the recovery strip when the keyboard is off-screen.
+    private func deliverRepolishedText(_ polished: String) {
+        failedPolishRawText = nil
+        note = ""
+        clearPersistedRecovery(acknowledgeHost: false)
+        if onScreen && input.isReadyForInput {
+            insert(polished, at: Field(input), allowRetryAndRecovery: true, acknowledgeOnSuccess: true)
+        } else {
+            persistRecovery(polished, documentID: nil, note: nil, polishFailed: false)
+        }
+    }
+
     /// Reads a pending in-keyboard result from memory or persisted App Group storage
     /// WITHOUT deleting it from disk until explicitly inserted, dismissed, or replaced.
     private func peekPendingInKeyboardResult() -> PendingInKeyboardResult? {
         if let mem = pendingInKeyboardResult {
-            return PendingInKeyboardResult(text: mem.text, documentID: mem.documentID?.uuidString, note: mem.note)
+            return PendingInKeyboardResult(
+                text: mem.text,
+                documentID: mem.documentID?.uuidString,
+                note: mem.note,
+                polishFailed: mem.polishFailed
+            )
         }
         return channel?.peekPendingInKeyboardResult()
     }
 
-    private func persistRecovery(_ text: String, documentID: String?, note: String? = nil) {
+    private func persistRecovery(_ text: String, documentID: String?, note: String? = nil, polishFailed: Bool = false) {
         let docUUID = documentID.flatMap(UUID.init(uuidString:))
-        pendingInKeyboardResult = (text: text, documentID: docUUID, note: note)
+        pendingInKeyboardResult = (text: text, documentID: docUUID, note: note, polishFailed: polishFailed)
         channel?.savePendingInKeyboardResult(
-            PendingInKeyboardResult(text: text, documentID: documentID, note: note)
+            PendingInKeyboardResult(text: text, documentID: documentID, note: note, polishFailed: polishFailed)
         )
         recoveryText = text
     }
@@ -1849,11 +1919,17 @@ public final class KeyboardModel: ObservableObject {
         let current = Field(input)
         if var active = insertion {
             if current != active.after {
+                let transientEmptyReadBack = current.id == active.after.id
+                    && current.before == nil
+                    && current.after == nil
+                    && current.selected == nil
                 let hostTrimmedSameCaret = current.id == active.after.id
                     && current.selected?.isEmpty != false
                     && current.after == active.after.after
                     && Self.answerAtCaret(readBack: current.before, answer: active.text)
-                if hostTrimmedSameCaret {
+                if transientEmptyReadBack {
+                    // Ignore transient empty proxy read-back during keyboard layout transitions.
+                } else if hostTrimmedSameCaret {
                     active.after = current
                     insertion = active
                 } else {
@@ -2251,49 +2327,62 @@ public final class KeyboardModel: ObservableObject {
                 lastTyped = state.resultID
                 if state.polishFailed {
                     failedPolishRawText = state.result
-                    note = state.message
-                } else {
-                    failedPolishRawText = nil
+                    persistRecovery(state.result, documentID: nil, note: nil, polishFailed: true)
                     note = ""
-                    persistRecovery(state.result, documentID: nil, note: nil)
+                    repolishFailureToken &+= 1
+                } else {
+                    deliverRepolishedText(state.result)
                 }
                 try? channel.acknowledge(state.resultID)
                 recordingDocumentID = nil
+                show(.ready)
             } else if !state.result.isEmpty && !input.isReadyForInput {
                 // Defer consumption until textDocumentProxy is attached (e.g. viewDidAppear).
             } else if !state.result.isEmpty && pendingReturnCheck {
                 pendingReturnCheck = false
-                let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
                 lastTyped = state.resultID
-                if sameField {
-                    clearPersistedRecovery(acknowledgeHost: false)
-                    let field = Field(input)
-                    insert(state.result, at: field)
-                    try? channel.acknowledge(state.resultID)
-                    note = state.message
+                if state.polishFailed {
+                    persistRecovery(state.result, documentID: nil, note: nil, polishFailed: true)
+                    failedPolishRawText = state.result
+                    note = ""
                 } else {
-                    persistRecovery(
-                        state.result,
-                        documentID: nil,
-                        note: state.message.isEmpty ? nil : state.message
-                    )
-                    try? channel.acknowledge(state.resultID)
+                    let sameField = recordingDocumentID != nil && input.documentIdentifier == recordingDocumentID
+                    if sameField {
+                        clearPersistedRecovery(acknowledgeHost: false)
+                        let field = Field(input)
+                        insert(state.result, at: field)
+                        note = state.message
+                    } else {
+                        persistRecovery(
+                            state.result,
+                            documentID: nil,
+                            note: state.message.isEmpty ? nil : state.message
+                        )
+                    }
+                    failedPolishRawText = nil
                 }
-                failedPolishRawText = state.polishFailed ? state.result : nil
+                try? channel.acknowledge(state.resultID)
                 recordingDocumentID = nil
             } else {
                 lastTyped = state.resultID
                 if !state.result.isEmpty {
-                    clearPersistedRecovery(acknowledgeHost: false)
-                    let field = Field(input)
-                    insert(state.result, at: field)
+                    if state.polishFailed {
+                        persistRecovery(state.result, documentID: nil, note: nil, polishFailed: true)
+                        failedPolishRawText = state.result
+                        note = ""
+                    } else {
+                        clearPersistedRecovery(acknowledgeHost: false)
+                        let field = Field(input)
+                        insert(state.result, at: field)
+                        failedPolishRawText = nil
+                        note = state.message
+                    }
                     try? channel.acknowledge(state.resultID)
-                    failedPolishRawText = state.polishFailed ? state.result : nil
                 } else {
                     failedPolishRawText = nil
+                    note = state.message
                 }
                 recordingDocumentID = nil
-                note = state.message
             }
         }
         guard state.isAlive(at: now) else {

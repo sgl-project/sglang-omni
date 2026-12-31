@@ -339,6 +339,43 @@ assert(started, 'expected started message');
 assert.equal(h.enumerateCalls, 0, 'fast path must skip enumerateDevices IPC');
 """)
 
+    def test_started_emits_structured_devices_when_external_connected(self):
+        run_node_harness(r"""
+const h = makeHarness({
+  inputs: [
+    { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
+    { deviceId: 'tesla-id', kind: 'audioinput', label: 'Tesla Model 3 Hands-Free', rate: 16000 },
+  ]
+});
+await h.window.__voxtStart(false, true, 'auto', '');
+const started = h.posted.find(m => m.type === 'started');
+assert(started, 'expected started message');
+assert(Array.isArray(started.devices), 'expected structured devices array on started');
+assert.equal(started.devices.length, 2, `expected 2 devices, got ${JSON.stringify(started.devices)}`);
+assert(started.devices.some(d => d.isBuiltIn && d.label === 'iPhone Microphone'), 'missing built-in entry');
+assert(started.devices.some(d => !d.isBuiltIn && d.label === 'Tesla Model 3 Hands-Free'), 'missing external entry');
+""")
+
+    def test_fast_path_falls_back_to_post_enumerate_if_external_mic_selected(self):
+        run_node_harness(r"""
+const h = makeHarness({
+  initialLabel: 'Tesla Model 3 Hands-Free',
+  initialRate: 16000,
+  inputs: [
+    { deviceId: 'builtin-id', kind: 'audioinput', label: 'iPhone Microphone', rate: 48000 },
+    { deviceId: 'tesla-id', kind: 'audioinput', label: 'Tesla Model 3 Hands-Free', rate: 16000 },
+  ]
+});
+await h.window.__voxtStart(false, false, 'auto', '');
+// Allow non-blocking post-start promise to flush.
+await new Promise(r => setTimeout(r, 20));
+const started = h.posted.find(m => m.type === 'started');
+assert(started, 'expected started message');
+const inputsMsg = h.posted.find(m => m.type === 'inputs');
+assert(inputsMsg && Array.isArray(inputsMsg.devices), 'expected post-start inputs message when external mic picked on fast path');
+assert.equal(inputsMsg.devices.length, 2, `expected 2 devices, got ${JSON.stringify(inputsMsg.devices)}`);
+""")
+
 
 if __name__ == "__main__":
     unittest.main()

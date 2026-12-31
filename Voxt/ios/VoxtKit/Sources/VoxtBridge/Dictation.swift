@@ -188,6 +188,82 @@ public struct AudioInputOption: Codable, Equatable, Identifiable, Sendable {
         self.portType = portType
         self.isBuiltIn = isBuiltIn
     }
+
+    /// Merges WebKit-enumerated audio inputs with `AVAudioSession.availableInputs` using
+    /// stable identifiers so `AudioInputRoutePreferences` persists across keyboard reloads
+    /// even when WebKit regenerates ephemeral `deviceId` values.
+    public static func mergeWebKitDevices(
+        _ webKit: [WebKitAudioDeviceSnapshot],
+        sessionPorts: [AudioInputOption]
+    ) -> [AudioInputOption] {
+        var merged: [AudioInputOption] = []
+        var seenIDs = Set<String>()
+        var seenLowerNames = Set<String>()
+
+        func appendUnique(_ option: AudioInputOption) {
+            let trimmedName = option.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { return }
+            let lower = trimmedName.lowercased()
+            if seenIDs.contains(option.id) || seenLowerNames.contains(lower) {
+                return
+            }
+            seenIDs.insert(option.id)
+            seenLowerNames.insert(lower)
+            merged.append(AudioInputOption(
+                id: option.id,
+                name: trimmedName,
+                portType: option.portType,
+                isBuiltIn: option.isBuiltIn
+            ))
+        }
+
+        for port in sessionPorts {
+            appendUnique(port)
+        }
+
+        for dev in webKit {
+            let trimmedLabel = dev.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedLabel.isEmpty else { continue }
+            let lower = trimmedLabel.lowercased()
+            if seenLowerNames.contains(lower) {
+                continue
+            }
+            if dev.isBuiltIn, let existingBuiltIn = merged.first(where: { $0.isBuiltIn }) {
+                _ = existingBuiltIn
+                continue
+            }
+            if let matchingPort = sessionPorts.first(where: {
+                $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == lower
+                    || (dev.isBuiltIn && $0.isBuiltIn)
+            }) {
+                appendUnique(matchingPort)
+                continue
+            }
+            let stableID = dev.isBuiltIn ? "webkit-builtin-mic" : "webkit-ext:\(lower)"
+            let portType = dev.isBuiltIn ? "MicrophoneBuiltIn" : "WebKitExternalAudio"
+            appendUnique(AudioInputOption(
+                id: stableID,
+                name: trimmedLabel,
+                portType: portType,
+                isBuiltIn: dev.isBuiltIn
+            ))
+        }
+
+        return merged
+    }
+}
+
+/// Lightweight device snapshot returned by WebKit `navigator.mediaDevices.enumerateDevices()`.
+public struct WebKitAudioDeviceSnapshot: Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let isBuiltIn: Bool
+
+    public init(id: String, label: String, isBuiltIn: Bool) {
+        self.id = id
+        self.label = label
+        self.isBuiltIn = isBuiltIn
+    }
 }
 
 /// Persisted user preference for microphone input selection (`nil` file / uid means Automatic).
@@ -1244,13 +1320,34 @@ public struct PendingInKeyboardResult: Codable, Equatable, Sendable {
     public let text: String
     public let documentID: String?
     public let note: String?
+    public let polishFailed: Bool
     public let createdAt: Date
 
-    public init(text: String, documentID: String?, note: String? = nil, createdAt: Date = Date()) {
+    public init(
+        text: String,
+        documentID: String?,
+        note: String? = nil,
+        polishFailed: Bool = false,
+        createdAt: Date = Date()
+    ) {
         self.text = text
         self.documentID = documentID
         self.note = note
+        self.polishFailed = polishFailed
         self.createdAt = createdAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text, documentID, note, polishFailed, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        documentID = try c.decodeIfPresent(String.self, forKey: .documentID)
+        note = try c.decodeIfPresent(String.self, forKey: .note)
+        polishFailed = try c.decodeIfPresent(Bool.self, forKey: .polishFailed) ?? false
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
 }
 

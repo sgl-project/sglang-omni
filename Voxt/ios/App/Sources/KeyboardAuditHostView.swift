@@ -61,7 +61,9 @@ struct KeyboardAuditHostView: View {
         private let emitPartials: Bool
         private let longPartials: Bool
         private let finishDelayMs: Int
+        private let degradeOnFinish: Bool
         private var finishCallCount = 0
+        private var repolishCallCount = 0
         private let inputs: [AudioInputOption] = [
             AudioInputOption(id: "builtin-iphone", name: "iPhone Microphone", portType: "MicrophoneBuiltIn", isBuiltIn: true),
             AudioInputOption(id: "bt-airpods-pro", name: "AirPods Pro", portType: "BluetoothHFP", isBuiltIn: false),
@@ -71,18 +73,21 @@ struct KeyboardAuditHostView: View {
         private var inputDeviceHandler: (@MainActor (String?) -> Void)?
         private var availableInputsHandler: (@MainActor ([AudioInputOption]) -> Void)?
         private var startedHandler: (@MainActor () -> Void)?
+        private var polishDegradedHandler: (@MainActor (String) -> Void)?
         private var activeFinishTask: Task<Void, Never>?
 
         init(
             state: AuditInteractiveState,
             emitPartials: Bool = true,
             longPartials: Bool = false,
-            finishDelayMs: Int = 120
+            finishDelayMs: Int = 120,
+            degradeOnFinish: Bool = false
         ) {
             self.state = state
             self.emitPartials = emitPartials
             self.longPartials = longPartials
             self.finishDelayMs = finishDelayMs
+            self.degradeOnFinish = degradeOnFinish
         }
 
         func start(
@@ -114,8 +119,31 @@ struct KeyboardAuditHostView: View {
             activeFinishTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard !Task.isCancelled else { return }
-                onComplete(.success("模拟器交互测试完成"))
+                if degradeOnFinish {
+                    polishDegradedHandler?("timeout")
+                    onComplete(.success("原始识别文本"))
+                } else {
+                    onComplete(.success("模拟器交互测试完成"))
+                }
             }
+        }
+
+        func setPolishDegradedHandler(_ handler: (@MainActor (String) -> Void)?) {
+            polishDegradedHandler = handler
+        }
+
+        func repolishRawText(
+            _ rawText: String,
+            onComplete: @escaping @MainActor (Result<String, Error>) -> Void
+        ) -> Bool {
+            repolishCallCount += 1
+            if repolishCallCount == 1 {
+                struct RepolishFail: Error {}
+                onComplete(.failure(RepolishFail()))
+            } else {
+                onComplete(.success("整理后的文本"))
+            }
+            return true
         }
 
         func transcribeInterruptedPCM(
@@ -185,6 +213,7 @@ struct KeyboardAuditHostView: View {
             var emitPartials = true
             var longPartials = false
             var finishDelayMs = 120
+            var degradeOnFinish = false
             if scene == "interactive-legacy" {
                 ux = .legacy
                 glass = .tactile
@@ -206,6 +235,10 @@ struct KeyboardAuditHostView: View {
                 ux = .fullPad
                 glass = .liquidGlass
                 finishDelayMs = 15000
+            } else if scene == "interactive-fullPad-polishFail" {
+                ux = .fullPad
+                glass = .tactile
+                degradeOnFinish = true
             } else {
                 ux = .fullPad
                 glass = .tactile
@@ -234,7 +267,8 @@ struct KeyboardAuditHostView: View {
                 state: iState,
                 emitPartials: emitPartials,
                 longPartials: longPartials,
-                finishDelayMs: finishDelayMs
+                finishDelayMs: finishDelayMs,
+                degradeOnFinish: degradeOnFinish
             )
             let input = AuditTextInput(
                 onInsert: { text in

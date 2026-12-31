@@ -157,6 +157,7 @@ final class WebKitAudioCapture: NSObject {
     private var onFailure: (@MainActor (String) -> Void)?
     private var onAudio: (@MainActor (Result<CapturedAudio, Error>) -> Void)?
     private var onAvailableInputs: (@MainActor ([AudioInputOption]) -> Void)?
+    private var webKitInputs: [WebKitAudioDeviceSnapshot] = []
     private var switchCompletion: (@MainActor (Result<String?, Error>) -> Void)?
     private var routeObserver: NSObjectProtocol?
     var preferredInput: PreferredAudioInput?
@@ -197,6 +198,9 @@ final class WebKitAudioCapture: NSObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.onAvailableInputs?(self.availableAudioInputs())
+                if self.capturing && self.pageLoaded {
+                    self.webView?.evaluateJavaScript("if (window.__voxtListInputs) { window.__voxtListInputs(); } 0;")
+                }
             }
         }
     }
@@ -212,14 +216,31 @@ final class WebKitAudioCapture: NSObject {
     }
 
     func availableAudioInputs() -> [AudioInputOption] {
-        let ports = AVAudioSession.sharedInstance().availableInputs ?? []
-        return ports.map { port in
+        let ports = (AVAudioSession.sharedInstance().availableInputs ?? []).map { port in
             AudioInputOption(
                 id: port.uid,
                 name: port.portName,
                 portType: port.portType.rawValue,
                 isBuiltIn: port.portType == .builtInMic
             )
+        }
+        return AudioInputOption.mergeWebKitDevices(webKitInputs, sessionPorts: ports)
+    }
+
+    private func applyWebKitDevices(from dict: [String: Any]) {
+        guard let rawDevices = dict["devices"] as? [[String: Any]] else { return }
+        let snapshots: [WebKitAudioDeviceSnapshot] = rawDevices.compactMap { entry in
+            guard let label = (entry["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !label.isEmpty else {
+                return nil
+            }
+            let id = (entry["id"] as? String) ?? ""
+            let isBuiltIn = (entry["isBuiltIn"] as? Bool) ?? false
+            return WebKitAudioDeviceSnapshot(id: id, label: label, isBuiltIn: isBuiltIn)
+        }
+        if webKitInputs != snapshots {
+            webKitInputs = snapshots
+            onAvailableInputs?(availableAudioInputs())
         }
     }
 
@@ -286,9 +307,14 @@ final class WebKitAudioCapture: NSObject {
     private var hasExternalAudioInput: Bool {
         let session = AVAudioSession.sharedInstance()
         let builtInPorts: Set<AVAudioSession.Port> = [.builtInMic]
+        let externalOutputs: Set<AVAudioSession.Port> = [
+            .bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .carAudio, .headphones, .usbAudio
+        ]
         let hasAvail = (session.availableInputs ?? []).contains { !builtInPorts.contains($0.portType) }
-        let hasRoute = session.currentRoute.inputs.contains { !builtInPorts.contains($0.portType) }
-        return hasAvail || hasRoute
+        let hasRouteIn = session.currentRoute.inputs.contains { !builtInPorts.contains($0.portType) }
+        let hasRouteOut = session.currentRoute.outputs.contains { externalOutputs.contains($0.portType) }
+        let hasWebKitExternal = webKitInputs.contains { !$0.isBuiltIn }
+        return hasAvail || hasRouteIn || hasRouteOut || hasWebKitExternal
     }
 
     func start(
@@ -631,6 +657,7 @@ final class WebKitAudioCapture: NSObject {
             let gumMs = (dict["gumMs"] as? Int) ?? Int((dict["gumMs"] as? Double) ?? -1)
             let postEnumMs = (dict["postEnumMs"] as? Int) ?? Int((dict["postEnumMs"] as? Double) ?? -1)
             let connectMs = (dict["connectMs"] as? Int) ?? Int((dict["connectMs"] as? Double) ?? -1)
+            applyWebKitDevices(from: dict)
             onInputDevice?(micLabel.isEmpty ? nil : micLabel)
             // Delay the ready signal until the first audio frame arrives (with a 1.0 s fallback
             // for silent rooms) so Bluetooth SCO handshakes never tell the user to speak early.
@@ -706,11 +733,14 @@ final class WebKitAudioCapture: NSObject {
                 flushStagingBufferAsync()
             }
             onDiagnostic?(stage, detail)
+        case "inputs":
+            applyWebKitDevices(from: dict)
         case "switched":
             let micLabel = (dict["micLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let trackRate = (dict["trackRate"] as? Int) ?? Int((dict["trackRate"] as? Double) ?? 0)
             let devs = (dict["devs"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let resolved = micLabel.isEmpty ? nil : micLabel
+            applyWebKitDevices(from: dict)
             onInputDevice?(resolved)
             onDiagnostic?("stage", "switched mic=\(resolved ?? "unknown") trackRate=\(trackRate)\(devs.isEmpty ? "" : " devs=\(devs)")")
             let cb = switchCompletion
@@ -874,6 +904,17 @@ final class WebKitAudioCapture: NSObject {
         return /(iphone|ipad|built[- ]?in)/i.test(String(label || ''));
       }
 
+      function serializeInputs(inputs) {
+        return (inputs || [])
+          .filter(d => d && d.label && String(d.label).trim().length > 0)
+          .slice(0, 12)
+          .map(d => ({
+            id: String(d.deviceId || ''),
+            label: String(d.label).trim(),
+            isBuiltIn: isBuiltInMicLabel(d.label)
+          }));
+      }
+
       async function listAudioInputs() {
         if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
         try {
@@ -882,6 +923,17 @@ final class WebKitAudioCapture: NSObject {
         } catch (_) {
           return [];
         }
+      }
+
+      let deviceChangeAttached = false;
+      function attachDeviceChangeListener() {
+        if (deviceChangeAttached || !navigator.mediaDevices || !navigator.mediaDevices.addEventListener) return;
+        deviceChangeAttached = true;
+        navigator.mediaDevices.addEventListener('devicechange', async function() {
+          if (!isRecording) return;
+          const inputs = await listAudioInputs();
+          post({ type: 'inputs', devices: serializeInputs(inputs) });
+        });
       }
 
       function pickExternalMic(inputs) {
@@ -1024,10 +1076,12 @@ final class WebKitAudioCapture: NSObject {
           const gumMs = Math.round(performance.now() - tGum);
 
           let postEnumMs = 0;
+          let enumeratedDevices = null;
           if (needsRouteEnumeration) {
             const tPost = performance.now();
             const postInputs = await listAudioInputs();
             postEnumMs = Math.round(performance.now() - tPost);
+            enumeratedDevices = serializeInputs(postInputs);
             activeDevs = postInputs.map(d => d.label || d.deviceId || '?').slice(0, 6).join(',');
             const initTrack = nextStream.getAudioTracks && nextStream.getAudioTracks()[0];
             const initLabel = (initTrack && initTrack.label) ? String(initTrack.label) : '';
@@ -1088,7 +1142,7 @@ final class WebKitAudioCapture: NSObject {
           const connectMs = Math.round(performance.now() - tConn);
 
           const inRate = ctx.sampleRate || 48000;
-          post({
+          const startedMsg = {
             type: 'started',
             micLabel: activeMicLabel,
             devs: activeDevs,
@@ -1102,7 +1156,19 @@ final class WebKitAudioCapture: NSObject {
             gumMs: gumMs,
             postEnumMs: postEnumMs,
             connectMs: connectMs
-          });
+          };
+          if (enumeratedDevices) {
+            startedMsg.devices = enumeratedDevices;
+          }
+          post(startedMsg);
+          attachDeviceChangeListener();
+
+          // If the fast path skipped enumerateDevices() but iOS silently picked a non-built-in
+          // mic (e.g. Tesla Hands-Free / AirPods), publish available inputs read-only (never swaps
+          // the active stream) so the recording screen surfaces the mic switcher immediately.
+          if (!needsRouteEnumeration && activeMicLabel && !isBuiltInMicLabel(activeMicLabel)) {
+            window.__voxtListInputs().catch(() => {});
+          }
 
           // Best-effort W3C Screen Wake Lock (iOS 18.4+ ViewService support); never blocks audio start
           // and never creates a hidden <video> element or media player UI.
@@ -1161,11 +1227,17 @@ final class WebKitAudioCapture: NSObject {
             type: 'switched',
             micLabel: activeMicLabel,
             trackRate: activeTrackRate,
-            devs: devs
+            devs: devs,
+            devices: serializeInputs(inputs)
           });
         } catch (err) {
           post({ type: 'switch_error', message: (err && err.message) ? err.message : String(err) });
         }
+      };
+
+      window.__voxtListInputs = async function() {
+        const inputs = await listAudioInputs();
+        post({ type: 'inputs', devices: serializeInputs(inputs) });
       };
 
       window.__voxtStop = function() {
