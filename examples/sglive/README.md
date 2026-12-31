@@ -157,6 +157,27 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 * The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
 * Tests without model services: `python -m pytest tests/test_sophon.py`.
 
+## MiniCPM-o 5.5 as the voice and the brain
+
+[MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) can do all of SGLive's work: it hears the user and speaks in one full-duplex call, and does the steps on the screen. There is no ASR and no router (`gateway/minicpm55.py`, built on Sophon's `brain` mode). This is an experiment and can miss requests: in tests with recorded speech, 13 of 64 were ignored, so say it again when nothing happens.
+
+Start its full-duplex server and its chat server from the repository root, with the model path set in both files, then the gateway from this folder:
+
+```bash
+sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml --enable-realtime --port 28950
+sgl-omni serve --config examples/configs/minicpm_o5_5_chat.yaml --port 28951
+python -m gateway --port 8900 --front-frames-on-change \
+  --front-hooks gateway.minicpm55:MiniCPMFront --front-ws ws://<duplex-host>:28950/v1/realtime \
+  --executor-base-url http://<chat-host>:28951/v1 --executor-model <name in /v1/models> --vision-reasoning low
+```
+
+* The model hears the user and decides with three tools: `computer(request)`, `answer(words)` and `stop(words)`. A call stays open until its task ends or asks something, and its result tells the model what to say.
+* The served model name must contain `minicpm-o-5.5` or a similar spelling, because the settings for this model are looked up by name (`gateway/model_profiles.py`). `--vision-reasoning low` turns its thinking on, limited to 400 tokens a step.
+* What the microphone hears is also sent to the chat server, which says whether the words were for SGLive, so that most talk to other people in the room starts no task. Everything said within 3 s of each other is judged as one talk, so pause for a moment between a talk to somebody and a request.
+* A payment or a permanent deletion waits for a yes that was meant for SGLive. A yes to somebody else, for example on the phone, does not count, and while SGLive waits, what is said within 20 s of each other is judged as one talk. When it is not clear whom the yes was for, SGLive asks again.
+* Use headphones, so that it does not hear itself.
+* Tests without model services: `python -m pytest tests/test_minicpm55.py`.
+
 ## Tick executor
 
 The screenshot executor works in turns: screenshot, reply, act, look again. In the browser with action lines, each screenshot comes with a list of the controls on it and their state, and with the text that is out of sight or was on earlier pages. Passwords, codes and card numbers are left out. What appears and is gone between two screenshots never reaches it. The tick executor (`gateway/tick.py`) runs a policy trained for a live screen, [gui-duplex-agent-tick-r3991-it120](https://huggingface.co/gui-duplex-agent/gui-duplex-agent-tick-r3991-it120), a Qwen3-VL-4B fine-tune. Every 0.2 s the page's newest screencast frame joins a window of the last 4. When the previous request has returned, the policy gets the request, its event log (earlier actions and memos with their times) and the window, and answers `<ANSWER>WAIT, an action or COMPLETE</ANSWER><MEMO>a short note</MEMO>`. A request that returns up to 0.1 s after the tick starts it late, with the screen of that moment; otherwise the tick is skipped. The reply is streamed and the action runs as soon as `</ANSWER>` arrives, while the memo is still decoding. The page is a 360 x 800 phone screen with touch input, the screen the policy was trained on.

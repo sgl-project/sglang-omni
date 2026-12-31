@@ -263,6 +263,8 @@ SAY_APPROVED = {
     "zh": "好的。",
     "en": "OK.",
 }  # the confirmed step is still running; its outcome is announced when it comes
+HANDED_OFF = "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。"
+ALREADY_STOPPED = "已经停下了。"
 NO_CONFIRMATION = "现在没有需要确认的操作。"
 NOT_BOOLEAN = "approve 只能是 true 或 false，这次没有执行。请按用户的话重新调用。"
 # How often a held approval looks whether the utterance has ended
@@ -812,7 +814,7 @@ class SophonFront(FrontHooks):
             return
         if name == "stop_task":
             await gateway.stop("voice", self.last_speech_end)
-            output, spoken = "已经停下了。", SAY_STOPPED[self.task_lang]
+            output, spoken = ALREADY_STOPPED, SAY_STOPPED[self.task_lang]
         elif name == "answer_confirmation":
             approve = args.get("approve")
             if isinstance(approve, bool):
@@ -842,6 +844,10 @@ class SophonFront(FrontHooks):
             await self.send(say(spoken))
         else:
             pass
+
+    async def refuse_yes(self) -> str | None:
+        """Why the user's yes does not count, told to the model; None when it does."""
+        return None
 
     async def answer_confirmation(
         self,
@@ -879,6 +885,13 @@ class SophonFront(FrontHooks):
                 return NO_CONFIRMATION, NO_CONFIRMATION
             else:
                 pass
+        else:
+            pass
+        refusal = await self.refuse_yes() if approve else None
+        if refusal is not None:
+            return refusal, None
+        elif pending.done() or gateway.pending_confirm is not pending:
+            return NO_CONFIRMATION, NO_CONFIRMATION
         else:
             pass
         pending.set_result(approve)
@@ -1018,7 +1031,7 @@ class SophonFront(FrontHooks):
                     call_id,
                     # Sophon has already said its opening line while it made the call, so the call is silent
                     # (SILENT_TOOLS): a reply after the hand-off only repeated it and held the voice for seconds.
-                    "已经交给执行器，正在屏幕上操作；进度和结果会由系统播报，不要自己说结果。",
+                    HANDED_OFF,
                 )
             )
             if not can_execute():
