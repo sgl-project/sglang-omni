@@ -160,6 +160,44 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
             hooks.on_speech_start()
             assert hooks.talk == kept
 
+    async def test_an_old_request_beside_a_yes_leaves_the_confirmed_step_alone(
+        self,
+    ) -> None:
+        """The model can send its earlier calls again with the answer, which replaced the step the user had just approved."""
+        hooks, gateway = self.gateway.hooks, self.gateway
+        FakeExecutor.after_confirm = asyncio.Event()
+        request = "Send the invoice to my office and submit the form"
+        await self.say_and_call("a", "computer", request=request)
+        await self.ask_aloud()
+        task, again = gateway.task, "Send the invoice to my office"
+        await asyncio.gather(
+            self.say_and_call("b", "answer", words="Yes, go ahead"),
+            self.say_and_call("c", "computer", spoke=False, request=again),
+            self.say_and_call("d", "computer", spoke=False, request="Submit the form"),
+        )
+        assert gateway.task is task and hooks.running()
+        refused = self.results()[1:]
+        assert [call for call, _ in refused] == ["c", "d"]
+        assert all("nothing new" in output for _, output in refused)
+        # What the user added to the yes is new, and so is the old request once it is said again.
+        for call, spoke, words in (
+            ("e", False, "Print two copies as well"),
+            ("f", True, again),
+        ):
+            task = gateway.task
+            await self.say_and_call(call, "computer", spoke=spoke, request=words)
+            assert gateway.task is not task
+            if call == "e":
+                assert "Print two copies" in hooks.task_instruction
+                await self.ask_aloud()
+                await self.say_and_call("g", "answer", words="Yes")
+        # After a no, the same words can be what the user wants instead.
+        task = gateway.task
+        await self.ask_aloud()
+        await self.say_and_call("h", "answer", words="No")
+        await self.say_and_call("i", "computer", spoke=False, request=again)
+        assert gateway.task is not task and hooks.running()
+
     async def test_a_yes_before_a_question_does_not_answer_it(self) -> None:
         hooks, gateway = self.gateway.hooks, self.gateway
 
