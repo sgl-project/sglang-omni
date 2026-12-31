@@ -48,6 +48,9 @@ func (a *app) openAnswer(s session.Snapshot) {
 	if s.PolishFailed && card.msg == "" {
 		card.msg = i18n.T("The instruction could not be polished, so it was sent as heard.")
 	}
+	if s.CanRetryPolish() && card.msg == "" {
+		card.msg = degradedLLMText(s.Problem, s.Note)
+	}
 	if p := s.Problem; p != nil && p.Code == session.ProblemTruncated {
 		card.msg, _, _ = sessionProblemText(p) // read it before inserting it
 	}
@@ -310,6 +313,7 @@ func (a *app) canFollowUp() bool {
 // closeAnswer closes the answer card (and cancels a follow-up, another
 // language, or the backgrounded answer, on its way).
 func (a *app) closeAnswer() {
+	a.cancelPolishRetry()
 	if a.cardSessionLive() || a.writingAnswer() || a.bgVisible() && a.bgSess.State.Live() {
 		a.cancelCardSession()
 		a.boxTakeBack()

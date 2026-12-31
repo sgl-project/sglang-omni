@@ -114,6 +114,9 @@ func sessionDemoActionCases() []sessionDemoActionCase {
 		{name: "stop answer", fixture: "en/card-follow-up-writing", methods: []string{"stopLLM"}, steps: steps("Stop"), want: []string{"stopLLM"}},
 		{name: "follow up", fixture: "en/card-short", methods: []string{"followUpAnswer"}, steps: steps("Ask about this"), want: []string{`followUpAnswer ""`}},
 		{name: "retry", fixture: "en/card-failed", methods: []string{"retryAnswer"}, steps: steps("Try again"), want: []string{`retryAnswer ""`}},
+		{name: "polish retry", fixture: "en/session-notice-chain-problem", setup: func(host *meetingDemoHost) {
+			host.sessionState.Card.CanRetryPolish = true
+		}, methods: []string{"retryPolish"}, steps: steps("Polish again"), want: []string{"retryPolish"}},
 		{name: "task", fixture: "en/card-rewrite", methods: []string{"answerToTask", "toggleResultMenu"}, steps: steps("More", "Hand to DeepSeek Harness"), want: []string{"toggleResultMenu", "toggleResultMenu", "answerToTask"}},
 		{name: "reset position", fixture: "en/card-short", methods: []string{"resetVoicePlace"}, steps: steps("More", "Reset position"), want: []string{"toggleResultMenu", "toggleResultMenu", "resetVoicePlace"}},
 		{name: "add a word", fixture: "en/card-short", methods: []string{"addWordFromCard"}, steps: steps("More", "Add a word to Dictionary…"), want: []string{"toggleResultMenu", "toggleResultMenu", "addWordFromCard"}},

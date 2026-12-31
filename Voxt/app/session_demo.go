@@ -157,6 +157,11 @@ func (host *meetingDemoHost) retryAnswer(language string) {
 	host.record("retryAnswer %q", language)
 }
 
+func (host *meetingDemoHost) retryPolish() {
+	host.closeSessionMenu()
+	host.record("retryPolish")
+}
+
 func (host *meetingDemoHost) insertAnswer() {
 	host.closeSessionMenu()
 	host.record("insertAnswer")

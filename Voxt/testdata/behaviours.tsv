@@ -10,6 +10,7 @@ Transcript clean-up by the language model	L	TestStopAnswerEndToEnd	No check of a
 Transcript clean-up by the language model	L	TestSkipLLMEndToEnd	none
 Transcript clean-up by the language model	L	TestPillUseTranscriptEndToEnd	Real-microphone clicking is checked on the signed build
 Transcript clean-up while the user speaks	L	TestLivePolishLeavesNothingAfterStop	The wait after Stop with a real speech model and a remote language model is measured by hand on a Mac
+Polish a degraded transcription again	L	TestSessionPolishRetryFromNotice	Real-device clicking is checked on the signed build
 How it works lists the settings changed in the settings file, and puts one back	L	TestFileOnlySettings	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestCleanTuning	none
 Tuning the speech pieces, the clean-up and the meeting correction	L	TestTunedPieces	none
