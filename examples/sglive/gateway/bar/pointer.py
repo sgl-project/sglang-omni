@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import json
+import os
 import time
 
 import AppKit
 import Quartz
+from gateway.bar.annotate import draw_annotations
 from gateway.bar.colors import COLORS, components
 from gateway.bar.fonts import bar_font
 from gateway.bar.state import (
@@ -20,6 +24,7 @@ from gateway.bar.state import (
     beside_pointer,
     cursor_panel_geometry,
 )
+from PIL import Image, ImageFont
 
 POLL_SECONDS = 1 / 60
 CURSOR_SIZE = 44
@@ -340,3 +345,132 @@ class AgentPointerOverlay:
                     elapsed < PRESS_SECONDS
                     or (self.press_count == 2 and elapsed >= gap)
                 )
+
+
+MACOS_ANNOTATION_FONTS = (
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Helvetica.ttc",
+)
+
+
+def load_annotation_font(
+    size_px: int,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path in MACOS_ANNOTATION_FONTS:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, max(10, size_px))
+            except OSError:
+                continue
+        else:
+            pass
+    return ImageFont.load_default()
+
+
+def select_annotation_screen(
+    display_id: int | None,
+    fallback: AppKit.NSScreen | None,
+    screens: tuple[AppKit.NSScreen, ...] | list[AppKit.NSScreen] | None = None,
+) -> AppKit.NSScreen | None:
+    if display_id is not None:
+        candidates = AppKit.NSScreen.screens() if screens is None else screens
+        for screen in candidates:
+            if int(screen.deviceDescription()["NSScreenNumber"]) == display_id:
+                return screen
+            else:
+                pass
+    else:
+        pass
+    return fallback or AppKit.NSScreen.mainScreen()
+
+
+def pil_to_nsimage(
+    picture: Image.Image, point_size: tuple[float, float]
+) -> AppKit.NSImage:
+    buffer = io.BytesIO()
+    picture.save(buffer, format="PNG")
+    raw = buffer.getvalue()
+    data = AppKit.NSData.dataWithBytes_length_(raw, len(raw))
+    image = AppKit.NSImage.alloc().initWithData_(data)
+    image.setSize_(point_size)
+    return image
+
+
+class AnnotationOverlay:
+    """Click-through full-display overlay rendering desktop annotations via bar/annotate.py."""
+
+    def __init__(self, collection_behavior: int) -> None:
+        self.collection_behavior = collection_behavior
+        self.panel: PointerPanel | None = None
+        self.image_view: AppKit.NSImageView | None = None
+        self.revision = 0
+        self.is_shown = False
+
+    def hide(self) -> None:
+        if self.panel is not None and self.is_shown:
+            self.panel.orderOut_(None)
+            self.is_shown = False
+        else:
+            pass
+
+    def update(
+        self,
+        view: BarView,
+        fallback_screen: AppKit.NSScreen | None,
+        now: float,
+    ) -> None:
+        if not view.connected:
+            self.revision = 0
+            self.hide()
+            return
+        elif not view.annotations_json or (
+            view.annotate_deadline is not None and now >= view.annotate_deadline
+        ):
+            self.revision = view.annotate_revision
+            self.hide()
+            return
+        elif view.annotate_revision == self.revision:
+            return
+        else:
+            pass
+        self.revision = view.annotate_revision
+        try:
+            items = json.loads(view.annotations_json)
+        except ValueError:
+            items = []
+        if not isinstance(items, list) or not items:
+            self.hide()
+            return
+        else:
+            pass
+        screen = select_annotation_screen(view.annotate_display_id, fallback_screen)
+        if screen is None:
+            self.hide()
+            return
+        else:
+            pass
+        frame = screen.frame()
+        point_w, point_h = float(frame.size.width), float(frame.size.height)
+        scale = float(screen.backingScaleFactor() or 1.0)
+        pixel_size = (max(1, round(point_w * scale)), max(1, round(point_h * scale)))
+        font = load_annotation_font(round(TEXT_SIZE * scale))
+        picture = draw_annotations(items, pixel_size, scale, font)
+        ns_image = pil_to_nsimage(picture, (point_w, point_h))
+        if self.panel is None or self.image_view is None:
+            self.panel = click_through_panel(
+                (point_w, point_h), self.collection_behavior
+            )
+            self.image_view = AppKit.NSImageView.alloc().initWithFrame_(
+                ((0, 0), (point_w, point_h))
+            )
+            self.image_view.setImageScaling_(AppKit.NSImageScaleAxesIndependently)
+            self.image_view.setAccessibilityElement_(False)
+            self.panel.setContentView_(self.image_view)
+        else:
+            pass
+        self.panel.setFrame_display_(frame, False)
+        self.image_view.setFrame_(((0, 0), (point_w, point_h)))
+        self.image_view.setImage_(ns_image)
+        self.panel.orderFrontRegardless()
+        self.is_shown = True

@@ -1646,14 +1646,18 @@ class BrowserActions:
                     ]
                 append = getattr(self, "annotated_in_run", False)
                 self.annotated_in_run = True
-                await self.emit(
-                    {
-                        "type": "annotate",
-                        "items": [item],
-                        "seconds": 12.0,
-                        "append": append,
-                    }
-                )
+                event: dict[str, object] = {
+                    "type": "annotate",
+                    "items": [item],
+                    "seconds": 12.0,
+                    "append": append,
+                }
+                display_id = getattr(self, "annotation_display_id", None)
+                if MACOS and isinstance(display_id, int) and display_id:
+                    event["display_id"] = display_id
+                else:
+                    pass
+                await self.emit(event)
             return
         elif kind == "draw":
             await self.draw(action["path"])

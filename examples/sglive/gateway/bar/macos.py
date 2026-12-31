@@ -22,6 +22,7 @@ from gateway.bar.input import LINE_POINTS, TextInput
 from gateway.bar.pointer import POLL_SECONDS as POINTER_POLL_SECONDS
 from gateway.bar.pointer import (
     AgentPointerOverlay,
+    AnnotationOverlay,
     StepLine,
     marker_location,
     user_pointer,
@@ -1332,6 +1333,7 @@ def main() -> None:
         if "--cursor" in sys.argv
         else None
     )
+    annotations = AnnotationOverlay(panel.collectionBehavior())
 
     def make_box(is_free: bool) -> TaskBox:
         box_glass = glass(((0, 0), (BOX_WIDTH, BOX_HEIGHT)), 16)
@@ -1537,6 +1539,7 @@ def main() -> None:
 
         if pointer is not None:
             pointer.refresh()
+        annotations.update(current_view, panel.screen(), now)
         if task_box is not None:
             frame = panel.frame()
             capsule = (

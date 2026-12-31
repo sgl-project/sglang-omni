@@ -552,6 +552,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         click_context = None
         self.expected_clicks = ()
         self.annotated_in_run = False
+        self.annotation_display_id: int | None = None
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
@@ -808,6 +809,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     pending = None
                     if MACOS:
+                        self.annotation_display_id = fence.display_id
                         pending, pending_frame = pending_frame, None
                     observation_outcome = None
                     if MACOS and pending is not None:

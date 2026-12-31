@@ -394,3 +394,108 @@ def test_windows_annotation_overlay_stays_click_through() -> None:
             overlay.close()
     finally:
         root.destroy()
+
+
+def test_bar_state_tracks_display_id_and_resets_across_displays() -> None:
+    bar = Bar()
+    bar.apply({"type": "session_state", "connected": True})
+    first = [{"kind": "arrow", "to": [100, 100], "label": "Display 1"}]
+    second = [{"kind": "arrow", "to": [200, 200], "label": "Still 1"}]
+    third = [{"kind": "circle", "bbox": [50, 50, 150, 150], "label": "Display 2"}]
+
+    v1 = bar.apply({"type": "annotate", "items": first, "seconds": 12, "display_id": 1})
+    assert v1.annotate_display_id == 1
+
+    v2 = bar.apply(
+        {
+            "type": "annotate",
+            "items": second,
+            "seconds": 12,
+            "append": True,
+            "display_id": 1,
+        }
+    )
+    assert v2.annotate_display_id == 1
+    assert [m["label"] for m in json.loads(v2.annotations_json)] == [
+        "Display 1",
+        "Still 1",
+    ]
+
+    v3 = bar.apply(
+        {
+            "type": "annotate",
+            "items": third,
+            "seconds": 12,
+            "append": True,
+            "display_id": 2,
+        }
+    )
+    assert v3.annotate_display_id == 2
+    assert [m["label"] for m in json.loads(v3.annotations_json)] == ["Display 2"]
+
+    cleared = bar.apply({"type": "clear_annotations"})
+    assert cleared.annotate_display_id is None
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS AppKit overlay check")
+def test_macos_annotation_overlay_selects_display_is_click_through_and_expires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    import AppKit
+    from gateway.bar import pointer as macos_pointer
+    from gateway.bar.state import BarView, Phase
+
+    AppKit.NSApplication.sharedApplication()
+    screen_a = Mock(
+        deviceDescription=Mock(return_value={"NSScreenNumber": 11}),
+        frame=Mock(return_value=AppKit.NSMakeRect(0.0, 0.0, 640.0, 400.0)),
+        backingScaleFactor=Mock(return_value=2.0),
+    )
+    screen_b = Mock(
+        deviceDescription=Mock(return_value={"NSScreenNumber": 22}),
+        frame=Mock(return_value=AppKit.NSMakeRect(640.0, 0.0, 800.0, 500.0)),
+        backingScaleFactor=Mock(return_value=1.0),
+    )
+    assert (
+        macos_pointer.select_annotation_screen(22, screen_a, [screen_a, screen_b])
+        is screen_b
+    )
+    assert (
+        macos_pointer.select_annotation_screen(999, screen_a, [screen_a, screen_b])
+        is screen_a
+    )
+    monkeypatch.setattr(
+        macos_pointer, "select_annotation_screen", lambda *_args: screen_b
+    )
+
+    overlay = macos_pointer.AnnotationOverlay(0)
+    view = BarView(
+        voice="",
+        status="",
+        phase=Phase.WORKING,
+        connected=True,
+        annotations_json=json.dumps(
+            [{"kind": "highlight", "bbox": [100, 100, 300, 200], "label": "导出"}]
+        ),
+        annotate_revision=1,
+        annotate_deadline=10.0,
+        annotate_display_id=22,
+    )
+    try:
+        overlay.update(view, screen_a, now=1.0)
+        assert overlay.is_shown is True
+        assert overlay.panel is not None
+        assert overlay.panel.ignoresMouseEvents() is True
+        assert overlay.panel.canBecomeKeyWindow() is False
+        assert overlay.panel.title() == "SGLive Agent Pointer"
+        assert overlay.image_view is not None
+        assert overlay.image_view.image() is not None
+        assert tuple(overlay.image_view.image().size()) == (800.0, 500.0)
+
+        # Past deadline hides the overlay cleanly.
+        overlay.update(view, screen_a, now=10.5)
+        assert overlay.is_shown is False
+    finally:
+        overlay.hide()

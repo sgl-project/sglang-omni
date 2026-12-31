@@ -135,6 +135,7 @@ class BarView:
     annotations_json: str = ""
     annotate_revision: int = 0
     annotate_deadline: float | None = None
+    annotate_display_id: int | None = None
 
 
 @dataclass(kw_only=True, frozen=True)
@@ -713,6 +714,7 @@ class Bar:
         self.annotations_json = ""
         self.annotate_revision = 0
         self.annotate_deadline: float | None = None
+        self.annotate_display_id: int | None = None
 
     def open_box(self) -> None:
         """Called before anything goes into the box: the first thing of a task clears what an earlier one left."""
@@ -967,7 +969,25 @@ class Bar:
                 now = time.monotonic()
                 deadline = self.annotate_deadline
                 is_expired = deadline is not None and now >= deadline
-                if event.get("append") and self.annotations_json and not is_expired:
+                raw_display = event.get("display_id")
+                display_id = (
+                    raw_display
+                    if isinstance(raw_display, int)
+                    and not isinstance(raw_display, bool)
+                    and raw_display > 0
+                    else None
+                )
+                same_display = (
+                    display_id is None
+                    or self.annotate_display_id is None
+                    or display_id == self.annotate_display_id
+                )
+                if (
+                    event.get("append")
+                    and self.annotations_json
+                    and not is_expired
+                    and same_display
+                ):
                     try:
                         existing = json.loads(self.annotations_json)
                     except ValueError:
@@ -976,6 +996,7 @@ class Bar:
                 else:
                     combined = items
                 self.annotations_json = json.dumps(combined, ensure_ascii=False)
+                self.annotate_display_id = display_id
                 raw_seconds = event.get("seconds")
                 seconds = (
                     float(raw_seconds)
@@ -990,6 +1011,7 @@ class Bar:
             if self.annotations_json:
                 self.annotations_json = ""
                 self.annotate_deadline = None
+                self.annotate_display_id = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1240,6 +1262,7 @@ class Bar:
             ) and self.annotations_json:
                 self.annotations_json = ""
                 self.annotate_deadline = None
+                self.annotate_display_id = None
                 self.annotate_revision += 1
             else:
                 pass
@@ -1394,6 +1417,7 @@ class Bar:
             annotations_json=self.annotations_json,
             annotate_revision=self.annotate_revision,
             annotate_deadline=self.annotate_deadline,
+            annotate_display_id=self.annotate_display_id,
         )
 
 

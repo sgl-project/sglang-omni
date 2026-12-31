@@ -16,7 +16,7 @@ MACOS = DESKTOP and not CLIENT and sys.platform == "darwin"
 WINDOWS = DESKTOP and not CLIENT and sys.platform == "win32"
 ANNOTATE = (
     settings.annotate
-    and WINDOWS
+    and (WINDOWS or MACOS)
     and settings.status_bar
     and settings.executor_style == "line"
 )
