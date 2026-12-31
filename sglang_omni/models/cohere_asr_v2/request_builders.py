@@ -224,6 +224,14 @@ def make_cohere_asr_v2_scheduler_adapters(
         payload: StagePayload,
     ) -> CohereAsrV2RequestData | DeferredAdmission[CohereAsrV2RequestData]:
         params = payload.request.params or {}
+        if params.get("return_word_timestamps") and (
+            timestamp_aligner is None or model.alignment_head is None
+        ):
+            raise ValueError(
+                "return_word_timestamps requires an alignment tokenizer and head"
+            )
+        else:
+            pass
         raw_language = params.get("language")
         language = resolve_language(None if raw_language is None else str(raw_language))
         temperature = float(params.get("temperature") or 0.0)
@@ -379,14 +387,15 @@ def make_cohere_asr_v2_scheduler_adapters(
                 raise ValueError("This checkpoint has no word timestamp alignment head")
             else:
                 pass
-            mel_features = model.mel_features(
-                [torch.as_tensor(data.alignment_features).squeeze(0)],
-                [data.alignment_sample_rate],
-                [data.alignment_dither],
-            )
-            word_timestamp_logits, word_boundary_logits = model.encode_alignment(
-                mel_features
-            )
+            with torch.inference_mode():
+                mel_features = model.mel_features(
+                    [torch.as_tensor(data.alignment_features).squeeze(0)],
+                    [data.alignment_sample_rate],
+                    [data.alignment_dither],
+                )
+                word_timestamp_logits, word_boundary_logits = model.encode_alignment(
+                    mel_features
+                )
             attention_mask = torch.ones(
                 1,
                 mel_features[0].shape[0],

@@ -387,7 +387,12 @@ class CohereAsrV2ForConditionalGeneration(nn.Module):
             encoder_states = self.encoder_bridge(self.encoder(padded, mel_lengths))
         else:
             pass
-        frame_counts = encoder_output_lengths(self.config.encoder_config, mel_lengths)
+        host_mel_lengths = torch.tensor(
+            [features.shape[0] for features in mel_features]
+        )
+        frame_counts = encoder_output_lengths(
+            self.config.encoder_config, host_mel_lengths
+        )
         return [
             encoder_states[row, :frame_count]
             for row, frame_count in enumerate(frame_counts.tolist())

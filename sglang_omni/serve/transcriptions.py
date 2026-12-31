@@ -19,6 +19,7 @@ from sglang_omni.config import ResolvedAudioChunking
 from sglang_omni.scheduling.types import (
     MAX_BEAM_WIDTH,
     SpecTokensDetailsDict,
+    TranscriptWord,
     chunked_spec_tokens_details,
 )
 from sglang_omni.serve import speech_to_text
@@ -93,6 +94,7 @@ class ChunkDecodeResult:
     spec_tokens_details: SpecTokensDetailsDict | None = None
     no_speech_prob: float | None = None
     language_probability: float | None = None
+    words: list[TranscriptWord] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -103,6 +105,7 @@ class ChunkedTranscriptionResult:
     finish_reason: str | None
     spec_tokens_details: SpecTokensDetailsDict | None
     chunk_probabilities: list[TranscriptionChunkProbabilities]
+    words: list[TranscriptWord] | None = None
 
 
 class LongAudioAdmission:
@@ -372,6 +375,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 keyterms=form.keyterms,
                 repetition_penalty=form.repetition_penalty,
                 max_new_tokens=form.max_new_tokens,
+                transcript_mode=form.transcript_mode,
                 stream=True,
             )
             gen_req.replica_bindings = replica_bindings
@@ -657,6 +661,7 @@ async def transcribe_planned_upload(
                 condition_on_previous_text=chunking.condition_on_previous_text,
                 adapter=adapter,
                 transcript_mode=form.transcript_mode,
+                return_word_timestamps=form.return_word_timestamps,
             ),
         )
     except ClientError as exc:
@@ -709,6 +714,7 @@ async def transcribe_planned_upload(
         chunk_texts=chunked_result.texts,
         architectures=getattr(app.state, "architectures", None),
         finish_reason=chunked_result.finish_reason,
+        words=chunked_result.words,
         sglext=build_sglext(
             form.return_spec_tokens_details,
             chunked_result.spec_tokens_details,
@@ -735,6 +741,7 @@ def assemble_chunked_response(
     chunk_texts: list[str],
     architectures: list[str] | None,
     finish_reason: str | None = None,
+    words: list[TranscriptWord] | None = None,
     sglext: SglExt | None = None,
 ) -> Response:
     """Chunk-aware sibling of speech_to_text.assemble_speech_to_text_response.
@@ -776,6 +783,7 @@ def assemble_chunked_response(
         response.usage = usage
         response.finish_reason = visible_finish_reason
         response.sglext = sglext
+        response.words = words
         return JSONResponse(
             content=response.model_dump(exclude_none=True), headers=headers
         )
@@ -783,7 +791,11 @@ def assemble_chunked_response(
         pass
     return JSONResponse(
         content=TranscriptionResponse(
-            text=text, usage=usage, finish_reason=visible_finish_reason, sglext=sglext
+            text=text,
+            usage=usage,
+            finish_reason=visible_finish_reason,
+            sglext=sglext,
+            words=words,
         ).model_dump(exclude_none=True),
         headers=headers,
     )
@@ -800,6 +812,7 @@ def build_chunk_generate_request(
     repetition_penalty: float | None,
     max_new_tokens: int | None,
     transcript_mode: str | None = None,
+    return_word_timestamps: bool = False,
     stream: bool = False,
 ) -> GenerateRequest:
     return build_transcription_generate_request(
@@ -815,6 +828,7 @@ def build_chunk_generate_request(
         repetition_penalty=repetition_penalty,
         max_new_tokens=max_new_tokens,
         transcript_mode=transcript_mode,
+        return_word_timestamps=return_word_timestamps,
         stream=stream,
     )
 
@@ -860,6 +874,7 @@ async def transcribe_audio_chunks(
     condition_on_previous_text: bool,
     adapter: TranscriptionAdapter,
     transcript_mode: str | None = None,
+    return_word_timestamps: bool = False,
 ) -> ChunkedTranscriptionResult:
     """Transcribe the chunks of a plan and aggregate their texts and metadata.
 
@@ -903,6 +918,7 @@ async def transcribe_audio_chunks(
                 repetition_penalty=repetition_penalty,
                 max_new_tokens=max_new_tokens,
                 transcript_mode=transcript_mode,
+                return_word_timestamps=return_word_timestamps,
             )
             retry_suffix = "-retry" if retry else ""
             chunk_request_id = f"{request_id}-chunk-{span.index}{retry_suffix}"
@@ -930,6 +946,7 @@ async def transcribe_audio_chunks(
                 spec_tokens_details=result.spec_tokens_details,
                 no_speech_prob=result.no_speech_prob,
                 language_probability=result.language_probability,
+                words=result.words,
             )
 
     tasks: list[asyncio.Task[ChunkDecodeResult]] = []
@@ -971,6 +988,15 @@ async def transcribe_audio_chunks(
                 for span in plan.spans
             ]
             chunk_results = list(await asyncio.gather(*tasks))
+        aggregated_words = [
+            {
+                "word": word["word"],
+                "start": word["start"] + span.start_s,
+                "end": word["end"] + span.start_s,
+            }
+            for span, chunk_result in zip(plan.spans, chunk_results, strict=True)
+            for word in chunk_result.words or []
+        ]
         return ChunkedTranscriptionResult(
             texts=[chunk_result.text for chunk_result in chunk_results],
             finish_reason=chunked_finish_reason(
@@ -980,6 +1006,7 @@ async def transcribe_audio_chunks(
                 [chunk_result.spec_tokens_details for chunk_result in chunk_results]
             ),
             chunk_probabilities=chunked_probabilities(plan.spans, chunk_results),
+            words=aggregated_words or None,
         )
     except BaseException:
         # One chunk failed (or we were cancelled by a client disconnect).
