@@ -20,11 +20,11 @@ pytestmark = pytest.mark.skipif(
 def test_generation_matches_native_normalization() -> None:
     tokenizer = tiny_sensenova_tokenizer()
     parameters = {"image_size": (64, 64), "cfg_scale": 4.0, "num_steps": 2, "seed": 0}
-    images = tiny_sensenova_model().t2i_generate(tokenizer, "red apple", **parameters)
+    model = tiny_sensenova_model().to(torch.bfloat16)
+    images = model.t2i_generate(tokenizer, "red apple", **parameters)
     with torch_fused_op_backend():
-        reference = tiny_sensenova_model().t2i_generate(
-            tokenizer, "red apple", **parameters
-        )
+        model = tiny_sensenova_model().to(torch.bfloat16)
+        reference = model.t2i_generate(tokenizer, "red apple", **parameters)
 
     assert images.shape == (1, 3, 64, 64)
     assert torch.isfinite(images).all()
