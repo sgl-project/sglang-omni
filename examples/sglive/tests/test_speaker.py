@@ -140,7 +140,6 @@ def test_only_the_task_speaker_can_correct_a_screen_step(
     """An unverified partial must not change the next click before the speaker check."""
 
     async def run() -> None:
-        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=True))
         other, mine = "把日期改成周六", "把日期改成周日"
         async with (
             asyncio.timeout(5),
@@ -326,6 +325,8 @@ def test_who_asks_for_a_task_and_who_changes_it_may_touch_it(
     """The next task belongs to the one who asks for it, and a typed one to everybody."""
 
     async def run() -> None:
+        # Note (Zihao Wang): this test needs the router to replace the task when another speaker changes it.
+        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=False))
         words = {USER: "买键盘", BYSTANDER: "小助手，换个牌子"}
         async with (
             asyncio.timeout(5),
