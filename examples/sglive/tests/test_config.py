@@ -21,6 +21,14 @@ def test_argument_wins_over_file(tmp_path: Path) -> None:
     assert (loaded.front_ws, loaded.dump_dir, loaded.port) == ("", None, 8900)
 
 
+def test_comment_only_file_uses_defaults(tmp_path: Path) -> None:
+    """A settings file with no YAML document is valid."""
+    file = tmp_path / "sglive.yaml"
+    file.write_text("# Use the defaults.\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded == config.from_command_line([])
+
+
 def test_model_base_urls_ignore_trailing_slashes(tmp_path: Path) -> None:
     """The gateway appends paths and compares the vision and executor endpoints."""
     file = tmp_path / "sglive.yaml"
@@ -123,6 +131,8 @@ def test_tts_requires_audio_for_a_reference_transcript(
         "max_step: 3",
         "max_steps: many",
         "- desktop",
+        "[]",
+        "false",
         "off: 1",
         "executor_api_key: hunter2",
         "executor_api_key: hunter2: invalid",

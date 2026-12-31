@@ -498,8 +498,10 @@ def from_command_line(arguments: Sequence[str] | None = None) -> Settings:
 
 def read_file(path: str) -> dict[str, object]:
     with open(path, encoding="utf-8") as file:
-        values = yaml.safe_load(file) or {}
-    if not isinstance(values, dict):
+        values = yaml.safe_load(file)
+    if values is None:
+        return {}
+    elif not isinstance(values, dict):
         raise ValueError(f"{path} must hold one name: value a line")
     else:
         return {name: value for name, value in values.items() if value is not None}
