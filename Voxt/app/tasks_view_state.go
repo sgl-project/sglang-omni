@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
@@ -19,6 +20,8 @@ import (
 const tasksBatch = 20
 
 type tasksViewState struct {
+	PermissionHint bool                `json:"permission_hint,omitempty"`
+	KeyNotice      *keyNoticeViewState `json:"key_notice,omitempty"`
 	taskDraftViewState
 	ModelHint  string                      `json:"model_hint,omitempty"`
 	ModelLabel string                      `json:"model_label,omitempty"`
@@ -76,6 +79,7 @@ type taskDayViewState struct {
 }
 
 type tasksViewStateInput struct {
+	PermissionHint bool
 	ModelLabel     string
 	Model, Address string
 	ModelProblem   *taskFixViewState
@@ -104,6 +108,7 @@ type tasksViewStateInput struct {
 
 func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) tasksViewState {
 	state := tasksViewState{
+		PermissionHint:     in.PermissionHint,
 		taskDraftViewState: buildTaskDraft(translator, in),
 		InPanel:            in.InPanel, KeyProblems: in.Problems, NoKeys: in.Keys == "",
 		Ticking: in.Setup.busy || in.Setup.err == errSetupDisk, Total: len(in.Items), Shown: max(in.Limit, tasksBatch),
@@ -121,19 +126,23 @@ func buildTasksViewState(translator *i18n.Translator, in tasksViewStateInput) ta
 			case settings.TriggerLong:
 				state.Hint = translator.T("Hold %s while speaking and release to stop, or type here.", speak)
 			case settings.TriggerDouble:
-				state.Hint = translator.T("Press %s twice to speak and once to stop, or type here.", speak)
+				if taskStopsWithSingleTap(in.Keys) {
+					state.Hint = translator.T("Press %s twice to speak and once to stop, or type here.", speak)
+				} else {
+					state.Hint = translator.T("Press %s twice to speak and twice again to stop, or type here.", speak)
+				}
 			default:
 				state.Hint = translator.T("Press %s in any app and speak, or type here.", speak)
 			}
 		} else {
-			state.Settings = speak + " · " + state.Settings
+			state.Settings = translator.T("Speak with %s. %s", speak, state.Settings)
 		}
 	}
 	if len(in.Models) > 0 && (!in.NoKey || in.Model != "") {
 		state.ModelLabel, state.Models = in.ModelLabel, in.Models
 		state.ModelHint = taskModelHint(translator)
 	} else if in.Model != "" {
-		state.Settings += " · " + in.Model + " (" + in.Address + ")"
+		state.Settings = translator.T("%s, %s", state.Settings, in.Model+" ("+in.Address+")")
 	}
 	if state.Total == 0 {
 		for _, example := range taskExampleList(translator) {
@@ -220,4 +229,11 @@ func taskClock(translator *i18n.Translator, at, now time.Time) string {
 		return at.In(now.Location()).Format("15:04")
 	}
 	return translator.DateTimeAt(at, now)
+}
+
+// While recording, both helpers fire modifier-only double taps on the
+// first release. Keys and mouse buttons still require two presses.
+func taskStopsWithSingleTap(keys string) bool {
+	chord, err := hotkey.Parse(keys)
+	return err == nil && chord.ModifierOnly()
 }

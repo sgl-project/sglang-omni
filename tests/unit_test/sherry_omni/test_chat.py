@@ -5,13 +5,12 @@ import struct
 import unittest
 from unittest.mock import Mock
 
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
 from sglang_omni.models.sherry_omni.decision import render_turn
 from sglang_omni.proto.messages import CompleteMessage
-from sglang_omni.serve.openai_api import register_chat_completions
+from sglang_omni.serve.openai_api import create_app
 
 CALL = {
     "id": "call_one",
@@ -71,11 +70,12 @@ class FixtureCoordinator:
 
 class ChatTest(unittest.TestCase):
     def setUp(self):
-        app = FastAPI()
         self.coordinator = FixtureCoordinator()
-        app.state.client = Client(self.coordinator)
-        app.state.model_name = "SherryOmni 1.0"
-        register_chat_completions(app)
+        app = create_app(
+            Client(self.coordinator),
+            model_name="SherryOmni 1.0",
+            architectures=["SherryOmniForConditionalGeneration"],
+        )
         self.http = TestClient(app)
         self.body = {
             "messages": [{"role": "user", "content": "Weather?"}],

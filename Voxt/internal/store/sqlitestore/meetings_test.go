@@ -94,7 +94,6 @@ func TestMeetingsCRUDAndFTS(t *testing.T) {
 	}
 
 	one.Status = store.MeetingDone
-	one.Title = "done"
 	if err := m.UpdateMeeting(ctx, one); err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +269,20 @@ func TestMeetingsChatPersistAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mt.Chat = `[{"role":"user","content":"Q1"},{"role":"assistant","content":"A1"}]`
+	if err := m.SetMeetingChat(ctx, "m-chat", `[{"role":"user","content":"Q1"},{"role":"assistant","content":"A1"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetMeetingSummary(ctx, "m-chat", "Budget", `{"title":"Budget"}`); err != nil {
+		t.Fatal(err)
+	}
+	// A snapshot read before them, as a final pass saves, undoes neither.
+	mt.Status = store.MeetingDone
 	if err := m.UpdateMeeting(ctx, mt); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := m.Meeting(ctx, "m-chat")
-	if err != nil || got.Chat == "" || !strings.Contains(got.Chat, "Q1") {
-		t.Fatalf("%+v %v", got.Chat, err)
+	if err != nil || got.Status != store.MeetingDone || !strings.Contains(got.Chat, "Q1") || got.Title != "Budget" || got.Summary != `{"title":"Budget"}` {
+		t.Fatalf("%+v %v", got, err)
 	}
 	if err := m.DeleteMeeting(ctx, "m-chat"); err != nil {
 		t.Fatal(err)
@@ -306,5 +312,33 @@ func TestMeetingsReplaceFailsMidTransaction(t *testing.T) {
 	_, segs, _ := m.Meeting(ctx, "m-fail")
 	if len(segs) != 1 || segs[0].Text != "keep me" {
 		t.Fatalf("rolled back: %+v", segs)
+	}
+}
+
+func TestMeetingSpeakerCounts(t *testing.T) {
+	m, ctx := openTest(t, t.TempDir()).Meetings(), context.Background()
+	one, err := m.CreateMeeting(ctx, meetingID("m-one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := m.CreateMeeting(ctx, meetingID("m-two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var segs []store.MeetingSegment
+	for _, speaker := range []string{"me", "s1", "s2", "s1", "", "~3"} {
+		s := seg(store.SegmentSystem, "hi")
+		s.Speaker = speaker
+		segs = append(segs, s)
+	}
+	if err := m.AppendSegments(ctx, one.Seq, segs); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := m.SpeakerCounts(ctx, []int64{one.Seq, two.Seq})
+	if err != nil || counts[one.Seq] != 3 || counts[two.Seq] != 0 {
+		t.Fatalf("%v %v", counts, err)
+	}
+	if counts, err := m.SpeakerCounts(ctx, nil); err != nil || len(counts) != 0 {
+		t.Fatalf("%v %v", counts, err)
 	}
 }

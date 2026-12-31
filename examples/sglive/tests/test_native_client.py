@@ -65,17 +65,22 @@ def builtin_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> str:
     executable = tmp_path / "sglive-native-mic" / "sglive-native-mic"
     executable.parent.mkdir()
     executable.write_bytes(b"unused fake microphone executable")
+    # Only macOS compiles its helper.
+    monkeypatch.setattr(native_client.sys, "platform", "darwin")
     monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", None)
     monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
     return str(executable)
 
 
-@pytest.mark.parametrize("voice_processing", [False, True])
+@pytest.mark.parametrize(
+    "voice_processing, raw", [(False, False), (True, False), (True, True)]
+)
 @pytest.mark.parametrize("external", [False, True])
 def test_voice_processing_option_only_changes_builtin_capture_arguments(
     monkeypatch: pytest.MonkeyPatch,
     builtin_executable: str,
     voice_processing: bool,
+    raw: bool,
     external: bool,
 ) -> None:
     """Raw capture must be explicit and must not change an external helper's protocol."""
@@ -97,7 +102,7 @@ def test_voice_processing_option_only_changes_builtin_capture_arguments(
         socket = AsyncMock()
         client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
         client.socket = socket
-        activation = asyncio.create_task(client.set_microphone(True))
+        activation = asyncio.create_task(client.set_microphone(True, raw))
         try:
             if external:
                 await asyncio.wait_for(helper.started.wait(), 2)
@@ -110,7 +115,7 @@ def test_voice_processing_option_only_changes_builtin_capture_arguments(
                 executable,
                 *(
                     ["--no-voice-processing"]
-                    if not external and not voice_processing
+                    if not external and (raw or not voice_processing)
                     else []
                 ),
             )
@@ -130,8 +135,21 @@ def test_voice_processing_option_only_changes_builtin_capture_arguments(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "chinese, message",
+    [
+        (True, "麦克风回声消除无法启动，请检查输入输出设备；仍可输入文字指令。"),
+        (
+            False,
+            "Echo cancellation could not start. Check the input and output devices. You can still type.",
+        ),
+    ],
+)
 def test_voice_processing_failure_preserves_text_without_retrying_raw_capture(
-    monkeypatch: pytest.MonkeyPatch, builtin_executable: str
+    monkeypatch: pytest.MonkeyPatch,
+    builtin_executable: str,
+    chinese: bool,
+    message: str,
 ) -> None:
     """An unavailable echo canceller must not enable a raw microphone silently."""
 
@@ -143,15 +161,12 @@ def test_voice_processing_failure_preserves_text_without_retrying_raw_capture(
         helper.stderr.feed_data(b"ERROR voice processing unavailable\n")
         helper.stderr.feed_eof()
         socket = AsyncMock()
-        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws", chinese=chinese)
         client.socket = socket
         await client.set_microphone(True)
         states = [json.loads(call.args[0]) for call in socket.send.await_args_list]
         assert len(states) == 1 and states[0]["active"] is False
-        assert (
-            states[0]["message"]
-            == "麦克风回声消除无法启动，请检查输入输出设备；仍可输入文字指令。"
-        )
+        assert states[0]["message"] == message
         assert spawn.await_count == 1
         assert spawn.await_args.args == (builtin_executable,)
         assert client.process is None and not client.mic_active
@@ -301,8 +316,9 @@ def test_native_microphone_failure_preserves_text_connection(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("chinese, message", [(True, "超时"), (False, "took too long")])
 def test_native_microphone_timeout_preserves_text_connection_with_error(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, chinese: bool, message: str
 ) -> None:
     """Startup timeout must report a useful error while text remains available."""
 
@@ -318,12 +334,12 @@ def test_native_microphone_timeout_preserves_text_connection_with_error(
             AsyncMock(return_value=helper),
         )
         socket = AsyncMock()
-        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws", chinese=chinese)
         client.socket = socket
         await client.set_microphone(True)
         state = json.loads(socket.send.await_args.args[0])
         assert state["type"] == "mic_state" and state["active"] is False
-        assert "超时" in state["message"]
+        assert message in state["message"]
         assert helper.returncode == 0 and helper.finished.is_set()
         assert client.process is None and not client.mic_active
         assert client.socket is socket
@@ -341,6 +357,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
     async def run() -> None:
         cache_dir = tmp_path / "sglive-native-mic"
         executable = cache_dir / "sglive-native-mic"
+        monkeypatch.setattr(native_client.sys, "platform", "darwin")
         monkeypatch.setattr(native_client, "NATIVE_CAPTURE_HELPER", "")
         monkeypatch.setattr(native_client.tempfile, "gettempdir", lambda: str(tmp_path))
         monkeypatch.setattr(native_client.shutil, "which", lambda _: "/usr/bin/swiftc")
@@ -436,7 +453,7 @@ def test_failed_or_interrupted_swiftc_build_never_poisons_cached_executable(
 def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
     tmp_path: Path,
 ) -> None:
-    """Voice-processed capture must preserve speech without mixing reference audio."""
+    """VPIO must preserve uplink speech and is not requested for virtual inputs."""
     sglive = Path(__file__).resolve().parents[1]
     source = tmp_path / "main.swift"
     source.write_bytes((sglive / "gateway" / "native_mic.swift").read_bytes())
@@ -469,12 +486,18 @@ def test_voice_processing_keeps_microphone_and_excludes_reference_channels(
         text=True,
         timeout=10,
     )
-    levels = json.loads(result.stdout)
-    assert all(case["frames"] > 0 for case in levels.values())
-    assert levels["processed_microphone"]["channel_map"] == [0]
-    assert 7_000 < levels["processed_microphone"]["peak"] < 10_000
-    assert levels["reference_channels_only"]["peak"] == 0
-    assert levels["raw_stereo_right"]["peak"] > 1_000
+    conversions, routes = map(json.loads, result.stdout.splitlines())
+    assert all(case["frames"] > 0 for case in conversions.values())
+    assert conversions["processed_microphone"]["channel_map"] == [0]
+    assert 7_000 < conversions["processed_microphone"]["peak"] < 10_000
+    assert conversions["reference_channels_only"]["peak"] == 0
+    assert conversions["raw_stereo_right"]["peak"] > 1_000
+    assert routes == {
+        "physical_input": True,
+        "raw_requested": False,
+        "unknown_input": True,
+        "virtual_input": False,
+    }
 
 
 @pytest.mark.skipif(

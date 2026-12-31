@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Shared synthetic Qwen3 checkpoint helpers and assertions for native MLX
-// speculative decoding unit tests (dflash_draft_test and
-// cosyvoice3_dspark_test).
+// Shared synthetic checkpoint helpers and assertions for native MLX unit tests
+// (dflash_draft_test, cosyvoice3_dspark_test and the firered_tts3 tests).
 #pragma once
 
 #include <atomic>
@@ -23,6 +22,46 @@ inline void Require(bool condition, std::string_view message) {
     throw std::runtime_error(std::string(message));
   } else {
   }
+}
+
+template <typename ExceptionType, typename Fn>
+void RequireThrows(Fn &&fn, std::string_view label) {
+  bool threw = false;
+  try {
+    fn();
+  } catch (const ExceptionType &) {
+    threw = true;
+  }
+  Require(threw, std::string(label) + ": expected exception was not thrown");
+}
+
+inline float MaxAbsDiff(const mlx::core::array &a, const mlx::core::array &b) {
+  namespace mx = mlx::core;
+  if (a.shape() != b.shape()) {
+    throw std::runtime_error("shape mismatch");
+  } else {
+  }
+  mx::array diff = mx::max(mx::abs(
+      mx::subtract(mx::astype(a, mx::float32), mx::astype(b, mx::float32))));
+  return diff.item<float>();
+}
+
+inline void RequireClose(const mlx::core::array &actual,
+                         const mlx::core::array &expected, float atol,
+                         std::string_view label) {
+  const float diff = MaxAbsDiff(actual, expected);
+  Require(diff <= atol, std::string(label) + ": max abs diff " +
+                            std::to_string(diff) + " exceeds " +
+                            std::to_string(atol));
+}
+
+inline void RequireDiffAbove(const mlx::core::array &actual,
+                             const mlx::core::array &expected, float min_diff,
+                             std::string_view label) {
+  const float diff = MaxAbsDiff(actual, expected);
+  Require(diff > min_diff, std::string(label) + ": max abs diff " +
+                               std::to_string(diff) + " is not above " +
+                               std::to_string(min_diff));
 }
 
 inline std::string FormatTokens(const std::vector<int> &tokens) {
@@ -96,6 +135,16 @@ inline mlx::core::array NormWeights(std::mt19937 &rng, int size) {
     v = dist(rng);
   }
   return mlx::core::array(values.data(), {size}, mlx::core::float32);
+}
+
+// A linear layer's weight and bias, uniform within scale and scale / 4.
+inline void AddLinear(omni_common::WeightMap &weights, std::mt19937 &rng,
+                      const std::string &prefix, int out_features,
+                      int in_features, float scale) {
+  weights.emplace(prefix + ".weight",
+                  RandomMatrix(rng, {out_features, in_features}, scale));
+  weights.emplace(prefix + ".bias",
+                  RandomMatrix(rng, {out_features}, scale * 0.25f));
 }
 
 struct Qwen3LayerShape {

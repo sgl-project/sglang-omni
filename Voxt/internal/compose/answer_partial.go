@@ -9,46 +9,91 @@ import (
 // PartialField is the string value of key in a JSON object that may be
 // cut short, decoded as far as it goes ("" when the key has not come).
 func PartialField(obj, key string) string {
+	rest, ok := findPartialKeyValue(obj, key)
+	if !ok || !strings.HasPrefix(rest, `"`) {
+		return ""
+	}
+	return decodePartialString(rest[1:])
+}
+
+// PartialStringArray extracts string elements of an array field named key in a
+// JSON object that may still be streaming (cut short mid-array or mid-string).
+func PartialStringArray(raw, key string) []string {
+	rest, ok := findPartialKeyValue(raw, key)
+	if !ok || !strings.HasPrefix(rest, "[") {
+		return nil
+	}
+	s := rest[1:]
+	var out []string
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t\r\n,")
+		if len(s) == 0 || s[0] == ']' {
+			break
+		}
+		if s[0] != '"' {
+			break
+		}
+		val, consumed, closed := decodePartialStringAt(s[1:])
+		if val != "" {
+			out = append(out, val)
+		}
+		if !closed {
+			break
+		}
+		s = s[1+consumed:]
+	}
+	return out
+}
+
+// findPartialKeyValue locates an unescaped `"key"` followed by `:` and returns
+// the whitespace-trimmed remainder starting at the value.
+func findPartialKeyValue(obj, key string) (string, bool) {
 	k := `"` + key + `"`
 	i := strings.Index(obj, k)
 	for i >= 0 {
-		rest := strings.TrimLeft(obj[i+len(k):], " \t\r\n")
-		if strings.HasPrefix(rest, ":") {
-			rest = strings.TrimLeft(rest[1:], " \t\r\n")
-			if !strings.HasPrefix(rest, `"`) {
-				return ""
+		if i == 0 || obj[i-1] != '\\' {
+			rest := strings.TrimLeft(obj[i+len(k):], " \t\r\n")
+			if strings.HasPrefix(rest, ":") {
+				return strings.TrimLeft(rest[1:], " \t\r\n"), true
 			}
-			return decodePartialString(rest[1:])
 		}
 		next := strings.Index(obj[i+1:], k)
 		if next < 0 {
-			return ""
+			return "", false
 		}
 		i += 1 + next
 	}
-	return ""
+	return "", false
 }
 
 // decodePartialString decodes a JSON string's body up to its closing
 // quote or the end of s, dropping an escape cut in half.
 func decodePartialString(s string) string {
+	val, _, _ := decodePartialStringAt(s)
+	return val
+}
+
+// decodePartialStringAt decodes a JSON string body (after its opening quote)
+// and reports the decoded value, bytes consumed (including closing quote when
+// closed is true), and whether a closing quote was reached.
+func decodePartialStringAt(s string) (string, int, bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
 		case c == '"':
-			return b.String()
+			return b.String(), i + 1, true
 		case c != '\\':
 			r, n := utf8.DecodeRuneInString(s[i:])
 			if r == utf8.RuneError && n == 1 && !utf8.FullRuneInString(s[i:]) {
-				return b.String()
+				return b.String(), len(s), false
 			}
 			b.WriteString(s[i : i+n])
 			i += n
 			continue
 		}
 		if i+1 >= len(s) {
-			return b.String()
+			return b.String(), len(s), false
 		}
 		switch e := s[i+1]; e {
 		case 'n':
@@ -66,11 +111,11 @@ func decodePartialString(s string) string {
 				adv = 12
 			} else {
 				if i+6 > len(s) {
-					return b.String()
+					return b.String(), len(s), false
 				}
 				out = ""
 				if json.Unmarshal([]byte(`"`+s[i:i+6]+`"`), &out) == nil && strings.ContainsRune(out, utf8.RuneError) && i+12 > len(s) {
-					return b.String() // a pair's second half is still coming
+					return b.String(), len(s), false // a pair's second half is still coming
 				}
 				adv = 6
 			}
@@ -82,5 +127,5 @@ func decodePartialString(s string) string {
 		}
 		i += 2
 	}
-	return b.String()
+	return b.String(), len(s), false
 }

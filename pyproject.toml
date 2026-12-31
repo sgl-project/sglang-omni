@@ -61,15 +61,16 @@ dependencies = [
     "num2words==0.5.14",       # SherryOmni spoken numeral normalization
     "pandas",
     "tabulate",
-    "typer>=0.9.0",
+    "typer>=0.19.0",
     "openai==2.8.0",  # Match the pinned sglang stack
     "openai-harmony==0.0.4",
     "soundfile>=0.12.0",
     "mistral_common[audio]>=1.11.0",
     # /v1/realtime — server-side turn detection
     "silero-vad>=6.2.3,<6.3",  # note (0xtoward): silero-vad 6.3 tightened speech probabilities for the same threshold; cap until VAD thresholds and fixtures are recalibrated.
-    "onnxruntime-gpu>=1.17; sys_platform != 'darwin' or platform_machine != 'arm64'",  # CUDAExecutionProvider for the FP32 Smart Turn model
-    "onnxruntime>=1.17; sys_platform == 'darwin' and platform_machine == 'arm64'",  # CPUExecutionProvider on Apple Silicon
+    # Note (XXXXRT): before 1.29.0 the CPU AveragePool divides CAM++'s partial last window by the full kernel.
+    "onnxruntime-gpu>=1.29.0; sys_platform != 'darwin' or platform_machine != 'arm64'",  # CUDAExecutionProvider for the FP32 Smart Turn model
+    "onnxruntime>=1.29.0; sys_platform == 'darwin' and platform_machine == 'arm64'",  # CPUExecutionProvider on Apple Silicon
     "websockets>=12.0",       # FastAPI WebSocket library + example clients
     # Testing
     "pytest>=7.0.0",
@@ -122,6 +123,7 @@ index-echo-s2st = [
 ]
 
 fun-cosyvoice3 = [
+    "onnx>=1.18.0",
     "conformer==0.3.2",
     "HyperPyYAML==1.2.3",
     "pyworld==0.3.4",
@@ -139,7 +141,19 @@ minicpm-o = [
     "onnx>=1.18.0",
 ]
 
-haru = ["haru-speech==0.1.1"]
+# Codec source prerequisites are in docs/get_started/installation.md.
+moss-speech = [
+    "conformer==0.3.2",
+    "einops>=0.8.1",
+    "gdown==5.1.0",
+    "hyperpyyaml==1.2.3",
+    "lightning==2.6.5",
+    "matplotlib",
+    "pyworld==0.3.4",
+    "setuptools<80",  # pyworld imports pkg_resources.
+    "ruamel.yaml>=0.17.28,<0.19",  # HyperPyYAML's loader is incompatible with 0.19.
+    "wget==3.2",
+]
 
 # Drama 3 vocoder imports dac and audiotools. These stay out of the base
 # dependencies, so `uv pip install -e .` for other models is unchanged.
@@ -205,6 +219,7 @@ markers = [
 ]
 
 [tool.ruff.lint]
+external = ["OMNI"]
 exclude = ["tests/**"]
 select = [
     "ANN401",   # Disallow Any in function annotations

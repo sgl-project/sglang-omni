@@ -155,13 +155,13 @@ func cssColor(c uiColor) string { return fmt.Sprintf("#%02x%02x%02x%02x", c.R, c
 
 // transcriptResult shows a result (history, Try) in the main window's
 // preview and says whether it did; the view draws the plain text if not.
-// Part of historyActions and tryCardActions.
+// Part of historyActions and onboardingActions.
 // A transcription's preview sits on its card's transcript face.
 func (a *app) transcriptResult(c *uiContext, key, source string, transcript, streaming bool) bool {
 	t := c.Theme()
-	in := transcriptPreviewInput{key: key, source: source, font: settings.ResolveFont(a.prefs.Appearance.Font), size: t.FontSize, rightPadding: px(t, sp3-2), text: t.Text, link: t.Accent,
+	in := transcriptPreviewInput{key: key, source: source, font: settings.ResolveFont(a.prefs.Appearance.Font), size: t.FontSize, rightPadding: px(t, sp3-2), text: t.Text, link: tok(t).AccentInk,
 		background: sessionTextBackground(t, transcript), dark: t.Dark, streaming: streaming}
-	view := a.mainTranscript.place(c, a.win, in, px(t, 110), px(t, 510))
+	view := a.mainTranscript.place(c, a.win, in, px(t, 110), px(t, 510), 1)
 	if view.Valid() {
 		view.Margin(0, -in.rightPadding, 0, 0)
 	}

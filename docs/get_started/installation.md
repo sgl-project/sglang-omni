@@ -134,6 +134,8 @@ For heterogeneous NVIDIA deployments, make sure compatible providers are install
 
 To also install the separate precompiled cubin package, run `flashinfer install-cubin-wheel` after the JIT-cache installation above.
 
+For MOSS-Speech, follow the [codec installation and launch instructions](../cookbook/moss_speech.md#install-codec-dependencies).
+
 ## Next steps
 
 [Start the Qwen3-ASR server, send a request, and check the transcript](quickstart.md#install-and-start).

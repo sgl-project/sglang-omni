@@ -4,6 +4,7 @@
 import logging
 import threading
 from collections import OrderedDict, defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,8 @@ from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.kv_cache_dtype import configure_kv_cache_dtype
 from transformers import AutoProcessor, AutoTokenizer, PreTrainedTokenizerBase
 
+from sglang_omni.audio.vad import load_silero_stream
+from sglang_omni.models.minicpm_o.bootstrap import check_engine_dtype
 from sglang_omni.models.minicpm_o.components.audio_encoder import (
     AudioBatchKey,
     MiniCPMOAudioEncoder,
@@ -24,6 +27,7 @@ from sglang_omni.models.minicpm_o.components.audio_encoder import (
 from sglang_omni.models.minicpm_o.components.code2wav import (
     OUTPUT_SAMPLE_RATE,
     MiniCPMOCode2Wav,
+    default_reference_audio,
 )
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
@@ -45,7 +49,8 @@ from sglang_omni.models.minicpm_o.components.tts_runtime import (
 from sglang_omni.models.minicpm_o.config import CODE2WAV_DECODE_STREAM_PRIORITY
 from sglang_omni.models.minicpm_o.engine_builder import MiniCPMOThinkerEngineBuilder
 from sglang_omni.models.minicpm_o.hf_config import (
-    MiniCPMOConfig,
+    is_qwen3_5_moe_backbone,
+    load_checkpoint_config,
     register_minicpm_o_hf_config,
 )
 from sglang_omni.models.minicpm_o.native_config import (
@@ -56,6 +61,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
@@ -87,6 +93,8 @@ class PendingMelUnit:
     state: MiniCPMOPerceptionState
     mel_window: np.ndarray
     image_embeds: tuple[torch.Tensor, ...]
+    image_slice_tokens: tuple[tuple[int, ...], ...]
+    image_tgt_sizes: tuple[torch.Tensor, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,6 +103,8 @@ class PendingAudioUnit:
     state: MiniCPMOPerceptionState
     audio: StreamingAudioChunk
     image_embeds: tuple[torch.Tensor, ...]
+    image_slice_tokens: tuple[tuple[int, ...], ...]
+    image_tgt_sizes: tuple[torch.Tensor, ...]
 
 
 class PerceptionHooks(BatchedSessionHooks):
@@ -107,6 +117,8 @@ class PerceptionHooks(BatchedSessionHooks):
         image_encoder: MiniCPMOImageEncoder,
         mel_filter_bank: LogMelFilterBank,
         reference_cache_capacity: int,
+        downsample_mode: Literal["16x", "4x"] = "16x",
+        canvas_token_grid: bool = False,
     ) -> None:
         self.tokenizer = tokenizer
         self.processor = processor
@@ -115,6 +127,8 @@ class PerceptionHooks(BatchedSessionHooks):
         self.image_encoder = image_encoder
         self.mel_filter_bank = mel_filter_bank
         self.reference_cache_capacity = reference_cache_capacity
+        self.downsample_mode = downsample_mode
+        self.canvas_token_grid = canvas_token_grid
         self.reference_embeds_cache: OrderedDict[str, torch.Tensor] = OrderedDict()
         self.reference_cache_lock: threading.Lock = threading.Lock()
         self.states: dict[SessionIdentity, MiniCPMOPerceptionState] = {}
@@ -167,6 +181,7 @@ class PerceptionHooks(BatchedSessionHooks):
         return reference_embeds
 
     def open(self, session_identity: SessionIdentity, request: OmniRequest) -> None:
+        fc_mode = request.params.get("duplex_protocol") == "fc"
         self.states[session_identity] = MiniCPMOPerceptionState.open(
             tokenizer=self.tokenizer,
             processor=self.processor,
@@ -179,6 +194,12 @@ class PerceptionHooks(BatchedSessionHooks):
             max_slice_nums=request.params["max_slice_nums"],
             stack_frames=request.params["stack_frames"],
             mel_filter_bank=self.mel_filter_bank,
+            post_audio_prompt=(
+                request.params.get("post_audio_instructions") or "" if fc_mode else None
+            ),
+            fc_mode=fc_mode,
+            downsample_mode=self.downsample_mode,
+            canvas_token_grid=self.canvas_token_grid,
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
@@ -213,7 +234,9 @@ class PerceptionHooks(BatchedSessionHooks):
                         logger.warning(
                             f"Dropping unprocessable image of unit {chunk.seq}: {exc}"
                         )
-                image_embeds = state.encode_images(tuple(prepared_image_features))
+                image_embeds, image_slice_tokens = state.encode_images(
+                    tuple(prepared_image_features)
+                )
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 pending_mel_units.append(
                     PendingMelUnit(
@@ -221,6 +244,10 @@ class PerceptionHooks(BatchedSessionHooks):
                         state=state,
                         mel_window=state.prepare_audio(waveform),
                         image_embeds=image_embeds,
+                        image_slice_tokens=image_slice_tokens,
+                        image_tgt_sizes=tuple(
+                            prepared.tgt_sizes for prepared in prepared_image_features
+                        ),
                     )
                 )
         windows: dict[int, list[PendingMelUnit]] = defaultdict(list)
@@ -238,6 +265,8 @@ class PerceptionHooks(BatchedSessionHooks):
                         state=unit.state,
                         audio=unit.state.mel_chunk(window_log_mel),
                         image_embeds=unit.image_embeds,
+                        image_slice_tokens=unit.image_slice_tokens,
+                        image_tgt_sizes=unit.image_tgt_sizes,
                     )
                 )
         groups: dict[AudioBatchKey, list[PendingAudioUnit]] = defaultdict(list)
@@ -252,7 +281,10 @@ class PerceptionHooks(BatchedSessionHooks):
             ):
                 unit.state.finish_audio(audio_encoder_state)
                 unit.payload.data = unit.state.build_step_plan(
-                    audio_embeds, unit.image_embeds
+                    audio_embeds,
+                    unit.image_embeds,
+                    unit.image_slice_tokens,
+                    unit.image_tgt_sizes,
                 )
                 if unit.state.audio_chunk_index == 1:
                     unit.payload.data["silence_unit_plan"] = self.silence_unit_plan
@@ -277,6 +309,8 @@ class PerceptionHooks(BatchedSessionHooks):
                     max_slice_nums=1,
                     stack_frames=1,
                     mel_filter_bank=self.mel_filter_bank,
+                    downsample_mode=self.downsample_mode,
+                    canvas_token_grid=self.canvas_token_grid,
                 )
                 for _ in range(batch_size)
             ]
@@ -346,6 +380,7 @@ class SpeechHooks(BatchedSessionHooks):
             reference_audio=request.params.get("tts_reference_audio")
             or request.params.get("reference_audio")
             or self.reference_audio,
+            fc_mode=request.params.get("duplex_protocol") == "fc",
         )
         self.states[session_identity] = SpeechState(session_identity.id)
 
@@ -366,6 +401,7 @@ class SpeechHooks(BatchedSessionHooks):
         is_speech_cut: bool,
         eos: bool,
         is_partial_unit: bool = False,
+        tool_calls: Sequence[dict[str, object]] = (),
     ) -> None:
         chunk, context = append.chunk, append.context
         state = self.states[context.session_identity]
@@ -379,26 +415,33 @@ class SpeechHooks(BatchedSessionHooks):
         else:
             pass
         duration_ms = (len(pcm) // PCM16_BYTES_PER_SAMPLE) * 1000 / OUTPUT_SAMPLE_RATE
+        voice_payload = dict(
+            text=text,
+            pcm=pcm,
+            end_of_turn=end_of_turn,
+            is_listen=(
+                None
+                if chunk.eos and chunk.duration_ms == 0
+                else talker_result["is_listen"]
+            ),
+            model_end_of_turn=end_of_turn,
+            is_speech_cut=is_speech_cut,
+            is_partial_unit=is_partial_unit,
+            delegates=delegates,
+            tool_calls=list(tool_calls),
+        )
+        if talker_result.get("speak_probability") is not None:
+            # note (MayDomine): Forward the thinker's P(speak) for offline threshold sweeps; absent on the legacy path.
+            voice_payload["speak_probability"] = talker_result["speak_probability"]
+        else:
+            pass
         context.emit(
             TimedChunk(
                 "voice",
                 state.clock_ms,
                 duration_ms,
                 chunk.seq,
-                dict(
-                    text=text,
-                    pcm=pcm,
-                    end_of_turn=end_of_turn,
-                    is_listen=(
-                        None
-                        if chunk.eos and chunk.duration_ms == 0
-                        else talker_result["is_listen"]
-                    ),
-                    model_end_of_turn=end_of_turn,
-                    is_speech_cut=is_speech_cut,
-                    is_partial_unit=is_partial_unit,
-                    delegates=delegates,
-                ),
+                voice_payload,
                 eos=eos,
                 turn=state.turn,
             )
@@ -471,6 +514,7 @@ class SpeechHooks(BatchedSessionHooks):
                 end_of_turn=is_turn_end[index],
                 is_speech_cut=talker_result["is_speech_cut"],
                 eos=appends[index].chunk.eos,
+                tool_calls=talker_result.get("tool_calls") or [],
             )
             appends[index].payload.data = None
 
@@ -489,6 +533,9 @@ class SpeechHooks(BatchedSessionHooks):
                     codec_token_ids=appends[index].payload.data["codec_tokens"],
                     is_turn_start=appends[index].payload.data["speech_turn_start"],
                     end_of_turn=is_turn_end[index],
+                    has_chunk_eos=appends[index].payload.data.get(
+                        "has_chunk_eos", False
+                    ),
                 )
                 for index in speaking_indices
             ],
@@ -514,26 +561,46 @@ def create_perception_scheduler(
     reference_audio: str | None = None,
     max_open_sessions: int = DEFAULT_MAX_SESSIONS,
     batch_sessions: bool,
+    downsample_mode: Literal["16x", "4x"] = "16x",
 ) -> SessionScheduler:
+    if downsample_mode not in ("16x", "4x"):
+        raise ValueError(
+            f"downsample_mode must be '16x' or '4x', got {downsample_mode!r}"
+        )
+    else:
+        pass
     register_minicpm_o_hf_config()
     device = str(resolve_concrete_device(device, gpu_id))
     tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     encoder = MiniCPMOAudioEncoder(model_path, device=device, dtype=dtype)
-    image_encoder = MiniCPMOImageEncoder(model_path, device=device, dtype=dtype)
+    image_encoder = MiniCPMOImageEncoder(
+        model_path, device=device, dtype=dtype, downsample_mode=downsample_mode
+    )
     processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+    resolved_reference_audio = (
+        reference_audio
+        if reference_audio is not None
+        else default_reference_audio(str(resolve_model_path(model_path)))
+    )
+    if resolved_reference_audio is None:
+        raise FileNotFoundError(
+            "MiniCPM-o duplex speech needs reference audio: set reference_audio in the "
+            "config or add assets/HT_ref_audio.wav or assets/ref_audio_en.wav to the checkpoint"
+        )
+    else:
+        pass
     hooks = PerceptionHooks(
         tokenizer,
         processor,
         encoder,
-        reference_audio=Path(
-            reference_audio
-            or Path(resolve_model_path(model_path)) / "assets" / "HT_ref_audio.wav"
-        ).read_bytes(),
+        reference_audio=Path(resolved_reference_audio).read_bytes(),
         image_encoder=image_encoder,
         mel_filter_bank=LogMelFilterBank.from_feature_extractor(
             processor.audio_processor
         ),
         reference_cache_capacity=max_open_sessions,
+        downsample_mode=downsample_mode,
+        canvas_token_grid=bool(getattr(image_encoder, "emits_canvas_grid", False)),
     )
     # note (Junnan Li): The scheduler hands one call every ready session, so batches go up to the session limit.
     hooks.warm_up(max_open_sessions)
@@ -544,11 +611,21 @@ def create_perception_scheduler(
     )
 
 
+def load_speech_detector() -> None:
+    """Import silero-vad before the engine starts: the import leaves PyTorch one thread, which the first session would impose on a CPU engine."""
+    threads = torch.get_num_threads()
+    load_silero_stream()
+    torch.set_num_threads(threads)
+
+
 def create_thinker_scheduler(
     model_path: str,
     *,
     device: str | None = None,
     gpu_id: int | None = None,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    nccl_port: int | None = None,
     dtype: str = "bfloat16",
     server_args_overrides: dict[str, JsonValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
@@ -558,13 +635,23 @@ def create_thinker_scheduler(
     ] = DEFAULT_WINDOW_SETTINGS.sliding_window_mode,
     basic_window_high_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_high_tokens,
     basic_window_low_tokens: int = DEFAULT_WINDOW_SETTINGS.basic_window_low_tokens,
+    cut_strategy: Literal["kv_only", "replay"] = DEFAULT_WINDOW_SETTINGS.cut_strategy,
 ) -> OmniScheduler:
+    check_engine_dtype("thinker", (server_args_overrides or {}).get("dtype", dtype))
+    if current_platform.is_cpu():
+        load_speech_detector()
+    else:
+        pass
     builder = MiniCPMOThinkerEngineBuilder(
         window=MiniCPMODuplexWindow(
             sliding_window_mode=sliding_window_mode,
             basic_window_high_tokens=basic_window_high_tokens,
             basic_window_low_tokens=basic_window_low_tokens,
-        )
+            cut_strategy=cut_strategy,
+        ),
+        tp_rank=tp_rank,
+        tp_size=tp_size,
+        nccl_port=nccl_port,
     )
     if kv_cache_tokens is None:
         return builder.build(
@@ -576,9 +663,29 @@ def create_thinker_scheduler(
             total_gpu_memory_fraction=total_gpu_memory_fraction,
         )
     else:
-        text_config = MiniCPMOConfig.from_pretrained(model_path).get_text_config()
-        overrides = server_args_overrides or {}
         register_minicpm_o_hf_config()
+        checkpoint_config = load_checkpoint_config(model_path)
+        if is_qwen3_5_moe_backbone(checkpoint_config):
+            # note (0xtoward): SGLang's hybrid allocator sizes recurrent state and
+            # attention KV from mem_fraction_static; an explicit dense byte budget
+            # is rejected by the engine. Keep the fraction-based sizing.
+            logger.info(
+                "MiniCPM-o hybrid thinker sizes KV and recurrent state from "
+                f"total_gpu_memory_fraction={total_gpu_memory_fraction}; "
+                f"ignoring dense kv_cache_tokens={kv_cache_tokens}"
+            )
+            return builder.build(
+                model_path,
+                device=device,
+                gpu_id=gpu_id,
+                dtype=dtype,
+                server_args_overrides=server_args_overrides,
+                total_gpu_memory_fraction=total_gpu_memory_fraction,
+            )
+        else:
+            pass
+        text_config = checkpoint_config.get_text_config()
+        overrides = server_args_overrides or {}
         # note (0xtoward): SGLang's ModelConfig resolves the engine dtype and its aliases (auto, half, float), so the budget sizes the same elements the engine allocates.
         model_dtype = ModelConfig(model_path, dtype=overrides.get("dtype", dtype)).dtype
         cache_format = overrides.get("kv_cache_dtype", "auto")
@@ -596,10 +703,11 @@ def create_thinker_scheduler(
             is_dflash=False,
             speculative_draft_attention_backend=None,
         )
+        kv_heads_per_rank = max(1, text_config.num_key_value_heads // tp_size)
         kv_bytes_per_token = (
             2
             * text_config.num_hidden_layers
-            * text_config.num_key_value_heads
+            * kv_heads_per_rank
             * text_config.head_dim
             * cache_dtype.itemsize
         )
@@ -607,6 +715,7 @@ def create_thinker_scheduler(
         logger.info(
             f"MiniCPM-o thinker KV pool sized from max_sessions: "
             f"kv_cache_tokens={kv_cache_tokens} "
+            f"tp_size={tp_size} kv_heads_per_rank={kv_heads_per_rank} "
             f"kv_bytes_per_token={kv_bytes_per_token} "
             f"kv_cache_bytes={kv_cache_bytes} "
             f"total_gpu_memory_fraction={total_gpu_memory_fraction}"

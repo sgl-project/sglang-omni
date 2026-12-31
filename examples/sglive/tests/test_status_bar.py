@@ -15,11 +15,13 @@ from array import array
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
 from gateway import server
+from gateway.bar import image as bar_image
+from gateway.bar.colors import MIN_CONTRAST, BarTheme, bar_colors, contrast
 from gateway.bar.image import (
     BarFonts,
     draw_base,
@@ -153,6 +155,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             Phase.STOPPED,
             "■ Stopped (voice)",
         ),
+        (
+            [LOOK, CLICK, {"type": "stopped", "reason": "bar"}],
+            Phase.STOPPED,
+            "■ Stopped",
+        ),
         # Esc pressed for some other reason reaches the gateway as a stop too, with nothing to stop.
         (
             [
@@ -164,7 +171,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             "✓ Mail sent.",
         ),
         (
-            [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
+            [
+                LOOK,
+                {"type": "done", "answer": ""},
+                {"type": "ignored", "text": "嗯", "from_text": True},
+            ],
             Phase.IDLE,
             "Ignored: not a request",
         ),
@@ -264,7 +275,27 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     assert result.phase is Phase.FAILED
 
 
-def test_fast_task_completion_keeps_the_action_description() -> None:
+def test_the_chinese_bar_leaves_out_the_english_reason() -> None:
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "点发送", "route": "look"})
+    no_effect = bar.apply(
+        {
+            "type": "action_feedback",
+            "status": "no_effect",
+            "message": "The screen did not visibly change.",
+        }
+    )
+    assert no_effect.status == "屏幕未发生变化"
+
+
+@pytest.mark.parametrize(
+    "status, expected",
+    [("succeeded", "✓ open TextEdit"), ("uncertain", "Result unclear: open TextEdit")],
+)
+def test_fast_task_completion_keeps_the_action_result(
+    status: str, expected: str
+) -> None:
+    """The bar checked off a slow app even when the gateway could not verify it opened."""
     bar = Bar()
     bar.apply({"type": "task", "text": "open TextEdit", "route": "open_app"})
     action = {"action": "open_app", "name": "TextEdit"}
@@ -272,14 +303,10 @@ def test_fast_task_completion_keeps_the_action_description() -> None:
         bar.apply({"type": "action_started", "action": action}).status
         == "Preparing to open TextEdit"
     )
-    assert (
-        bar.apply({"type": "action", "action": action, "status": "succeeded"}).status
-        == "✓ open TextEdit"
-    )
-    assert (
-        bar.apply({"type": "done", "status": "completed", "answer": ""}).status
-        == "✓ open TextEdit"
-    )
+    view = bar.apply({"type": "action", "action": action, "status": status})
+    assert view.status == expected
+    done = {"type": "done", "status": "completed", "answer": ""}
+    assert bar.apply(done).status == expected
 
 
 def test_panel_is_interactive_until_the_model_locks_pointer_input() -> None:
@@ -354,6 +381,78 @@ def test_dragged_panel_position_survives_changes_in_display_size_and_origin() ->
     assert panel_anchor((-9999, 9999), size, target) == (0, 1)
 
 
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("routed", [False, True])
+def test_discarded_speech_leaves_the_idle_bar_as_it_was(
+    finished: bool, routed: bool
+) -> None:
+    bar = Bar()
+    before = bar.apply({"type": "session_state", "connected": True})
+    if finished:
+        bar.apply(LOOK)
+        before = bar.apply({"type": "done", "answer": "Sent."})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    if routed:
+        bar.apply({"type": "user_text", "text": "noise", "partial": True})
+        bar.apply({"type": "phase", "phase": "routing"})
+    after = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert after == replace(before, voice=after.voice)
+
+
+def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "user_text", "text": "open", "partial": True})
+    bar.apply({"type": "phase", "phase": "routing"})
+    view = bar.apply({"type": "speech_stopped"})
+    assert view.phase is Phase.WORKING
+    assert view.command == "open" and view.status == "Understanding your request…"
+
+
+def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> None:
+    bar = Bar()
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "action_started", "action": CLICK["action"]})
+    view = bar.apply({"type": "speech_stopped", "discarded": True})
+    assert view.phase is Phase.WORKING and view.status == "Preparing to click Send"
+
+
+@pytest.mark.parametrize("route", ["look", "press_key"])
+def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
+    route: str,
+) -> None:
+    bar = Bar()
+    ack = {
+        "type": "assistant_message",
+        "kind": "mic_check",
+        "requested": True,
+        "text": "I heard you.",
+    }
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    idle = bar.apply(ack)
+    assert idle.phase is Phase.IDLE and idle.brief == idle.status == ack["text"]
+    bar.apply({**LOOK, "route": route})
+    before = bar.apply({"type": "action_started", "action": CLICK["action"]})
+    bar.apply({"type": "speech_started"})
+    bar.apply({"type": "phase", "phase": "recognizing"})
+    bar.apply({"type": "speech_stopped"})
+    active = bar.apply(ack)
+    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.status == before.status
+    assert active.assistant_text == ack["text"]
+    update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
+    assert bar.apply(update).assistant_text == ack["text"]
+    result = bar.apply({"type": "done", "answer": "Seven"})
+    assert result.assistant_text == "Seven"
+    after = bar.apply(ack)
+    assert after.brief == ack["text"] and after.assistant_text == "Seven"
+
+
 def test_hearing_shows_over_the_work_it_interrupts_and_gives_way_again() -> None:
     bar = Bar()
     bar.apply(LOOK)
@@ -413,6 +512,28 @@ FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(1
 HEARD = BarView(
     voice="open the mail", status="Step 3 · click Send", phase=Phase.WORKING
 )
+
+
+@pytest.mark.parametrize(
+    "theme, accent", [("light", None), ("dark", "#3f94ec"), ("black", None)]
+)
+def test_working_label_contrasts_with_its_tinted_background(
+    monkeypatch: pytest.MonkeyPatch, theme: BarTheme, accent: str | None
+) -> None:
+    """The working label could be readable on the bar but too faint on its pill."""
+    colors = bar_colors(theme, accent)
+    monkeypatch.setattr(bar_image, "COLORS", colors)
+    monkeypatch.setitem(bar_image.PHASE_COLORS, Phase.WORKING, colors.accent)
+    with patch.object(ImageDraw.ImageDraw, "text", autospec=True) as text:
+        picture = draw_base(HEARD, 1.0, FONTS, controls=True)
+    label = next(call for call in text.call_args_list if call.args[2] == "WORKING")
+    background = "#" + bytes(picture.getpixel(label.args[1])[:3]).hex()
+    foreground = label.kwargs["fill"]
+    assert contrast(foreground, background) >= MIN_CONTRAST
+    if contrast(colors.accent, background) >= MIN_CONTRAST:
+        assert foreground == colors.accent
+    else:
+        pass
 
 
 def test_the_picture_has_soft_edges_and_nothing_around_its_shapes() -> None:
@@ -649,7 +770,8 @@ def test_windows_dynamic_bitmap_resize_releases_each_selected_gdi_object(
     assert sizes[-1] == (WIDTH, CARD_HEIGHT + GAP + BAR_HEIGHT)
     assert deleted == [101, 102, 103] and selected == [99]
     gdi.DeleteDC.assert_called_once()
-    user.ReleaseDC.assert_called_once()
+    # The window needs no device context of the screen, so none can leak.
+    user.GetDC.assert_not_called()
     user.SetForegroundWindow.assert_not_called()
     assert (
         user.SetWindowDisplayAffinity.call_args.args[1]
@@ -807,7 +929,7 @@ def test_the_gateway_tells_the_bar_everything_but_frames_and_audio(
     patch_all(monkeypatch, "session", "DESKTOP", True)
     pipe = Pipe()
     gateway = Gateway()
-    gateway.bar = BarProcess(Mock(stdin=pipe))
+    gateway.bar = BarProcess(Mock(stdin=pipe, poll=Mock(return_value=None)))
 
     async def run() -> None:
         await gateway.broadcast({"type": "frame", "jpeg": "AAAA"})
@@ -926,8 +1048,18 @@ def test_a_browser_with_a_window_of_its_own_gets_the_bar_and_takes_it_along(
     assert gateway.bar is None
     if is_started:
         start_bar.assert_called_once_with(
-            [sys.executable, "-m", bar_control.BAR_MODULE],
+            [
+                sys.executable,
+                "-m",
+                bar_control.BAR_MODULE,
+                "--bar-theme",
+                "dark",
+                *(["--bar-font", "serif"] if sys.platform == "darwin" else []),
+                "--controls",
+                *(["--cursor"] if sys.platform == "darwin" else []),
+            ],
             stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
             cwd=options.ROOT,
         )
         process.wait.assert_called_once()
@@ -1042,6 +1174,31 @@ def test_cursor_moves_on_supported_successful_action_result() -> None:
     assert malformed.cursor_point == (800, 400)
 
 
+def test_a_change_of_the_language_reaches_the_status_that_is_already_shown() -> None:
+    events = [
+        {"type": "task", "text": "Send it", "route": "look"},
+        {"type": "language", "language": "zh"},
+        {"type": "action_started", "action": CLICK["action"]},
+        {"type": "language", "language": "en"},
+        {"type": "language", "language": "zh"},
+        {"type": "done", "answer": ""},
+    ]
+    stream = io.BytesIO("".join(json.dumps(event) + "\n" for event in events).encode())
+    views: queue.Queue[BarView | None] = queue.Queue()
+    read_views(stream, views)
+    output = [views.get_nowait() for _ in range(views.qsize())]
+    assert [view and (view.status, view.chinese) for view in output] == [
+        ("Ready", False),
+        ("Looking at the screen…", False),
+        ("正在观察屏幕…", True),
+        ("准备 点击 Send", True),
+        ("Preparing to click Send", False),
+        ("准备 点击 Send", True),
+        ("✓ 已完成", True),
+        None,
+    ]
+
+
 def test_reading_keeps_each_press_event_and_does_not_replay_it_on_status_change() -> (
     None
 ):
@@ -1131,7 +1288,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
         "Understanding your request…",
     )
     ignored = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert (ignored.phase, ignored.status) == (Phase.IDLE, "Ignored: not a request")
+    assert (ignored.phase, ignored.status) == (failed.phase, failed.status)
 
     bar.apply(LOOK)
     bar.apply({"type": "confirm_request", "action": CLICK["action"]})
@@ -1139,7 +1296,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
     assert aborted.phase is Phase.FAILED and not aborted.confirming
     assert not bar.is_looking
     after_abort = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert after_abort.phase is Phase.IDLE
+    assert (after_abort.phase, after_abort.status) == (aborted.phase, aborted.status)
 
 
 @pytest.mark.parametrize(
@@ -1212,7 +1369,7 @@ def test_pending_question_survives_phase_and_ignored_until_terminal_ignored(
     assert ended.assistant_kind is None and not bar.is_looking
 
 
-def test_terminal_ignored_clears_progress_subtitle() -> None:
+def test_terminal_ignored_ends_the_task() -> None:
     bar = Bar(chinese=True)
     bar.apply(LOOK)
     bar.apply({"type": "assistant_message", "kind": "progress", "text": "正在观察"})

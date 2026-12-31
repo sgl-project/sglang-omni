@@ -44,7 +44,7 @@ def comparable_app_name(name: str) -> str:
 
 
 def find_app_by_display_name(name: str) -> str | None:
-    """Return a unique foreground app, or None when lookup is uncertain."""
+    """Return the only app with this name, or None when lookup is uncertain."""
     if not name:
         return None
 
@@ -62,6 +62,7 @@ def find_app_by_display_name(name: str) -> str | None:
         )
         manager = Foundation.NSFileManager.defaultManager()
         matches = set()
+        agents = set()
         try:
             for root in roots:
                 try:
@@ -100,7 +101,7 @@ def find_app_by_display_name(name: str) -> str | None:
                         executable = bundle.executablePath()
                         info = bundle.infoDictionary() or {}
                         # Some apps store these flags as text, so NO and 0 are truthy.
-                        is_background = any(
+                        has_no_dock_icon, is_background = (
                             str(info.get(flag)).casefold() in ("1", "true", "yes")
                             for flag in ("LSUIElement", "LSBackgroundOnly")
                         )
@@ -111,10 +112,13 @@ def find_app_by_display_name(name: str) -> str | None:
                             or not os.access(executable, os.X_OK)
                         ):
                             continue
-                        matches.add(resolved)
+                        # Time Machine, Screenshot and System Information set LSUIElement.
+                        (agents if has_no_dock_icon else matches).add(resolved)
         except (OSError, ValueError, UnicodeError):
             # An incomplete scan cannot establish uniqueness safely.
             return None
         if time.monotonic() >= deadline:
             return None
-        return next(iter(matches)) if len(matches) == 1 else None
+        # An app without a Dock icon is opened only when no other app has the name.
+        found = matches or agents
+        return next(iter(found)) if len(found) == 1 else None

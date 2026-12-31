@@ -19,6 +19,9 @@ type clickScreen struct {
 	no     bool     // the user's answer
 	press  Result
 	broken error // the watch does not run
+
+	presses []proto.ScreenPressed // of a page
+	asked   string                // the last question
 }
 
 func (s *clickScreen) step(name string) {
@@ -40,11 +43,18 @@ func (s *clickScreen) Target(_ context.Context, view string, control int) proto.
 	if view != "v1" || control != 3 {
 		return proto.ScreenTargetResult{Result: proto.ScreenViewChanged, Message: "Another window."}
 	}
-	return proto.ScreenTargetResult{Target: "t1", Labels: s.labels}
+	return proto.ScreenTargetResult{Target: "t1", Labels: s.labels, Presses: s.presses}
 }
 
-func (s *clickScreen) Confirm(ctx context.Context, label string) bool {
-	s.step("confirm " + label)
+func (s *clickScreen) Confirm(ctx context.Context, about Question) bool {
+	s.asked = about.What
+	if about.Unnamed {
+		s.asked += " without a name"
+	}
+	if about.Checkout {
+		s.asked += " on a checkout page"
+	}
+	s.step("confirm " + s.asked)
 	return !s.no && ctx.Err() == nil
 }
 

@@ -32,8 +32,8 @@ func onboardingView(c *ui.Context, state onboardingViewState, actions onboarding
 	ui.DialogBase(c.Key("onboarding"), &local.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.35))
 		dw, dh := onboardingDialogSize(t, w, h)
-		panel.Width(dw).Height(dh).Radius(px(t, radiusCard)).Background(k.Bg).Border(1, k.Line).
-			Shadow(0, 16, 40, 0, ui.RGBA(0, 0, 0, 0.3)).Label(i18n.T("Set up Voxt"))
+		panel.Width(dw).Height(dh).Radius(px(t, radiusCard)).Background(k.Bg).Border(hairline, k.PopLine).
+			Shadow(0, 16, 40, 0, k.Shade(.6)).Label(i18n.T("Set up Voxt"))
 		ui.Column(c).Fill().Children(func() {
 			obHeader(c, state, actions)
 			ui.Scroll(c.Key("ob-scroll-" + strconv.Itoa(state.Step))).Grow(1).MinHeight(0).Children(func() {
@@ -53,7 +53,7 @@ func onboardingView(c *ui.Context, state onboardingViewState, actions onboarding
 					}
 				})
 			})
-			ui.Box(c).Height(1).Background(k.Line)
+			ui.Box(c).Height(1).BorderWidth(hairline, 0, 0, 0).BorderColor(k.Line)
 			obFooter(c, state, actions)
 		})
 	})
@@ -143,14 +143,14 @@ func obHeader(c *ui.Context, state onboardingViewState, actions onboardingAction
 				})
 			}
 		})
-		if iconButton(c.Key("ob-close"), icons.Close, i18n.T("Close guide")).Tooltip(i18n.T("Close guide (Settings → General opens it again)")).Clicked() {
+		if iconButton(c.Key("ob-close"), icons.Close, i18n.T("Close guide")).Tooltip(i18n.T("Close guide (Settings › General opens it again)")).Clicked() {
 			actions.closeOnboarding()
 		}
 	})
 	fraction := float32(state.Step+1) / float32(len(state.StepTitles))
 	ui.Box(c).Height(2).Draw(func(painter *ui.Painter, rect ui.Rect) {
 		painter.Fill(rect, k.Line, 0)
-		painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: rect.W * fraction, H: rect.H}, k.Ink, 0)
+		painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: rect.W * fraction, H: rect.H}, k.Accent, 0)
 	})
 }
 
@@ -220,7 +220,7 @@ func obFooter(c *ui.Context, state onboardingViewState, actions onboardingAction
 				actions.finishOnboarding("/home")
 			}
 		case "welcome":
-			if ghostButton(c.Key("ob-later"), i18n.T("Set up later")).Tooltip(i18n.T("Close guide (Settings → General opens it again)")).Clicked() {
+			if ghostButton(c.Key("ob-later"), i18n.T("Set up later")).Tooltip(i18n.T("Close guide (Settings › General opens it again)")).Clicked() {
 				actions.closeOnboarding()
 			}
 			if primaryButton(c.Key("ob-next"), footer.ContinueLabel).Clicked() {
