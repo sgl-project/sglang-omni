@@ -1,6 +1,8 @@
 package main
 
 import (
+	"strings"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -11,6 +13,7 @@ type answerInputPreview struct {
 	Label  string
 	Text   string
 	Image  *boxBitmap
+	File   *boxTextSegment // a file of the Rewrite card, its text in Text
 	Width  int
 	Height int
 	Chars  int
@@ -31,24 +34,37 @@ func answerInputPreviews(snapshot session.Snapshot, box *rewriteBox) []answerInp
 		}
 		return nil
 	}
-	boxOwned := snapshot.ImageHint == "box" && box != nil && (snapshot.ID == box.session || snapshot.ID == box.sending)
+	owned := box != nil && snapshot.ID != "" && (snapshot.ID == box.session || snapshot.ID == box.sending)
 	automatic := snapshot.ImageHint != "" && snapshot.ImageHint == snapshot.ImagePreviewKind && len(snapshot.ImagePreview) > 0
 	var previews []answerInputPreview
 	if snapshot.Selection != "" {
 		previews = append(previews, answerTextPreview(snapshot.Selection, i18n.T("Selected text")))
 	}
-	if snapshot.Typed != "" {
-		previews = append(previews, answerTextPreview(snapshot.Typed, i18n.T("Text")))
+	var files []answerInputPreview
+	if owned {
+		for _, file := range box.sentFiles() {
+			preview := answerTextPreview(file.Text, file.Source)
+			preview.File = &file
+			files = append(files, preview)
+		}
 	}
-	if boxOwned {
-		for index, bitmap := range box.thumbs {
+	if typed := withoutFiles(snapshot.Typed, files); typed != "" {
+		previews = append(previews, answerTextPreview(typed, i18n.T("Text")))
+	}
+	if owned && snapshot.ImageHint == "box" {
+		sent := box.turn().pictures
+		for index, bitmap := range sent.thumbs {
+			if bitmap == nil {
+				continue // a page is in its file's card
+			}
 			info := boxImageInfo{Source: i18n.T("Pasted image")}
-			if index < len(box.imageInfo) {
-				info = box.imageInfo[index]
+			if index < len(sent.info) {
+				info = sent.info[index]
 			}
 			previews = append(previews, answerInputPreview{Label: info.Source, Image: bitmap, Width: info.Width, Height: info.Height})
 		}
 	}
+	previews = append(previews, files...)
 	if automatic {
 		bitmap, _ := decodeBoxBitmap(snapshot.ImagePreview)
 		label := i18n.T("Copied image")
@@ -59,6 +75,17 @@ func answerInputPreviews(snapshot session.Snapshot, box *rewriteBox) []answerInp
 		previews = append(previews, answerInputPreview{Label: label, Image: bitmap, Width: info.Width, Height: info.Height})
 	}
 	return previews
+}
+
+// withoutFiles is what a turn sent, without the text of its files: they show
+// as their cards.
+func withoutFiles(text string, files []answerInputPreview) string {
+	for _, preview := range files {
+		if preview.File != nil {
+			text = strings.Replace(text, strings.TrimSpace(boxContent([]boxTextSegment{*preview.File}, "")), "", 1)
+		}
+	}
+	return strings.TrimSpace(text)
 }
 
 func sessionCardInputs(previews []answerInputPreview) []sessionCardInput {

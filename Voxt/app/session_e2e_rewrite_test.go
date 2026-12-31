@@ -22,7 +22,7 @@ import (
 func TestRewriteAnswerFollowUp(t *testing.T) {
 	chat := &fakeChat{texts: []string{`{"title":"Late","content":"Sorry, I am running late."}`, "Running late."}}
 	set, keys, tr := fileSetup(t, "write that I am late", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, "readonly,"+ev, set, keys)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
 	if a.sess.Result != "Sorry, I am running late." || a.sess.Title != "Late" || !a.answer.open || a.answer.title != "Late" || len(a.answer.turns) != 1 {
@@ -45,7 +45,7 @@ func TestRewriteAnswerFollowUp(t *testing.T) {
 	// At least 400 ms recorded, over the shortest recording kept: the
 	// fake helper sends a level before each 100 ms frame.
 	a.pump("the follow-up's audio", func() bool { return len(a.sess.Levels) >= 5 })
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+	a.boxSend()
 	a.pump("the follow-up's end", func() bool { return a.sess.State.Ended() && a.answer.text == "Running late." })
 	if a.answer.text != "Running late." || len(a.answer.turns) != 2 || !a.answer.open || !a.answer.conversation || len(a.pasted()) != 0 {
 		t.Errorf("card %+v", a.answer)
@@ -94,7 +94,7 @@ func TestSwitchToAskOpensTheBox(t *testing.T) {
 	if !a.box.open || a.box.session != a.sess.ID || a.box.target.BundleID != a.sess.Target.BundleID || a.sess.State != session.Recording {
 		t.Fatalf("after the switch: %s, box %+v", a.sess.State, a.box)
 	}
-	press("rewrite/0")
+	a.boxSend()
 	a.pump("the answer", func() bool { return a.sess.State.Ended() && a.answer.open })
 	if a.sess.State != session.Done || a.answer.text != "Sorry, I am running late." || a.sess.StartKind != store.KindTranscribe {
 		t.Errorf("end %s %q, answer %q", a.sess.State, a.sess.Result, a.answer.text)
@@ -140,6 +140,7 @@ func TestStrictShortcuts(t *testing.T) {
 			}
 			press("rewrite/0")
 			a.pump("the stop", func() bool { return a.sess.State != session.Recording })
+			a.boxSend()
 			a.pump("the end", func() bool { return a.sess.State.Ended() })
 			if a.sess.State != session.Done || a.sess.Kind != store.KindRewrite {
 				t.Errorf("end %s %s", a.sess.Kind, a.sess.State)

@@ -21,6 +21,7 @@ type boxShare struct {
 	changed                  chan struct{}
 	review                   chan struct{}
 	reviewApproved           bool
+	sent                     bool
 }
 
 func (b *boxShare) store(text string, images [][]byte) {
@@ -68,6 +69,7 @@ func (b *boxShare) reset() {
 	defer b.mu.Unlock()
 	b.text, b.images, b.err = "", nil, nil
 	b.review, b.reviewApproved = nil, false
+	b.sent = false
 	b.signalLocked()
 }
 
@@ -76,6 +78,22 @@ func (b *boxShare) clearReview() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.review, b.reviewApproved = nil, false
+}
+
+// approveSend is the user's send of what is being said.
+func (b *boxShare) approveSend() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.sent = true
+}
+
+// takeSend says whether it was sent, once (Config.BoxSent).
+func (b *boxShare) takeSend() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sent := b.sent
+	b.sent = false
+	return sent
 }
 
 // waitForReview holds an automatic window image's request until the user

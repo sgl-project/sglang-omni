@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -42,6 +43,34 @@ func TestAskDraftSurvivesRestartWithHistory(t *testing.T) {
 	a.boxIn(textEditApp)
 	if a.box.text != "Unsaved question" || len(a.box.images) != 1 {
 		t.Fatal("the draft should stay in memory when history is off")
+	}
+}
+
+// Voxt quits while a question is on its way: the question, its picture and
+// what was typed after it are in the draft of the next start.
+func TestQuitKeepsTheTurnBeingSent(t *testing.T) {
+	dir := t.TempDir()
+	jpeg := boxJPEG(t)
+	chat := &fakeChat{text: "unused", delay: 10 * time.Second}
+	t.Run("quit", func(t *testing.T) {
+		set, keys, _ := fileSetup(t, "", chat)
+		a := newSessionAppIn(t, dir, "", func(s *settings.Settings) {
+			set(s)
+			s.Privacy.KeepHistory = true
+		}, keys)
+		a.boxIn(textEditApp)
+		a.box.text = "Asked"
+		a.boxAttach(jpeg)
+		a.boxSendNow()
+		a.pump("the request", func() bool { return a.boxSent() && len(chat.requests()) == 1 })
+		a.typeNextInCard("next")
+		a.quit()
+	})
+	a := newSessionAppIn(t, dir, "", func(s *settings.Settings) { s.Privacy.KeepHistory = true }, nil)
+	a.loadAskDraft()
+	a.pump("the saved draft", func() bool { return a.askDraft.Text != "" })
+	if a.askDraft.Text != "Asked\nnext" || len(a.askDraft.Images) != 1 || !bytes.Equal(a.askDraft.Images[0], jpeg) {
+		t.Errorf("the draft has %q and %d pictures", a.askDraft.Text, len(a.askDraft.Images))
 	}
 }
 

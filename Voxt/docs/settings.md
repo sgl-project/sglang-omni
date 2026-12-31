@@ -157,7 +157,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `privacy.keepAudio` | bool | `false` | | Keep recordings in History. Long dictations can use a private temporary file during capture regardless of this setting. With History on, failed or cancelled recordings are still kept for seven days for Retry. |
 | `privacy.logText` | bool | `false` | About → Include what you said in the logs |
 | `privacy.sendWindow` | bool | `false` | Deprecated and ignored. No feature captures or attaches a window screenshot automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
-| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. Rewrite never reads the clipboard automatically; only a composer paste or drop attaches an image | No effect; kept for older settings documents |
+| `privacy.sendClipboardImage` | bool | `false` | Deprecated and ignored. The Rewrite card always takes the clipboard's text, picture or files as it opens, and its cross takes it out | No effect; kept for older settings documents |
 | `privacy.sendClipboardImageWithSelection` | bool | `false` | Deprecated and ignored. A selection's image is not attached to a Rewrite automatically | No effect; kept for older settings documents |
 | `privacy.historyAccess` | bool | `false` | | Let programs on this Mac read the history ([history-access.md](history-access.md)) |
 | `privacy.historySelection` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back. It also includes the text you selected |
@@ -367,7 +367,7 @@ And their own fields:
 | `features.rewrite.cleanup` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `features.rewrite.polishInstruction` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `features.cardSizes` | object, string → integer | `{}` | `transcribe`/`translate`/`rewrite` → `0` small, `1` medium, `2` large, `3` fill (the available work-area width) | In this file only: the size a card opens at until its edges are dragged |
-| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` → the answer card's width and height in points, as its edges were dragged; picking a size on the feature's page clears it | Dragging the answer card's edges or corners |
+| `features.cardFrames` | object, string → `{w, h}` | `{}` | `transcribe`/`translate`/`rewrite` and `recording` → the card's or the recording bar's width and height in points, as its edges were dragged; the four have one width, the first of `transcribe`, `recording`, `translate`, `rewrite`; one with a size in `features.cardSizes` keeps its own | Dragging the answer card's edges or corners |
 
 ### Meetings (Settings → Meetings)
 
@@ -520,12 +520,8 @@ Voxt writes these itself. Do not edit them; they are listed so that every field 
 | `setup.done` | bool | The setup guide is finished |
 | `setup.openingSeen` | string | The major version whose opening has played |
 | `setup.tried` | bool | Legacy flag for Home's removed Try area; old settings still load, and new behavior ignores it |
-| `setup.rewriteBoxOpens` | integer | Successful Rewrite input-box opens, capped at three for the first-use tip |
-| `setup.rewriteBoxTipDismissed` | bool | Got it dismissed the Rewrite input-box tip for good |
 | `setup.sessionSwitchTotal` | integer | Every session switch the user makes (a shortcut, a session on the card, or a new session); stays on this Mac |
 | `setup.sessionReturns` | integer | Session switches that came back to a session with a card; stays on this Mac |
-| `setup.tabHintRecordings` | integer | Recordings whose pill showed "Tab to switch mode", capped at five: the hint stops after them |
-| `setup.tabHintSwitches` | integer | Mode switches while the Tab hint was being learnt, capped at two: the hint stops after them |
 | `setup.picksHoldOnce` | bool | `features.translate.target` no longer holds a language an older version saved from a card or the bar |
 | `setup.systemAudio` | string | System Audio Recording as Voxt last found it, as no call reads it: `""` before Voxt asked, `"granted"` or `"denied"` from the helper's self-test, `"asked"` when the test could not tell |
 | `updates.lastCheck` | string (RFC 3339 time) or absent | When the last update check succeeded |

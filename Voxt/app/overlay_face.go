@@ -130,7 +130,7 @@ type pillLook struct {
 // that the size the user dragged the bar to leaves.
 func linesRoom(pill *sessionPillViewState, w, h int) (float32, float32) {
 	lines := layout.LinesMax
-	if pill.Frame.W > 0 {
+	if pill.Frame.W > 0 || pill.Frame.H > 0 {
 		lines = (h-layout.LinesHeight(0))/layout.LineH + 1
 	}
 	return linesWrap(w), float32(lines * layout.LineH)

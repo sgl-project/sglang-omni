@@ -109,7 +109,7 @@ func TestBoxSelectionUsesCollapsibleTextBlock(t *testing.T) {
 func TestBoxLongSingleLineFileShowsBoundedText(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true}
-	a.boxAddFileText(strings.Repeat("word ", 4000), "long.txt")
+	addBoxFile(a, strings.Repeat("word ", 4000), "long.txt")
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	longest := func() int {
 		frames(tt)
@@ -119,12 +119,12 @@ func TestBoxLongSingleLineFileShowsBoundedText(t *testing.T) {
 		}
 		return longest
 	}
-	if got := longest(); got > boxTextCollapseChars+1 || !has(tt, "Show all") {
-		t.Fatalf("collapsed file block laid out %d characters (Show all %v)", got, has(tt, "Show all"))
+	if got := longest(); got > boxTextCollapseChars+1 || !has(tt, "TXT, 20000 characters") {
+		t.Fatalf("the file's card laid out %d characters", got)
 	}
-	click(t, tt, "Show all")
+	click(t, tt, "Preview long.txt")
 	if got := longest(); got > boxTextShownChars+1 {
-		t.Fatalf("expanded file block laid out %d characters", got)
+		t.Fatalf("the file's text laid out %d characters", got)
 	}
 }
 
@@ -159,8 +159,6 @@ func TestBoxShortSelectionCanBeRemoved(t *testing.T) {
 		snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: selection})
 		tt := hudTester(a.boxView, boxWinW, boxWinH)
 		frames(tt)
-		click(t, tt, "More") // the selection is taken out from the header's ⋯
-		frames(tt)
 		click(t, tt, "Remove selected text")
 		frames(tt)
 		if !a.box.selectionSuppressed || a.boxViewState().Selection != "" {
@@ -183,9 +181,9 @@ func TestBoxTwoPastedBlocksKeepTrailingEditorVisible(t *testing.T) {
 	}
 }
 
-func TestBoxLimitStaysVisibleWithEarlierInputs(t *testing.T) {
+func TestBoxPicturesStayVisibleWithEarlierInputs(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, focusText: true, session: "v1", limit: true}
+	a.box = rewriteBox{open: true, shown: true, focusText: true, session: "v1"}
 	a.boxPasteText("first\nsecond\nthird\nfourth")
 	a.boxPasteText("fifth\nsixth\nseventh\neighth")
 	a.box.thumbs = []*ui.Bitmap{shotBitmap(t), shotBitmap(t), shotBitmap(t), shotBitmap(t)}
@@ -194,9 +192,9 @@ func TestBoxLimitStaysVisibleWithEarlierInputs(t *testing.T) {
 	tt := hudTester(a.boxView, boxWinW, boxWinH)
 	frames(tt)
 	editor, editorOK := tt.Find("More text for the rewrite")
-	limit, limitOK := tt.Find("At most 4 images")
-	if !editorOK || !limitOK || limit.Y < 0 || limit.Y+limit.H > editor.Y {
-		t.Fatalf("the image limit is clipped: limit %+v (present %v), editor %+v (present %v)", limit, limitOK, editor, editorOK)
+	cross, crossOK := tt.Find("Remove this image")
+	if !editorOK || !crossOK || cross.Y < 0 || cross.Y+cross.H > editor.Y {
+		t.Fatalf("the pictures are clipped: cross %+v (present %v), editor %+v (present %v)", cross, crossOK, editor, editorOK)
 	}
 }
 
@@ -249,9 +247,9 @@ func TestBoxWindowPreviewStaysVisibleUntilConfirmed(t *testing.T) {
 	}
 }
 
-// VX-141: the Rewrite shortcut's stop sends without another Enter, and
-// does not capture or attach the target window automatically.
-func TestBoxShortcutStopSendsWithoutAutomaticImage(t *testing.T) {
+// The send after the Rewrite shortcut's stop needs one Enter, and does not
+// capture or attach the target window automatically.
+func TestBoxSendAfterShortcutStopHasNoAutomaticImage(t *testing.T) {
 	chat := &fakeChat{}
 	chat.set("Shorter.", 0)
 	set, keys, _ := fileSetup(t, "make it shorter", chat)
@@ -262,8 +260,10 @@ func TestBoxShortcutStopSendsWithoutAutomaticImage(t *testing.T) {
 	}, keys)
 	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
 	a.speak()
-	a.postQueue(func() { a.boxShortcutSend(a.box.target) })
-	a.pump("the request, with no second Enter", func() bool { return len(chat.requests()) > 0 })
+	a.postQueue(func() { a.boxShortcutStop(a.box.target) })
+	a.pump("the words", func() bool { return a.box.held != "" })
+	a.postQueue(a.boxSend)
+	a.pump("the request, with one Enter", func() bool { return len(chat.requests()) > 0 })
 	imgs, _ := chat.requests()[0]["images"].([][]byte)
 	if len(imgs) != 0 {
 		t.Fatalf("automatic images sent with the shortcut: %d", len(imgs))
@@ -507,60 +507,13 @@ func TestBoxLongPasteUsesTheCaretAndKeepsTextEditable(t *testing.T) {
 	}
 }
 
-func TestBoxPasteTextRejectsOversize(t *testing.T) {
+// There is no limit of Voxt's on a paste.
+func TestBoxTakesAPasteOfAnySize(t *testing.T) {
 	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true}
-	if a.boxPasteText(strings.Repeat("x", (32<<20)+1)) {
-		t.Fatal("the oversized paste was accepted")
-	}
-	if a.box.err == "" || len(a.box.textSegments) != 0 || a.box.text != "" {
-		t.Fatalf("oversized text reached the box: err %q, segments %d, editor %d", a.box.err, len(a.box.textSegments), len(a.box.text))
-	}
-}
-
-func TestBoxOversizePasteKeepsTrailingEditorText(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.box = rewriteBox{open: true, shown: true, focusText: true}
-	tt := hudTester(a.boxView, boxWinW, boxWinH)
-	frames(tt)
-	tt.Type("hello")
-	tt.SetClipboardData(transfer.TextData(strings.Repeat("x", (32<<20)+1)))
-	tt.Command("paste")
-	frames(tt)
-	if got := a.boxTextContent(); got != "hello" {
-		t.Fatalf("the rejected paste changed the editor to %q", got)
-	}
-	if a.box.err == "" {
-		t.Fatal("the rejected paste has no error")
-	}
-}
-
-func TestBoxOversizePasteKeepsExistingText(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		index int
-	}{
-		{name: "trailing editor", index: -1},
-		{name: "earlier typed segment", index: 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, _, _ := newTestApp(t)
-			a.box = rewriteBox{open: true, shown: true, text: "hello"}
-			if tc.index == 0 {
-				a.boxPasteText("one\ntwo\nthree\nfour")
-				a.boxRemoveText(1)
-			}
-			before := a.boxTextContent()
-			if a.boxPasteTextAt(tc.index, strings.Repeat("x", (32<<20)+1), 0, 0) {
-				t.Fatal("the oversized paste was accepted")
-			}
-			if got := a.boxTextContent(); got != before {
-				t.Fatalf("the rejected paste changed %q to %q", before, got)
-			}
-			if a.box.err == "" {
-				t.Fatal("the rejected paste has no error")
-			}
-		})
+	a.box = rewriteBox{open: true, shown: true, text: "hello"}
+	long := strings.Repeat("x", (32<<20)+1)
+	if !a.boxPasteTextAt(-1, long, 0, 0) || a.box.err != "" || !strings.Contains(a.boxTextContent(), long) {
+		t.Fatalf("a paste over 32 MB: error %q, %d bytes kept", a.box.err, len(a.boxTextContent()))
 	}
 }
 
@@ -634,8 +587,6 @@ func TestAutomaticInputsCanBeRemoved(t *testing.T) {
 	if len(a.boxViewState().Thumbnails) != 0 {
 		t.Fatal("the automatic image survived removal")
 	}
-	click(t, tt, "More") // the selection is taken out from the header's ⋯
-	frames(tt)
 	click(t, tt, "Remove selected text")
 	frames(tt)
 	if a.boxViewState().Selection != "" {

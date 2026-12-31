@@ -139,7 +139,7 @@ func TestRewriteCardThinkingLevel(t *testing.T) {
 	set, keys, tr := fileSetup(t, "summarize", chat)
 	keys.LLMModel = fakeLLMModel
 	keys.LLMModel.ID = "deepseek"
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) { set(s); s.Features.Rewrite.ShowCard = true }, keys)
 	a.pump("the first answer", func() bool { return a.sess.State.Ended() })
 	a.updateSettings(func(s *settings.Settings) { s.Providers.LLM = []settings.Provider{{ID: "deepseek"}} })
