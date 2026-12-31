@@ -1995,7 +1995,12 @@ def build_realtime_deployment(
         params: dict[str, object] = {
             "instructions": session.get("instructions") or default_instructions,
             **sampling,
-            "fc_include_reference_audio": config.fc_include_reference_audio,
+            **(
+                {"fc_include_reference_audio": False}
+                if sampling.get("duplex_protocol") == "fc"
+                and not config.fc_include_reference_audio
+                else {}
+            ),
             **{
                 field: reference.data
                 for field in ("reference_audio", "tts_reference_audio")

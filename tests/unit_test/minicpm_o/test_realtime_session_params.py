@@ -959,6 +959,16 @@ async def test_session_stack_frames_reach_perception() -> None:
 
 
 @pytest.mark.asyncio
+async def test_fc_prompt_audio_override_is_local_to_fc_sessions() -> None:
+    config = MiniCPMODuplexPipelineConfig(
+        model_path="unused", fc_include_reference_audio=False
+    )
+    params = await open_session_params(config, {"sampling": {"duplex_protocol": "fc"}})
+    assert params["fc_include_reference_audio"] is False
+    assert "fc_include_reference_audio" not in await open_session_params(config, {})
+
+
+@pytest.mark.asyncio
 async def test_session_overrides_stay_local_to_the_session() -> None:
     config = MiniCPMODuplexPipelineConfig(
         model_path="unused",
