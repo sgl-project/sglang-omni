@@ -20,6 +20,8 @@ const navGroupGap = 8
 // railWidth is the icon rail's width, DIPs at 100 %.
 const railWidth = 52
 
+const sidebarToggleWidth = 28
+
 // navLocalUI is the sidebar's interface-local state: the choice, the
 // rail's popover, what the view measures and the drag of the width.
 type navLocalUI struct {
@@ -74,15 +76,34 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	local.rail = rail
 	if rail {
 		sidebarInset = px(t, railWidth) + 1
-		// The window controls (the traffic lights) reach past the rail:
-		// page titles move over to keep clear of them.
-		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp4)+px(t, sp2))
+		controlsRight := c.TitleBar().Left
+		if controlsRight > 0 {
+			toggleEnd := sidebarToggleLeft(t, controlsRight) + px(t, sidebarToggleWidth)
+			headerInset = toggleEnd + px(t, sp2) - sidebarInset - px(t, sp5)
+		}
 		ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
-				navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
+			ui.Column(c).Width(sidebarInset).Shrink(0).Children(func() {
+				if controlsRight > 0 {
+					titleBarAboveRail(c, background)
+				}
+				ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+					ui.Column(c).Width(px(t, railWidth)).Shrink(0).Background(sidebarBg).Children(func() {
+						if controlsRight == 0 {
+							ui.Row(c).Height(titleBarHeight).Shrink(0).DragWindow().AlignItems(ui.End).Justify(ui.Center).Padding(0, 0, px(t, sp1), 0).Children(func() {
+								showSidebarButton(c, actions)
+							})
+						}
+						navRail(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg)
+					})
+					ui.Box(c).Width(1).BorderWidth(0, 0, 0, hairline).BorderColor(k.Line)
+				})
 			})
-			ui.Box(c).Width(1).BorderWidth(0, 0, 0, hairline).BorderColor(k.Line)
 			ui.Column(c).Grow(1).MinWidth(0).Background(background).Children(page)
+			if controlsRight > 0 {
+				ui.Row(c).Absolute().Left(sidebarToggleLeft(t, controlsRight)).Top(0).Height(titleBarHeight).AlignItems(ui.Center).Children(func() {
+					showSidebarButton(c, actions)
+				})
+			}
 		})
 		return
 	}
@@ -116,27 +137,30 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	}
 }
 
+func titleBarAboveRail(c *ui.Context, background ui.Color) {
+	ui.Box(c).Height(titleBarHeight).Shrink(0).Background(background).DragWindow()
+	ui.Box(c).Height(1).Shrink(0).Background(background).BorderWidth(hairline, 0, 0, 0).BorderColor(tok(c.Theme()).Line)
+}
+
+func sidebarToggleLeft(t *ui.Theme, controlsRight float32) float32 {
+	return controlsRight + px(t, sp2)
+}
+
+func sidebarToggle(c *ui.Context, tip string) ui.Element {
+	return iconButtonSized(c, icons.SidebarMinimalistic, tip, sidebarToggleWidth, 16)
+}
+
+func showSidebarButton(c *ui.Context, actions navActions) {
+	if sidebarToggle(c.Key("rail-off"), i18n.T("Show sidebar")).Clicked() {
+		actions.setRail(false)
+	}
+}
+
 // navRail is the sidebar as a column of icons; their titles show as
 // tooltips, a badge as a dot.
 func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, update *sidebarUpdateViewState, actions navActions, noticeActs noticeActions, updateActs sidebarUpdateActions, local *navLocalUI, background ui.Color) {
 	t := c.Theme()
 	k := tok(t)
-	if bar := c.TitleBar(); bar.Left > 0 {
-		// The traffic lights sit at the top of the rail: the button goes
-		// under them, in a row of its own.
-		ui.Box(c).Height(titleBarHeight).Shrink(0).DragWindow()
-		ui.Row(c).Shrink(0).Justify(ui.Center).Children(func() {
-			if iconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
-				actions.setRail(false)
-			}
-		})
-	} else {
-		ui.Row(c).Height(titleBarHeight).Shrink(0).DragWindow().AlignItems(ui.End).Justify(ui.Center).Padding(0, 0, px(t, sp1), 0).Children(func() {
-			if iconButton(c.Key("rail-off"), icons.SidebarMinimalistic, i18n.T("Show sidebar")).Clicked() {
-				actions.setRail(false)
-			}
-		})
-	}
 	// Spaced to hold every icon in the smallest window (680×440); a
 	// shorter one scrolls the list, with a fade at its foot as the
 	// sidebar's.
@@ -233,8 +257,14 @@ func railButton(c *ui.Context, key string, ic icons.Icon, tint ui.Color, label, 
 func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, update *sidebarUpdateViewState, actions navActions, noticeActs noticeActions, updateActs sidebarUpdateActions, local *navLocalUI, background ui.Color) {
 	t := c.Theme()
 	k := tok(t)
-	ui.Row(c).Height(titleBarHeight).Shrink(0).DragWindow().AlignItems(ui.Center).Justify(ui.End).Padding(0, px(t, sp2), 0, 0).Children(func() {
-		if iconButton(c.Key("rail-on"), icons.SidebarMinimalistic, i18n.T("Show icons only")).Clicked() {
+	bar := ui.Row(c).Height(titleBarHeight).Shrink(0).DragWindow().AlignItems(ui.Center)
+	if controlsRight := c.TitleBar().Left; controlsRight > 0 {
+		bar.Justify(ui.Start).Padding(0, 0, 0, sidebarToggleLeft(t, controlsRight))
+	} else {
+		bar.Justify(ui.End).Padding(0, px(t, sp2), 0, 0)
+	}
+	bar.Children(func() {
+		if sidebarToggle(c.Key("rail-on"), i18n.T("Show icons only")).Clicked() {
 			actions.setRail(true)
 		}
 	})
