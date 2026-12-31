@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -24,8 +26,20 @@ func (a *app) rememberAskDraft() {
 		return
 	}
 	a.askDraft = askDraft{Text: a.box.text, Segments: slices.Clone(a.box.textSegments), Images: slices.Clone(a.box.images), NextTextID: a.box.nextTextID}
+	// What the card took from the clipboard itself is not the user's draft.
+	a.askDraft.Segments = slices.DeleteFunc(a.askDraft.Segments, func(s boxTextSegment) bool { return s.Copied })
+	if clip := a.box.clip.image; len(clip) > 0 {
+		a.askDraft.Images = slices.DeleteFunc(a.askDraft.Images, func(jpeg []byte) bool { return bytes.Equal(jpeg, clip) })
+	}
 	if a.boxSent() {
 		a.askDraft.Images = nil
+	}
+	a.askDraft.Images = append(a.askDraft.Images, a.box.next.images...)
+	a.askDraft.Images = a.askDraft.Images[:min(len(a.askDraft.Images), boxMaxImages)]
+	if a.box.held != "" {
+		// Note (Jiaxin Deng): as text, which the user can edit or take out; a
+		// card that opens records, and its words would replace held.
+		a.askDraft.Text = strings.TrimSpace(a.box.text + "\n" + a.box.held)
 	}
 	a.persistAskDraft()
 }

@@ -202,6 +202,10 @@ Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
 Privacy and where data goes	L	TestLearnNeverLogsTheEdit	none
+In the Rewrite card, typing goes on while speaking, and a new instruction, typed or spoken, interrupts the answer	L	TestRewriteShortcutAsksDuringTheAnswer	A real microphone and pasting while speaking are checked on a Mac by hand
+In the Rewrite card the selected text and the clipboard each have a cross to take them out	L	TestRewriteSelectionAndClipboardEachHaveACross	none
+The Rewrite card takes what was copied as it opens, with a cross to take it out	L	TestRewriteTakesTheClipboard	Each app's real clipboard types are seen on a Mac only
+In the Rewrite card, the end of the speech sends nothing; the shortcut again adds to it, and only Return or Send sends	L	TestRewriteOnlyTheUserSends	A real microphone is checked on a Mac by hand
 Drag the Rewrite card	L	TestRewriteCardDrags	That the card's face drags the window (DragWindow) is seen on a Mac only: the headless tester does not move windows
 The Rewrite card takes the front at each shortcut press, then other windows can cover it	L	TestRewriteCardTakesTheFront	macOS's ordering over another active app (WeChat) and Rectangle moving the card are seen on a Mac only
 The Rewrite card opens over another app's full screen without switching desktops	L	TestRewriteCardOverAFullScreenApp	That macOS shows the panel over the full-screen app and keeps the Space is seen on a Mac only

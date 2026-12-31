@@ -130,6 +130,7 @@ func (a *app) boxPasteClipboardTextAt(text string, index, start, end int) {
 }
 
 func (a *app) boxReadInputFile(path string) {
+	a.beginNextBoxInput()
 	gen := a.boxGen
 	seq := a.boxReserve()
 	source := filepath.Base(path)
@@ -238,11 +239,12 @@ func (a *app) boxConvertedLanding(gen, seq int, landing boxLanding) {
 			a.box.err = land.errText
 			a.boxSendQueued = false
 		} else {
+			a.beginNextBoxInput() // the answer can have started since it was added
 			if land.text != "" {
 				a.boxAddFileText(land.text, land.source)
 			}
 			if land.totalPages > 0 {
-				take := min(len(land.jpegs), max(0, boxMaxImages-len(a.box.images)))
+				take := min(len(land.jpegs), max(0, boxMaxImages-a.boxImageCount()))
 				for _, jpeg := range land.jpegs[:take] {
 					a.boxAttach(jpeg, land.source)
 				}

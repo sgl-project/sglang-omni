@@ -64,7 +64,7 @@ func newBoxApp(t *testing.T, ev string, chat *fakeChat) *sessionApp {
 func boxScript(t *testing.T) string {
 	return script(t,
 		hotkeyLine(0, "rewrite/0", proto.PhaseTrigger),
-		hotkeyLine(500, "rewrite/0", proto.PhaseTrigger),
+		hotkeyLine(500, "finish", proto.PhaseTrigger), // Return sends
 	)
 }
 
@@ -606,7 +606,7 @@ func TestRewriteBoxSendWaitsForConversion(t *testing.T) {
 		gen := a.boxGen
 		seq := a.boxReserve()
 		a.boxSend() // Enter with the conversion still running
-		if !a.boxSendQueued || a.sess.State != session.Recording {
+		if !a.boxSendQueued {
 			t.Errorf("queued %v, session %s", a.boxSendQueued, a.sess.State)
 		}
 		a.boxConverted(gen, seq, boxJPEG(t), "")
@@ -682,8 +682,9 @@ func TestRewriteBoxClipboardFailureNeedsConfirmation(t *testing.T) {
 	}
 }
 
-// TestRewriteBoxHotkeyStopWaitsForConversion: the Rewrite shortcut and a
-// hold's release use the same conversion wait as Enter in the box.
+// TestRewriteBoxHotkeyStopWaitsForConversion: the Rewrite shortcut and
+// a hold's release end the recording only; the send after them waits for a
+// conversion.
 func TestRewriteBoxHotkeyStopWaitsForConversion(t *testing.T) {
 	for _, tc := range []struct{ name, startPhase, stopPhase string }{
 		{"tap", proto.PhaseTrigger, proto.PhaseTrigger},
@@ -699,7 +700,11 @@ func TestRewriteBoxHotkeyStopWaitsForConversion(t *testing.T) {
 				gen := a.boxGen
 				seq := a.boxReserve()
 				a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: tc.stopPhase, Behavior: proto.BehaviorTap, Front: &front})
-				if !a.boxSendQueued || a.sess.State != session.Recording {
+				if a.boxSendQueued {
+					t.Error("the end of the recording sends")
+				}
+				a.boxSend()
+				if !a.boxSendQueued {
 					t.Errorf("queued %v, session %s", a.boxSendQueued, a.sess.State)
 				}
 				a.boxConverted(gen, seq, boxJPEG(t), "")

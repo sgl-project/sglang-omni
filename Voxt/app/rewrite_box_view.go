@@ -23,7 +23,6 @@ type boxBitmap = ui.Bitmap
 // rewriteBoxLocalUI owns widget state that is not part of the box's content.
 type rewriteBoxLocalUI struct {
 	text         string
-	heardLines   int // the composer's field is at least this many lines: what is heard shows in it
 	segmentText  map[int]*string
 	paste        *boxPasteUI
 	pasteFocusID int
@@ -40,12 +39,14 @@ type rewriteBoxLocalUI struct {
 	editorStart   int
 	editorEnd     int
 	editorActive  bool
+	typing        bool // a text field has the keyboard in this frame
 	inputScroll   ui.ScrollState
 	turnScroll    ui.ScrollState
 	turnsKey      string
 	turnStreaming bool
 	textScroll    ui.ScrollState
 	previewScroll ui.ScrollState
+	heardScroll   ui.ScrollState // the voice preview's
 }
 
 type boxPasteUI struct {
@@ -112,7 +113,11 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			actions.escape()
 		}
 	}
+	if state.TakeClipboard && actions.takeClipboard != nil {
+		actions.takeClipboard(context.Services())
+	}
 	local.fit.begin()
+	local.typing = false
 	var moving bool
 	root.Children(func() {
 		face := voiceFace(context, ui.Column(context.Key("box-face")).DrawOver(func(_ *ui.Painter, r ui.Rect) {
@@ -128,7 +133,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 			// card's one × (Escape in its tooltip). Speaking, sending,
 			// stopping and the answer's way out live in the composer at the
 			// foot (boxLastSlot).
-			ui.Row(context).Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
+			ui.Row(context).KeepFocus().Height(layout.CardHeadH).Shrink(0).Gap(layout.CardHeadGap).AlignItems(ui.Center).Children(func() {
 				boxModeIcon(context, state.CanSwitch, actions.switchMode)
 				if len(state.Sessions) != 0 {
 					cardTitle(context, "Voxt").SingleLine()
@@ -183,7 +188,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 				if boxAnswered(state) && !boxWriting(state) && !state.Recording {
 					// Close under the answer it copies, its icon in line with the text.
 					inset := float32(layout.CardBtn-layout.CardBtnIcon) / 2
-					ui.Row(context).Height(layout.CardBtn).Shrink(0).Margin(-14, 0, 0, -inset).Children(func() {
+					ui.Row(context).KeepFocus().Height(layout.CardBtn).Shrink(0).Margin(-14, 0, 0, -inset).Children(func() {
 						card := state.Card
 						icon := icons.Copy
 						if card.Copied {
@@ -229,7 +234,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 						boxQuoteView(context, key, segment, state.ReadingFont, one, float32(state.FaceWidth), appName, local, removeLabel, remove)
 					}
 					if state.Selection != "" {
-						quote("selection", state.SelectionBlock, state.SelectionAppName, "", nil) // taken out from the header's ⋯
+						quote("selection", state.SelectionBlock, state.SelectionAppName, i18n.T("Remove selected text"), actions.removeSelection)
 					}
 					defer func() {
 						if folded > 0 {
@@ -260,7 +265,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 
 			// The pictures stay reachable while earlier text inputs scroll.
 			if len(state.Thumbnails) > 0 {
-				ui.Row(context).Shrink(0).Gap(8).AlignItems(ui.Start).Children(func() {
+				ui.Row(context).KeepFocus().Shrink(0).Gap(8).AlignItems(ui.Start).Children(func() {
 					for index, bitmap := range state.Thumbnails {
 						info := boxImageInfo{Source: i18n.T("Image")}
 						if index < len(state.ImageInfo) {
@@ -288,6 +293,25 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 	})
 	if actions.current() {
 		actions.textChanged(local.text)
+		boxSendKeys(context, state, actions, local)
+	}
+}
+
+// boxMenuOpen says whether a menu of the card is open, which Return is not for.
+func boxMenuOpen(actions rewriteBoxActions, local *rewriteBoxLocalUI) bool {
+	card := actions.cardLocal().Card
+	return local.addOpen || local.moreOpen || card != nil && card.sessionAddOpen
+}
+
+// boxSendKeys are the text field's keys that send, while the keyboard is in
+// the card and not in a text field. A button reached with Tab takes its own.
+func boxSendKeys(context *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
+	if local.typing || boxMenuOpen(actions, local) {
+		return
+	}
+	if state.EnterSends && context.Shortcut(0, ui.KeyEnter) || context.Shortcut(ui.Cmd, ui.KeyEnter) || context.Shortcut(ui.Ctrl, ui.KeyEnter) {
+		local.previewImage = 0
+		actions.send()
 	}
 }
 
@@ -359,7 +383,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
 		// The composer's field (boxComposer draws its face).
-		textArea.Lines(max(2, local.heardLines), boxHeardMax).Padding(6, 8, 6, 8)
+		textArea.Lines(2, boxHeardMax).Padding(6, 8, 6, 8)
 	}
 	changed := func() {
 		if index == -1 {
@@ -370,9 +394,11 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	textArea.OnTextKey(func(key ui.TextKey) bool {
 		switch {
-		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == 0 && state.EnterSends):
-			changed()
-			actions.send()
+		case key.Key == ui.KeyEnter && (key.Mods == ui.Cmd || key.Mods == ui.Ctrl || key.Mods == 0 && state.EnterSends):
+			if !boxMenuOpen(actions, local) {
+				changed()
+				actions.send()
+			}
 			return true
 		case key.Key == ui.KeyV && key.Mods == ui.Cmd:
 			return actions.paste(context.Services())
@@ -385,6 +411,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 	}
 	start, end := textArea.TextSelection()
 	if textArea.Focused() {
+		local.typing = true
 		local.editorID, local.editorStart, local.editorEnd = editorID, start, end
 		local.editorActive = true
 	}

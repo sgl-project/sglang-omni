@@ -1,6 +1,10 @@
 package main
 
-import "github.com/sgl-project/sglang-omni/Voxt/internal/session"
+import (
+	"strings"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+)
 
 // boxEnded takes the end of one of the box's sessions (sessionEnded).
 //
@@ -10,8 +14,6 @@ import "github.com/sgl-project/sglang-omni/Voxt/internal/session"
 func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	quiet = s.ID == a.box.session && !a.boxAnswered() && s.Problem != nil &&
 		(s.Problem.HeardNothing() || s.Problem.Code == session.ProblemTooShort)
-	unsent := s.ID != "" && s.ID == a.box.unsent && s.State == session.Cancelled
-	a.box.unsent = ""
 	switch s.ID {
 	case a.box.session:
 		a.box.session = ""
@@ -20,7 +22,19 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	default:
 		return false
 	}
+	// Note (Jiaxin Deng): after the guard, as another session, a dictation
+	// say, can end between the user's Send and the end of the answer it stops.
+	unsent := s.ID != "" && s.ID == a.box.unsent && s.State == session.Cancelled
+	interrupted := a.box.interrupting && (unsent || s.State == session.Done)
+	a.box.unsent, a.box.interrupting = "", false
+	more := a.box.sayMore
+	a.box.sayMore = false
 	switch {
+	case s.Held:
+		a.box.held, a.box.shown, a.box.quiet = s.Raw, true, s.Raw == ""
+		if s.Selection != "" {
+			a.box.selection = s.Selection
+		}
 	case quiet:
 		a.box.shown, a.box.focusText, a.box.quiet = true, true, true
 	case s.State == session.Done:
@@ -42,10 +56,16 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 			a.box.instruction = s.Spoken
 		} else if s.Raw != "" {
 			a.box.instruction = s.Raw
+			if strings.HasPrefix(s.Raw, a.box.held) {
+				a.box.held = "" // Raw has it too (StartRequest.Said)
+			}
 		}
 		if s.Selection != "" {
 			a.box.selection = s.Selection
 		}
+		a.box.shown = true
+		a.boxTakeNextPictures()
+	case a.box.held != "": // cancelled while saying more: what was said before stays
 		a.box.shown = true
 	default: // cancelled: as Esc always did; a follow-up's leaves the answer
 		if a.boxAnswered() {
@@ -53,6 +73,26 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 		} else {
 			a.rememberAskDraft()
 			a.dropBox()
+		}
+	}
+	if interrupted && a.box.open {
+		a.boxInterrupted(unsent)
+	}
+	if a.box.open && (s.Held || quiet) {
+		gen := a.boxGen
+		switch send := a.boxShare.takeSend(); { // the session's end is dealt with first
+		case send:
+			a.post(func() {
+				if a.box.open && a.boxGen == gen {
+					a.boxSendNow()
+				}
+			})
+		case more:
+			a.post(func() {
+				if a.box.open && a.boxGen == gen && a.box.held != "" && !a.sess.State.Live() {
+					a.boxSayMore("")
+				}
+			})
 		}
 	}
 	a.boxSync()

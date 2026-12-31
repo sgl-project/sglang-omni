@@ -46,10 +46,9 @@ func (a *app) boxPaste(svc uiServices) bool {
 	case has(transfer.Text), !slices.ContainsFunc(boxClipboardImages, has):
 		return false
 	}
+	a.beginNextBoxInput()
 	switch {
-	case a.boxImageBlocked():
-		return true
-	case len(a.box.images)+a.boxPending >= boxMaxImages:
+	case a.boxImageCount()+a.boxPending >= boxMaxImages:
 		a.box.limit = true
 		a.boxSync()
 		return true
@@ -72,22 +71,13 @@ func (a *app) boxPaste(svc uiServices) bool {
 	}
 }
 
-// The sent turn owns the thumbnails until the reply finishes.
-func (a *app) boxImageBlocked() bool {
-	if !a.boxSent() && !(a.box.typedFollowUp && a.boxSessionID() != "") {
-		return false
-	}
-	a.box.err = i18n.T("Wait for the reply to finish before adding an image.")
-	a.boxSync()
-	return true
-}
-
 // boxDrop takes picture files dropped on the box.
 func (a *app) boxDrop(files []string) {
-	if !a.box.open || len(files) == 0 || a.boxImageBlocked() {
+	if !a.box.open || len(files) == 0 {
 		return
 	}
-	remaining := max(0, boxMaxImages-len(a.box.images)-a.boxPending)
+	a.beginNextBoxInput()
+	remaining := max(0, boxMaxImages-a.boxImageCount()-a.boxPending)
 	rejected := len(files) > remaining
 	files = files[:min(len(files), remaining)]
 	if len(files) == 0 {

@@ -939,10 +939,13 @@ func (p *Painter) scrollbars(e *node) {
 		}
 	}
 	dragging := rt.scrollDrag.st == st
-	if !hovered && !dragging {
+	if !hovered && !dragging && !e.barShown {
 		return
 	}
 	color := theme.Scrollbar
+	if e.barShown {
+		color = e.barColor
+	}
 	w, h := e.contentW, e.contentH
 	x, y := st.scrollX, st.scrollY
 	if dragging {

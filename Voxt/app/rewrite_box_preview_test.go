@@ -159,8 +159,6 @@ func TestBoxShortSelectionCanBeRemoved(t *testing.T) {
 		snap(a, session.Snapshot{ID: "v1", Kind: store.KindRewrite, State: session.Recording, Selection: selection})
 		tt := hudTester(a.boxView, boxWinW, boxWinH)
 		frames(tt)
-		click(t, tt, "More") // the selection is taken out from the header's ⋯
-		frames(tt)
 		click(t, tt, "Remove selected text")
 		frames(tt)
 		if !a.box.selectionSuppressed || a.boxViewState().Selection != "" {
@@ -249,9 +247,9 @@ func TestBoxWindowPreviewStaysVisibleUntilConfirmed(t *testing.T) {
 	}
 }
 
-// VX-141: the Rewrite shortcut's stop sends without another Enter, and
-// does not capture or attach the target window automatically.
-func TestBoxShortcutStopSendsWithoutAutomaticImage(t *testing.T) {
+// The send after the Rewrite shortcut's stop needs one Enter, and does not
+// capture or attach the target window automatically.
+func TestBoxSendAfterShortcutStopHasNoAutomaticImage(t *testing.T) {
 	chat := &fakeChat{}
 	chat.set("Shorter.", 0)
 	set, keys, _ := fileSetup(t, "make it shorter", chat)
@@ -262,8 +260,10 @@ func TestBoxShortcutStopSendsWithoutAutomaticImage(t *testing.T) {
 	}, keys)
 	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
 	a.speak()
-	a.postQueue(func() { a.boxShortcutSend(a.box.target) })
-	a.pump("the request, with no second Enter", func() bool { return len(chat.requests()) > 0 })
+	a.postQueue(func() { a.boxShortcutStop(a.box.target) })
+	a.pump("the words", func() bool { return a.box.held != "" })
+	a.postQueue(a.boxSend)
+	a.pump("the request, with one Enter", func() bool { return len(chat.requests()) > 0 })
 	imgs, _ := chat.requests()[0]["images"].([][]byte)
 	if len(imgs) != 0 {
 		t.Fatalf("automatic images sent with the shortcut: %d", len(imgs))
@@ -634,8 +634,6 @@ func TestAutomaticInputsCanBeRemoved(t *testing.T) {
 	if len(a.boxViewState().Thumbnails) != 0 {
 		t.Fatal("the automatic image survived removal")
 	}
-	click(t, tt, "More") // the selection is taken out from the header's ⋯
-	frames(tt)
 	click(t, tt, "Remove selected text")
 	frames(tt)
 	if a.boxViewState().Selection != "" {
