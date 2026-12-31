@@ -790,14 +790,7 @@ class PageChecks:
             # note (guoeho): A frame reports coordinates relative to itself. The model sees the whole page.
             return "X Y"
         else:
-            _, x, y = position
-            x *= self.browser_zoom
-            y *= self.browser_zoom
-            if self.pixel_coordinates:
-                return f"{round(x)} {round(y)}"
-            else:
-                width, height = self.image_size
-                return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
+            return self.shown_point(*position[1:])
 
     async def dropdown_blocks(self, action: dict, *, can_remind: bool = False) -> bool:
         """Chromium can dispatch a click or a selection to the page behind a native picker."""
@@ -1442,6 +1435,16 @@ class PageChecks:
     def pixel(self, action: dict) -> tuple[float, float]:
         x, y = self.image_pixel(action)
         return x / self.browser_zoom, y / self.browser_zoom
+
+    def shown_point(self, x: float, y: float) -> str:
+        """A place on the page in the model's coordinates, which are those of the screenshot and not of the page."""
+        x *= self.browser_zoom
+        y *= self.browser_zoom
+        if self.pixel_coordinates:
+            return f"{round(x)} {round(y)}"
+        else:
+            width, height = self.image_size
+            return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
 
     def image_pixel(self, action: dict) -> tuple[float, float]:
         width, height = self.image_size
