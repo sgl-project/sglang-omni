@@ -282,9 +282,11 @@ ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
 PAGE_NAMES = "These names are on the user's page: {}\n\n"
-A_NAME = r"\b[A-Z][^\W\d_A-Z]{1,19}\b"
+A_NAME = r"\b[A-Z][a-zß-ɏ]{1,19}\b"
 # Chinese has no spaces, so only short pieces between other characters count.
-A_WORD = r"[^\W\d_\u4e00-\u9fff]{2,20}|[\u4e00-\u9fff]{2,6}(?![\u4e00-\u9fff])"
+A_WORD = (
+    r"[A-Za-zÀ-ɏ]{2,20}|(?<![\u4e00-\u9fff])[\u4e00-\u9fff]{2,6}(?![\u4e00-\u9fff])"
+)
 SPELL = " Names the user says may be on the page: spell those as the page does. Write what was said, not what the page says."
 ON_SCREEN_CHARS = 4000
 # Ends a transcript that was too long to finish
