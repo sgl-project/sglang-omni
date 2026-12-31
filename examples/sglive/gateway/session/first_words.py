@@ -34,6 +34,7 @@ CORRECTION = re.compile(
     REVISION.pattern + r"|改到|换成|换到|\b(?:change|switch)\b", REVISION.flags
 )
 ADDRESSEE = rf"(?:{OWN_NAME}[,， ]*)?"
+COLLEAGUE = re.compile(r"\s*小(?!心)[\u4e00-\u9fff]\s*[,，:：]")
 PAUSE = r"(?:先?(?:等等|等一下|停一下)|wait\b)[,，、 ]*"
 OBJECTION = re.compile(
     rf"{ADDRESSEE}(?:它写错了|错了[,，、 ]*错了|"
@@ -56,9 +57,27 @@ def revisions(text: str) -> list[str]:
     ]
 
 
+def step_words(text: str) -> str:
+    """Only leave out the sentence addressed to a colleague, never a later objection."""
+    quotes = list(QUOTE.finditer(text)) if COLLEAGUE.match(text) else []
+    if quotes and len(quotes) % 2 == 0:
+        # Note (Zihao Wang): a quote keeps its sentence together, but a refusal after it must still reach the press guard.
+        end = quotes[-1].end()
+        first, *rest = sentences(text[end:])
+        parts = [text[:end] + first, *rest]
+    else:
+        parts = sentences(text)
+    kept = [part for part in parts if not COLLEAGUE.match(part) or names_sglive(part)]
+    return text if len(kept) == len(parts) else " ".join(kept)
+
+
 def record_transcript(speech: TaskSpeech, text: str) -> None:
+    text = step_words(text)
     changes = revisions(text)
-    speech.pending.append(text)
+    if text:
+        speech.pending.append(text)
+    else:
+        pass
     speech.changed.set()
     speech.revised |= changes != revisions(speech.observed)
     speech.observed = ""
@@ -185,6 +204,7 @@ class FirstWords(AsrPartials):
             self.hold(gateway.hearing, text)
         elif (speech := self.task_speech()) is not None:
             permission = gateway.executor.may_act
+            text = step_words(text)
             changes = revisions(text)
             speech.waiting_for_words = bool(changes) and not self.settled_text
             permission.be_careful(permission.is_careful)

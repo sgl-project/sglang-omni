@@ -44,6 +44,7 @@ from gateway.executor.browser import (
 )
 from gateway.executor.checks import (
     APPROVE_ALL,
+    CAREFUL_WAIT_S,
     DropdownOpen,
     NeedlessMark,
     PageChecks,
@@ -51,7 +52,12 @@ from gateway.executor.checks import (
     SpeechCheck,
     Unanswered,
 )
-from gateway.executor.click_review import ClickReview, HasExpectedClicks, basic_round
+from gateway.executor.click_review import (
+    ClickReview,
+    HasExpectedClicks,
+    LineStream,
+    basic_round,
+)
 from gateway.executor.model import (
     CLICK_FORMAT,
     COMMAND_FORMAT,
@@ -99,8 +105,13 @@ from gateway.executor.screen import (
     screen_change,
 )
 from gateway.executor.tabs import Tabs
-from gateway.executor.targets import control_key
-from gateway.executor.task_speech import TaskSpeech, can_continue
+from gateway.executor.targets import changed_under, control_key
+from gateway.executor.task_speech import (
+    PlannedClick,
+    TaskSpeech,
+    can_continue,
+    remaining_clicks,
+)
 from gateway.executor.wait import WaitPace
 from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_click_target, client_result
@@ -592,6 +603,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             else:
                 pass
 
+        async def resume_clicks(
+            update: TaskSpeech, plan: list[PlannedClick], response: LineStream
+        ) -> LineStream:
+            # Note (Zihao Wang): the next reply can count planned clicks as completed ones.
+            async with aclosing(response):
+                if update.shown:
+                    proposal = await anext(response, None)
+                    if proposal is None:
+                        return
+                    else:
+                        action, line = proposal
+                    plan = update.resume(
+                        self.last_reply, action, plan, successful_actions
+                    )
+                    if not plan:
+                        yield action, line
+                        async for item in response:
+                            yield item
+                        return
+                    else:
+                        pass
+                else:
+                    pass
+                for item in plan:
+                    yield item
+
         async def include_speech(update: TaskSpeech) -> bool:
             # Note (Zihao Wang): the phrase holding the press can correct words the model has not seen yet.
             if update.pending and update.waiting_for_words and not update.revised:
@@ -638,6 +675,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         last_successful_click: dict[str, str | int | float] | None = None
         dispatched = 0
         successful_actions = 0
+        remaining: list[PlannedClick] = []
+        plan_surface = None
+        plan_shot = b""
         last_failure = ""
         send_needs_check = False
         send_shot = None
@@ -743,6 +783,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             "phase": "verifying" if self.metrics else "observing",
                         }
                     )
+                else:
+                    pass
+                if remaining and not self.may_act.understood.is_set():
+                    try:
+                        async with asyncio.timeout(CAREFUL_WAIT_S):
+                            await self.may_act.understood.wait()
+                    except TimeoutError:
+                        remaining = []
+                    if self.stopped.is_set():
+                        return None
+                    else:
+                        pass
                 else:
                     pass
                 # Note (Zihao Wang): a draft and its claim must include the same speech, even if more arrives as the page settles.
@@ -1509,6 +1561,30 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     return None
                 else:
                     pass
+                plan, remaining = remaining, []
+                if plan and (
+                    speech is None
+                    or speech.refused
+                    or speech.preview
+                    or speech.pending
+                    or not self.may_act.understood.is_set()
+                    or plan_surface != (self.page, fence)
+                    or terminal_only
+                    or review is not None
+                    or any(
+                        changed_under(plan_shot, shot, self.image_pixel(click))
+                        for click, _ in plan
+                    )
+                ):
+                    plan = []
+                elif plan and speech is not None and speech.shown:
+                    self.speech_context += (
+                        "\nStill planned, NOT yet executed, in order: "
+                        + json.dumps([line for _, line in plan], ensure_ascii=False)
+                        + ". For a smaller total, count successful inputs and take the first remaining target if needed."
+                    )
+                else:
+                    pass
                 prefilled = (
                     await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
@@ -1585,8 +1661,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         remaining_steps=MAX_STEPS - step - 1,
                         observed_at=observed_at,
                     )
+                resumed_locally = bool(plan and speech is not None and not speech.shown)
+                if plan and speech is not None:
+                    response = resume_clicks(speech, plan, response)
+                else:
+                    pass
                 refresh = False
                 more_words_at_reply = False
+                prior_click = None
                 async with aclosing(self.until_lost(response)) as stream:
                     async for action, call in stream:
                         if speech is not None:
@@ -1602,6 +1684,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if not first_screen_action and (
                                 speech.pending or not self.may_act.understood.is_set()
                             ):
+                                if prior_click is not None:
+                                    remaining = await remaining_clicks(
+                                        prior_click, stream, (action, call)
+                                    )
+                                else:
+                                    pass
                                 break
                             elif (
                                 not calls
@@ -3045,6 +3133,32 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         if last_typed:
                             typed_text = action["text"]
+                        if (
+                            speech is not None
+                            and DESKTOP
+                            and not CLIENT
+                            and STYLE == "line"
+                            and status == "succeeded"
+                            and action["action"] == "click"
+                            and entry is None
+                            and not action.get("modifiers")
+                            and not action.get("ask")
+                            and "x" in action
+                            and "y" in action
+                            and self.click_count is None
+                            and not speech.corrections
+                            and not speech.refused
+                            and execution_method != "taskbar_button"
+                        ):
+                            prior_click = action
+                            plan_surface, plan_shot = (self.page, fence), shot
+                            if speech.pending or not self.may_act.understood.is_set():
+                                remaining = await remaining_clicks(action, stream)
+                                break
+                            else:
+                                pass
+                        else:
+                            prior_click = None
                         # A failed call ends the step too: the calls after it were planned on its success.
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
@@ -3261,7 +3375,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ),
                         }
                     )
-                elif self.kept_screens:
+                elif self.kept_screens and not resumed_locally:
                     self.keep_turn(sample, calls)
                 if CLICK_SEQUENCE_HINT and len(results) > communication_results:
                     count = len(results) - communication_results

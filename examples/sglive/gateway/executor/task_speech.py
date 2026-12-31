@@ -5,10 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 
-from gateway.executor.actions import ActionText
+from gateway.executor.actions import (
+    RISKY,
+    SENDS,
+    ActionText,
+    is_generic,
+    one_word,
+    same_action,
+)
+from gateway.executor.click_review import near
 from gateway.executor.options import DESKTOP
 
 SPEECH_RULE = (
@@ -54,6 +62,60 @@ def can_continue(action: Mapping[str, str | int | float]) -> bool:
             "note",
             "progress",
         ) and not action.get("modifiers")
+
+
+PlannedClick = tuple[dict[str, str | int], str]
+FIRST_ITEMS = re.compile(
+    r"(?:^|[,，]\s*)(?:only|just) (?:[a-z]+ )?(?:the )?first (?:[2-9]|two|three|four|five|six|seven|eight|nine|ten)\b"
+    r"|只(?:[\u4e00-\u9fff]{1,3})?前[两二三四五六七八九十2-9]",
+    re.IGNORECASE,
+)
+EXCLUSION = re.compile(
+    r"\b(?:skip|avoid|exclude|except|after|not|ignore|omit)\b|跳过|除|略过|忽略|排除",
+    re.IGNORECASE,
+)
+
+
+def button_label(action: Mapping[str, str | int]) -> str:
+    """Allow a numbered caption to change across otherwise identical buttons."""
+    return re.sub(r"\d+", "#", one_word(str(action.get("element", "")))).casefold()
+
+
+async def remaining_clicks(
+    clicked: Mapping[str, str | int],
+    stream: AsyncIterator[PlannedClick],
+    first: PlannedClick | None = None,
+) -> list[PlannedClick]:
+    """Keep only the uninterrupted run of distinct, equally labelled buttons."""
+    label = button_label(clicked)
+    if is_generic(label) or RISKY.search(label) or SENDS.fullmatch(label):
+        return []
+    else:
+        points = [(int(clicked["x"]), int(clicked["y"]))]
+    remaining: list[PlannedClick] = []
+    # Note (Zihao Wang): the next line can still be streaming, but a slow reply must not hold a correction.
+    try:
+        async with asyncio.timeout(1):
+            item = first or await anext(stream, None)
+            while item is not None:
+                action, line = item
+                if (
+                    action.keys() != {"action", "element", "x", "y"}
+                    or action["action"] != "click"
+                    or button_label(action) != label
+                ):
+                    break
+                else:
+                    point = (int(action["x"]), int(action["y"]))
+                if any(near(point, prior) for prior in points):
+                    break
+                else:
+                    remaining.append((action, line))
+                    points.append(point)
+                    item = await anext(stream, None)
+    except TimeoutError:
+        pass
+    return remaining
 
 
 @dataclass
@@ -167,22 +229,50 @@ class TaskSpeech:
             pass
         return task
 
-    def remember(self, reply: str) -> None:
+    def resume(
+        self,
+        reply: str,
+        action: dict[str, str | int],
+        plan: list[PlannedClick],
+        successful_actions: int,
+    ) -> list[PlannedClick]:
+        """A changed task can reuse the next target of a shorter sequence, never the whole sequence."""
+        revised = self.check_progress
+        dismissed = action["action"] != "unreadable" and self.remember(reply)
+        if not any(
+            same_action(action, item) and button_label(action) == button_label(item)
+            for item, _ in plan
+        ):
+            return []
+        elif dismissed and not revised:
+            return plan
+        elif (
+            successful_actions == 1
+            and len(self.corrections) == 1
+            and FIRST_ITEMS.search(self.corrections[0])
+            and not EXCLUSION.search(self.corrections[0])
+        ):
+            return plan[:1]
+        else:
+            return []
+
+    def remember(self, reply: str) -> bool:
+        """Return whether the reply explicitly dismissed the new words."""
         # Note (Zihao Wang): a reply can pick the right value and cite the wrong sentence number.
         # Match quotes to whole sentences so a short quote cannot leave out a condition.
         first = ActionText().feed(reply).lstrip().partition("\n")[0].strip()
         if first == "retain none":
             self.check_progress = False
             self.shown.clear()
-            return
+            return True
         elif not first.startswith(("retain [", 'retain "')):
-            return
+            return False
         else:
             pass
         try:
             quotes = json.loads(first.removeprefix("retain "))
         except (ValueError, RecursionError):
-            return
+            return False
         # Note (Zihao Wang): a single correction sometimes comes back without the surrounding array.
         if isinstance(quotes, str):
             quotes = [quotes]
@@ -191,13 +281,14 @@ class TaskSpeech:
         selected: set[str] = set()
         for quote in quotes:
             if not isinstance(quote, str) or not quote.strip():
-                return
+                return False
             else:
                 matches = {words for words in self.shown if quote in words}
             if len(matches) != 1:
-                return
+                return False
             else:
                 selected.update(matches)
         self.check_progress &= bool(selected)
         self.corrections.extend(words for words in self.shown if words in selected)
         self.shown.clear()
+        return False

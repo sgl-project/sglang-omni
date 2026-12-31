@@ -1262,11 +1262,167 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
 
 
 @pytest.mark.parametrize(
+    ("words", "decision", "expected"),
+    [
+        ("它怎么又点错了", "retain none", [200, 500, 800]),
+        (
+            "Actually, only skip the first two posts.",
+            'retain ["skip the first two"]',
+            [200, 800],
+        ),
+        ("改成只跳过前两条。", 'retain ["只跳过前两条"]', [200, 800]),
+        ("小王，改成只点赞第一条。", "", [200, 500, 800]),
+        (
+            "Actually, only like the first two posts.",
+            'retain ["only like the first two posts"]',
+            [200, 500],
+        ),
+        ("改一下，只点赞前两条，第三条不要点。", 'retain ["只点赞前两条"]', [200, 500]),
+        ("改成只点赞第一条。", 'retain ["只点赞第一条"]', [200]),
+        (
+            "Actually, like the last post instead.",
+            'retain ["last post instead"]',
+            [200, 800],
+        ),
+    ],
+)
+def test_speech_after_first_click_in_a_plan(
+    monkeypatch: pytest.MonkeyPatch, words: str, decision: str, expected: list[int]
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        desktop = Desktop()
+        session = listening_task(monkeypatch, desktop, words, router)
+        agent = session.executor
+        assert agent is not None
+        clicks: list[int] = []
+        prompts: list[str] = []
+
+        async def act(
+            target: Target,
+            action: dict[str, int],
+            control: object = None,
+            **kwargs: object,
+        ) -> None:
+            clicks.append(action["y"])
+            if len(clicks) == 1:
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+            else:
+                pass
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                yield "click 500 200 Like\n"
+                yield "click 500 500 Like\nclick 500 800 Like\n"
+            elif "New speech:" in text:
+                assert decision and words in text
+                # Note (Zihao Wang): after the interruption the model counted a planned click as a successful one.
+                proposed = (
+                    "done Finished" if expected == [200] else "click 500 800 Like"
+                )
+                yield f"{decision}\n{proposed}\n"
+            else:
+                assert words not in text or decision
+                yield "done Checked\n"
+
+        monkeypatch.setattr(desktop, "act", act)
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run("Like all three posts in order.") == "Checked"
+        assert clicks == expected
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("change", ["none", "button", "window", "confirmation", "stop"])
+def test_interrupt_between_two_streamed_clicks(
+    monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        desktop = Desktop()
+        session = listening_task(monkeypatch, desktop, "Lunch is ready.", router)
+        agent = session.executor
+        assert agent is not None
+        agent.confirm = AsyncMock(return_value=False)
+        ready = asyncio.Event()
+        presses: list[int] = []
+
+        async def act(
+            target: Target, action: dict[str, int], *args: object, **kwargs: object
+        ) -> None:
+            presses.append(action["y"])
+            if change == "button":
+                out = io.BytesIO()
+                Image.new("RGB", (64, 40), "black").save(out, "JPEG")
+                monkeypatch.setattr(
+                    desktop, "screenshot", AsyncMock(return_value=out.getvalue())
+                )
+            elif change == "window":
+                desktop.window += 1
+            else:
+                pass
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            if not presses:
+                yield "click 500 200 Like\n"
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                yield "click 500 500 Like\nclick 500 800 Like\n"
+            elif "New speech:" in text:
+                if change == "confirmation":
+                    yield "retain none\nask click 500 800 Send\n"
+                elif change == "stop":
+                    ready.set()
+                    await asyncio.Event().wait()
+                else:
+                    yield "retain none\nclick 500 800 Like\n"
+            else:
+                yield "done Checked\n"
+
+        monkeypatch.setattr(desktop, "act", act)
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            task = session.task = asyncio.create_task(agent.run("Like three posts."))
+            if change == "stop":
+                await ready.wait()
+                monkeypatch.setattr(session, "transcribe", AsyncMock(return_value="停"))
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                assert task.cancelled()
+            else:
+                await task
+        if change == "confirmation":
+            agent.confirm.assert_awaited_once()
+        else:
+            agent.confirm.assert_not_awaited()
+        if change in ("stop", "confirmation"):
+            assert presses == [200]
+        elif change == "none":
+            assert presses == [200, 500, 800]
+        else:
+            assert presses == [200, 800]
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize(
     ("words", "correction", "total"),
     [
         ("改一下，只点赞前两条，第三条不要点。", True, 2),
         ("改成只点赞第一条。", True, 1),
-        ("小王，改成只点赞第一条。", False, 1),
+        ("Lunch is ready.", False, 1),
     ],
 )
 def test_done_with_a_new_limit_checks_the_actions_already_taken(

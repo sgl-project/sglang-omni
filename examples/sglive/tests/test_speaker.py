@@ -164,6 +164,59 @@ def test_only_the_task_speaker_can_correct_a_screen_step(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("words", "correction", "refused"),
+    [
+        ("小王，改成只点赞第一条。", "", False),
+        (
+            "小周, 改成只点赞第一条。小助手，改成只点赞前两条。",
+            "小助手，改成只点赞前两条。",
+            False,
+        ),
+        ("小王，晚饭吃什么？先别发。", "先别发。", True),
+        ("小王，帮我写“确认”。不要提交。", "不要提交。", True),
+        ("小王，帮我写“确认。改成只点赞第一条", "", False),
+        (
+            "Actually, only like the first two posts.",
+            "Actually, only like the first two posts.",
+            False,
+        ),
+        ("小心，改成只点赞第一条。", "小心，改成只点赞第一条。", False),
+    ],
+)
+def test_a_correction_for_a_colleague_leaves_the_screen_plan_alone(
+    monkeypatch: pytest.MonkeyPatch, words: str, correction: str, refused: bool
+) -> None:
+    """The task speaker could change a click by asking a colleague to do something else."""
+
+    async def run() -> None:
+        patch_all(monkeypatch, "session", "settings", Settings(speech_in_steps=True))
+        async with asyncio.timeout(5), room(monkeypatch, {USER: words}) as gateway:
+            await run_task(gateway)
+            gateway.speakers.task_voices.clear()
+            permission = gateway.executor.may_act
+            speech = permission.speech = TaskSpeech()
+            permission.be_careful()
+            gateway.first_words.longest_s = gateway.first_words.every_s
+            for _ in range(LONG_CHUNKS):
+                await gateway.on_mic(USER)
+            assert gateway.first_words.job is not None
+            await gateway.first_words.job
+            assert not permission.is_set()
+            assert speech.needs_update(True) == bool(correction)
+            assert speech.preview == correction
+            await say(gateway)
+            await settle(gateway)
+            assert permission.is_set()
+            assert speech.needs_update(False) == bool(correction)
+            assert speech.pending == ([correction] if correction else [])
+            assert speech.refused is refused
+            first_words.judge_for_task.assert_not_awaited()
+            routing.judge_for_task.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_a_stop_before_a_delegated_task_is_heard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
