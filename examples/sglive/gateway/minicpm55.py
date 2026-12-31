@@ -279,10 +279,10 @@ Order two lamps. SGLive asks: Pay 40 dollars now? | Okay, Nora, I'm coming. -> p
 ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
-# Only single names of the page, in the order of the alphabet: a sentence on the page could put its own order into the user's request.
 PAGE_NAMES = "These names are on the user's page: {}\n\n"
 A_NAME = r"\b[A-Z][^\W\d_A-Z]{1,19}\b"
-PAGE_NAMES_CHARS = 1500
+# Chinese has no spaces, so only short pieces between other characters count.
+A_WORD = r"[^\W\d_\u4e00-\u9fff]{2,20}|[\u4e00-\u9fff]{2,6}(?![\u4e00-\u9fff])"
 SPELL = " Names the user says may be on the page: spell those as the page does. Write what was said, not what the page says."
 ON_SCREEN_CHARS = 4000
 # Ends a transcript that was too long to finish
@@ -512,11 +512,14 @@ class MiniCPMFront(SophonFront):
                 asked.cancel()
         self.whom = self.written = None
 
-    async def shown_words(self) -> str:
-        return (await self.gateway.tabs.words())[:ON_SCREEN_CHARS].strip()
+    async def on_page(self, pattern: str) -> str:
+        """Single words of the page in the order of the alphabet. As a text, a page could write the user's request or answer for the model."""
+        shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
+        words = set(re.findall(pattern, shown))
+        return ", ".join(sorted(w for w in words if w.lower() not in ("yes", "no")))
 
     async def is_for_page(self, words: str) -> bool:
-        shown = await self.shown_words()
+        shown = await self.on_page(A_WORD)
         if not shown:
             return False
         question = f"The page:\n{shown}\n\nThe words: {words}\nyes or no?"
@@ -527,8 +530,7 @@ class MiniCPMFront(SophonFront):
 
     async def write_down(self, sound: dict) -> str:
         # During a task the page can change a remark to somebody else, and a yes to them would then confirm a payment.
-        shown = "" if self.running() else await self.shown_words()
-        names = ", ".join(sorted(set(re.findall(A_NAME, shown))))[:PAGE_NAMES_CHARS]
+        names = "" if self.running() else await self.on_page(A_NAME)
         if names:
             asked = PAGE_NAMES.format(names) + TRANSCRIBE + SPELL
         else:
