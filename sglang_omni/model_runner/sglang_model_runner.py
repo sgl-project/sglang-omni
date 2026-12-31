@@ -658,6 +658,7 @@ def register_omni_model() -> None:
         "MingTTSSGLangModel": "sglang_omni.models.ming_tts.sglang_model:MingTTSSGLangModel",
         "MossTTSDelaySGLangModel": "sglang_omni.models.moss_tts.sglang_model:MossTTSDelaySGLangModel",
         "MossTTSLocalSGLangModel": "sglang_omni.models.moss_tts_local.sglang_model:MossTTSLocalSGLangModel",
+        "MossSpeechForCausalLM": "sglang_omni.models.moss_speech.sglang_model:MossSpeechSGLangModel",
         "MossTranscribeDiarizeForConditionalGeneration": "sglang_omni.models.moss_transcribe_diarize.sglang_model:MossTranscribeDiarizeForConditionalGeneration",
         "VoxtralSGLangTTSModel": "sglang_omni.models.voxtral_tts.sglang_model:VoxtralSGLangTTSModel",
         "VoxCPMSGLangModel": "sglang_omni.models.voxcpm.sglang_model:VoxCPMSGLangModel",
