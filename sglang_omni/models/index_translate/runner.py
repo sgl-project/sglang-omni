@@ -3,10 +3,10 @@
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.prefill_inputs import (
@@ -27,6 +27,7 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
     # Media enters only at prefill, and the loop guard reads the tokens a verify leaves on the device.
     supports_speculative_async_decode = True
     speculative_repetition_penalty_owner = "verify_logits"
+    speculative_verify_takes_logits_hooks = True
     verify_loop_guard: VerifyLoopGuard | None = None
 
     def before_prefill(
@@ -161,32 +162,23 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
             else:
                 pass
 
-    def speculative_penalized_rows(self, requests: list[Req]) -> list[int]:
-        # The scheduler hands a verify its requests only when one of them is penalized.
-        penalized = super().speculative_penalized_rows(requests)
-        guarded = [
-            index
-            for index, request in enumerate(requests)
-            if request.omni_data.guard_repetition
-        ]
-        return sorted({*penalized, *guarded})
-
-    def apply_speculative_output_penalties(
+    def apply_speculative_verify_logits(
         self,
-        verify_logits: torch.Tensor,
-        verify_batch: ForwardBatch,
+        logits_output: LogitsProcessorOutput,
+        forward_batch: ForwardBatch,
         requests: list[SchedulerRequest],
+        rows_per_request: int,
     ) -> None:
-        super().apply_speculative_output_penalties(
-            verify_logits, verify_batch, requests
-        )
+        """Mask the loop continuation on every verify row of a guarded request."""
         guarded = [request.data.guard_repetition for request in requests]
         if any(guarded):
             assert self.verify_loop_guard is not None
             self.verify_loop_guard.block_loops(
-                verify_logits,
-                verify_batch.req_pool_indices,
-                verify_batch.input_ids.view(len(requests), -1),
+                logits_output.next_token_logits.view(
+                    len(requests), rows_per_request, -1
+                ),
+                forward_batch.req_pool_indices,
+                forward_batch.input_ids.view(len(requests), -1),
                 torch.tensor(guarded, pin_memory=True).to(
                     self.device, non_blocking=True
                 ),
@@ -197,7 +189,6 @@ class TranslationRunner(ModelRunner[TranslationRequest]):
     def record_speculative_output(
         self, batch: ScheduleBatch, result: GenerationBatchResult, *, is_prefill: bool
     ) -> None:
-        super().record_speculative_output(batch, result, is_prefill=is_prefill)
         guarded = [r.omni_data for r in batch.reqs if r.omni_data.guard_repetition]
         if not guarded:
             return

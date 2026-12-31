@@ -16,6 +16,8 @@ import queue
 import threading
 import time
 import types
+import weakref
+from collections.abc import Iterator
 from concurrent.futures import Future
 from unittest import mock
 
@@ -34,7 +36,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
 )
 from sglang.srt.managers.scheduler_components.state_check import FailureReporter
 
-from sglang_omni.model_runner.base import ModelRunner
+from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
 from sglang_omni.models.fishaudio_s2_pro.engine_builder import FishS2ProEngineBuilder
 from sglang_omni.scheduling import omni_scheduler
@@ -576,7 +578,7 @@ def real_radix_pools(size=64):
         size=size, dtype=torch.float16, device="cpu", kvcache=kv, need_sort=False
     )
     req_to_token_pool = ReqToTokenPool(
-        size=4, max_context_len=64, device="cpu", enable_memory_saver=False
+        size=4, row_width=64, device="cpu", enable_memory_saver=False
     )
     cache = RadixCache(
         CacheInitParams(
@@ -590,7 +592,7 @@ def real_radix_pools(size=64):
 
 
 def decoding_req(allocator, req_to_token_pool, rid, prompt, outputs):
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
     req = Req(rid, "", list(prompt), SamplingParams(max_new_tokens=8))
@@ -619,7 +621,7 @@ def commit_step_slot(allocator, req_to_token_pool, req):
 
 
 def test_prompt_only_radix_reuses_prompt_without_caching_tail():
-    from sglang.srt.managers.schedule_batch import Req
+    from sglang.srt.managers.req import Req
     from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
     from sglang.srt.mem_cache.radix_cache import MatchPrefixParams, RadixKey
     from sglang.srt.runtime_context import get_context
@@ -676,7 +678,7 @@ class StaleDecodeBatch:
 
 
 def test_drop_stale_overrun_leaves_drained_rows_single_owned():
-    from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN
+    from sglang.srt.managers.req_types import FINISH_MATCHED_TOKEN
     from sglang.srt.mem_cache.common import release_kv_cache
     from sglang.srt.mem_cache.radix_cache import MatchPrefixParams, RadixKey
     from sglang.srt.runtime_context import get_context
@@ -1203,6 +1205,42 @@ def scaffold_async_loop(*, async_pending=None):
     s.self_check_during_busy = lambda: None
     s.resolve_pending_async = OmniScheduler.resolve_pending_async.__get__(s)
     return s
+
+
+def test_resolved_steps_are_released_before_the_next_launch_or_idle() -> None:
+    """Resolved decode steps and their request payloads stayed alive while the scheduler waited for work."""
+    scheduler = scaffold_async_loop()
+    runner = StubRunner()
+    steps: list[weakref.ReferenceType[PendingStep]] = []
+    outputs: list[weakref.ReferenceType[SchedulerOutput]] = []
+
+    def launch(batch: FakeBatch) -> tuple[SchedulerOutput, PendingStep]:
+        output = make_sched_output(len(batch.reqs))
+        step = runner.execute_launch(output)
+        assert step is not None
+        steps.append(weakref.ref(step))
+        outputs.append(weakref.ref(output))
+        return output, step
+
+    def batches() -> Iterator[FakeBatch | None]:
+        yield FakeBatch(2)
+        yield FakeBatch(2)
+        assert steps[0]() is None and outputs[0]() is None
+        assert steps[1]() is scheduler.async_pending.device_step
+        yield None
+
+    def idle() -> None:
+        assert runner.resolve_calls == 2
+        assert steps[1]() is None and outputs[1]() is None
+        scheduler.running = False
+
+    scheduler.model_runner = runner
+    scheduler.stream_output_builder = None
+    scheduler.run_batch_launch = launch
+    scheduler.process_batch_result = lambda batch, result: None
+    scheduler.get_next_batch_to_run = batches().__next__
+    scheduler.sleep_during_idle = idle
+    scheduler.event_loop_async_decode()
 
 
 def test_a_small_beam_batch_launches_behind_the_pending_step():

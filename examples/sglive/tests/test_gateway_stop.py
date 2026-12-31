@@ -6,7 +6,7 @@ import unittest
 from array import array
 from collections.abc import AsyncIterator
 from typing import Literal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -225,7 +225,8 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pending.cancelled())
 
         gateway.clients.add(AsyncMock())
-        gateway.tabs.pages.append(AsyncMock())
+        self.page.is_closed = Mock(return_value=False)
+        gateway.tabs.pages.append(AsyncMock(is_closed=Mock(return_value=False)))
         gateway.start_text("切换到第二个标签页", 0.0)
         await gateway.pending
         self.assertEqual(gateway.tabs.index, 1)
@@ -262,7 +263,7 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
 
         with patched("session", "DESKTOP", False):
             gateway.executor = gateway.make_executor(False, gateway.on_executor_event)
-            for reason in ("button", "disconnect"):
+            for reason in ("button", "bar", "disconnect"):
                 for spoken in (False, True):
                     with (
                         self.subTest(reason=reason, spoken=spoken),
@@ -549,83 +550,53 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(self.gateway.memory.lines(), ["  you: drag A"])
 
-    async def test_mic_interrupts_a_routing_text_before_empty_asr(self) -> None:
+    async def hear_after_text(self, words: str) -> list[dict]:
+        """A text is being routed when a sound comes. The events once both are handled."""
         gateway = self.gateway
         gateway.start_text("press enter", 0.0)
         await asyncio.wait_for(self.started.wait(), timeout=5)
-        pending = gateway.pending
+        typed = gateway.pending
         loud = array("h", [2000] * 2048).tobytes()
-        with patch.object(gateway, "transcribe", AsyncMock(return_value="")):
+        with patch.object(gateway, "transcribe", AsyncMock(return_value=words)):
             for chunk in [loud, loud] + [bytes(4096)] * 5:
                 await gateway.on_mic(chunk)
-            await asyncio.wait_for(gateway.pending, timeout=5)
-        events = [call.args[0] for call in gateway.broadcast.await_args_list]
-        interrupted = {
-            "type": "ignored",
-            "text": "press enter",
-            "reason": "interrupted_by_speech",
-        }
+            self.assertIs(gateway.pending, typed)
+            self.assertFalse(typed.done())
+            self.resume.set()
+            while gateway.pending:
+                # The next words may cancel a request that has acted and is only cleaning up.
+                done, _ = await asyncio.wait([gateway.pending], timeout=5)
+                self.assertTrue(done)
+        return [call.args[0] for call in gateway.broadcast.await_args_list]
+
+    async def test_a_sound_does_not_interrupt_a_routing_text(self) -> None:
+        """Any sound after Enter used to drop the typed request."""
+        events = await self.hear_after_text("")
         self.assertEqual(
             [event for event in events if event["type"] == "ignored"],
-            [interrupted, {"type": "ignored", "text": "", "reason": "no_speech"}],
+            [{"type": "ignored", "text": "", "reason": "no_speech"}],
         )
-        self.assertLess(
-            events.index(interrupted), events.index({"type": "speech_started"})
-        )
-        # The speculative step started with the request releases its page reads before the cancelled task ends, which
-        # takes more loop turns than the empty utterance on Python 3.11.
-        await asyncio.gather(pending, return_exceptions=True)
-        self.assertTrue(pending.cancelled())
-        self.page.keyboard.press.assert_not_awaited()
-
-    async def test_mic_can_replace_a_queued_text_before_routing(self) -> None:
-        gateway = self.gateway
-        gateway.start_text("press enter", 0.0)
-        with patch.object(gateway, "transcribe", AsyncMock(return_value="换行")):
-            await gateway.on_mic(array("h", [2000] * 2048).tobytes())
-            for _ in range(5):
-                await gateway.on_mic(bytes(4096))
-            await asyncio.wait_for(gateway.pending, timeout=5)
-        events = [call.args[0] for call in gateway.broadcast.await_args_list]
-        self.assertEqual(
-            [e["text"] for e in events if e["type"] == "ignored"], ["press enter"]
-        )
-        self.assertEqual([e["text"] for e in events if e["type"] == "task"], ["换行"])
         self.page.keyboard.press.assert_awaited_once_with("Enter")
 
-    async def test_mic_interrupts_only_the_pending_follow_up(self) -> None:
-        async def late_route(request: httpx.Request) -> httpx.Response:
-            self.started.set()
-            try:
-                await self.resume.wait()
-            except asyncio.CancelledError:
-                raise httpx.ReadError("router closed", request=request)
-            self.fail("The typed request was not cancelled")
+    async def test_words_after_a_routing_text_are_heard_after_it(self) -> None:
+        events = await self.hear_after_text("换行")
+        self.assertEqual([e for e in events if e["type"] == "ignored"], [])
+        self.assertEqual(self.page.keyboard.press.await_count, 2)
 
+    async def test_a_sound_leaves_the_pending_follow_up(self) -> None:
         gateway = self.gateway
         running = asyncio.create_task(self.resume.wait())
         gateway.task = running
         try:
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(late_route)
-            ) as http:
-                gateway.http = http
-                gateway.start_text("press enter", 0.0)
-                await asyncio.wait_for(self.started.wait(), timeout=5)
-                pending = gateway.pending
-                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
-                await asyncio.wait_for(pending, timeout=5)
-            self.assertFalse(running.done())
-            # The record of the cancelled routing call follows.
-            events = [
-                call.args[0]
-                for call in gateway.broadcast.await_args_list
-                if call.args[0]["type"] != "model_call"
-            ]
-            self.assertEqual(
-                [e["type"] for e in events[-2:]], ["ignored", "speech_started"]
-            )
-            self.assertFalse(events[-2].get("terminal"))
+            gateway.start_text("press enter", 0.0)
+            await asyncio.wait_for(self.started.wait(), timeout=5)
+            pending = gateway.pending
+            await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            await asyncio.sleep(0.05)
+            self.assertIs(gateway.pending, pending)
+            self.assertFalse(pending.done() or running.done())
+            events = [call.args[0] for call in gateway.broadcast.await_args_list]
+            self.assertNotIn("ignored", [event["type"] for event in events])
             self.assertEqual(self.errors(), [])
         finally:
             self.resume.set()
@@ -1153,6 +1124,13 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             if call.args[0]["type"] == "error"
         ]
 
+    def final_captions(self) -> list[dict]:
+        return [
+            event
+            for call in self.gateway.broadcast.await_args_list
+            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+        ]
+
     async def test_button_stop_keeps_only_finished_speech(self) -> None:
         """Stop lost a complete sentence if ASR finished before silence but routing was slow."""
         gateway = self.gateway
@@ -1184,15 +1162,56 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
                         await gateway.on_mic(bytes(4096))
                 if case == "discard":
                     await gateway.discard_speech(is_recognizing_discarded=True)
+                elif case == "early":
+                    self.assertEqual(self.final_captions()[-1]["text"], "Read this.")
+                else:
+                    pass
                 await gateway.stop("button")
                 await gateway.stop("button")
-        finals = [
-            event
+        finals = self.final_captions()
+        self.assertEqual(
+            [e["text"] for e in finals], ["Discard", "Read this.", "Next."]
+        )
+        withdrawn = [
+            call.args[0]["discarded_caption_id"]
             for call in gateway.broadcast.await_args_list
-            if (event := call.args[0])["type"] == "user_text" and not event["partial"]
+            if "discarded_caption_id" in call.args[0]
         ]
-        self.assertEqual([e["text"] for e in finals], ["Read this.", "Next."])
-        self.assertNotEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertEqual(withdrawn, [finals[0]["caption_id"]])
+        self.assertEqual(len({e["caption_id"] for e in finals}), 3)
+
+    async def test_stop_mid_continuation_keeps_completed_words(self) -> None:
+        """Stopping a continuation lost the finished words when ASR beat the endpoint."""
+        gateway = self.gateway
+        first = "Read the title."
+        second = "Then read the date."
+        joined = f"{first} {second}"
+
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(
+                gateway,
+                "transcribe",
+                side_effect=[first, second, joined, "And", joined + " And", "Next."],
+            ) as transcribe,
+        ):
+            for finished in (True, True, False, True):
+                self.started.clear()
+                await self.start_partial_utterance()
+                await asyncio.wait_for(self.started.wait(), 2)
+                if finished:
+                    for _ in range(3):
+                        await gateway.on_mic(bytes(4096))
+                else:
+                    await gateway.stop("button")
+                    await gateway.stop("button")
+            await gateway.stop("bar")
+        finals = self.final_captions()
+        self.assertEqual(transcribe.await_count, 6)
+        self.assertEqual([event["text"] for event in finals], [first, joined, "Next."])
+        self.assertEqual(finals[0]["caption_id"], finals[1]["caption_id"])
+        self.assertNotEqual(finals[1]["caption_id"], finals[2]["caption_id"])
 
     async def test_carried_caption_keeps_the_id_of_the_interrupted_route(self) -> None:
         gateway = self.gateway
@@ -1229,6 +1248,49 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ids), 3)
         self.assertEqual(ids[0], ids[1])
         self.assertNotEqual(ids[1], ids[2])
+
+    async def test_lost_verdict_withdraws_only_its_caption(self) -> None:
+        """Words the running task could not judge left a permanent line after silence."""
+        gateway = self.gateway
+        gateway.task_words = ["Read the page."]
+        gateway.task = asyncio.create_task(self.resume.wait())
+        self.addCleanup(gateway.task.cancel)
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(gateway, "start_connecting"),
+            patch.object(gateway, "transcribe", return_value="Read the title."),
+            patch.object(
+                routing, "judge_for_task", side_effect=httpx.ReadTimeout("late")
+            ),
+        ):
+            await self.start_partial_utterance()
+            for _ in range(3):
+                await gateway.on_mic(bytes(4096))
+            await asyncio.wait_for(gateway.pending, 2)
+        self.assertFalse(gateway.task.done())
+        [caption] = self.final_captions()
+        gateway.broadcast.assert_any_await(
+            {
+                "type": "ignored",
+                "reason": "not_heard",
+                "text": "",
+                "discarded_caption_id": caption["caption_id"],
+            }
+        )
+
+    async def test_resumed_speech_cannot_finish_the_previous_partial(self) -> None:
+        """Stopping before the new recognition finished kept the words from a short pause."""
+        with (
+            patched("session", "SPECULATE", False),
+            patch.object(self.gateway, "start_connecting"),
+            patch.object(self.gateway, "transcribe", return_value="Read the"),
+        ):
+            await self.start_partial_utterance()
+            await asyncio.wait_for(self.started.wait(), 2)
+            for chunk in [array("h", [2000] * 2048).tobytes()] + [bytes(4096)] * 5:
+                await self.gateway.on_mic(chunk)
+            await self.gateway.stop("button")
+        self.assertFalse(self.final_captions())
 
     async def test_resuming_speech_discards_a_partial_transcription_error(self) -> None:
         transcribe = AsyncMock(side_effect=[httpx.ReadTimeout("early ASR"), "换行"])
@@ -1429,7 +1491,7 @@ class CarriedUtteranceTest(unittest.IsolatedAsyncioTestCase):
                 )
             )
             await gateway.stop("button")
-            self.assertEqual(gateway.carried, b"")
+            self.assertEqual(gateway.pending_audio, b"")
             release.set()
 
 
@@ -1552,6 +1614,9 @@ def test_stop_phrases_stop_the_agent() -> None:
         "stop it please",
         "Stop now, please.",
         "Stop it, stop it!",
+        # "Wait" leads a stop as 等等 does in Chinese.
+        "Wait, stop!",
+        "Wait wait, stop it.",
         "Keep going. Stop it.",
         "Don't. Stop it.",
         "Don't. Stop now.",
@@ -1584,6 +1649,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "输入停一下",
         "停。改搜 vLLM。",
         "等一下。先打开设置。",
+        "Wait, stop the music",
+        "Wait.",
         "Stop. Open Safari instead.",
         "对，继续",
         "好的，别停",
@@ -1793,7 +1860,17 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(max(sizes), len(b"".join(place + booking)))
 
     async def test_the_last_client_leaving_drops_its_audio(self) -> None:
-        self.gateway.carried = self.gateway.pending_audio = b"old"
+        self.gateway.pending_audio = b"old"
+        part = speech.Heard(
+            progress=None,
+            confirmation_id=0,
+            question_id=None,
+            conversation_generation=0,
+            lead=0,
+            caption=None,
+            before=None,
+        )
+        self.gateway.heard.append(part)
         socket = AsyncMock()
         socket.headers = {}
         socket.receive.side_effect = [{"type": "websocket.disconnect"}]
@@ -1803,7 +1880,8 @@ class CarryLimitsTest(unittest.IsolatedAsyncioTestCase):
             patch.object(server, "local_client", return_value=True),
         ):
             await server.client_socket(socket)
-        self.assertEqual(self.gateway.carried + self.gateway.pending_audio, b"")
+        self.assertEqual(self.gateway.pending_audio, b"")
+        self.assertFalse(self.gateway.heard)
 
 
 @pytest.mark.parametrize("ending", ["empty", "error", "disconnect"])

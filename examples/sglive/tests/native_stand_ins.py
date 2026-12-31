@@ -67,6 +67,7 @@ def run_bar() -> None:
 
 def run_microphone() -> None:
     begin("microphone")
+    log("microphone.raw", str("--no-voice-processing" in sys.argv))
     if "microphone-fails" in MODES:
         print("ERROR no input device", file=sys.stderr, flush=True)
         return
@@ -126,6 +127,9 @@ def replace_the_mac() -> None:
 
         def windows_on_screen(self, size: tuple[int, int]) -> str:
             return ""
+
+        async def stop_capture(self, generation: int | None = None) -> None:
+            return None
 
     async def microphone_executable(client: native_client.NativeDesktopClient) -> str:
         return str(FOLDER / "microphone")

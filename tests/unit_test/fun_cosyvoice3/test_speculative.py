@@ -15,8 +15,12 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.mem_cache import allocation_sizing
 from sglang.srt.model_executor.forward_batch_info import ForwardMode, PPProxyTensors
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsTable
 from sglang.srt.speculative.dspark_components import dspark_draft as sglang_dspark_draft
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
@@ -24,6 +28,7 @@ from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
 from sglang_omni.models.fun_cosyvoice3 import dspark_draft, dspark_worker
+from sglang_omni.models.fun_cosyvoice3.decode_burst import reserve_burst_kv
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
     DECODE_BURST_ROUNDS,
     DRAFT_ARCHITECTURE,
@@ -67,6 +72,7 @@ from sglang_omni.sampling.speculative_noise import (
     seeded_uniform_noise,
     seeded_verify_noise,
 )
+from sglang_omni.scheduling import omni_scheduler
 from sglang_omni.scheduling.generation_batch_policy import (
     build_generation_batch_overrides,
 )
@@ -106,17 +112,37 @@ def test_speculative_decode_only_discards_rebuilt_host_lengths(
     host_lengths = lengths.clone()
     batch = SimpleNamespace(
         forward_mode=mode,
-        enable_overlap=overlap,
         seq_lens=lengths,
         seq_lens_cpu=host_lengths,
         seq_lens_sum=12,
     )
-    runner.after_speculative_step(
-        batch, is_prefill=mode.is_extend(), num_draft_tokens=VERIFY_TOKENS_PER_STEP
-    )
+    with get_context().override_server_args(disable_overlap_schedule=not overlap):
+        runner.after_speculative_step(
+            batch, is_prefill=mode.is_extend(), num_draft_tokens=VERIFY_TOKENS_PER_STEP
+        )
     assert batch.seq_lens is lengths
     assert batch.seq_lens_cpu is (host_lengths if keep_lengths else None)
     assert batch.seq_lens_sum == (12 if keep_lengths else None)
+
+
+def test_the_scheduler_keeps_kv_for_a_whole_burst(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A scheduler that imported SGLang's decode ahead before the draft worker started would keep one round's KV, and a burst would write past it."""
+    monkeypatch.setattr(
+        allocation_sizing,
+        "max_speculative_num_draft_tokens",
+        allocation_sizing.max_speculative_num_draft_tokens,
+    )
+    with get_context().override_server_args(
+        page_size=1,
+        speculative_algorithm=SpeculativeAlgorithm.DSPARK.name,
+        speculative_num_draft_tokens=VERIFY_TOKENS_PER_STEP,
+    ):
+        round_ahead = omni_scheduler.get_decode_ahead()
+        reserve_burst_kv()
+
+        assert omni_scheduler.get_decode_ahead() == round_ahead * DECODE_BURST_ROUNDS
 
 
 @pytest.mark.accelerator
@@ -134,18 +160,20 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
     backend.runner_ids = SimpleNamespace(
         is_translating=False, reads_are_translated=False
     )
-    runner = SimpleNamespace(attn_backend=backend, lora_manager=None)
+    runner = SimpleNamespace(
+        attn_backend=backend, lora_manager=None, decode_graph_runner_cls=None
+    )
     worker = object.__new__(FunCosyVoice3DSparkWorker)
     worker._target_worker = SimpleNamespace(
         model_runner=runner
     )  # noqa: leading-underscore  # SGLang graph runner contract
-    worker.draft_model_runner = SimpleNamespace(attn_backend=None)
+    worker.draft_model_runner = SimpleNamespace(
+        attn_backend=None, decode_graph_runner_cls=None
+    )
     monkeypatch.setattr(dspark_worker.DSparkWorkerV2, "init_attention_backends", Mock())
     worker.init_attention_backends()
-    assert (
-        runner._decode_cuda_graph_runner_cls() is StaticFA3VerifyGraphRunner
-    )  # noqa: leading-underscore  # SGLang graph runner contract
-    assert not hasattr(worker.draft_model_runner, "_decode_cuda_graph_runner_cls")
+    assert runner.decode_graph_runner_cls is StaticFA3VerifyGraphRunner
+    assert worker.draft_model_runner.decode_graph_runner_cls is None
 
     backend.max_num_pages = 64
     backend.page_size = 1
@@ -171,12 +199,6 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
     graph_runner = object.__new__(StaticFA3VerifyGraphRunner)
     graph_runner.attn_backend = backend
     graph_runner.backend = SimpleNamespace(supports_shared_read_events=False)
-    graph_runner._metadata_prep_fork_resolved = (
-        True  # noqa: leading-underscore  # SGLang graph runner contract
-    )
-    graph_runner._metadata_prep_fork = (
-        None  # noqa: leading-underscore  # SGLang graph runner contract
-    )
     graph_runner._run_in_graph_metadata_prep(
         backend, batch
     )  # noqa: leading-underscore  # SGLang graph runner contract
@@ -191,12 +213,12 @@ def test_static_verify_graph_refreshes_pages_after_bucket_and_slot_changes(
         batch.seq_lens.copy_(torch.tensor(lengths))
         backend.req_to_token.add_(1000)
         backend.forward_metadata = None
-        graph_runner._init_replay_attn_metadata_from_view(  # noqa: leading-underscore  # SGLang graph runner contract
+        graph_runner._init_replay_attn_metadata(  # noqa: leading-underscore  # SGLang graph runner contract
             batch,
             raw_bs=1 if slots[1] == 0 else 2,
             bs=2,
             num_tokens=16,
-            glue_key=None,
+            glue_key=(2, "target_verify", ""),
             attention_variant=None,
         )
         graph.replay()
@@ -774,10 +796,8 @@ def run_speculative_step(
             (request_count,), TOTAL_VOCAB_SIZE, dtype=torch.int32, device=device
         ),
         top_ps=torch.ones(request_count, device=device),
-        need_top_p_sampling=False,
-        need_top_k_sampling=False,
-        max_top_k=None,
-        sampling_seed=None,
+        sampling_seeds=None,
+        facts=SamplingFacts(),
     )
     state = build_step_sampling_state(
         batch, sampling_info, RequestHistories(slot_count=4, device=device)
@@ -806,7 +826,7 @@ def run_speculative_step(
         prefix_lens=torch.full((request_count,), 32, device=device),
         draft_tokens=draft_tokens,
     )
-    return draft_tokens, accept.correct_len, accept.bonus
+    return draft_tokens, accept.num_correct_drafts, accept.bonus_tokens
 
 
 @pytest.mark.accelerator
@@ -927,10 +947,8 @@ def test_only_an_unseeded_batch_takes_the_bounded_top_k(
         temperatures=torch.tensor([[0.7]]),
         top_ks=torch.tensor([20]),
         top_ps=torch.tensor([0.8]),
-        need_top_p_sampling=True,
-        need_top_k_sampling=True,
-        max_top_k=20,
-        sampling_seed=installed_seeds,
+        sampling_seeds=installed_seeds,
+        facts=SamplingFacts(need_top_p=True, need_top_k=True, max_top_k=20),
     )
     state = build_step_sampling_state(
         batch,
@@ -956,7 +974,8 @@ def test_sampling_state_upload_does_not_wait_for_the_decode_stream() -> None:
         temperatures=torch.ones(2, 1, device=device),
         top_ks=torch.full((2,), 20, device=device),
         top_ps=torch.ones(2, device=device),
-        need_top_p_sampling=True,
+        facts=SamplingFacts(need_top_p=True),
+        sampling_seeds=None,
     )
     previous_mode = torch.cuda.get_sync_debug_mode()
     torch.cuda.set_sync_debug_mode("error")
@@ -1033,10 +1052,8 @@ def test_target_keeps_every_token_the_request_admits(
         temperatures=torch.tensor([[0.7]]),
         top_ks=torch.tensor([top_k]),
         top_ps=torch.tensor([1.0]),
-        need_top_p_sampling=False,
-        need_top_k_sampling=max_top_k is not None,
-        max_top_k=max_top_k,
-        sampling_seed=None,
+        sampling_seeds=None,
+        facts=SamplingFacts(need_top_k=max_top_k is not None, max_top_k=max_top_k),
     )
     state = build_step_sampling_state(
         batch,
@@ -1286,7 +1303,7 @@ def test_drafting_routes_only_a_mirrored_head_through_its_own_block_draw(
 
 def decode_step_worker(
     draft_model: SimpleNamespace | dspark_draft.FunCosyVoice3DSparkDraftModel,
-    draft_sampler: SimpleNamespace | ExactDraftGraphSampler,
+    draft_sampler: SimpleNamespace | ExactDraftGraphSampler | None,
     device: torch.device,
 ) -> tuple[FunCosyVoice3DSparkWorker, SimpleNamespace]:
     """A worker reduced to its decode step, and the batch it steps."""
@@ -1302,12 +1319,7 @@ def decode_step_worker(
         is_extend_in_batch=False,
         return_logprob=False,
         reqs=[],
-        sampling_info=SimpleNamespace(
-            penalizer_orchestrator=None,
-            need_min_p_sampling=False,
-            logit_bias=None,
-            has_custom_logit_processor=False,
-        ),
+        sampling_info=SamplingBatchInfo(vocab_size=TOTAL_VOCAB_SIZE),
     )
     return worker, batch
 
@@ -1338,6 +1350,43 @@ def test_worker_restages_every_step_a_captured_graph_can_hold(
     assert staged_states == [7, 14, 0]
 
 
+def test_the_inherited_verify_leaves_the_output_penalties_to_the_exact_accept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The exact accept applies the output penalties, and a verify that did too would count them twice."""
+    worker, batch = decode_step_worker(
+        SimpleNamespace(markov_head=SimpleNamespace(sampling_state=None)),
+        None,
+        torch.device("cpu"),
+    )
+    batch.sampling_info.penalties = SimpleNamespace()
+    batch.sampling_info.facts = SamplingFacts(need_top_k=True, penalties=True)
+    monkeypatch.setattr(
+        dspark_worker,
+        "build_step_sampling_state",
+        lambda *args: SimpleNamespace(draft=None),
+    )
+
+    def inherited_step(
+        self: FunCosyVoice3DSparkWorker,
+        batch: SimpleNamespace,
+        on_publish: None,
+        *,
+        pp_proxy_tensors: None,
+    ) -> SamplingBatchInfo:
+        return batch.sampling_info
+
+    monkeypatch.setattr(
+        dspark_worker.DSparkWorkerV2, "forward_batch_generation", inherited_step
+    )
+
+    verified = worker.forward_batch_generation(batch)
+
+    assert verified.penalties is None
+    assert not verified.facts.edits_logits
+    assert verified.facts.need_top_k
+
+
 def exact_draft_sampler(
     graph_rows: int,
 ) -> tuple[dspark_draft.FunCosyVoice3DSparkDraftModel, ExactDraftGraphSampler]:
@@ -1356,6 +1405,8 @@ def exact_draft_sampler(
     model.register_buffer(
         "unreachable_logits", torch.zeros(TOTAL_VOCAB_SIZE, device="cuda")
     )
+    with get_context().override_server_args():
+        sampling_params_table = SamplingParamsTable(graph_rows, torch.device("cuda"))
     sampler = ExactDraftGraphSampler(
         draft_model=model,
         gamma=7,
@@ -1365,6 +1416,7 @@ def exact_draft_sampler(
             key=0, offset=torch.zeros((), device="cuda", dtype=torch.int64)
         ),
         tp_sync=SpecTpSync(SimpleNamespace(world_size=1)),
+        sampling_params_table=sampling_params_table,
     )
     model.markov_head.block_sampler = sampler.compiled_sampler
     return model, sampler
@@ -1394,9 +1446,8 @@ def test_single_decode_reuses_only_the_same_request(
         sampling.temperatures = torch.full((count, 1), 0.8, device=device)
         sampling.top_ks = torch.full((count,), 20, dtype=torch.int32, device=device)
         sampling.top_ps = torch.ones(count, device=device)
-        sampling.need_top_p_sampling = True
-        sampling.max_top_k = 20
-        sampling.sampling_seed = None
+        sampling.facts = SamplingFacts(need_top_p=True, need_top_k=True, max_top_k=20)
+        sampling.sampling_seeds = None
         for tokens in ([], [1, 2, 1], list(range(10, 18)), [12], list(range(20, 34))):
             requests[0].output_ids.extend(tokens)
             expected = build_step_sampling_state(
@@ -1437,6 +1488,7 @@ def test_a_draft_step_with_gradients_on_stages_logits_without_the_grad_flag() ->
     sampler(
         torch.randn(2 * 8, 32, device="cuda", dtype=torch.bfloat16),
         torch.randint(0, VOCAB_SIZE, (2 * 8,), device="cuda"),
+        torch.arange(2, device="cuda"),
     )
 
     assert not sampler.step_logits.requires_grad
@@ -1461,7 +1513,6 @@ def test_exact_draft_graph_refreshes_history_and_noise(
     def run_draft_step(
         batch: ScheduleBatch,
         on_publish: None,
-        grammar_barrier: None,
         *,
         pp_proxy_tensors: PPProxyTensors | None,
     ) -> None:
@@ -1477,16 +1528,17 @@ def test_exact_draft_graph_refreshes_history_and_noise(
             graph_rows * 8, 32, device="cuda", dtype=torch.bfloat16
         )
         input_tokens = torch.randint(0, VOCAB_SIZE, (graph_rows * 8,), device="cuda")
+        slots = torch.arange(graph_rows, device="cuda")
         stream = torch.cuda.Stream()
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             for _ in range(3):
-                sampler(hidden_states, input_tokens)
+                sampler(hidden_states, input_tokens, slots)
         torch.cuda.current_stream().wait_stream(stream)
         torch.cuda.synchronize()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, stream=stream):
-            sampler(hidden_states, input_tokens)
+            sampler(hidden_states, input_tokens, slots)
         for step, request_count in enumerate(
             (graph_rows, graph_rows, max(1, graph_rows - 1), graph_rows, graph_rows)
         ):

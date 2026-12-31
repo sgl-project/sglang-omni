@@ -99,9 +99,6 @@ std::vector<float> DecodeReferenceAudio(const std::string &encoded,
   }
   if (samples.empty()) {
     throw std::invalid_argument(location + " audio is empty");
-  } else if (!std::all_of(samples.begin(), samples.end(),
-                          [](float sample) { return std::isfinite(sample); })) {
-    throw std::invalid_argument(location + " audio must be finite");
   } else if (samples.size() > static_cast<size_t>(kMaxReferenceSeconds *
                                                   fish_dac::kSampleRate)) {
     throw std::invalid_argument(location + " audio must be at most " +

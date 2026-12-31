@@ -35,7 +35,7 @@ PYPROJECT="${REPO_ROOT}/pyproject.toml"
 PYPROJECT_XPU="${REPO_ROOT}/pyproject_xpu.toml"
 BACKUP="${REPO_ROOT}/.pyproject.cuda.bak"
 
-SGLANG_VERIFIED_VERSION="v1.0.0"
+SGLANG_VERIFIED_VERSION="v1.0.1"
 WHISPER_VERSION="20250625"
 
 [[ -f "${PYPROJECT_XPU}" ]] || { echo "ERROR: ${PYPROJECT_XPU} not found" >&2; exit 1; }
@@ -209,6 +209,7 @@ else
   echo "           cd python && cp pyproject_xpu.toml pyproject.toml"
   echo "           pip install -e . --no-build-isolation --extra-index-url ${XPU_INDEX} --extra-index-url https://docs.sglang.io/whl/xpu/"
   echo "           pip install --no-deps xgrammar==0.1.33"
+  echo "           pip install apache-tvm-ffi==0.1.11"
 fi
 
 if [[ "${VERIFY_RC}" -ne 0 ]]; then

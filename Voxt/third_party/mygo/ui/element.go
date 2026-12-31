@@ -364,6 +364,10 @@ type node struct {
 	// barInset moves a scroll container's scroll bars in from its edges
 	// (ScrollbarInsets): top, right, bottom, left.
 	barInset [4]float32
+	// barShown draws a scroll container's scroll bars, in barColor, while
+	// the pointer is elsewhere (ScrollbarShown).
+	barShown bool
+	barColor Color
 	// scrollBase is the offset of a List's content that its rows were
 	// placed at: placing moves them by how far the offset moved since.
 	scrollBase float64
@@ -704,6 +708,11 @@ func (e *node) MarginY(v float32) *node { e.margin[0], e.margin[2] = v, v; retur
 //
 //	ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(64, 0, 0)
 func (e *node) ScrollbarInsets(v ...float32) *node { e.barInset = edges(v); return e }
+
+// ScrollbarShown shows a scroll container's scroll bars, in color c,
+// whenever its content overflows, not only under the pointer, where a text
+// cut off at a line's end would not tell that it goes on.
+func (e *node) ScrollbarShown(c Color) *node { e.barShown, e.barColor = true, c; return e }
 
 // Width sets the width in DIPs.
 func (e *node) Width(v float32) *node { e.width = px(v); return e }

@@ -16,7 +16,7 @@ func streamingCard(t *testing.T, top bool) (*sessionApp, *fakeTranscriptions) {
 	full := "先订会议室 then email Ann。"
 	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"` + full + `"}`, "unused"}, stall: true, chunkDelay: 50 * time.Millisecond}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -37,7 +37,7 @@ func TestTranscribeRefusedKeepsTheAnswerStreaming(t *testing.T) {
 	// The speech model serves Rewrite, not Transcribe: the transcribe
 	// shortcut has no model to start with.
 	svc := withChat(&fakeLocal{ASRP: &fakeTranscriptions{text: "plan the offsite"}, ASRFeatures: []string{"rewrite"}}, chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) { s.Features.Rewrite.ShowCard = true }, svc)
 	a.pump("the answer streaming", func() bool { return a.sess.CanStop() && a.ov.mode == ovAnswer })
 	tap(a, "transcribe/0", textEditApp)
@@ -63,7 +63,7 @@ func TestTranscribeRefusedKeepsTheAnswerStreaming(t *testing.T) {
 func TestTryWaitsForTheStreamingFollowUp(t *testing.T) {
 	chat := &fakeChat{texts: []string{`{"title":"Plan","content":"one"}`, "two, and more to come"}}
 	set, keys, tr := fileSetup(t, "plan the offsite", chat)
-	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+	ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 	a := newSessionApp(t, ev, func(s *settings.Settings) {
 		set(s)
 		s.Features.Rewrite.ShowCard = true
@@ -81,7 +81,7 @@ func TestTryWaitsForTheStreamingFollowUp(t *testing.T) {
 	a.pump("the follow-up's audio", func() bool {
 		return a.sess.ID != first && a.sess.State == session.Recording && len(a.sess.Levels) >= 5
 	})
-	a.stopSession()
+	a.boxSend()
 	a.pump("the follow-up's answer", func() bool { return a.sess.CanStop() })
 	followUp := a.sess.ID
 
@@ -196,11 +196,16 @@ func TestSinglePanelSeveralDetachedAnswers(t *testing.T) {
 	}, keys)
 	a.pump("first request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	first := a.sess.ID
+	// While its card shows, Rewrite asks in it: a dictation puts it away.
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("the dictation ends", func() bool { return a.sess.State.Ended() })
+	dictation := a.sess.ID
 	tr.setText("second question")
 	tap(a, "rewrite/0", textEditApp)
-	a.pump("second recording", func() bool { return a.sess.ID != first && a.sess.State == session.Recording })
+	a.pump("second recording", func() bool { return a.sess.ID != dictation && a.sess.State == session.Recording })
 	a.pump("second recording audio", func() bool { return len(a.sess.Levels) >= 5 })
-	tap(a, "rewrite/0", textEditApp)
+	a.boxSend()
 	a.pump("second request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	second := a.sess.ID
 	tr.setText("third recording")
@@ -210,7 +215,7 @@ func TestSinglePanelSeveralDetachedAnswers(t *testing.T) {
 		t.Fatalf("two detached answers: %v, mode %s, box %v", a.detachedAnswers, a.ov.mode, a.box.open)
 	}
 	a.pump("both answers finished", func() bool { return len(a.detachedAnswers) == 0 })
-	if a.ov.mode != ovRecording || a.answer.open || a.box.open || len(a.history()) != 2 {
+	if a.ov.mode != ovRecording || a.answer.open || a.box.open || len(a.history()) != 3 {
 		t.Fatalf("background completion replaced the recording: %s, history %d", a.ov.mode, len(a.history()))
 	}
 }

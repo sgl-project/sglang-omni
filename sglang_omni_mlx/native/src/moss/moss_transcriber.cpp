@@ -672,8 +672,10 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
         kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches);
   } else {
     PrefilledSequence sequence = Prefill(std::move(prompt), cancel);
-    model_.decoder().DecodePlain(sequence.first_token, sequence.caches, 1.0f,
-                                 commit, cancel);
+    omni_common::RepetitionPenalty no_penalty(
+        1.0f, model_.decoder().config().vocab_size);
+    model_.decoder().DecodePlain(sequence.first_token, sequence.caches,
+                                 no_penalty, commit, cancel);
   }
   return ChunkResult(output, static_cast<int>(samples.size()), offset_seconds,
                      draft_statistics);

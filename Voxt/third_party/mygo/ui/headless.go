@@ -471,6 +471,16 @@ func (t *Tester) ClickControl(label string) error {
 	return fmt.Errorf("ui: no control named %q", label)
 }
 
+// DragFiles drags files from another app over (x, y).
+func (t *Tester) DragFiles(x, y float32) {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(x), Y: float64(y)})
+}
+
+// DropFiles drops files at (x, y).
+func (t *Tester) DropFiles(x, y float32, files ...string) {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDrop, X: float64(x), Y: float64(y), Files: files})
+}
+
 // FramePending reports whether the view still asks for a frame, as one
 // that animates or never settles does after an input or Frame. The
 // frames of After and Painter.After wait for Advance to reach their

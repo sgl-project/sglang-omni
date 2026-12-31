@@ -23,7 +23,9 @@ from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from sglang.multimodal_gen.runtime.entrypoints.local_media import request_media_scope
 from sglang.multimodal_gen.runtime.entrypoints.openai import video_cancel
+from sglang.srt.multimodal.media_budget import media_budget
 from starlette.types import Receive, Scope, Send
 
 from sglang_omni.native_generation import ROUTE_PREFIXES
@@ -59,9 +61,6 @@ MEDIA_REFERENCE_FIELDS = frozenset(
 # Keys of the image payloads that the native action routes decode in memory
 # instead of opening a file.
 INLINE_IMAGE_KEYS = frozenset({"b64_json", "base64", "data", "values"})
-# Native names a saved upload after its file name, and an action upload after
-# the request id too, so a separator there would leave the upload directory.
-ACTION_UPLOAD_ID_FIELDS = frozenset({"request_id", "id"})
 # Containers native SGLang merges into a request, as JSON objects or strings.
 EXTRA_CONTAINERS = frozenset({"extra_args", "extra_body", "extra_json", "extra_params"})
 
@@ -160,9 +159,9 @@ class NativeMediaApp:
     and stats routes without Omni's admin key, and the action websocket stays
     out. The app reuses the native scheduler client and video job shutdown,
     and starts no native broker, since nothing in Omni sends offline jobs
-    through one. Its lifespan starts the scheduler client, the video cancel
-    publisher and the prompt enhancer before the stage reports ready, so a
-    failure to start fails the stage with its cause.
+    through one. Its lifespan starts the scheduler client, the video progress
+    listener, the video cancel publisher and the prompt enhancer before the
+    stage reports ready, so a failure to start fails the stage with its cause.
 
     A request in flight fails with 503 as soon as a native scheduler socket
     closes, which happens when its process exits, because native SGLang before
@@ -218,19 +217,29 @@ class NativeMediaApp:
         from sglang.multimodal_gen.runtime.entrypoints.openai.video_api import (
             shutdown_video_jobs,
         )
+        from sglang.multimodal_gen.runtime.entrypoints.openai.video_progress import (  # noqa: PLC0415  # loads the diffusion pipelines, about ten seconds
+            run_progress_listener,
+        )
         from sglang.multimodal_gen.runtime.scheduler_client import (
             async_scheduler_client,
         )
 
-        async def stop_watch(watch: asyncio.Task[None]) -> None:
-            watch.cancel()
+        async def stop_task(task: asyncio.Task[None]) -> None:
+            task.cancel()
             with suppress(asyncio.CancelledError):
-                await watch
+                await task
 
         # note (ratish): each release runs even when an earlier one raises, in the reverse of this order.
         async with AsyncExitStack() as started:
             async_scheduler_client.initialize(self.server_args)
             started.callback(async_scheduler_client.close)
+            if self.server_args.progress_endpoint is not None:
+                progress = asyncio.create_task(
+                    run_progress_listener(self.server_args.progress_endpoint)
+                )
+                started.push_async_callback(stop_task, progress)
+            else:
+                pass
             if self.server_args.cancel_endpoint is not None:
                 video_cancel.start_cancel_publisher(
                     self.server_args.cancel_endpoint, self.server_args.dp_size
@@ -247,7 +256,7 @@ class NativeMediaApp:
                 pass
             started.push_async_callback(shutdown_video_jobs)
             watch = asyncio.create_task(self.watch_scheduler())
-            started.push_async_callback(stop_watch, watch)
+            started.push_async_callback(stop_task, watch)
             yield
 
     async def police_request(self, request: Request) -> None:
@@ -267,14 +276,7 @@ class NativeMediaApp:
             for name, value in (await request.form()).multi_items():
                 fields.setdefault(name, []).append(value)
                 if isinstance(value, str):
-                    if (
-                        name in ACTION_UPLOAD_ID_FIELDS
-                        and "/" in value
-                        and request.url.path.startswith("/v1/actions/")
-                    ):
-                        raise refused_upload_name(name)
-                    else:
-                        pass
+                    pass
                 elif "/" in (value.filename or ""):
                     raise refused_upload_name(name)
                 else:
@@ -382,7 +384,11 @@ class NativeMediaApp:
             started = started or message["type"] == "http.response.start"
             await send(message)
 
-        request = asyncio.ensure_future(self.app(scope, receive, send_tracked))
+        async def serve_in_media_scope() -> None:
+            with media_budget(), request_media_scope():
+                await self.app(scope, receive, send_tracked)
+
+        request = asyncio.ensure_future(serve_in_media_scope())
         unavailable = asyncio.ensure_future(self.unavailable.wait())
         try:
             await asyncio.wait(

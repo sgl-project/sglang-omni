@@ -17,6 +17,8 @@ from gateway.executor.options import DESKTOP, MACOS
 from gateway.session.options import REPLY_SECONDS, ROOT
 from gateway.session.progress import CurrentProgress, TaskProgress
 
+# Voxt copies these lines on standard error to its log (Voxt/internal/sglive/process.go).
+MIC_LOG_PREFIX = "SGLive microphone: "
 BAR_MODULE = "gateway.bar.macos" if sys.platform == "darwin" else "gateway.bar.windows"
 
 
@@ -123,7 +125,7 @@ class BarControl:
             self.tabs.page.monitor.composing = composing
         if composing:
             if self.executor:
-                self.executor.may_act.user_types()
+                self.executor.may_act.clear()
             else:
                 pass
             if self.pending_executor:
@@ -222,7 +224,7 @@ class BarControl:
         self.input_stop = None
         await self.stop(self.input_stop_reason, since)
 
-    async def handle_bar_command(self, command: str) -> None:
+    async def handle_bar_command(self, command: str, origin: str = "the bar") -> None:
         if not self.desktop_connected or self.desktop_ending or not self.clients:
             return
         client = next(iter(self.clients))
@@ -238,10 +240,18 @@ class BarControl:
             else:
                 pass
             self.mic_pending = True
+            print(
+                f"{MIC_LOG_PREFIX}{origin} turns it {'on' if requested else 'off'}",
+                file=sys.stderr,
+            )
             await self.broadcast(
                 {"type": "mic_state", "active": self.mic_active, "pending": True}
             )
             control = {"type": "mic_control", "active": requested}
+            if requested and self.raw_microphone:
+                control["raw"] = True
+            else:
+                pass
             if not DESKTOP and requested:
                 # Two open microphones would mix their sound; closing goes to every page.
                 if self.microphone_page is client:
@@ -307,7 +317,11 @@ class BarControl:
             else:
                 return
         else:
-            pass
+            # The message can hold an error's words: only the state goes to the log.
+            print(
+                f"{MIC_LOG_PREFIX}it is {'on' if active else 'off'}{', changing' if pending else ''}",
+                file=sys.stderr,
+            )
         if active and not self.mic_active:
             self.is_first_reply_awaited = MACOS and settings.native_client
             self.is_loud_chunk_held = False
@@ -315,6 +329,8 @@ class BarControl:
             pass
         self.mic_active, self.mic_pending = active, pending
         if not active and not pending:
+            if self.dictation_turn is not None:
+                self.dictation_turn.cancelled = True
             if self.dictating:
                 self.mark_speech_consumed(
                     "Dictation ended when the microphone was muted."
