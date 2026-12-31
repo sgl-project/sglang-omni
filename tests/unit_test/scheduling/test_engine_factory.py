@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import json
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,11 +34,18 @@ from sglang_omni.scheduling.generation_batch_policy import (
 from sglang_omni.scheduling.stage_kv_budget import stage_kv_cache_budget
 from sglang_omni.utils import cuda_graph_batch_validator
 from tests.unit_test.fixtures.accelerator import fake_gcn_arch_name
-from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
+from tests.unit_test.fixtures.mini_checkpoint import MINI_LLAMA_CONFIG
 
 TEST_MAX_TOTAL_TOKENS = 82000
 # note (Xuanfei): override_platform flags under which SGLang picks trtllm_mha, as on a B200.
 SM100_PLATFORM: dict[str, bool] = {"is_sm100": True, "is_hopper_with_cuda_12_3": False}
+
+
+def write_sm100_checkpoint(directory: Path) -> str:
+    """The mini checkpoint with 64-wide attention heads: on SM100 SGLang picks trtllm_mha only for the head sizes trtllm-gen has kernels for, as for Qwen3-ASR's 128."""
+    config = {**MINI_LLAMA_CONFIG, "num_attention_heads": 2, "num_key_value_heads": 2}
+    (directory / "config.json").write_text(json.dumps(config))
+    return str(directory)
 
 
 def test_legacy_tts_engine_factory_paths_remain_importable() -> None:
@@ -1017,7 +1025,7 @@ def test_the_substitute_keeps_the_full_prefill_graph_on_a_listed_sm_version(
 
     with override_platform(**SM100_PLATFORM):
         FullPrefillBuilder().build(
-            write_mini_llama_checkpoint(tmp_path),
+            write_sm100_checkpoint(tmp_path),
             device="cuda",
             gpu_id=0,
             server_args_overrides=engine_overrides,
@@ -1095,7 +1103,7 @@ def test_without_the_substitute_the_fallback_prefills_eagerly(
 
     with override_platform(**SM100_PLATFORM), kv_budget:
         FullPrefillBuilder().build(
-            write_mini_llama_checkpoint(tmp_path),
+            write_sm100_checkpoint(tmp_path),
             device="cuda",
             gpu_id=0,
             server_args_overrides=engine_overrides,
@@ -1139,7 +1147,7 @@ def test_a_model_with_the_breakable_graph_gets_the_substitute_or_falls_back_to_b
 
     with override_platform(**SM100_PLATFORM):
         FullPrefillBuilder().build(
-            write_mini_llama_checkpoint(tmp_path),
+            write_sm100_checkpoint(tmp_path),
             device="cuda",
             gpu_id=0,
             server_args_overrides=engine_overrides,
