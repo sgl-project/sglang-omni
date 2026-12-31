@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -1501,6 +1502,156 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
+ORDER_FORM = (
+    "<title>Draft</title><form onsubmit=\"event.preventDefault();document.title='by '+event.submitter.value\">"
+    "{}</form>"
+)
+ORDER = ORDER_FORM.format("{}<input type=submit value='{}'>")
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<label><input id=at type=checkbox>I agree to the terms</label>",
+        "<label><input id=at type=radio>Express</label>",
+        "<select id=at><option>US<option>DE</select>",
+        "<select id=at multiple><option>US<option>DE</select>",
+        "<input id=at type=range>",
+        "<input id=at type=date>",
+    ],
+)
+@pytest.mark.parametrize(
+    "label,marked,asks",
+    [
+        ("Pay", False, True),
+        # A send is asked about when the model marks it, and the question names the button.
+        ("Send", True, True),
+        ("Delete forever", False, True),
+        ("Search", False, False),
+        ("Next", False, False),
+    ],
+)
+def test_enter_on_a_box_or_a_dropdown_is_judged_by_the_submit_button_of_its_form(
+    control: str, label: str, marked: bool, asks: bool
+) -> None:
+    """Enter after ticking the terms placed the order with no question: the box is no text field, but submits too."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return False
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "enter", "ask": marked}
+        assert await runner.allowed(action, None) != asks
+        assert [q["target"] for q in questions] == [label] * asks
+        assert action["target"] == label
+        # A select that shows one line submits on macOS only; elsewhere Enter opens its list.
+        if sys.platform == "darwin" or "<select id=at>" not in control:
+            await page.keyboard.press("Enter")
+            assert await page.title() == f"by {label}"
+
+    run_on_page(ORDER.format(control, label), check)
+
+
+COUPON = "<input type=submit disabled value='Apply coupon'>"
+PAY = "<input type=submit value=Pay>"
+BOX = "<input id=at type=checkbox>"
+
+
+@pytest.mark.parametrize(
+    "content,pressed,asked",
+    [
+        # Only a field that takes text stops at a first submit button that is disabled.
+        *(
+            (f"{box}{COUPON}{PAY}", "Pay", "Pay")
+            for box in (
+                BOX,
+                "<input id=at type=radio>",
+                "<select id=at multiple><option>US<option>DE</select>",
+                "<input id=at type=date>",
+            )
+        ),
+        *(
+            (f"<input id=at {kind}>{COUPON}{PAY}", "", "")
+            for kind in (
+                "",
+                "type=search",
+                "type=email",
+                "type=url",
+                "type=tel",
+                "type=password",
+                "type=number",
+            )
+        ),
+        (
+            f"{BOX}<fieldset disabled><input type=submit value=Search></fieldset>{PAY}",
+            "Pay",
+            "Pay",
+        ),
+        (
+            f"{BOX}<input type=submit disabled value=Pay><input type=submit value=Search>",
+            "Search",
+            "",
+        ),
+        # A submit button of another form is passed over too.
+        (f"<input type=submit form=other value=Search>{BOX}{PAY}", "Pay", "Pay"),
+        # With no submit button to press, the box is judged as outside a form: by the button it is in.
+        (f"<div role=button>Delete account {BOX}</div>", "", "Delete account"),
+    ],
+)
+def test_enter_on_a_box_presses_the_first_submit_button_that_is_not_disabled(
+    content: str, pressed: str, asked: str
+) -> None:
+    """The question named the disabled first button, and the order went out through the second one."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return False
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None) != bool(asked)
+        assert [q["target"] for q in questions] == [asked] * bool(asked)
+        await page.keyboard.press("Enter")
+        assert await page.title() == (f"by {pressed}" if pressed else "Draft")
+
+    run_on_page(ORDER_FORM.format(content), check)
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<input id=at type=color>",
+        "<input id=at type=file>",
+        "<input id=at type=button value=Open>",
+        "<input id=at type=reset value=Open>",
+        "<textarea id=at></textarea>",
+        "<a id=at href='#top'>Terms</a>",
+    ],
+)
+def test_enter_on_a_control_that_does_not_submit_is_not_judged_by_the_submit_button(
+    control: str,
+) -> None:
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None)
+        await page.keyboard.press("Enter")
+        assert await page.title() == "Draft"
+
+    run_on_page(ORDER.format(control, "Pay"), check)
+
+
 @pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
 def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
     """A reload discarded a draft even though its editor asked before unloading."""
@@ -2048,6 +2199,28 @@ def test_only_a_button_that_goes_on_asks_on_a_checkout_page(
         ("<input>", "Tab", False),
         ("<textarea></textarea>", "Enter", False),
         ("<input type=radio>", "Enter", False),
+        ("<form><input type=radio></form>", "Enter", False),
+        ('<form><a href="#">Terms</a><button>Continue</button></form>', "Enter", False),
+        *(
+            (f"<form>{box}<button>Continue</button></form>", "Enter", True)
+            for box in (
+                "<input type=checkbox>",
+                "<input type=radio>",
+                "<select><option>US</select>",
+            )
+        ),
+        ("<form><input type=checkbox><button>Continue</button></form>", "Space", False),
+        (
+            "<form><input type=checkbox><button disabled>Continue</button></form>",
+            "Enter",
+            False,
+        ),
+        # A button that opens a tab is one for Enter as little as for Space.
+        (
+            "<form><button role=tab>Card</button><button>Continue</button></form>",
+            "Enter",
+            False,
+        ),
     ],
 )
 @pytest.mark.parametrize("url", [SHOP, TICKETS])

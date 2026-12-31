@@ -33,6 +33,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
+- **Add any pictures and files to the Rewrite card**: paste, drop or upload several at once, PDF, text and Markdown files included. HEIC pictures from an iPhone work in every way, and pictures go to the model at their full size. PDF and HEIC need a Mac. They show inside the text field, each with a cross, and a click opens one. Voxt sets no limit on their number or size: when the model refuses a request, the card gives its reason and keeps what you added. Long text and speech scroll on their own, and Send stays in view.
+- **Type, speak and interrupt in Rewrite**: the text field stays yours while you speak, and what you say shows below it. What you copied last is there when it opens, with a cross to take it out. Stopping the recording sends nothing: press the shortcut again to say more, and Return or Send when you are ready. While an answer is written, send a new instruction, typed or spoken, and Voxt stops and answers that one. What was already written stays.
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
 - **Transcription cards** have a soft highlight that fades out above the text, preserving the chosen opacity behind the transcript.
 - **Fewer browser prompts in Tasks**: Allow this site for this task covers opening and reading the pages of one site, also from the first page a task opens and when you write more to the same task. A new task asks again. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox.
@@ -50,7 +52,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
 - **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
 - **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
-- **The Rewrite card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
+- **The Rewrite card keeps its place when you resize it**. Every edge and corner takes a drag. Its height follows what is in it until you drag it.
 - **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
 - **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.
@@ -82,6 +84,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
+- **Repeated replies in meetings**: a short reply said twice in a row, with a pause between ("Yes." … "Yes."), was in the final transcript only once, and a line could lose its first words when the line before ended with them.
 - **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
 - **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
@@ -183,6 +186,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
+- **改写卡片可以加任意图片和文件**：粘贴、拖入或上传，一次可以多个，也支持 PDF、文本和 Markdown。iPhone 的 HEIC 图片用哪种方式加都行，图片按原尺寸发给模型。PDF 和 HEIC 只在 Mac 上支持。它们显示在输入框里，各有一个叉，点一下就能打开看。Voxt 不限制数量和大小：模型不收时，卡片说明原因，加的内容都留着。很长的文字和说的话各自滚动，“发送”一直看得到。
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
 - **转录卡片**的顶部高光在正文上方淡出，文字区域保留设定的不透明度。
 - **任务里的浏览器少弹确认**：“本任务内允许此网站”包含打开和读取同一网站的网页，任务打开第一页时即可选择，在同一任务中继续追问时不再重复询问。新任务会重新询问。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。
@@ -232,6 +236,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
+- **会议里重复的回答**：隔一会儿又说了一遍的短句（“好的。”……“好的。”），以前在最终转录稿里只剩一句；如果一句话的开头和上一句的结尾相同，这几个字也会丢。现在都会保留。
 - **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
 - **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。

@@ -22,7 +22,20 @@ fi
 
 echo "=== [pre-commit] Privacy audit on staged diff ==="
 PRIVACY_RE='sk-[a-z0-9]{10,}|/Users/|/Volumes/|AuthKey_|BEGIN PRIVATE[ ]KEY'
-if git -C "$REPO_DIR" diff --cached -- . \
+if git -C "$REPO_DIR" rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  FILTERED_MERGE_FILES="$(comm -12 \
+    <(git -C "$REPO_DIR" diff --cached HEAD --name-only | sort) \
+    <(git -C "$REPO_DIR" diff --cached MERGE_HEAD --name-only | sort) \
+    | grep -Ev '^(Voxt/ios/scripts/ios-gate\.sh|Voxt/ios/scripts/githooks/pre-commit)$' || true)"
+  if [[ -n "$FILTERED_MERGE_FILES" ]]; then
+    if printf '%s\n' "$FILTERED_MERGE_FILES" | tr '\n' '\0' \
+        | xargs -0 git -C "$REPO_DIR" diff --cached -- \
+        | grep -E '^\+[^+]' | grep -E -i "$PRIVACY_RE" >/dev/null 2>&1; then
+      echo "BLOCKED: privacy pattern detected in staged merge resolution." >&2
+      exit 1
+    fi
+  fi
+elif git -C "$REPO_DIR" diff --cached -- . \
     ':(exclude)Voxt/ios/scripts/ios-gate.sh' \
     ':(exclude)Voxt/ios/scripts/githooks/pre-commit' \
     | grep -E '^\+[^+]' | grep -E -i "$PRIVACY_RE" >/dev/null 2>&1; then

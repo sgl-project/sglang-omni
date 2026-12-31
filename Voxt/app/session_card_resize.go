@@ -4,6 +4,8 @@ package main
 // bar with its live text in lines.
 
 import (
+	"slices"
+
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -12,6 +14,31 @@ import (
 
 // recordingSizeKey is the recording bar's size in Features.CardFrames.
 const recordingSizeKey = "recording"
+
+// voiceSizeKeys are the Features.CardFrames of Transcribe, Translate and
+// Rewrite, which have one width together: Tab switches between them on the
+// same bar. Files from before that may hold a width for each: the first wins.
+// A feature whose size was picked in Settings (ownSize) keeps its own.
+var voiceSizeKeys = []string{string(store.KindTranscribe), recordingSizeKey, string(store.KindTranslate), string(store.KindRewrite)}
+
+func ownSize(f settings.Features, kind string) bool {
+	_, picked := f.CardSizes[kind]
+	return picked
+}
+
+// voiceWidth is the width the user dragged kind's bar and cards to: its own
+// with a picked size, else the one they share; 0 for none.
+func voiceWidth(f settings.Features, kind string) int {
+	if ownSize(f, kind) {
+		return f.CardFrames[kind].W
+	}
+	for _, key := range voiceSizeKeys {
+		if w := f.CardFrames[key].W; w > 0 && !ownSize(f, key) {
+			return w
+		}
+	}
+	return 0
+}
 
 type answerCardWindow struct{ *app }
 
@@ -42,10 +69,14 @@ func (c answerCardWindow) sync() { c.overlaySync() }
 // cardFrame is the size the user gave kind's card: the one being dragged
 // to, or the saved one.
 func (a *app) cardFrame(kind string) settings.CardFrame {
-	if a.ov.resize.edges != 0 && a.ov.resize.key == kind {
+	if r := a.ov.resize; (r.wide || r.high) && r.key == kind {
 		return a.ov.resize.frame
 	}
-	return a.prefs.Features.CardFrames[kind]
+	frame := a.prefs.Features.CardFrames[kind]
+	if slices.Contains(voiceSizeKeys, kind) {
+		frame.W = voiceWidth(a.prefs.Features, kind)
+	}
+	return frame
 }
 
 func (a *app) resizeCard(edges uint8, dx, dy float32) {
@@ -65,6 +96,12 @@ func (a *app) sessionHeight(area mygo.Rectangle) int {
 	if h == 0 {
 		h = boxFaceH
 	}
+	_, h = layout.FitFace(0, h, 0, a.sessionLeastHeight(), area, a.prefs.Overlay.Margin)
+	return h
+}
+
+// sessionLeastHeight is the least height the cards joined by the session row need.
+func (a *app) sessionLeastHeight() int {
 	_, least := (taskCardWindow{a}).minFace()
 	least = max(least, 360)
 	for _, item := range a.panelTasks() {
@@ -75,17 +112,16 @@ func (a *app) sessionHeight(area mygo.Rectangle) int {
 			}
 		}
 	}
-	_, h = layout.FitFace(0, h, 0, least, area, a.prefs.Overlay.Margin)
-	return h
+	return least
 }
 
 // Keep one width for the cards joined by the session row.
 func (a *app) sessionWidth(area mygo.Rectangle) int {
 	f := a.prefs.Features
 	key := string(store.KindRewrite)
-	w := f.CardFrames[key].W
-	if _, picked := f.CardSizes[key]; !picked && w == 0 {
-		w = f.CardFrames["task"].W
+	w := voiceWidth(f, key)
+	if task := f.CardFrames["task"].W; task > 0 && !ownSize(f, key) {
+		w = task
 	}
 	if w == 0 {
 		w = layout.CardSizes[f.CardSize(key)].Width(area, a.prefs.Overlay.Margin)
