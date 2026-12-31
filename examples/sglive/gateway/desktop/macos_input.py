@@ -222,7 +222,9 @@ async def hold(combo: str, milliseconds: int, check_target: Callable[[], None]) 
 def has_keys(text: str) -> bool:
     """Whether every character of a text is on the ANSI keyboard."""
     return all(
-        character == " " or character in SHIFTED_KEYS or character.lower() in KEYS
+        character == " "
+        or character in SHIFTED_KEYS
+        or (character.isascii() and character.lower() in KEYS)
         for character in text
     )
 
@@ -252,6 +254,12 @@ def press_character(character: str) -> None:
 
 async def type_keys(text: str, check: Callable[[], None]) -> None:
     """Type by the places of the keys, for an app that passes on the keys and not their text. See type_characters for the chunks."""
+    if not has_keys(text):
+        raise PlaywrightError(
+            f"Nothing was typed: this app takes only the letters, digits and symbols of a U.S. keyboard, not {text!r}. Tell the user to enter it on the phone."
+        )
+    else:
+        pass
     for start in range(0, len(text), 16):
         if start:
             await asyncio.sleep(TYPE_CHUNK_SLEEP_S)

@@ -35,7 +35,6 @@ from gateway.desktop.macos_input import (
     InputMonitor,
     click,
     drag,
-    has_keys,
     hold,
     hover,
     keypress,
@@ -623,12 +622,12 @@ def bundle_id(pid: int) -> str | None:
     return app.bundleIdentifier() if app else None
 
 
-def takes_keys_only(pid: int, text: str) -> bool:
-    """Whether a text must be typed key by key, and can be.
+def takes_keys_only(pid: int) -> bool:
+    """Whether text must be typed key by key.
 
-    iPhone Mirroring sends the phone the place of each key. A Unicode key event has the place of A, whatever its text. A paste reaches the phone through the clipboard that Apple devices share, which can still hold something else.
+    iPhone Mirroring sends the phone the place of each key. A Unicode key event has the place of A, whatever its text, and the Command+V of a paste arrives as a V.
     """
-    return bundle_id(pid) == IPHONE_MIRRORING and has_keys(text)
+    return bundle_id(pid) == IPHONE_MIRRORING
 
 
 def is_chromium(pid: int) -> bool:
@@ -1474,17 +1473,11 @@ class DesktopPage:
                     )
                 await asyncio.sleep(0.01)
 
-        if takes_keys_only(target.pid, text):
+        def check_keys() -> None:
+            check_input()
+            self.check(target)
+            check_typing_target()
 
-            def check_keys() -> None:
-                check_input()
-                self.check(target)
-                check_typing_target()
-
-            await type_keys(text, check_keys)
-            return element != approved_focus
-        else:
-            pass
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -1501,6 +1494,9 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
+        elif takes_keys_only(target.pid):
+            await type_keys(text, check_keys)
+            return element != approved_focus
         elif not chromium and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
@@ -1605,7 +1601,7 @@ class DesktopPage:
             self.check(target)
             ax.check_input(None, for_typing=True)
 
-        if takes_keys_only(target.pid, text):
+        if takes_keys_only(target.pid):
             if not self.accepts_unseen_paste(target):
                 raise PlaywrightError("Text focus changed before typing")
             else:

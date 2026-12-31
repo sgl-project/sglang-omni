@@ -483,7 +483,8 @@ def test_typing_for_the_iphone_presses_the_key_of_each_character(
         *((seven, False), (seven, False)),
         *((shift, True), (slash, True), (slash, True), (shift, False)),
     ]
-    assert not macos_input.has_keys("柠檬水")
+    # The Kelvin sign has a K as its small letter.
+    assert not macos_input.has_keys("柠檬水") and not macos_input.has_keys("\u212a")
 
 
 def test_typing_counts_surrogate_pairs_as_utf16(
