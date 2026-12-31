@@ -27,7 +27,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive: choose how long a task may get**: Settings → SGLive → Most steps in one task takes 10, 25, 50 or 100 steps. The default is now 50.
 - **Larger floating bar** in Settings → SGLive enlarges text, buttons and captions the next time you open SGLive.
 - **SGLive looks like Voxt**: the floating bar of SGLive opens in the theme, the accent color and the reading font of Settings → Appearance.
-- **SGLive: choose the shortcut that stops it**: Settings → SGLive → Stop takes another shortcut instead of Esc, also the one that opens SGLive. That one stops a running task, or else turns the microphone on or off.
+- **SGLive: one shortcut to start and stop**: press it to open SGLive with the microphone on. Press it again to stop a running task, or else to turn the microphone off. Esc also stops a task. There is no separate stop shortcut to set.
+- **Clearer Settings → Shortcuts**: every feature has its own name and the same way to start and stop, and the keys to paste the last result and to cancel a recording have a group of their own.
 - **SGLive: start and stop sounds**: the sounds of Settings → Microphone and sound also play when SGLive's microphone turns on and off.
 - **SGLive settings** (experimental, only when Voxt is started with `VOXTNEW_SGLIVE`): before tasks first go to the gateway, Voxt says that it can send pictures of the whole screen to its model. Nothing is sent before Got it. Settings → Experiments opens the Screen Recording and Accessibility settings that the app running the gateway needs.
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
@@ -182,7 +183,8 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **SGLive：整理语音指令**：在“设置 → SGLive”中开启，默认关闭。开启后，语音指令会先经过“转录”的文字整理，SGLive 显示并使用整理后的文字，词典中的名称也会与听写时写法一致。停止指令不受影响。
 - **SGLive：设置单次任务的步数上限**：在“设置 → SGLive → 单次任务的步数上限”中选择 10、25、50 或 100 步，默认改为 50 步。
 - 在“设置 → SGLive”里开启**大号悬浮条**后，下次打开 SGLive 时会放大文字、按钮和字幕。
-- **SGLive：自定义停止快捷键**：在“设置 → SGLive → 停止”中更换 Esc，也可与打开 SGLive 的快捷键相同：有任务时按下即停止任务，否则开关麦克风。
+- **SGLive：开始和停止用同一个快捷键**：按一次打开 SGLive 并开启麦克风；再按一次停止正在执行的任务，没有任务时关闭麦克风。按 Esc 也能停止任务。不再单独设置停止快捷键。
+- **“设置 → 快捷键”更清楚**：各功能直接用自己的名字，都是按一次开始、再按一次结束；“粘贴最近结果”和“取消录音”单独一组。
 - **SGLive：开始和停止提示音**：SGLive 的麦克风打开和关闭时，也会播放“设置 → 麦克风与声音”中的提示音。
 - **SGLive 设置**（实验功能，仅在启动 Voxt 时设置了 `VOXTNEW_SGLIVE` 才出现）：第一次把任务交给网关之前，Voxt 会说明它可能把整个屏幕的截图发给网关的模型；点「知道了」之前不会发送。运行网关的 App 需要屏幕录制和辅助功能权限，可从「设置 → 实验」打开对应的系统设置。
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。

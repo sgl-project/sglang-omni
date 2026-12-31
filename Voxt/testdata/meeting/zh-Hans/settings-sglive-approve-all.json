@@ -167,13 +167,7 @@
       "problems": null,
       "steps": 50,
       "approve_all": true,
-      "keys_do": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
-      "stop_key": {
-        "id": "sglive-stop/0",
-        "label": "停止 SGLive",
-        "text": "Esc"
-      },
-      "stop_keys": "Esc",
+      "keys_do": "打开 SGLive 并开启麦克风；SGLive 已打开时，有任务则停止任务，否则开关麦克风",
       "status": "SGLive 未打开",
       "can_open": true
     }
