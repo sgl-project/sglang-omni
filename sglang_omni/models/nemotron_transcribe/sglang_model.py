@@ -16,18 +16,17 @@ from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     prepare_mm_inputs,
 )
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-)
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.model_loader.auto_loader import WeightsMapper
 from sglang.srt.models.nemotron_h import NemotronHForCausalLM
-from sglang.srt.models.utils import WeightsMapper
+from sglang.srt.multimodal.modality import Modality
 
 from sglang_omni.models.nemotron_transcribe.checkpoint_contract import (
     classify_checkpoint_name,
 )
+from sglang_omni.models.nemotron_transcribe.cpu_moe import use_cpu_experts
 from sglang_omni.models.nemotron_transcribe.decoder_weights import (
     checkpoint_to_language_model_weights,
 )
@@ -37,6 +36,7 @@ from sglang_omni.models.nemotron_transcribe.perception import (
     build_audio_perception,
     load_perception_weights,
 )
+from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,11 @@ class NemotronTranscribeForConditionalGeneration(nn.Module):
             quant_config=quant_config,
             prefix=add_prefix("language_model", prefix),
         )
+        if current_platform.is_cpu():
+            # SGLang 1.0.0 cannot route or run this decoder's experts on CPU.
+            use_cpu_experts(self.language_model)
+        else:
+            pass
         self.pattern = MultiModalityDataPaddingPatternMultimodalTokens()
         self.encoder_max_batch_size: int | None = None
 
@@ -93,6 +98,12 @@ class NemotronTranscribeForConditionalGeneration(nn.Module):
 
     def set_embed_and_head(self, embed: torch.Tensor, head: torch.Tensor) -> None:
         self.language_model.set_embed_and_head(embed, head)
+
+    def precompile_kernels_after_loading(self) -> None:
+        self.language_model.precompile_kernels_after_loading()
+
+    def prepare_before_cuda_graph_capture(self, model_runner: ModelRunner) -> None:
+        self.language_model.prepare_before_cuda_graph_capture(model_runner)
 
     def pad_input_ids(
         self, input_ids: list[int], mm_inputs: MultimodalInputs

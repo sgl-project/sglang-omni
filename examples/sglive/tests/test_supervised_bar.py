@@ -59,7 +59,7 @@ class Gateway:
         microphone = folder / "microphone"
         stand_ins = ROOT / "tests" / "native_stand_ins.py"
         microphone.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{stand_ins}" --microphone\n'
+            f'#!/bin/sh\nexec "{sys.executable}" "{stand_ins}" --microphone "$@"\n'
         )
         microphone.chmod(0o755)
         self.errors = (folder / "errors").open("w")
@@ -235,6 +235,20 @@ def test_the_microphone_follows_the_supervisor_and_the_bar(launch) -> None:
     errors = gateway.read("errors")
     for line in ("Voxt turns it on", "the bar turns it on", "it is on"):
         assert f"SGLive microphone: {line}\n" in errors
+
+
+def test_the_microphone_is_raw_while_another_recording_uses_it(launch) -> None:
+    """Its echo cancellation made the recording of a meeting 35 dB quieter."""
+    gateway = launch()
+    gateway.begin()
+    gateway.send(raw_mic=True)
+    # The user also opens it on the bar, which the supervisor does not see.
+    gateway.press("toggle_mic")
+    wait_for(lambda: gateway.mics() == [True])
+    gateway.send(raw_mic=False)
+    gateway.send(mic=False)
+    gateway.send(mic=True)
+    wait_for(lambda: gateway.read("microphone.raw").split() == ["True", "False"])
 
 
 def test_typing_in_the_bar_is_reported(launch) -> None:

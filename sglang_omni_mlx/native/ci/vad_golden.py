@@ -83,6 +83,12 @@ def check(
             continue
         else:
             pass
+        # note (kestrel-nullfern): NaN compares false with every limit below.
+        if not np.isfinite(expected).all() or not np.isfinite(actual).all():
+            failures.append(f"`{clip}`: stream probabilities contain nonfinite values")
+            continue
+        else:
+            pass
         difference = np.abs(expected.astype(np.float64) - actual)
         differences.append(difference)
         largest = max(largest, float(difference.max()) if difference.size else 0.0)
@@ -95,7 +101,7 @@ def check(
         else:
             pass
     mean = float(np.concatenate(differences).mean()) if differences else 0.0
-    if not chunks:
+    if not any(golden["stream_probabilities"].values()):
         failures.append("the golden file has no stream probabilities")
     else:
         pass
@@ -111,6 +117,12 @@ def check(
     exact = total = 0
     worst = 0.0
     for clip in clip_ids:
+        # note (XXXXRT666): the timestamps come from the batch probabilities, and NaN during silence leaves them unchanged.
+        batch = np.fromfile(output / f"{clip}.batch.f32", dtype="<f4")
+        if not np.isfinite(batch).all():
+            failures.append(f"`{clip}`: batch probabilities contain nonfinite values")
+        else:
+            pass
         actual = json.loads((output / f"{clip}.timestamps.json").read_text())
         for profile, expected in golden["timestamps"][clip].items():
             total += 1

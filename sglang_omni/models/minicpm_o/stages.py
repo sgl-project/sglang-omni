@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
+from sglang.srt.mem_cache.allocation_sizing import get_decode_ahead
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from transformers import AutoConfig, AutoTokenizer
@@ -24,6 +24,7 @@ from sglang_omni.models.minicpm_o.audio_encoder_batching import (
     batch_audio_encoder_payloads,
 )
 from sglang_omni.models.minicpm_o.bootstrap import (
+    check_engine_dtype,
     create_talker_scheduler,
     create_thinker_scheduler,
 )
@@ -78,6 +79,7 @@ from sglang_omni.scheduling.stage_cache import (
     StageOutputCache,
     stage_cache_scope,
 )
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.scheduling.streaming_detokenizer import StreamingDetokenizeScheduler
 from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleScheduler
 from sglang_omni.utils.audio_payload import audio_waveform_payload
@@ -88,6 +90,8 @@ from sglang_omni.utils.misc import avail_gpu_mem
 logger = logging.getLogger(__name__)
 
 
+THINKER_MAX_RUNNING_REQUESTS = 64
+CPU_THINKER_MAX_RUNNING_REQUESTS = 16
 ENCODER_CACHE_MAX_ENTRIES = 64
 ENCODER_CACHE_MAX_BYTES = 4 * 1024**3
 
@@ -301,10 +305,24 @@ def create_audio_encoder_executor(
     max_batch_size: int,
     max_batch_wait_ms: int,
     max_batch_mel_frames: int,
+    enable_encoder_cuda_graph: bool | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOAudioEncoder(
         model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
     )
+    if enable_encoder_cuda_graph is None:
+        # note (Jiaxuan Huang): encoder graphs are measured on CUDA only, so other accelerators opt in.
+        enable_encoder_cuda_graph = (
+            current_platform.is_cuda() and encoder.device.type == "cuda"
+        )
+    else:
+        pass
+    if enable_encoder_cuda_graph:
+        encoder.enable_cuda_graphs(
+            max_batch_size=max_batch_size, max_batch_mel_frames=max_batch_mel_frames
+        )
+    else:
+        pass
     return create_encoder_executor(
         encoder,
         stage_name="audio_encoder",
@@ -400,6 +418,7 @@ def create_sglang_talker_executor_from_config(
             prefill_graph_max_tokens
         ),
     )
+    check_engine_dtype("talker", overrides.get("dtype"))
     overrides.setdefault("trust_remote_code", False)
     # note (MayDomine): the talker backbone is a plain Llama, but a MiniCPM-o 5.5
     # checkpoint's outer config reports the thinker's hybrid text backbone.
@@ -465,7 +484,8 @@ def create_sglang_talker_executor_from_config(
             nccl_port=nccl_port,
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             session_mode=session_mode,
-            enable_async_decode=enable_async_decode,
+            # Async decode overlaps a device-to-host copy a CPU engine does not have.
+            enable_async_decode=enable_async_decode and not current_platform.is_cpu(),
             operator_selected_prefill_backend=operator_selected_prefill_backend(
                 server_args_overrides
             ),
@@ -565,6 +585,13 @@ def create_code2wav_executor(
     packed_dit_cuda_graph_capture_shapes: tuple[tuple[int, int], ...],
     hift_cuda_graph_capture_shapes: tuple[tuple[int, int], ...] = (),
 ) -> SimpleScheduler[StagePayload, StagePayload]:
+    if current_platform.is_cpu():
+        # torch.compile of the vocoder is validated on CUDA only, and CPUs run bfloat16 faster than float16.
+        enable_dit_torch_compile = enable_hift_torch_compile = False
+        dtype = "bfloat16" if dtype == "float16" else dtype
+        logger.info(f"Code2Wav on CPU: dtype={dtype}, torch.compile off")
+    else:
+        pass
     model = MiniCPMOCode2Wav(
         model_path,
         device=str(resolve_concrete_device(device, gpu_id)),
@@ -637,7 +664,7 @@ def create_decode_executor(model_path: str) -> StreamingDetokenizeScheduler:
 def speculative_reserve_tokens(server_args: ServerArgs) -> int:
     """KV slots SGLang reserves past a request's tokens at each speculative step, for a chain draft."""
     cfg = resolved_view(server_args)
-    # note (wilsonzheng0327): get_decode_reserve needs the published config,
+    # note (wilsonzheng0327): get_decode_ahead needs the published config,
     # which exists only once the worker starts; this is its page-size-1 or top-1 case,
     # and the thinker checks the two agree once its scheduler is built.
     return 2 * max(
@@ -665,8 +692,11 @@ def create_sglang_thinker_executor_from_config(
     concrete_device = resolve_concrete_device(device, gpu_id)
     gpu_id = concrete_device.index or 0
     register_minicpm_o_hf_config()
+    on_cpu = current_platform.is_cpu()
     overrides = build_generation_batch_overrides(
-        max_running_requests=64,
+        max_running_requests=(
+            CPU_THINKER_MAX_RUNNING_REQUESTS if on_cpu else THINKER_MAX_RUNNING_REQUESTS
+        ),
         server_args_overrides=server_args_overrides,
         disable_cuda_graph=False,
         # note (Chenyang): CI serves MiniCPM-o with SGLang torch compile off.
@@ -674,7 +704,19 @@ def create_sglang_thinker_executor_from_config(
         enable_mixed_chunk=True,
         chunked_prefill_size=8192,
         sampling_backend="pytorch",
+        # note (ratish): bf16 scores above 64 lie at least 0.5 apart, so this model's close tokens tie and the lower id wins; other platforms would cast the head's weight in every step.
+        enable_fp32_lm_head=current_platform.is_cuda(),
     )
+    check_engine_dtype("thinker", overrides.get("dtype"))
+    if (
+        on_cpu
+        and overrides.get("max_total_tokens") is None
+        and peek_stage_kv_cache_bytes() is None
+    ):
+        # The pool is otherwise sized from the host's free memory.
+        overrides["max_total_tokens"] = overrides["max_running_requests"] * max_seq_len
+    else:
+        pass
     overrides.setdefault("trust_remote_code", False)
     if checkpoint_uses_hybrid_backbone(model_path):
         if (server_args_overrides or {}).get("disable_radix_cache") is False:
@@ -789,16 +831,20 @@ def create_sglang_thinker_executor_from_config(
         tp_rank=tp_rank,
         nccl_port=nccl_port,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
-        enable_async_decode=enable_async_decode,
+        # Async decode overlaps a device-to-host copy a CPU engine does not have.
+        enable_async_decode=enable_async_decode and not on_cpu,
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
+        operator_selected_prefill_backend=operator_selected_prefill_backend(
+            server_args_overrides
+        ),
     )
     if speculative_algorithm.is_none():
         pass
-    elif get_decode_reserve() != speculative_reserve:
+    elif get_decode_ahead() != speculative_reserve:
         raise RuntimeError(
             f"MiniCPM-o thinker sized its context for a {speculative_reserve}-token "
-            f"speculative reserve, but the scheduler reserves {get_decode_reserve()}"
+            f"speculative reserve, but the scheduler reserves {get_decode_ahead()}"
         )
     else:
         pass

@@ -13,9 +13,9 @@ from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.layers.utils.common import add_prefix
 from sglang.srt.layers.vocab_parallel_embedding import ParallelLMHead
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
+from sglang.srt.model_loader.auto_loader import WeightsMapper
 from sglang.srt.models.qwen3 import Qwen3ForCausalLM
 from sglang.srt.models.qwen3_5 import Qwen3_5MoeForCausalLM
-from sglang.srt.models.utils import WeightsMapper
 from sglang.srt.runtime_context import (
     get_parallel,
     get_schedule,

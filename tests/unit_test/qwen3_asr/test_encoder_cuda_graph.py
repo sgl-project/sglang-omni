@@ -8,7 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality
 
 from sglang_omni.models.qwen3_asr import sglang_model
 from sglang_omni.models.qwen3_asr.audio_lengths import qwen3_asr_num_audio_tokens

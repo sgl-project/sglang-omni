@@ -473,6 +473,41 @@ def test_inline_output_is_owned_hashed_and_released_before_forwarding(
     assert base64.b64decode(item["url"].split(",", 1)[1]) == b"png fixture"
 
 
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        ({}, {"output_compression": 50}),
+        (
+            {"output_quality": "default"},
+            {"output_quality": "default", "output_compression": 50},
+        ),
+        ({"output_quality": "high"}, {"output_quality": "high"}),
+        ({"output_compression": 0}, {"output_compression": 0}),
+    ],
+)
+def test_an_inline_image_is_compressed_unless_the_client_chose_its_quality(
+    tmp_path, requested, expected
+):
+    """An uncompressed 2048x2048 PNG passes the inline byte limit, so the default must compress it."""
+    received = {}
+
+    class RecordingGenerator(SavedGenerator):
+        def generate(self, *, sampling_params_kwargs):
+            received.update(sampling_params_kwargs)
+            return super().generate(sampling_params_kwargs=sampling_params_kwargs)
+
+    scheduler = inline_scheduler(tmp_path, RecordingGenerator())
+    request = OmniRequest("cube", params={"diffusion": requested})
+    scheduler.generate(StagePayload("r", request, None))
+
+    chosen = {
+        name: received[name]
+        for name in ("output_quality", "output_compression")
+        if name in received
+    }
+    assert chosen == expected
+
+
 def test_inline_generation_serves_the_earliest_deadline_first(tmp_path):
     scheduler = inline_scheduler(tmp_path)
     for name, deadline in (("late", 3.0), ("none", None), ("early", 1.0), ("b", 2.0)):

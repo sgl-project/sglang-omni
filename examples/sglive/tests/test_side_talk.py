@@ -11,7 +11,7 @@ import time
 from array import array
 from collections import Counter
 from collections.abc import Callable
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -186,12 +186,24 @@ def asked_to_resume(client) -> list[dict]:
 
 
 @pytest.mark.parametrize("is_over", [False, True])
+@pytest.mark.parametrize(
+    ("request_words", "asks"),
+    [
+        (
+            "send it",
+            "could not tell whether it was meant for me, so this step has not been done yet. The original task is paused.",
+        ),
+        ("把它发出去", "所以这一步还没有执行。原任务已暂停。"),
+    ],
+)
 def test_a_send_is_held_when_the_router_never_answers(
-    monkeypatch: pytest.MonkeyPatch, is_over: bool
+    monkeypatch: pytest.MonkeyPatch, is_over: bool, request_words: str, asks: str
 ) -> None:
     """Words before a send that get no verdict, also when asked again, keep it back until the user says to go on.
 
     is_over: the words had ended and got no verdict before the send came. They were asked about twice more then.
+    request_words: the question is in the language of the request. A page never sets the language of the bar, so a
+    request in Chinese was asked about in English.
     """
 
     async def run() -> None:
@@ -223,13 +235,13 @@ def test_a_send_is_held_when_the_router_never_answers(
                 first_words, "judge_for_task", AsyncMock(return_value="ignore")
             )
             patch_all(monkeypatch, "session", "HEARD_LIMIT_S", 1.0)
-            gateway.start_text("send it", 0)
+            gateway.start_text(request_words, 0)
             await until(lambda: hasattr(reply, "talk"))
             await reply.talk
             await finish_talking(gateway)
             await until(lambda: asked_to_resume(client))
             (question,) = asked_to_resume(client)
-            assert "could not tell whether it was meant for me" in question["text"]
+            assert asks in question["text"]
             assert asked.count(SIDE_TALK) == 2
             assert await page.evaluate("presses") == []
             assert not client.of("stopped") and not client.of("error")
@@ -828,6 +840,97 @@ def test_side_talk_does_not_answer_a_confirmation(
                 await asyncio.sleep(0.7)
                 assert bool(orders) is answer
                 assert bool(client.of("stopped")) == (verdict == "stop")
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("early", ["stop", "change"])
+@pytest.mark.parametrize(
+    ("partials", "words", "has_older_doubt", "result", "is_sent"),
+    [
+        (["好的，"], "好的，确认。", False, True, True),
+        (["Yes."], "Yes. Go ahead.", False, True, True),
+        (["OK", "OK, con"], "OK, confirm.", False, True, True),
+        (["Go"], "Go ahead.", False, True, True),
+        # Words that are no beginning of the yes may be a real no.
+        (["先别"], "好的，确认。", False, True, False),
+        (["别发", "别发"], "好的，确认。", False, True, False),
+        (["No,"], "OK, confirm.", False, True, False),
+        (["好的，", "别发"], "好的，确认。", False, True, False),
+        (["停。"], "好的，确认。", False, True, False),
+        (["好的，", "停"], "好的，确认。", False, True, False),
+        (["停", "好的，"], "好的，确认。", False, True, False),
+        (["好的，"], "好的，确认。", True, True, False),
+        (["不"], "不要，先别提交。", False, False, False),
+    ],
+)
+def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
+    monkeypatch: pytest.MonkeyPatch,
+    partials: list[str],
+    words: str,
+    has_older_doubt: bool,
+    result: bool,
+    is_sent: bool,
+    early: str,
+) -> None:
+    """An early stop held the step of a clear yes, and after an early change of "先别" the step was sent."""
+
+    async def run() -> None:
+        async with session(ORDER_PAGE) as (gateway, client, page):
+            orders = []
+            await page.route(
+                "http://shop.test/order", lambda route: orders.append(route)
+            )
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                loud_s = sum(map(bool, array("h", audio))) / speech.MIC_RATE
+                heard = int((loud_s + 0.05) / first_words.FIRST_WORDS_EVERY_S)
+                return ["", *partials, words][heard]
+
+            async def judge_first(http, url, model, text, *context, **options) -> str:
+                return early
+
+            async def reply(prompt: str, step: int) -> str:
+                return "click 300 300 Submit order" if step == 1 else "done"
+
+            async def keep(text: str) -> None:
+                client.events.append(json.loads(text))
+
+            client.send_text = keep
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="change")
+            )
+            monkeypatch.setattr(first_words, "judge_for_task", judge_first)
+            gateway.start_text("submit the order", 0)
+            await until(lambda: client.of("confirm_request"))
+            pending = gateway.pending_confirm
+            if has_older_doubt:
+                gateway.doubt(
+                    speech.Heard(
+                        progress=None,
+                        confirmation_id=0,
+                        question_id=None,
+                        conversation_generation=0,
+                        lead=0,
+                        caption=None,
+                        before=None,
+                    )
+                )
+            else:
+                pass
+            said_s = first_words.FIRST_WORDS_EVERY_S * (len(partials) + 1)
+            await feed(gateway, LOUD, said_s, CHUNK_S)
+            await feed(gateway, QUIET, 1.0, CHUNK_S)
+            await until(pending.done)
+            assert pending.result() is result
+            if result and not is_sent:
+                await until(lambda: asked_to_resume(client))
+            else:
+                await asyncio.sleep(0.7)
+                assert not asked_to_resume(client)
+            assert len(orders) == is_sent
 
     asyncio.run(run())
 
@@ -3489,3 +3592,94 @@ def test_only_a_search_field_or_the_address_bar_of_a_browser_is_a_bar_field(
         return BAR[element].get(name)
 
     assert executor_checks.is_bar_field(field, read) is is_bar
+
+
+def test_decision_configuration_reaches_native_judgment_entry_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import RequestOptions
+
+    options = RequestOptions("DECISION_API_KEY", None)
+    for module in (first_words, routing):
+        monkeypatch.setattr(module, "DECISION_URL", "http://decision/v1")
+        monkeypatch.setattr(module, "DECISION_MODEL", "decision")
+        monkeypatch.setattr(module, "DECISION_REASONING", "low")
+        monkeypatch.setattr(module, "DECISION_REQUEST_OPTIONS", options)
+    judge = AsyncMock(return_value="other")
+    monkeypatch.setattr(first_words, "judge_for_task", judge)
+    monkeypatch.setattr(routing, "judge_for_task", judge)
+    route = AsyncMock(return_value={"action": "look"})
+    monkeypatch.setattr(routing, "route_request", route)
+
+    async def run() -> None:
+        async with session(LIST_PAGE) as (gateway, client, page):
+            locked = asyncio.create_task(asyncio.sleep(0))
+            await locked
+            monkeypatch.setattr(gateway, "locked_task", lambda: locked)
+            monkeypatch.setattr(gateway, "read_early", Mock())
+            monkeypatch.setattr(gateway, "is_same_conversation", lambda: True)
+            monkeypatch.setattr(gateway, "is_typed_window", lambda: False)
+            await gateway.first_words.judge("early")
+            assert (
+                await gateway.verdict_while_waiting("answer", asked="Which?") == "other"
+            )
+            assert (
+                await gateway.verdict_while_waiting(
+                    "answer", asked="Which?", to_agent=True
+                )
+                == "other"
+            )
+            assert (
+                await gateway.verdict_while_waiting("yes", asked=routing.CONFIRM_ASKED)
+                == "other"
+            )
+            before = speech.Heard(
+                progress=None,
+                confirmation_id=0,
+                question_id=None,
+                conversation_generation=0,
+                lead=0,
+                caption=None,
+                before=None,
+                text="side talk",
+                job=asyncio.current_task(),
+            )
+            part = speech.Heard(
+                progress=None,
+                confirmation_id=0,
+                question_id=None,
+                conversation_generation=0,
+                lead=0,
+                caption=None,
+                before=before,
+                text="new words",
+                job=asyncio.current_task(),
+            )
+            gateway.routed = part
+            gateway.pending = asyncio.current_task()
+            try:
+                final = asyncio.Event()
+                final.set()
+                assert await gateway.route_during_task(
+                    "side talk new words", locked, final
+                ) == {"action": "look"}
+                await gateway.route_during_task(
+                    "resume", locked, final, resume_question=True
+                )
+            finally:
+                gateway.pending = None
+                gateway.routed = None
+
+    asyncio.run(run())
+    assert len(judge.await_args_list) == 7
+    assert all(
+        call.args[1:3] == ("http://decision/v1", "decision")
+        and call.args[8] == "low"
+        and call.kwargs["request_options"] == options
+        for call in judge.await_args_list
+    )
+    assert judge.await_args_list[1].kwargs["asked"] == "Which?"
+    assert judge.await_args_list[2].kwargs["to_agent"] is True
+    assert "to_agent" not in judge.await_args_list[3].kwargs
+    assert judge.await_args_list[-1].kwargs["resume_question"]
+    assert route.await_args.args[1:3] == (routing.EXECUTOR_URL, routing.EXECUTOR_MODEL)

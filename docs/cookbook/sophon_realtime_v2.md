@@ -115,7 +115,7 @@ Raising `lead` to 2.0 on its own changed nothing measurable (10 replies, median 
 
 ## How a session behaves
 
-- **Taking the turn.** A 20 ms energy detector finds the user's speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.8, 0.7, 0.55, 0.4, 0.3 or 0.2 at that point; 1.4 s of silence releases it whatever the model says. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply's first clause second and the thought last: the thought's prefill waits at most `thought_yield` seconds while the others are waiting or running, so the reply speaks before the thought is read.
+- **Taking the turn.** A 20 ms energy detector finds the user's speech. At 0.2, 0.35, 0.5, 0.8, 1.3 and 2.0 s of silence the model answers the turn question, and the reply is released once P(finished) reaches 0.7, 0.6, 0.5, 0.35, 0.25 or 0.15 at that point; 2.0 s of silence releases it whatever the model says. These are the values of the released Sophon-Realtime v2 package. The reply is already being prepared from the first pause, so it starts at once. On the thinker, the turn question goes first, the reply's first clause second and the thought last: the thought's prefill waits at most `thought_yield` seconds while the others are waiting or running, so the reply speaks before the thought is read.
 - **Barge-in.** 450 ms of the user's voice over a playing reply stops it; shorter sounds are ignored. If the user goes on within 2 s after the turn was taken, the reply is withdrawn and the next one hears both parts of the utterance. Audio is sent ahead of playback; a client that sets `session.sglang.priority_output_control` to `true` also gets `sglang.output.stop` for a stopped reply or say, and the audio still queued for it is dropped. `response.cancel` stops the reply or say that is speaking; `input_audio_buffer.clear` drops the utterance whose turn has not been taken yet.
 - **Thinking while speaking.** The thinker starts with the reply. The speaker writes ahead of the listener by at most 1.2 s of speech. A clause that states an answer, a verdict or a number before the thought is complete is not said yet: the speaker first says a short lead-in it writes itself ("Let me …"), then waits at most 3 s for the thought.
 - **Tools.** With `tools` in the session, the thinker may call them. The call goes to the client as `response.function_call_arguments.done` and closes the response; the client answers with a `function_call_output` item, and the answer comes as a new response. The speaker never reads a call aloud (its instructions leave out the sentences that name a tool or its parameters) and does not claim a result before it has arrived. A tool round writes its call without a thought first (`tool_thinking`); if it then answers in words and calls nothing, it is asked once more with a thought, so a round that needs one still gets it. The call goes out as soon as every declared parameter is written, and a decided call takes the turn once the user has been quiet 300 ms, so a command such as "stop", which the turn question may read as a pause, does not wait for the fallback. The functions a client may declare are set per deployment (`--duplex.tool_names`).
@@ -131,9 +131,10 @@ Raising `lead` to 2.0 on its own changed nothing measurable (10 replies, median 
 | `language` | `en` | The session's language when nothing has been said yet. |
 | `voice` | `chelsie` | The talker's speaker. |
 | `turn_question_version` | `1` | `3` asks the six-option turn question, which adds "only the conditions so far" and "talking to someone else". |
-| `turn_question_language` | `auto` | `auto` asks the turn question in the conversation's language; `zh` or `en` fixes it. The 27B is more decisive with `zh`, whatever the conversation's language. |
+| `turn_question_language` | `zh` | The 27B is more decisive when the turn question is asked in Chinese, whatever the conversation's language; `auto` asks it in the conversation's language, `en` in English. |
 | `turn_checks`, `turn_thresholds` | see above | Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each. |
-| `fallback`, `barge_ms`, `merge_t` | `1.4`, `450`, `2.0` | Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user's voice merges the reply back. |
+| `fallback`, `barge_ms`, `merge_t` | `2.0`, `450`, `2.0` | Silence that always takes the turn; voice that stops a reply; how soon after the turn was taken the user's voice merges the reply back. |
+| `long_hold` | `0.0` | Seconds the first sound waits after an utterance of 6 s or more, so that a user who goes on withdraws the reply unheard. The released package uses `0.5`. |
 | `side_gate` | `false` | With the six-option question: backchannels and side talk neither stop a reply nor get answered, and a reply they cut goes on. |
 | `think_budget`, `lead`, `hold_max`, `end_max` | `1600`, `1.2`, `3.0`, `8.0` | Thought tokens; speech written ahead; the longest waits for the thought. |
 | `thought_yield` | `0.6` | Seconds the thought's prefill lets the turn question and the speaker's first clause go first; `0` admits them together. |
@@ -151,12 +152,10 @@ A session may set some of them for itself in `session.sglang.engine`: `fallback`
 ```bash
 sgl-omni serve --model-path adventists-ai/Sophon-Realtime-v2-29B --port 8000 --enable-realtime \
   --duplex.tool_names '["computer_task", "stop_task", "answer_confirmation"]' \
-  --duplex.first_min_words 2 \
-  --duplex.turn_thresholds '[0.7, 0.6, 0.5, 0.35, 0.25, 0.15]' --duplex.turn_question_language zh \
-  --duplex.fallback 2.0 --duplex.merge_t 0 ...
+  --duplex.first_min_words 2 --duplex.merge_t 0 ...
 ```
 
-`first_min_words 2` lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive's instructions ask. The turn options on the last two lines are the ones the SGLive timings of this integration were measured with: they take the turn a little sooner than the defaults (`turn_thresholds`), ask the turn question in Chinese whatever the user speaks (`turn_question_language`), leave a turn the model keeps open 2 s of silence before the fallback takes it (`fallback`), and merge a reply back into the utterance the user resumes by how little of it was sent, not by time (`merge_t 0`). They are optional; the defaults work too.
+`first_min_words 2` lets the reply say its two- or three-word acknowledgment as soon as it is written, as SGLive's instructions ask. `merge_t 0` merges a reply back into the utterance the user resumes by how little of it was sent, not by time. The SGLive timings of this integration were measured with these two options and the default turn options. Both are optional.
 
 The gateway sets `session.sglang.engine.silent_tools` to `["computer_task", "stop_task", "answer_confirmation"]` and says their answers, the confirmation question and the task's outcome itself with `sglang.say`; it reports what the executor did by updating the session's `instructions`. The executor posts screenshots to `POST /v1/chat/completions` with `"modalities": ["text"]`; the model name is not checked, so `sophon-v2-executor`, the name of the hosted engine, works as is.
 
