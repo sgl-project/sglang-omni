@@ -14,8 +14,11 @@ from sglang_omni.models.personaplex.given_speech import (
     GivenPiece,
     GivenSpeech,
 )
-
-from .test_model_runner import FakeModel, make_request, make_runner
+from tests.unit_test.fixtures.personaplex_fakes import (
+    FakeModel,
+    make_request,
+    make_runner,
+)
 
 OWN_WORD = 9
 HELLO, LO, THERE = 101, 102, 103

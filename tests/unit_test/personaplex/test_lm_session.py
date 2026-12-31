@@ -28,8 +28,7 @@ from sglang_omni.models.personaplex.session_hooks import CALLER_FRAMES
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
 from sglang_omni.proto.streams import CONTROL, INTERRUPT, SAY, SESSION_CONTROL
-
-from .test_model_runner import FakeModel, make_runner
+from tests.unit_test.fixtures.personaplex_fakes import FakeModel, make_runner
 
 CALL = SessionIdentity("call")
 PROMPT_IDS = [11, 12, 13]
@@ -420,21 +419,23 @@ def control(kind: str, **fields: str) -> TimedChunk:
     )
 
 
-def test_given_text_is_queued_word_by_word_before_and_during_a_call() -> None:
+def test_given_text_is_queued_word_by_word_and_a_cancel_empties_the_queue() -> None:
     adapter = open_adapter()
     adapter.control(CALL, control(SAY, text=" 4001\n 5001  4002 "))
-    adapter.control(CALL, control(INTERRUPT))
     driver = CallDriver(adapter)
     driver.unit(caller_codes(1), [77, 78])
     given_speech = adapter.states[CALL].history.model_inputs["given_speech"]
     adapter.control(CALL, control(SAY, text="4003"))
-
     assert [(piece.token, piece.starts_word) for piece in given_speech.pieces] == [
         (4001, True),
         (5001, False),
         (4002, True),
         (4003, True),
     ]
+
+    adapter.control(CALL, control(INTERRUPT))
+    adapter.control(CALL, control(SAY, text="4004"))
+    assert [piece.token for piece in given_speech.pieces] == [4004]
 
 
 def test_an_offline_request_has_no_given_speech() -> None:

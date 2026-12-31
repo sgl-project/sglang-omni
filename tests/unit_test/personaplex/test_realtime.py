@@ -827,7 +827,9 @@ def test_text_to_say_and_its_cancel_reach_the_lm_and_blank_text_is_refused(
 ) -> None:
     for name in ("cpu", "xpu"):
         monkeypatch.setattr(
-            personaplex_config.current_platform, f"is_{name}", lambda name=name: name == platform
+            personaplex_config.current_platform,
+            f"is_{name}",
+            lambda name=name: name == platform,
         )
     monkeypatch.setattr(realtime, "shorten_scheduler_slice", Mock())
     can_cancel = platform != "cpu"
