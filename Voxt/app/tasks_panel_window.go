@@ -209,14 +209,15 @@ func (a *app) panelFace() (int, int) {
 			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		area := overlayLayoutArea(pw.area, a.prefs.Appearance.Scale)
+		w, h := layout.FitFace(frame.W, frame.H, minW, minH, area, a.prefs.Overlay.Margin)
 		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
-			w = a.sessionWidth(pw.area)
+			w = a.sessionWidth(area)
 			if a.sharedSessionFace() {
-				h = a.sessionHeight(pw.area)
+				h = a.sessionHeight(area)
 			}
 		}
-		return fitSessionFace(w, h, pw.area)
+		return fitSessionFace(w, h, area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -230,7 +231,7 @@ func (a *app) panelFrame() mygo.Rectangle {
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		return pw.resize.resizedFrame(frame) // on the screen once let go
+		return pw.resize.scaledResize(frame, a.prefs.Appearance.Scale) // on the screen once let go
 	}
 	return frame
 }

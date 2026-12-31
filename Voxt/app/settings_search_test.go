@@ -24,7 +24,7 @@ func TestSettingsSearchFindsRows(t *testing.T) {
 		{"zh-Hans", i18n.Platform("菜单栏", "托盘"), "Voxt 显示在"},
 	} {
 		i18n.SetLocale(c.locale)
-		a.settingsForm.search = c.query
+		a.settingsForm.search = platformText(c.query)
 		if !has(tt, c.want) {
 			t.Errorf("%s %q: no %q in %q", c.locale, c.query, c.want, tt.Texts())
 		}

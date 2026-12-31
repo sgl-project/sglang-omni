@@ -1,8 +1,10 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package macx
 
 import "context"
+
+type audioRef = uintptr
 
 func encodeAAC(context.Context, string, string) error { return ErrNoAudioFile }
 

@@ -180,6 +180,18 @@ func presetTitleFor(translator *i18n.Translator, preset string) string {
 
 // presetAboutFor is one line on who a preset suits (setup guide).
 func presetAboutFor(translator *i18n.Translator, preset string) string {
+	if runtime.GOOS == "windows" {
+		switch preset {
+		case settings.PresetOption:
+			return translator.T("Use Right Alt with one hand. If your keyboard uses AltGr for typing, choose another shortcut.")
+		case settings.PresetCommand:
+			return translator.T("Use Right Win if your keyboard has one and you need Right Alt for typing.")
+		case settings.PresetFn:
+			return translator.T("Windows cannot detect the fn key. Choose another shortcut.")
+		case settings.PresetMouseMiddle:
+			return translator.T("Press the mouse wheel to transcribe. Assign new shortcuts for actions that use fn.")
+		}
+	}
 	switch preset {
 	case settings.PresetOption:
 		return translator.T("%s: one-handed and Voxt's default. Good when fn is the Globe key or shared with Auralink.", uitext.HotkeyTextFor(translator, "RightOption"))

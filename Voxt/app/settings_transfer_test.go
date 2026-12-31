@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/transfer"
@@ -364,5 +366,19 @@ func TestSettingsTransferStorageInterlock(t *testing.T) {
 	a.importLibrary(false) // missing file must release the interlock
 	if restarts != 0 || a.transferUI.busy {
 		t.Fatal("failed import left settings busy")
+	}
+}
+
+func TestSettingsTransferInstalledSpeech(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	for _, id := range []string{models.ASRQwen6bit, models.ASRFast, models.ASRXASR, models.ASRMoss, "remote-service"} {
+		a.local = &featureCacheLocal{fakeLocal: readyLocal(), alternate: local.Model{Kind: local.ASR, ID: id, Features: []string{"meeting"}}}
+		available := a.transferOptions().Available
+		if got := available["meeting/asr."+id]; got != id {
+			t.Errorf("installed %s mapped to %q", id, got)
+		}
+		if got := available["rewrite/asr."+id]; got == id {
+			t.Errorf("meeting-only %s offered for Rewrite", id)
+		}
 	}
 }

@@ -61,6 +61,7 @@ func encodeVoices(ctx context.Context, helper string, model []byte, groups [][]b
 		readers = append(readers, bytes.NewReader(size), bytes.NewReader(pcm))
 	}
 	cmd := exec.CommandContext(ctx, helper)
+	configureVoiceEncoder(cmd)
 	cmd.Stdin = io.MultiReader(readers...)
 	// A nil Stderr discards diagnostics. Never include audio or vectors in logs.
 	var output bytes.Buffer

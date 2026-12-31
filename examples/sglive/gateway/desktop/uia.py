@@ -8,6 +8,9 @@ from concurrent.futures import ThreadPoolExecutor
 import comtypes
 import comtypes.client
 
+# Keep the machine-specific interfaces in memory. Extra files in the
+# installed runtime would block a verified upgrade or uninstall.
+comtypes.client.gen_dir = None
 comtypes.client.GetModule("UIAutomationCore.dll")
 from comtypes.gen import UIAutomationClient as UIA  # noqa: E402
 

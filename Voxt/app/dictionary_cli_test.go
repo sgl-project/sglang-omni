@@ -5,25 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/dictapi"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 )
 
 // dictionaryServer serves imp at a short socket path and returns it.
 func dictionaryServer(t *testing.T, imp func(ctx context.Context, name string, data []byte, dryRun bool) (dictapi.Result, error)) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dcli")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := shortTempDir(t)
 	path := filepath.Join(dir, dictapi.SocketName)
-	ln, err := net.Listen("unix", path)
+	ln, err := historyapi.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,10 +45,13 @@ func writeTermsFile(t *testing.T, name, content string) string {
 }
 
 func TestDictionaryCLIImports(t *testing.T) {
-	var gotName, gotData string
-	var gotDry bool
+	type payload struct {
+		name, data string
+		dry        bool
+	}
+	requests := make(chan payload, 3)
 	socket := dictionaryServer(t, func(_ context.Context, name string, data []byte, dryRun bool) (dictapi.Result, error) {
-		gotName, gotData, gotDry = name, string(data), dryRun
+		requests <- payload{name, string(data), dryRun}
 		return dictapi.Result{Added: 2, Updated: 1}, nil
 	})
 	file := writeTermsFile(t, "terms.csv", "term,aliases\nSol,Soul\n")
@@ -61,14 +60,17 @@ func TestDictionaryCLIImports(t *testing.T) {
 	if code != exitOK || out != "Imported: 2 new, 1 updated, 0 rows skipped.\n" || errOut != "" {
 		t.Fatalf("code %d out %q err %q", code, out, errOut)
 	}
-	if gotName != "terms.csv" || gotData != "term,aliases\nSol,Soul\n" || gotDry {
-		t.Errorf("app got %q %q dry=%v", gotName, gotData, gotDry)
+	if got := <-requests; got != (payload{"terms.csv", "term,aliases\nSol,Soul\n", false}) {
+		t.Errorf("app got %+v", got)
 	}
 
 	// Options after FILE, a dry run, JSON.
 	code, out, _ = runDictionary(socket, "import", file, "--dry-run", "--json")
-	if code != exitOK || !gotDry {
-		t.Fatalf("code %d dry=%v", code, gotDry)
+	if code != exitOK {
+		t.Fatalf("code %d", code)
+	}
+	if got := <-requests; !got.dry {
+		t.Fatalf("expected dry run, got %+v", got)
 	}
 	var res dictapi.Result
 	if err := json.Unmarshal([]byte(out), &res); err != nil || res != (dictapi.Result{Added: 2, Updated: 1, DryRun: true}) {
@@ -167,13 +169,9 @@ func TestDictionaryCLIFailures(t *testing.T) {
 // set, is the app's answer to a replacement.
 func notesServer(t *testing.T, text *string, setErr error) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dcli")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := shortTempDir(t)
 	path := filepath.Join(dir, dictapi.SocketName)
-	ln, err := net.Listen("unix", path)
+	ln, err := historyapi.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +200,8 @@ func TestDictionaryCLINotes(t *testing.T) {
 	if code, out, errOut := runDictionary(socket, "notes", "set", file); code != exitOK || !strings.Contains(out, "Saved") || errOut != "" {
 		t.Fatalf("notes set: code %d out %q err %q", code, out, errOut)
 	}
-	if text != want {
-		t.Errorf("the app got %q, want %q", text, want)
+	if code, got, msg := runDictionary(socket, "notes"); code != exitOK || got != want || msg != "" {
+		t.Errorf("saved notes = %q, code %d, %q, want %q", got, code, msg, want)
 	}
 	for _, args := range [][]string{{"notes", "get"}, {"notes", "set"}, {"notes", "set", file, file}} {
 		if code, _, errOut := runDictionary(socket, args...); code != exitUsage || !strings.Contains(errOut, "usage:") {

@@ -234,12 +234,19 @@ func TestTranslateFailureRetry(t *testing.T) {
 	if es := a.history(); len(es) != 1 || es[0].Status != store.StatusFailed || es[0].SourceText != "Hello" {
 		t.Errorf("history %+v", es)
 	}
+	if a.answer.overAt == nil || a.answer.overAt.Field != "fixture-selected-field" {
+		t.Fatal("lost initial focus on model failure")
+	}
+	original := *a.answer.overAt
 	chat.set("你好", 0)
 	first := a.sess.ID
 	a.retryAnswer("")
 	a.pump("the retry", func() bool { return a.sess.ID != first && a.sess.State.Ended() })
 	if a.sess.State != session.Done || a.sess.Result != "你好" || a.sess.Inserted || !a.answer.open || !a.answer.replace {
 		t.Errorf("retry %+v card %+v", a.sess, a.answer)
+	}
+	if a.answer.overAt == nil || *a.answer.overAt != original {
+		t.Fatal("the retry changed its target")
 	}
 	a.insertAnswer()
 	a.pump("the replace", func() bool { return !a.answer.open })

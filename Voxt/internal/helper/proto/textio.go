@@ -27,6 +27,9 @@ type FocusResult struct {
 type TextRange struct {
 	Location int `json:"location"`
 	Length   int `json:"length"`
+	// Field is a helper-local token for this control and selection. Two
+	// fields in the same process can have identical UTF-16 offsets.
+	Field string `json:"field,omitempty"`
 }
 
 // SelectionParams reads the selected text of the app in front:

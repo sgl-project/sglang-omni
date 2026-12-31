@@ -3,23 +3,33 @@ package dictapi
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/historyapi"
 )
+
+func testPath(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return filepath.Join(t.TempDir(), SocketName)
+	}
+	dir, err := os.MkdirTemp("/tmp", "dapi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, SocketName)
+}
 
 // serve runs a Server with imp at a short socket path (macOS limits a
 // socket's path to 104 bytes) and returns the path.
 func serve(t *testing.T, imp func(ctx context.Context, name string, data []byte, dryRun bool) (Result, error)) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dapi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	path := filepath.Join(dir, SocketName)
-	ln, err := net.Listen("unix", path)
+	path := testPath(t)
+	ln, err := historyapi.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,10 +40,13 @@ func serve(t *testing.T, imp func(ctx context.Context, name string, data []byte,
 }
 
 func TestImportCarriesTheFileAndTheResult(t *testing.T) {
-	var gotName, gotData string
-	var gotDry bool
+	type payload struct {
+		name, data string
+		dry        bool
+	}
+	requests := make(chan payload, 3)
 	path := serve(t, func(_ context.Context, name string, data []byte, dryRun bool) (Result, error) {
-		gotName, gotData, gotDry = name, string(data), dryRun
+		requests <- payload{name, string(data), dryRun}
 		return Result{Added: 2, Updated: 1, Skipped: 3}, nil
 	})
 	file := "term,aliases\nSol,Soul\n"
@@ -42,8 +55,8 @@ func TestImportCarriesTheFileAndTheResult(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if gotName != "terms.csv" || gotData != file || gotDry != dry {
-			t.Errorf("server got %q %q %v, want terms.csv, the file, %v", gotName, gotData, gotDry, dry)
+		if got := <-requests; got != (payload{"terms.csv", file, dry}) {
+			t.Errorf("server got %+v, want terms.csv, the file, %v", got, dry)
 		}
 		if want := (Result{Added: 2, Updated: 1, Skipped: 3, DryRun: dry}); res != want {
 			t.Errorf("result %+v, want %+v", res, want)
@@ -103,7 +116,7 @@ func TestServerRefusesABadRequest(t *testing.T) {
 		return Result{}, nil
 	})
 	for _, line := range []string{"not json\n", `{"op":"export","bytes":0}` + "\n", `{"op":"import","bytes":-1}` + "\n", `{"op":"import","bytes":99999999999}` + "\n"} {
-		conn, err := net.Dial("unix", path)
+		conn, err := historyapi.Dial(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,13 +142,8 @@ func contains(s, sub string) bool {
 // serveNotes runs a Server that keeps the personal dictionary in *text.
 func serveNotes(t *testing.T, text *string, setErr error) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "dapi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	path := filepath.Join(dir, SocketName)
-	ln, err := net.Listen("unix", path)
+	path := testPath(t)
+	ln, err := historyapi.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}

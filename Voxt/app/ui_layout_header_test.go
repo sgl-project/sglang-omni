@@ -19,6 +19,7 @@ func TestDictionaryHeaderFitsWithWideSidebar(t *testing.T) {
 	})
 	seedTerms(t, a) // the header's buttons show once the dictionary has words
 	a.navigate("/dictionary")
+	a.loadDict()
 	frames(tt)
 
 	for _, label := range []string{"More actions", "Add a word"} {
@@ -27,7 +28,7 @@ func TestDictionaryHeaderFitsWithWideSidebar(t *testing.T) {
 			t.Errorf("%s is outside the window: %+v (found %v)", label, r, ok)
 		}
 	}
-	click(t, tt, "More actions")
+	clickControl(t, tt, "More actions")
 	frames(tt)
 	for _, label := range []string{"Import…", "Export as CSV…"} {
 		if !slices.Contains(tt.Menu(), label) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
@@ -10,6 +11,17 @@ import (
 
 func (a *app) overlaySize(_ overlayMode) (width, height int, exact bool) {
 	return a.sessionOverlaySize(&a.ov.projection.view)
+}
+
+// MyGo already reports the work area in screen DIPs. Only the card's own
+// scale changes how much content fits. Keep the origin and the original
+// area for placement, including on displays left of the primary display.
+func overlayLayoutArea(area mygo.Rectangle, scale float64) mygo.Rectangle {
+	if scale > 0 && scale != 1 {
+		area.Width = int(math.Floor(float64(area.Width) / scale))
+		area.Height = int(math.Floor(float64(area.Height) / scale))
+	}
+	return area
 }
 
 func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height int, exact bool) {
@@ -30,16 +42,21 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
 		}
 	}
+	area := overlayLayoutArea(a.ov.area, a.prefs.Appearance.Scale)
+	liveWidth := a.ov.live.w
+	if area.Width > 0 {
+		liveWidth = min(liveWidth, area.Width)
+	}
 	model := sessionOverlayLayoutFor(state, sessionOverlayLayoutInput{
 		Measure:  a.measure,
-		WorkArea: a.ov.area,
+		WorkArea: area,
 		Overlay: sessionOverlayLayoutStyle{
 			Position: overlay.Position, Opacity: overlay.Opacity, Radius: overlay.Radius, Margin: overlay.Margin,
 			ShowTime: overlay.ShowTime, LiveLines: overlay.LiveLines, HideLiveText: overlay.HideLiveText, Dark: overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack,
 			ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font),
 		},
 		Memory: sessionOverlayLayoutMemory{
-			LiveID: a.ov.live.id, LiveWidth: a.ov.live.w, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
+			LiveID: a.ov.live.id, LiveWidth: liveWidth, LiveHeight: a.ov.live.h, LiveFaceW: a.ov.live.faceW, StreamHeight: a.ov.stream.h,
 		},
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
@@ -48,6 +65,11 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		StablePreview:  usesRecordingPreview(a.sess),
 		PreviewCard:    previewCard,
 	})
+	if area.Width > 0 && area.Height > 0 && a.prefs.Appearance.Scale > 1 {
+		// Even a fixed size or an earlier preview may exceed a smaller display.
+		model.CardScrolls = model.CardScrolls || model.Height > area.Height
+		model.Width, model.Height = fitSessionFace(model.Width, model.Height, area)
+	}
 	a.ov.live = liveFace{id: model.LiveID, w: model.LiveWidth, h: model.LiveHeight, faceW: model.LiveFaceW}
 	a.ov.stream.h = model.StreamHeight
 	a.ov.layout = model

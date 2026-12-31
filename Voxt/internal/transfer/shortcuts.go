@@ -79,19 +79,24 @@ func converted(keys, from, to string) (string, bool) {
 		}
 		k = strings.Replace(k, "Command", "Control", 1)
 	}
-	for _, side := range []string{"Left", "Right"} {
-		k = strings.ReplaceAll(k, side+"Control", "Control")
-		k = strings.ReplaceAll(k, side+"Option", "Option")
-	}
-	switch k {
-	case "Control+V", "Control+C", "Control+X", "Control+Z", "Control+S", "Control+A", "Control+W", "Control+F", "Control+P",
-		"Control+Shift+Escape", "Control+Escape", "Control+Option+Delete", "Control+Option+ForwardDelete", "Option+Tab", "Option+F4", "Option+Space":
+	converted, err := hotkey.Parse(k)
+	if err != nil || hotkey.SystemShortcutOn(to, converted) != "" {
 		return "", false
 	}
-	if from == "macos" && strings.Contains(c.String(), "Command") && !c.ModifierOnly() {
-		return strings.Replace(c.String(), "Command", "Control", 1), true
+	// These chords also matter in an editor or when opening Task Manager.
+	// Replacing Command with Control can change the standard modifier
+	// order. Validate the normalized chord, including sided variants.
+	k = converted.String()
+	plain := k
+	for _, side := range []string{"Left", "Right"} {
+		plain = strings.ReplaceAll(plain, side+"Control", "Control")
+		plain = strings.ReplaceAll(plain, side+"Option", "Option")
 	}
-	return c.String(), true
+	switch plain {
+	case "Control+F", "Control+P", "Control+Escape", "Control+Option+Delete", "Control+Option+ForwardDelete", "Option+Space":
+		return "", false
+	}
+	return k, true
 }
 
 func (l *local) shortcuts(value json.RawMessage, from, to string) (bool, string) {

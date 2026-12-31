@@ -2,7 +2,7 @@ package main
 
 // `Voxt transcribe FILE` (docs/transcribe.md): an audio file, or the
 // sound of a video, to SRT or text with Transcribe's speech model. The
-// command decodes the file itself (macOS's afconvert), so the app needs
+// command decodes the file with the system codecs, so the app needs
 // no access to the user's folders, and sends the audio to the running app
 // over internal/fileasr's socket. Its messages are English, as the app's
 // other developer commands.

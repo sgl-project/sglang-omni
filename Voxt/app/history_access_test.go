@@ -77,6 +77,25 @@ func turnOnAccess(t *testing.T, a *app, tt *ui.Tester, drain func()) {
 	}
 }
 
+// A first-read notice opens Privacy in the same edition that posted it.
+func TestHistoryAccessPrivacyLink(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.clearNotices()
+	drain := queuePosts(a)
+	a.historyAudit(a.lib.store.Documents())(historyapi.Read{At: time.Now(), As: "test-reader", Count: 1})
+	waitFor(t, drain, func() bool { return a.noticeCount("test-reader") == 1 })
+	for _, n := range a.notices {
+		if strings.Contains(n.Title, "test-reader") {
+			a.cardAction(n)
+			if got := a.shownPath(); got != "/settings/privacy" {
+				t.Fatalf("history notice opened %q instead of Privacy", got)
+			}
+			return
+		}
+	}
+	t.Fatal("missing history notice")
+}
+
 // TestHistoryAccessOff: by default the setting is off and no socket
 // exists, and the app opens that way too.
 func TestHistoryAccessOff(t *testing.T) {

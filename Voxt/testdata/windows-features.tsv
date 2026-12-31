@@ -67,7 +67,7 @@ Meeting detection	differs	The card sits at the bottom right above the taskbar, w
 Meeting permissions	unchecked
 Meeting system audio	unchecked
 Meeting recordings line up	unchecked
-Kept meeting recordings become M4A	differs	Voxt encodes AAC with macOS’s converter only (macx), so a kept recording stays WAV on Windows, and an M4A made on a Mac does not play there; Media Foundation could do both
+Kept meeting recordings become M4A	differs	Media Foundation now encodes AAC and decodes M4A on Windows (macx, from #7052), and its tests pass, but no kept recording has been checked on the real app yet: differs until it is
 History	same	Shared code; TestHistoryAllTab passes on Windows
 Reopen a card from the menu bar, history for other programs	same	Shared code; TestHistoryAccessReopens passes on Windows
 Local speech models	same	Qwen3-ASR and Whisper Large v3 run on CUDA (joint test 12-29)
@@ -145,11 +145,11 @@ Meeting audio speakers bypass blocked ASR	same	Shared code; TestCaptureFeedsSpea
 Meeting speaker queue bounds	same	Shared code; TestSpeakerQueueIsBoundedWhileModelLoads passes on Windows
 Meeting speaker process budgets	same	Shared code; TestClientFramesAndCancellation passes on Windows
 Meeting speaker names across numbering resets	same	Shared code; TestReprocessKeepsNamesWhenMOSSRestartsNumbering passes on Windows (still by hand on any system: A matching number alone cannot establish identity)
-Meeting voiceprint consent	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
-Meeting voiceprint matching	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
+Meeting voiceprint consent	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is
+Meeting voiceprint matching	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is
 Fill missing speaker labels in a saved recording	unchecked
 Review short speaker suggestions individually	unchecked
-Meeting voiceprint matching on track failure	missing	The voiceprint encoder (3D-Speaker CAM++) is not built for Windows, and its switch is not shown there; its tests pass with a stand-in
+Meeting voiceprint matching on track failure	missing	The voiceprint encoder (3D-Speaker CAM++) is now built for Windows (meeting_voice_encoder.exe, from #7052) and the switch shows once MOSS-Transcribe-Diarize is ready, but nobody has run it on Windows yet: missing until it is
 Power-saving meeting final pass keeps live speaker numbers	same	Shared code; TestMergedFinalPassKeepsLiveSpeakers passes on Windows
 Independent segments for Chinese MOSS meetings	same	Shared code; TestIndependentVoiceWindows passes on Windows (still by hand on any system: Compare generated wording and short turns on independent meetings before making )
 Tasks: switch from a recording draft to Rewrite and back	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
@@ -224,7 +224,7 @@ The SGLive in Voxt: an online recognizer that cannot work closes the bar with on
 The SGLive in Voxt: a speech model that does not load closes the bar with one sentence	unchecked
 The SGLive in Voxt: an utterance that is not recognized gets a notice, once for each open bar	unchecked
 The SGLive in Voxt: hears nothing while Voxt records the microphone	unchecked
-The SGLive in Voxt: hears nothing while a meeting, subtitles or a voice memo record the microphone	unchecked
+The SGLive in Voxt: its microphone goes off as a meeting, subtitles or a voice memo begins, and the shortcut turns it on during one	unchecked
 The SGLive in Voxt: hears nothing of a recording that Tab makes another feature's, and its shortcut switches nothing	unchecked
 The SGLive in Voxt: its shortcut does nothing while a shortcut is recorded	unchecked
 The SGLive in Voxt: its notices show in the voice panel, but never in place of a recording	unchecked

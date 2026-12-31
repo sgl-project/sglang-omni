@@ -332,7 +332,6 @@
   "Choose": "选择",
   "Task folder": "任务文件夹",
   "Choose the task folder": "选择任务文件夹",
-  "That folder holds your whole home folder. Choose another one.": "这个文件夹包含了整个个人文件夹，请换一个",
   "Where tasks work and put their files.": "任务在这里做事，文件也放在这里",
   "This build does not support the Neural Engine. Meetings use the speech model.": "此版本不支持神经网络引擎，会议将使用语音识别模型",
   "Could not load the Neural Engine model (%s). Meetings use the speech model.": "无法加载神经网络引擎模型（%s），会议将使用语音识别模型",
@@ -645,5 +644,13 @@
   "Control Windows apps and browsers": "操作 Windows 上的 App 和浏览器",
   "App actions need approval. App or page contents may go to the task model.": "操作 App 前会询问你。App 或网页内容可能发给任务模型。",
   "Keep the sign-ins you make in the task browser in separate Chrome profiles on this PC, one for each site. Each task still asks for access. Turning this off stops reuse without deleting saved data.": "把你在任务浏览器中登录的状态保留在这台电脑上，每个网站使用一个独立的 Chrome 配置。每次任务仍需授权。关闭后停止复用，已保存的数据不会删除。",
-  "236 MB, on this PC. Up to four voices": "236 MB，在这台电脑上运行。最多区分四个人的声音"
+  "236 MB, on this PC. Up to four voices": "236 MB，在这台电脑上运行。最多区分四个人的声音",
+  "Match voices within each meeting": "在同一场会议内比对声纹",
+  "Uses a local CAM++ model for the final pass. Enable only with permission. Resets when Voxt quits.": "会后使用本地 CAM++ 模型比对。请在获得许可后开启。退出 Voxt 后自动关闭。",
+  "Use Right Alt with one hand. If your keyboard uses AltGr for typing, choose another shortcut.": "右 Alt 可单手操作。如果键盘需要用 AltGr 输入字符，请换用其他快捷键。",
+  "Use Right Win if your keyboard has one and you need Right Alt for typing.": "如果键盘有右 Win 键，且你需要用右 Alt 输入字符，可以选择右 Win",
+  "Windows cannot detect the fn key. Choose another shortcut.": "Windows 无法检测 fn 键。请选择其他快捷键。",
+  "Press the mouse wheel to transcribe. Assign new shortcuts for actions that use fn.": "按下鼠标滚轮即可转录。请为用到 fn 的操作重新设置快捷键。",
+  "Check in Windows Settings": "请在 Windows 设置中查看",
+  "That folder holds your whole home folder. Choose another one.": "这个文件夹包含了整个个人文件夹，请换一个"
 }

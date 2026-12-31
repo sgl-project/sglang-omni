@@ -53,9 +53,14 @@ def test_the_bar_starts_with_the_colors_of_the_settings(
 
 @pytest.mark.parametrize(
     "platform,large,enabled",
-    [("darwin", False, False), ("darwin", True, True), ("win32", True, False)],
+    [
+        ("darwin", False, False),
+        ("darwin", True, True),
+        ("win32", True, True),
+        ("win32", False, False),
+    ],
 )
-def test_large_bar_is_opt_in_on_mac(
+def test_large_bar_is_opt_in_on_both_desktops(
     monkeypatch: pytest.MonkeyPatch, platform: str, large: bool, enabled: bool
 ) -> None:
     chosen = config.from_command_line(["--large-bar"] if large else [])
@@ -65,4 +70,6 @@ def test_large_bar_is_opt_in_on_mac(
     monkeypatch.setattr(subprocess, "Popen", start)
     monkeypatch.setattr(bar_control, "BarProcess", Mock())
     start_bar()
-    assert ("--large-bar" in start.call_args.args[0]) is enabled
+    args = start.call_args.args[0]
+    assert ("--large-bar" in args) is enabled
+    assert args[args.index("--bar-font") + 1] == chosen.bar_font

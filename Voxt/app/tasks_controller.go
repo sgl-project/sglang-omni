@@ -85,6 +85,7 @@ type taskItem struct {
 	resumeTurn         int        // one-based index in turns of the original request, zero for a new task turn
 	waitingDraft       *waitingTaskDraft
 	unseen             bool            // a result or failure the panel hasn't shown yet
+	arrival            uint64          // resolve results finishing in the same clock tick
 	sleeping           <-chan struct{} // closes after idle cleanup releases this run
 	// run is nil for a task of an earlier run of Voxt, until it is said
 	// something. Closing gone ends its watchTask.

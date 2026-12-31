@@ -334,27 +334,35 @@ func TestLoginPortInUse(t *testing.T) {
 }
 
 func TestLoginBindsLoopbackOnly(t *testing.T) {
-	addrs, _ := net.InterfaceAddrs()
-	var other string
-	for _, ad := range addrs {
-		if n, ok := ad.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
-			other = n.IP.String()
-		}
-	}
-	if other == "" {
-		t.Skip("no address but the loopback")
-	}
+	// Inspect the real listener used by Login, including on machines with
+	// a VPN that acknowledges TCP connections on a virtual interface even
+	// when no local process listens there.
 	a := newAuthServer(t)
-	s := session(t, a, &memStore{}, func(c *Config) { c.LoginTimeout = 150 * time.Millisecond })
-	_, _ = s.Login(context.Background(), func(u string) error {
+	s := session(t, a, &memStore{})
+	l, port, err := s.listen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	bound, ok := l.Addr().(*net.TCPAddr)
+	if !ok || !bound.IP.Equal(net.IPv4(127, 0, 0, 1)) || bound.Port != port || bound.Port <= 0 {
+		t.Fatalf("OAuth listener bound outside IPv4 loopback: %v", l.Addr())
+	}
+	// Also exercise the complete redirect, independent of the bind check.
+	l.Close()
+	var called bool
+	_, err = s.Login(t.Context(), func(u string) error {
 		q := parseAuthorize(t, u)
-		ru, _ := url.Parse(q.Get("redirect_uri"))
-		if c, err := net.DialTimeout("tcp4", net.JoinHostPort(other, ru.Port()), 100*time.Millisecond); err == nil {
-			c.Close()
-			t.Errorf("the listener answers on %s", other)
+		target, parseErr := url.Parse(q.Get("redirect_uri"))
+		if parseErr != nil || target.Hostname() != "127.0.0.1" && target.Hostname() != "localhost" || target.Port() == "" {
+			t.Fatalf("bad loopback redirect: %v (%v)", target, parseErr)
 		}
-		return nil
+		called = true
+		return context.Canceled
 	})
+	if !called || err == nil {
+		t.Fatalf("login redirect: called %t, err %v", called, err)
+	}
 }
 
 func TestLoginTimeoutAndCancel(t *testing.T) {

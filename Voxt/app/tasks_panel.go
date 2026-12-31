@@ -36,6 +36,7 @@ const panelRemind = 2 * time.Minute
 
 // taskPanel is the panel's state.
 type taskPanel struct {
+	arrivals uint64
 	fromList bool   // The user opened a conversation from the Tasks page.
 	selected bool   // The user chose a task over the normal conversation.
 	open     bool   // a card; else the capsule
@@ -177,7 +178,8 @@ func (a *app) syncCapsule() {
 		}
 		prefer := item.id == p.current
 		if item.unseen && best != nil {
-			prefer = item.snap.Ended.After(best.snap.Ended)
+			prefer = item.snap.Ended.After(best.snap.Ended) ||
+				item.snap.Ended.Equal(best.snap.Ended) && item.arrival > best.arrival
 		}
 		if best == nil || rank > priority || rank == priority && prefer {
 			best, priority = item, rank
@@ -286,6 +288,10 @@ func (a *app) panelChanged(item *taskItem, old harness.Snapshot) {
 	}
 	if old.State != snap.State || !old.Started.Equal(snap.Started) {
 		item.unseen = snap.State == harness.Waiting || snap.State == harness.Failed
+		if item.unseen {
+			p.arrivals++
+			item.arrival = p.arrivals
+		}
 		if item.unseen && !a.prefs.Features.TaskCapsule && !a.tasksWatched() && !(p.open && p.current == item.id && a.panelVisible()) {
 			a.addTaskResult(item)
 		}
@@ -366,7 +372,7 @@ func (a *app) panelFocused(on bool) {
 func (a *app) panelHovered(on bool) {
 	if pw := &a.panel.win; !on && pw.w != nil && pw.shown {
 		// note (Xinhao Tan): the UI marks hover only when the pointer moves, so a face that changed or a window that resized under a still pointer reads as left.
-		p, face := overlayCursor(), pw.frame
+		p, face := overlayCursor(), a.voiceAnchorFrame(pw.frame)
 		on = p.X >= face.X+layout.Pad && p.X < face.X+face.Width-layout.Pad && p.Y >= face.Y+layout.Pad && p.Y < face.Y+face.Height-layout.Pad
 	}
 	if on == a.panel.hover {

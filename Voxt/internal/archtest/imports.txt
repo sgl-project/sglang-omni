@@ -25,12 +25,14 @@ asr/soniox asr
 compose lang
 compose snippet
 datadir core
+datadir privatefile
 datadir settings
 datadir snippet
 datadir store
 datadir store/sqlitestore
 deliver helper/proto
 dict store
+dictapi historyapi
 dictation asr
 dictation helper/proto
 dictation local
@@ -48,6 +50,7 @@ helper core
 helper helper/proto
 helper/helpertest helper/proto
 helper/helpertest/cmd/fakehelper helper/helpertest
+historyapi privatefile
 historyapi store
 hotkey helper/proto
 hotkey settings
@@ -154,6 +157,7 @@ transfer datadir
 transfer dict
 transfer hotkey
 transfer llm
+transfer privatefile
 transfer providers
 transfer settings
 transfer snippet

@@ -9,6 +9,9 @@ if [[ "$(go env GOOS)" != "windows" ]]; then
 fi
 
 mkdir -p resources/windows-amd64
+if [[ ! -f resources/windows-amd64/sglive/python.exe && "${VOXT_SKIP_SGLIVE:-0}" != 1 ]]; then
+  bash scripts/build-sglive-windows.sh
+fi
 # The helper reports the app's version (helper.hello), as the Mac helper's
 # Info.plist does: stamp it from mygo.json, which the release workflow sets.
 app_version="$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' mygo.json | head -1)"

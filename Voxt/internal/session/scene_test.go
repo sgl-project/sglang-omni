@@ -287,6 +287,11 @@ func TestSceneWrite(t *testing.T) {
 				c.Scene = &SceneConfig{Rules: func() (appctx.Rules, bool) { return rules, true }}
 				s.Features.Rewrite.ShowCard = false // inserted, as the others: the key after it
 			})
+			if tc.sel != "" {
+				// A Windows replacement must identify the selected field,
+				// even when the fake selection reader supplied the text.
+				h.text.focus.Selection = &proto.TextRange{Length: len([]rune(tc.sel)), Field: "slack-edit"}
+			}
 			id, err := h.m.Start(StartRequest{Kind: tc.kind, Target: slack})
 			if err != nil {
 				t.Fatal(err)

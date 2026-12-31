@@ -430,7 +430,9 @@ func (host *meetingDemoHost) setHistoryAccess(on bool) {
 	host.historyAccessUI.historyAccess = on
 	host.record("setHistoryAccess %t", on)
 }
-func (host *meetingDemoHost) checkForUpdates() { host.record("checkForUpdates") }
+func (host *meetingDemoHost) showProjectActivity(on bool) { host.record("showProjectActivity %t", on) }
+func (host *meetingDemoHost) refreshProjectActivity()     { host.record("refreshProjectActivity") }
+func (host *meetingDemoHost) checkForUpdates()            { host.record("checkForUpdates") }
 func (host *meetingDemoHost) setAutoCheck(on bool) {
 	host.updatesUI.autoCheck = on
 	host.record("setAutoCheck %t", on)

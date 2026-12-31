@@ -94,6 +94,15 @@ func meetingSpeakers(c *ui.Context, state settingsMeetingViewState, actions sett
 			actions.setMeetingSpeakers(state.Speakers.Options[selected].Value)
 		}
 	})
+	if state.VoiceMatching != nil {
+		enabled := *state.VoiceMatching
+		label := i18n.T("Match voices within each meeting")
+		settingRowNote(c, "mt-voice-match", label, i18n.T("Uses a local CAM++ model for the final pass. Enable only with permission. Resets when Voxt quits."), func() {
+			if toggle(c.Key("mt-voice-match-sw"), &enabled).Label(label).Changed() {
+				actions.setVoiceMatching(enabled)
+			}
+		})
+	}
 	model := state.SpeakerModel
 	if model == nil {
 		return

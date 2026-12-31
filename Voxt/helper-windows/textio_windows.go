@@ -118,6 +118,13 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 			return result, nil
 		}
 	}
+	bound := params.TargetOnly || params.TaskField != ""
+	if bound && (focusErr != nil || !identity.editable() || params.TargetPID == 0 ||
+		identity.processID != params.TargetPID || params.TaskField == "" ||
+		params.TargetOnly && (len(params.Press) > 0 || !editProbe(nativeWindow(watched)).available)) {
+		result.MS = millisecondsSince(started)
+		return result, nil
+	}
 	if focusErr == nil && identity.isPassword {
 		return result, fmt.Errorf("refusing to paste into a password field")
 	}
@@ -129,20 +136,49 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 
 	var before fieldReading
 	verify := params.VerifyMS > 0 && focusErr == nil
-	if verify {
+	if verify || bound {
 		before = readField(watched)
 	}
+	if bound && fieldToken(watched, identity, before.selection) != params.TaskField {
+		result.MS = millisecondsSince(started)
+		return result, nil
+	}
+	// Without a control to compare, do not even stage the user's text.
+	if focusErr != nil {
+		result.MS = millisecondsSince(started)
+		return result, nil
+	}
+	focusedID, _ := runtimeElementID(watched)
 	snapshot, err := snapshotAndSetClipboard(params.Text, !params.KeepClipboard)
 	if err != nil {
 		return result, err
 	}
 	completed := false
 	defer func() {
-		if !completed && snapshot != nil && snapshot.dataObject != nil {
+		if !completed && !params.KeepClipboard {
 			snapshot.restore()
 		}
 	}()
-	if err := sendKeyCombo(virtualKeyV, []string{proto.ModControl}); err != nil {
+	// Preparing the clipboard can block behind another application.
+	// Recheck the actual control just before issuing the paste.
+	if !stillFocusedID(automation, watched, identity, params.TaskField, focusedID) {
+		result.MS = millisecondsSince(started)
+		return result, nil
+	}
+	if !params.KeepClipboard {
+		sequence, _, _ := procGetClipboardSequence.Call()
+		if uint32(sequence) != snapshot.ourSequence {
+			result.ClipboardTaken = true
+			result.MS = millisecondsSince(started)
+			return result, nil
+		}
+	}
+	if params.TargetOnly {
+		if !pasteDirect(watched, params.TargetPID) {
+			result.MS = millisecondsSince(started)
+			return result, nil
+		}
+	} else if err := sendKeyCombo(virtualKeyV, []string{proto.ModControl}); err != nil {
 		return result, err
 	}
 	posted := time.Now()
@@ -168,8 +204,14 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 				pressDelayMS = 0
 			}
 			pressDelay := time.Duration(pressDelayMS) * time.Millisecond
-			if server.waitPaste(pressDelay - time.Since(posted)) {
+			if !server.waitPaste(pressDelay - time.Since(posted)) {
+				result.PressSkipped = true
+			} else {
 				for _, press := range params.Press {
+					if focusErr != nil || !stillFocusedID(automation, watched, identity, "", focusedID) {
+						result.PressSkipped = true
+						break
+					}
 					virtualKey, _ := windowsVirtualKey(press.Key)
 					if err := sendKeyCombo(virtualKey, press.Modifiers); err != nil {
 						return result, err
@@ -182,7 +224,6 @@ func (server *helperServer) paste(automation *comObject, params proto.PasteParam
 	if !params.KeepClipboard && unchanged {
 		sequence, _, _ := procGetClipboardSequence.Call()
 		result.Kept = uint32(sequence) == snapshot.ourSequence
-		snapshot.discard()
 	} else if !params.KeepClipboard {
 		restoreDelayMS := params.RestoreDelayMS
 		if restoreDelayMS == 0 {

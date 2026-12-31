@@ -17,7 +17,7 @@ func fillVoiceConsent(parent *mygo.Window) mygo.MessageOptions {
 	return mygo.MessageOptions{
 		Parent: parent, Type: mygo.MessageWarning,
 		Message:       i18n.T("Check this recording for missing speaker labels?"),
-		Detail:        i18n.T("Voxt will compare remote voices on this Mac. You can review the suggestions before saving. The recording, transcript text, translations and existing labels stay unchanged."),
+		Detail:        i18n.T("Voxt will compare remote voices on this device. You can review the suggestions before saving. The recording, transcript text, translations and existing labels stay unchanged."),
 		CheckboxLabel: i18n.T("I have permission to process these voices."),
 		Buttons:       []string{i18n.T("Cancel"), i18n.T("Check recording")},
 		DefaultButton: 0, CancelButton: 0,

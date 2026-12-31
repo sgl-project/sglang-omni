@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -439,7 +440,7 @@ func TestShareClickThrough(t *testing.T) {
 		if len(copied) != 3+i || len(opened) != i+1 || opened[i] != insightsSites[post.site] {
 			t.Errorf("%s: %d pictures copied in all, opened %q", post.button, len(copied), opened)
 		}
-		if _, ok := tt.Find(post.hint); !ok {
+		if _, ok := tt.Find(strings.ReplaceAll(post.hint, "⌘V", i18n.Keys("⌘V"))); !ok {
 			t.Errorf("%s: no hint to paste", post.button)
 		}
 	}

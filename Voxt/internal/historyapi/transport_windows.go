@@ -15,10 +15,11 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/privatefile"
 )
 
 const endpointVersion = 1
@@ -80,14 +81,19 @@ func Listen(path string) (net.Listener, error) {
 		listener.Close()
 		return nil, err
 	}
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".history-endpoint-")
+	stage, err := privatefile.TempDir(filepath.Dir(path), ".history-endpoint-")
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	defer os.RemoveAll(stage)
+	temporary, err := os.OpenFile(filepath.Join(stage, "token"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		listener.Close()
 		return nil, err
 	}
 	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0o600); err == nil {
+	if err = privatefile.Seal(temporary.Name()); err == nil {
 		_, err = temporary.Write(endpointBytes)
 	}
 	if closeErr := temporary.Close(); err == nil {
@@ -167,11 +173,10 @@ type authenticatedConn struct {
 
 func (connection *authenticatedConn) Read(buffer []byte) (int, error) {
 	if !connection.authenticated {
-		line, err := connection.reader.ReadString('\n')
-		if err != nil {
-			return 0, err
-		}
-		if subtle.ConstantTimeCompare([]byte(strings.TrimSuffix(line, "\n")), []byte(connection.token)) != 1 {
+		// Never accumulate an unbounded line while authenticating a local client.
+		line, err := connection.reader.ReadSlice('\n')
+		if err != nil || len(line) != len(connection.token)+1 ||
+			subtle.ConstantTimeCompare(line[:len(line)-1], []byte(connection.token)) != 1 {
 			return 0, io.EOF
 		}
 		connection.authenticated = true

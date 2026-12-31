@@ -150,6 +150,8 @@ func readField(element *comObject) fieldReading {
 	}
 	pattern, err := currentPattern(element, patternText, &interfaceTextPattern)
 	if err != nil {
+		// The initial binding and every pre-insertion check use this same path.
+		reading.selection = classicEditSelection(element, reading.value)
 		return reading
 	}
 	defer pattern.release()
@@ -280,7 +282,8 @@ func focusResult(automation *comObject) (proto.FocusResult, error) {
 		result.ValueLength = reading.text.length
 	}
 	if reading.selection.available {
-		result.Selection = &proto.TextRange{Location: reading.selection.location, Length: reading.selection.length}
+		result.Selection = &proto.TextRange{Location: reading.selection.location, Length: reading.selection.length,
+			Field: fieldToken(element, identity, reading.selection)}
 	}
 	return result, nil
 }

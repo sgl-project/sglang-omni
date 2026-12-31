@@ -139,7 +139,7 @@ func TestSGLivePageOpens(t *testing.T) {
 	if frames(tt); !has(tt, "Open System Settings") {
 		t.Fatalf("waiting: %q", tt.Texts())
 	}
-	settings, _ := tt.Find("Open System Settings")
+	settings, _ := tt.Find(platformText("Open System Settings"))
 	if shut, ok := tt.Find("Close SGLive"); !ok || settings.Y != shut.Y || settings.X < shut.X {
 		t.Fatalf("System Settings is not the main button: %v beside %v", settings, shut)
 	}
@@ -229,7 +229,7 @@ func TestSGLivePageDemoActionControls(t *testing.T) {
 		}
 		selectMeetingDemoFixture(t, host, "en/sglive-page-"+test.fixture)
 		tester := newMeetingDemoTester(t, host)
-		if err := tester.ClickControl(test.button); err != nil {
+		if err := tester.ClickControl(platformText(test.button)); err != nil {
 			t.Fatalf("%s: %v (controls %q)", test.fixture, err, tester.AccessLabels())
 		}
 		frames(tester)

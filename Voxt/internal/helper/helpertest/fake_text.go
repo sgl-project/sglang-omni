@@ -143,6 +143,16 @@ func hasText(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsSpace(r) && r != '\uFFFC' })
 }
 
+// selectionText is shared by the selection and the focus replies.
+// An explicitly empty selection file means no reading, even with a copy fallback.
+func (f *fake) selectionText() (string, bool) {
+	if path := f.opts["selection-file"]; path != "" {
+		b, _ := os.ReadFile(path)
+		return string(b), len(b) == 0
+	}
+	return f.opts["selection"], false
+}
+
 func (f *fake) textio(m proto.Message) {
 	if !f.isTrusted() {
 		f.failData(m.ID, proto.CodePermissionDenied, map[string]string{"permission": proto.PermissionAccessibility}, "VoxtNew may not use Accessibility")
@@ -164,8 +174,8 @@ func (f *fake) textio(m proto.Message) {
 			res.Role, res.Subrole, res.ValueLength = "AXTextField", "AXSecureTextField", 0
 		}
 		res.SystemPrompt = f.opts["focus"] == "system-prompt"
-		if sel := f.opts["selection"]; sel != "" {
-			res.Selection = &proto.TextRange{Location: 0, Length: len([]rune(sel))}
+		if sel, _ := f.selectionText(); sel != "" {
+			res.Selection = &proto.TextRange{Location: 0, Length: len(utf16.Encode([]rune(sel))), Field: "fixture-selected-field"}
 		}
 		f.result(m.ID, res)
 	case proto.MethodTextSelection:
@@ -180,11 +190,7 @@ func (f *fake) textio(m proto.Message) {
 		// An empty selection file is no reading at all; a reading of only
 		// whitespace or U+FFFC is not text (the helper's
 		// SelectionRead.hasText): on to the copy.
-		sel, none := f.opts["selection"], false
-		if path := f.opts["selection-file"]; path != "" {
-			b, _ := os.ReadFile(path)
-			sel, none = string(b), len(b) == 0
-		}
+		sel, none := f.selectionText()
 		switch {
 		case none:
 		case hasText(sel):

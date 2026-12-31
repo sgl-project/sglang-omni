@@ -54,10 +54,10 @@ func TestSystemShortcutsByPlatform(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.keys, err)
 		}
-		if got := systemShortcutOn("darwin", c); got != tc.darwin {
+		if got := SystemShortcutOn("darwin", c); got != tc.darwin {
 			t.Errorf("macOS %s: %q, want %q", tc.keys, got, tc.darwin)
 		}
-		if got := systemShortcutOn("windows", c); got != tc.win32 {
+		if got := SystemShortcutOn("windows", c); got != tc.win32 {
 			t.Errorf("Windows %s: %q, want %q", tc.keys, got, tc.win32)
 		}
 	}

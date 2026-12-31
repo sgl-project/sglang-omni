@@ -7,8 +7,8 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
@@ -19,6 +19,7 @@ from gateway.desktop.system_prompts import (
     WINDOWS_SYSTEM_PROMPT_MESSAGE,
     windows_system_asks,
 )
+from gateway.desktop.windows_input import mark_input
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
 from gateway.executor.options import VIEWPORT, dump
@@ -126,12 +127,37 @@ kernel32.QueryFullProcessImageNameW.argtypes = [
 ]
 kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
 kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+kernel32.GetCurrentThreadId.argtypes = []
+user32.CreateWindowExW.restype = wintypes.HWND
+user32.CreateWindowExW.argtypes = [
+    wintypes.DWORD,
+    wintypes.LPCWSTR,
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.HWND,
+    wintypes.HMENU,
+    wintypes.HINSTANCE,
+    wintypes.LPVOID,
+]
+user32.DestroyWindow.restype = wintypes.BOOL
+user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.OpenClipboard.restype = wintypes.BOOL
 user32.OpenClipboard.argtypes = [wintypes.HWND]
 user32.CloseClipboard.restype = wintypes.BOOL
 user32.CloseClipboard.argtypes = []
 user32.EmptyClipboard.restype = wintypes.BOOL
 user32.EmptyClipboard.argtypes = []
+user32.CountClipboardFormats.restype = ctypes.c_int
+user32.CountClipboardFormats.argtypes = []
+kernel32.SetLastError.argtypes = [wintypes.DWORD]
+kernel32.SetLastError.restype = None
+kernel32.GetLastError.argtypes = []
+kernel32.GetLastError.restype = wintypes.DWORD
 user32.EnumClipboardFormats.restype = wintypes.UINT
 user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
 user32.GetClipboardData.restype, user32.GetClipboardData.argtypes = wintypes.HANDLE, [
@@ -276,6 +302,8 @@ class ClipboardSnapshot:
     """Raw byte payloads for every backed-up Windows clipboard format."""
 
     formats: tuple[tuple[int, bytes], ...]
+    # Sequence of our temporary paste, after Windows synthesized text formats.
+    sequence: int | None = None
 
 
 class PROCESSENTRY32W(ctypes.Structure):
@@ -464,6 +492,9 @@ def on_screen_windows() -> list[dict]:
     return windows
 
 
+HWND_MESSAGE = -3
+CLIPBOARD_LIMIT = 32 << 20
+PASTE_TOKEN_FORMAT = "SGLive.PrivatePasteToken.v1"
 DWORD_ZERO = b"\x00\x00\x00\x00"
 # Clipboard history, cloud clipboard and clipboard managers skip items marked with these formats (Microsoft Learn).
 UNRECORDED_CLIPBOARD_FORMATS = (
@@ -688,74 +719,107 @@ def matching_windows(name: str) -> list[int]:
         comtypes.CoUninitialize()
 
 
-def read_clipboard_snapshot() -> ClipboardSnapshot | None:
-    seen_formats: set[int] = set()
-    saved_formats: list[tuple[int, bytes]] = []
-    current_format = 0
+def read_clipboard_bytes(format_id: int, remaining: int) -> bytes:
+    handle = user32.GetClipboardData(format_id)
+    size = kernel32.GlobalSize(handle) if handle else 0
+    if not 0 < size <= remaining:
+        raise PlaywrightError("Cannot safely back up the Windows clipboard")
+    locked = kernel32.GlobalLock(handle)
+    if not locked:
+        raise PlaywrightError("Cannot safely back up the Windows clipboard")
+    try:
+        return ctypes.string_at(locked, size)
+    finally:
+        kernel32.GlobalUnlock(handle)
+
+
+def read_clipboard_snapshot() -> ClipboardSnapshot:
+    """Never empty a clipboard that we could only restore in part."""
+    kernel32.SetLastError(0)
+    count = user32.CountClipboardFormats()
+    if (not count and kernel32.GetLastError()) or not 0 <= count <= 256:
+        raise PlaywrightError("Could not count Windows clipboard formats")
+    saved: dict[int, bytes] = {}
+    remaining = CLIPBOARD_LIMIT
+    current = 0
     while True:
-        format_id = user32.EnumClipboardFormats(current_format)
-        if not format_id or format_id in seen_formats:
-            break
-        else:
-            seen_formats.add(format_id)
-            current_format = format_id
-        if format_id not in SAFE_HGLOBAL_CLIPBOARD_FORMATS and not (
+        kernel32.SetLastError(0)
+        current = user32.EnumClipboardFormats(current)
+        if not current:
+            if kernel32.GetLastError() or len(saved) != count:
+                raise PlaywrightError("Could not enumerate all Windows clipboard formats")
+            return ClipboardSnapshot(formats=tuple(saved.items()))
+        if current in saved or len(saved) >= count:
+            raise PlaywrightError("Inconsistent Windows clipboard formats")
+        if current not in SAFE_HGLOBAL_CLIPBOARD_FORMATS and not (
             REGISTERED_CLIPBOARD_FORMAT_FIRST
-            <= format_id
+            <= current
             <= REGISTERED_CLIPBOARD_FORMAT_LAST
         ):
-            # Non-HGLOBAL formats such as CF_ENHMETAFILE, CF_METAFILEPICT, and CF_BITMAP cannot be copied with GlobalLock; skip them so typing still works after copying from Office apps.
-            continue
-        else:
-            pass
-        handle = user32.GetClipboardData(format_id)
-        if not handle:
-            continue
-        else:
-            pass
-        byte_count = kernel32.GlobalSize(handle)
-        if byte_count == 0:
-            continue
-        else:
-            pass
-        locked = kernel32.GlobalLock(handle)
-        if not locked:
-            continue
-        else:
-            try:
-                saved_formats.append((format_id, ctypes.string_at(locked, byte_count)))
-            finally:
-                kernel32.GlobalUnlock(handle)
-    if saved_formats:
-        return ClipboardSnapshot(formats=tuple(saved_formats))
-    else:
-        return None
+            # A DIB or plain text cannot replace an opaque bitmap or metafile.
+            raise PlaywrightError("Cannot safely back up the Windows clipboard")
+        saved[current] = read_clipboard_bytes(current, remaining)
+        remaining -= len(saved[current])
 
 
 def write_clipboard_bytes(format_id: int, payload: bytes) -> None:
     if not payload:
         raise PlaywrightError("could not write empty clipboard payload")
-    else:
-        pass
-    handle = kernel32.GlobalAlloc(0x0002, len(payload))
+    handle = kernel32.GlobalAlloc(0x0042, len(payload))  # movable, zero-initialized
     if not handle:
         raise PlaywrightError("could not allocate clipboard memory")
-    else:
-        pass
-    locked = kernel32.GlobalLock(handle)
-    if not locked:
-        kernel32.GlobalFree(handle)
-        raise PlaywrightError("could not lock clipboard memory")
-    else:
+    try:
+        locked = kernel32.GlobalLock(handle)
+        if not locked:
+            raise PlaywrightError("could not lock clipboard memory")
         try:
             ctypes.memmove(locked, payload, len(payload))
         finally:
             kernel32.GlobalUnlock(handle)
-    if not user32.SetClipboardData(format_id, handle):
-        kernel32.GlobalFree(handle)
-        raise PlaywrightError("could not write to the clipboard")
-    else:
-        pass
+        if not user32.SetClipboardData(format_id, handle):
+            raise PlaywrightError("could not write to the clipboard")
+    except BaseException:
+        kernel32.GlobalFree(handle)  # Windows owns it only after a successful Set
+        raise
+
+
+@contextmanager
+def open_clipboard() -> Iterator[None]:
+    """Keep a private message-only owner alive for one synchronous transaction."""
+    # EmptyClipboard assigns ownership to the HWND used for OpenClipboard.
+    # A null owner can make SetClipboardData fail after the original is gone.
+    owner = user32.CreateWindowExW(
+        0, "STATIC", None, 0, 0, 0, 0, 0, HWND_MESSAGE, None, None, None
+    )
+    if not owner:
+        raise PlaywrightError("Could not create a Windows clipboard owner")
+    thread = user32.GetWindowThreadProcessId(owner, None)
+    if not thread or thread != kernel32.GetCurrentThreadId():
+        raise PlaywrightError("Invalid Windows clipboard owner")
+    try:
+        if user32.IsWindowVisible(owner):
+            raise PlaywrightError("Expected an invisible Windows clipboard owner")
+        for _ in range(20):
+            if user32.OpenClipboard(owner):
+                break
+            time.sleep(0.01)
+        else:
+            raise PlaywrightError("the clipboard is busy")
+        try:
+            yield
+        finally:
+            if not user32.CloseClipboard():
+                raise PlaywrightError("Could not release the Windows clipboard")
+    finally:
+        if not user32.DestroyWindow(owner):
+            raise PlaywrightError("Could not release the Windows clipboard owner")
+
+
+def clipboard_sequence() -> int:
+    sequence = user32.GetClipboardSequenceNumber()
+    if not sequence:
+        raise PlaywrightError("Windows clipboard sequence unavailable")
+    return sequence
 
 
 def swap_clipboard(
@@ -764,77 +828,100 @@ def swap_clipboard(
     exclude_from_history: bool = False,
     expected_sequence: int | None = None,
 ) -> ClipboardSnapshot | None:
-    """Replace the clipboard with text or a snapshot (None empties it) and return the previous snapshot."""
-    entries_to_write: list[tuple[int, bytes]] = []
+    """Replace fully backed-up contents. Restore only our temporary paste."""
+    entries: list[tuple[int, bytes]] = []
+    token: bytes | None = None
+    token_id = 0
+    ids: list[int] = []
     if isinstance(contents, ClipboardSnapshot):
-        entries_to_write.extend(contents.formats)
+        entries.extend(contents.formats)
     elif contents is not None:
-        entries_to_write.append(
-            (UNICODE_TEXT, contents.encode("utf-16-le") + b"\x00\x00")
-        )
         if exclude_from_history:
-            for format_name in UNRECORDED_CLIPBOARD_FORMATS:
-                format_id = user32.RegisterClipboardFormatW(format_name)
-                if format_id:
-                    entries_to_write.append((format_id, DWORD_ZERO))
-                else:
-                    pass
-        else:
-            pass
-    else:
-        pass
-    for _ in range(20):
-        if user32.OpenClipboard(None):
-            break
-        else:
-            time.sleep(0.01)
-    else:
-        raise PlaywrightError("the clipboard is busy")
-    try:
-        if (
-            expected_sequence is not None
-            and user32.GetClipboardSequenceNumber() != expected_sequence
-        ):
-            return None
-        else:
-            pass
+            # Publish all exclusions before publishing any text. A per-paste
+            # value distinguishes our write from a copy racing CloseClipboard.
+            ids = [
+                user32.RegisterClipboardFormatW(name)
+                for name in (*UNRECORDED_CLIPBOARD_FORMATS, PASTE_TOKEN_FORMAT)
+            ]
+            if len(set(ids)) != len(ids) or not all(
+                REGISTERED_CLIPBOARD_FORMAT_FIRST <= i <= REGISTERED_CLIPBOARD_FORMAT_LAST
+                for i in ids
+            ):
+                raise PlaywrightError("Could not register private clipboard formats")
+            token_id, token = ids[-1], os.urandom(16)
+            entries.extend((i, DWORD_ZERO) for i in ids[:-1])
+            entries.append((token_id, token))
+        entries.append((UNICODE_TEXT, contents.encode("utf-16-le") + b"\x00\x00"))
+
+    with open_clipboard():
+        sequence = clipboard_sequence()
         previous: ClipboardSnapshot | None = None
-        if expected_sequence is None:
-            previous = read_clipboard_snapshot()
+        if expected_sequence is not None:
+            if not expected_sequence:
+                raise PlaywrightError("Windows clipboard sequence unavailable")
+            if sequence != expected_sequence:
+                return None  # a newer copy wins
         else:
-            pass
+            previous = read_clipboard_snapshot()
+            if token is not None:
+                # A partial rollback must never publish formerly private data
+                # before its original exclusion formats have been restored.
+                private = set(ids[:-1])
+                previous = ClipboardSnapshot(
+                    formats=tuple(
+                        sorted(previous.formats, key=lambda entry: entry[0] not in private)
+                    )
+                )
+            if clipboard_sequence() != sequence:
+                raise PlaywrightError("Clipboard changed during backup")
         if not user32.EmptyClipboard():
             raise PlaywrightError("could not clear the clipboard")
-        else:
-            pass
-        written_count = 0
         try:
-            for format_id, payload in entries_to_write:
-                write_clipboard_bytes(format_id, payload)
-                written_count += 1
-        except PlaywrightError as write_error:
+            for format_id, payload in entries:
+                try:
+                    write_clipboard_bytes(format_id, payload)
+                except (PlaywrightError, OSError):
+                    if previous is not None:
+                        raise
+                    # Retry only a failed restoration, while still holding the
+                    # original exclusive lock. Never repeat the paste itself.
+                    write_clipboard_bytes(format_id, payload)
+            if token is not None:
+                clipboard_sequence()  # still exclusive: rollback remains safe
+        except Exception as error:
+            # On restore, leave all successfully restored formats in place.
+            # Never repeat a paste in response to a restore failure.
             if previous is not None:
                 try:
                     if not user32.EmptyClipboard():
-                        raise PlaywrightError(
-                            "could not clear the clipboard for recovery"
-                        )
-                    else:
-                        pass
-                    for saved_format_id, saved_payload in previous.formats:
-                        write_clipboard_bytes(saved_format_id, saved_payload)
-                except PlaywrightError as restore_error:
+                        raise PlaywrightError("could not clear the clipboard for recovery")
+                    for format_id, payload in previous.formats:
+                        write_clipboard_bytes(format_id, payload)
+                except Exception as recovery:
                     raise PlaywrightError(
                         "Could not write to the Windows clipboard and could not restore the original clipboard"
-                    ) from restore_error
-            elif written_count > 0:
-                user32.EmptyClipboard()
-            else:
-                pass
-            raise write_error
-        return previous
-    finally:
-        user32.CloseClipboard()
+                    ) from recovery
+            if isinstance(error, PlaywrightError):
+                raise
+            raise PlaywrightError("could not write to the clipboard") from error
+
+    if token is not None and previous is not None:
+        # CloseClipboard can advance the sequence as Windows adds legacy text
+        # formats. Reopen and prove ownership before adopting that new number.
+        with open_clipboard():
+            owned = clipboard_sequence()
+            try:
+                marker = read_clipboard_bytes(token_id, 256)
+            except PlaywrightError as error:
+                raise PlaywrightError("Clipboard changed before paste") from error
+            if (
+                owned == sequence
+                or marker[: len(token)] != token
+                or clipboard_sequence() != owned
+            ):
+                raise PlaywrightError("Clipboard changed before paste")
+            return ClipboardSnapshot(formats=previous.formats, sequence=owned)
+    return previous
 
 
 HOVER_S = 0.15
@@ -1105,8 +1192,9 @@ class DesktopKeyboard:
         self.check_guard()
         before_window, before_runtime_id = await self.check_focus()
         previous = swap_clipboard(text, exclude_from_history=True)
-        # CloseClipboard synthesizes legacy text formats and bumps the sequence number, so read it after swap_clipboard.
-        owned_sequence = user32.GetClipboardSequenceNumber()
+        if previous is None or not previous.sequence:
+            raise PlaywrightError("Could not verify the temporary Windows clipboard")
+        owned_sequence = previous.sequence
         clipboard_changed = False
         paste_attempted = False
         action_error: BaseException | None = None
@@ -1114,9 +1202,7 @@ class DesktopKeyboard:
             self.check_guard()
             after_window, after_runtime_id = await self.check_focus()
             if (before_window and after_window != before_window) or (
-                before_runtime_id
-                and after_runtime_id
-                and after_runtime_id != before_runtime_id
+                before_runtime_id and after_runtime_id != before_runtime_id
             ):
                 raise PlaywrightError("Text focus changed before paste")
             elif user32.GetClipboardSequenceNumber() != owned_sequence:
@@ -1137,7 +1223,7 @@ class DesktopKeyboard:
             if not clipboard_changed:
                 try:
                     swap_clipboard(previous, expected_sequence=owned_sequence)
-                except PlaywrightError as restore_error:
+                except Exception as restore_error:
                     if paste_attempted:
                         raise PlaywrightError(
                             "Could not restore the Windows clipboard after paste; do not retry typing because the text may already have been pasted"
@@ -1585,15 +1671,19 @@ class DesktopPage:
         )
 
 
+mark_input()
+
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
+# Shift, Control and Alt. Alone they do nothing yet, and Voxt's shortcuts are held on them; macOS does not report them either.
+QUIET_KEYS = {0x10, 0x11, 0x12, *range(0xA0, 0xA6)}
 LLKHF_INJECTED = 0x10
 # Shift, Control, Alt and both Windows keys.
 MODIFIER_KEY_CODES = (0x10, 0x11, VK_MENU, 0x5B, 0x5C)
 LLMHF_INJECTED = 0x01
 # Windows promotes a touch or pen contact to mouse messages whose extra information carries this signature
 # (MI_WP_SIGNATURE in Microsoft's "System Events and Mouse Messages"). A touch or pen contact arrives flagged
-# injected, like this program's own clicks through pynput, whose extra information is 0.
+# injected, like this program's own clicks, which carry the mark of windows_input.
 MI_WP_SIGNATURE = 0xFF515700
 SIGNATURE_MASK = 0xFFFFFF00
 MOUSE_INTERRUPTS = (
@@ -1661,7 +1751,11 @@ def on_physical_input(callback) -> InputListeners:
     """Call callback(is_escape[, is_client_input]) for physical key presses, mouse clicks, taps and scrolling."""
 
     def key_filter(message: int, data) -> bool:
-        if message in (WM_KEYDOWN, WM_SYSKEYDOWN) and not data.flags & LLKHF_INJECTED:
+        if (
+            message in (WM_KEYDOWN, WM_SYSKEYDOWN)
+            and not data.flags & LLKHF_INJECTED
+            and data.vkCode not in QUIET_KEYS
+        ):
             is_escape = data.vkCode == 0x1B
             if is_escape and not listeners.escape_stops:
                 if not any(

@@ -123,8 +123,14 @@ func buildPermissionsViewState(translator *i18n.Translator, input permissionsSta
 // tell, the row says Voxt asked and leaves System Settings as the way.
 // checking: the test runs now, and the row keeps what it said until then.
 func systemAudioPermission(translator *i18n.Translator, found string, checking bool) permissionRowViewState {
+	return systemAudioPermissionOn(runtime.GOOS, translator, found, checking)
+}
+
+func systemAudioPermissionOn(platform string, translator *i18n.Translator, found string, checking bool) permissionRowViewState {
 	row := permissionRowViewState{PermissionID: proto.PermissionSystemAudio, SettingsURL: privacyAudioCapture, Known: true, Checking: checking}
-	if runtime.GOOS == "windows" { // needs no permission
+	if platform == "windows" { // WASAPI loopback does not require a macOS privacy prompt.
+		row.SettingsURL = ""
+		row.Checking = false
 		found = proto.PermGranted
 	}
 	switch found {

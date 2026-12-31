@@ -30,6 +30,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/omni"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
@@ -123,60 +124,77 @@ func runSmoke(dir string) int {
 		return quit(1)
 	}
 	say("helper ready")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	what, err := waitForSmokeSpeech(queue, say, a.checkSmokeSpeech)
+	if err != nil {
+		say("FAIL %v", err)
+		return quit(1)
+	}
+	say("%s", what)
+	return quit(0)
+}
+
+// A cold CUDA load can compile kernels for several minutes. Allow the
+// runtime its full start budget, then one minute for the silence probe.
+// Bound the event loop separately in case a provider ignores cancellation.
+func waitForSmokeSpeech(queue <-chan func(), say func(string, ...any), check func(context.Context) (string, error)) (string, error) {
+	const timeout = omni.DefaultStartTimeout + time.Minute
+	const watchdog = timeout + time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	type result struct {
 		what string
 		err  error
 	}
 	done := make(chan result, 1)
+	start := time.Now()
 	go func() {
-		asrs := a.local.Installed(local.ASR)
-		if want := os.Getenv("VOXTNEW_SMOKE_MODELS"); want != "" {
-			asrs = []local.Model{{ID: want}}
-		}
-		if len(asrs) == 0 {
-			done <- result{err: fmt.Errorf("no speech model installed in %s", a.models.Hub())}
-			return
-		}
-		t0 := time.Now()
-		p, m, err := a.local.ASR(ctx, asrs[0].ID)
-		ft, ok := p.(asr.FileTranscriber)
-		if err != nil || !ok {
-			done <- result{err: fmt.Errorf("speech model %s: %v", asrs[0].ID, err)}
-			return
-		}
-		if err := smokeOpenedTheModel(asrs[0].ID, m.ID, a.models.Hub()); err != nil {
-			done <- result{err: err}
-			return
-		}
-		// KeepSilence: the model itself is to answer, though the audio has no speech.
-		if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm", KeepSilence: true}); err != nil {
-			done <- result{err: fmt.Errorf("speech model %s: %w", asrs[0].ID, err)}
-			return
-		}
-		done <- result{what: fmt.Sprintf("speech model %s answered in %v", asrs[0].ID, time.Since(t0).Round(time.Millisecond))}
+		what, err := check(ctx)
+		done <- result{what, err}
 	}()
-	var r result
-	deadline := time.After(4 * time.Minute)
-wait:
+	deadline := time.NewTimer(watchdog)
+	defer deadline.Stop()
+	progress := time.NewTicker(30 * time.Second)
+	defer progress.Stop()
 	for {
 		select {
 		case fn := <-queue:
 			fn()
-		case r = <-done:
-			break wait
-		case <-deadline:
-			r.err = fmt.Errorf("no answers in 4 minutes")
-			break wait
+		case r := <-done:
+			return r.what, r.err
+		case now := <-progress.C:
+			say("waiting for the local speech check (%v elapsed)", now.Sub(start).Round(time.Second))
+		case <-deadline.C:
+			return "", fmt.Errorf("no speech response after %v", watchdog)
 		}
 	}
-	if r.err != nil || r.what == "" {
-		say("FAIL %v", r.err)
-		return quit(1)
+}
+
+func (a *app) checkSmokeSpeech(ctx context.Context) (string, error) {
+	asrs := a.local.Installed(local.ASR)
+	if want := os.Getenv("VOXTNEW_SMOKE_MODELS"); want != "" {
+		asrs = []local.Model{{ID: want}}
 	}
-	say("%s", r.what)
-	return quit(0)
+	if len(asrs) == 0 {
+		return "", fmt.Errorf("no speech model installed in %s", a.models.Hub())
+	}
+	id := asrs[0].ID
+	t0 := time.Now()
+	p, m, err := a.local.ASR(ctx, id)
+	if err != nil {
+		return "", fmt.Errorf("speech model %s: %w", id, err)
+	}
+	ft, ok := p.(asr.FileTranscriber)
+	if !ok {
+		return "", fmt.Errorf("speech model %s cannot transcribe files", id)
+	}
+	if err := smokeOpenedTheModel(id, m.ID, a.models.Hub()); err != nil {
+		return "", err
+	}
+	// KeepSilence asks the model itself to answer even without speech.
+	if _, err := ft.Transcribe(ctx, asr.FileRequest{Audio: make([]byte, 2*asr.SampleRate), Format: "pcm", KeepSilence: true}); err != nil {
+		return "", fmt.Errorf("speech model %s: %w", id, err)
+	}
+	return fmt.Sprintf("speech model %s answered in %v", id, time.Since(t0).Round(time.Millisecond)), nil
 }
 
 // smokeOpenedTheModel fails when the library opened another speech model

@@ -14,7 +14,8 @@ import (
 // fires nothing; it fires again once the recording ends and every key is
 // up, not before. An older request changes nothing.
 func TestHotkeyPause(t *testing.T) {
-	server := &helperServer{shutdown: make(chan struct{}), jobs: map[string]*helperJob{}}
+	server := &helperServer{shutdown: make(chan struct{}), jobs: map[string]*helperJob{}, follow: &inputFollow{}}
+	server.follow.forget()
 	loop, err := startWindowsEventLoop(func(uintptr) {})
 	if err != nil {
 		t.Fatal(err)

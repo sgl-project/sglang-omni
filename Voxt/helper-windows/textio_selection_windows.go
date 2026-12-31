@@ -61,18 +61,23 @@ func (server *helperServer) selection(automation *comObject, params proto.Select
 	}
 	defer element.release()
 	identity, err := identifyElement(element)
-	if err == nil {
-		result.Steps = append(result.Steps, "focus="+accessibilityRole(identity))
-		if identity.isPassword {
-			result.Steps = append(result.Steps, "secure")
-			return finish()
-		}
+	if err != nil || params.PID != 0 && params.PID != identity.processID {
+		result.Steps = append(result.Steps, "focus=unverified")
+		return finish()
+	}
+	result.Steps = append(result.Steps, "focus="+accessibilityRole(identity))
+	if identity.isPassword {
+		result.Steps = append(result.Steps, "secure")
+		return finish()
+	}
+	if params.BindTaskField && identity.editable() {
+		result.TaskField = fieldToken(element, identity, readField(element).selection)
 	}
 	probe := readSelectionProbe(element)
 	if !probe.available {
 		probe = readEditProbe(element)
 	}
-	if !probe.available && err == nil {
+	if !probe.available {
 		var wpsNote string
 		probe, wpsNote = readWPSProbe(identity.processID, nativeWindow(element))
 		if wpsNote != "" {
@@ -96,6 +101,11 @@ func (server *helperServer) selection(automation *comObject, params proto.Select
 	timeoutMS := params.CopyTimeoutMS
 	if timeoutMS == 0 {
 		timeoutMS = 300
+	}
+	if !stillFocused(automation, element, identity, result.TaskField) {
+		result.Steps = append(result.Steps, "focus=changed")
+		result.TaskField = ""
+		return finish()
 	}
 	text, note, err := server.copySelection(time.Duration(max(0, timeoutMS)) * time.Millisecond)
 	result.Steps = append(result.Steps, note)
@@ -167,20 +177,61 @@ func nativeWindow(element *comObject) uintptr {
 }
 
 func editProbe(window uintptr) selectionProbe {
+	start, end, ok := editRange(window)
+	return selectionProbe{available: ok, hasSelection: ok && start != end}
+}
+
+// Classic Edit has no TextPattern. Bind its native UTF-16 range to the
+// already-read whole-value digest: any change, even outside the range,
+// invalidates the binding. Never fall back to a range alone or read WM_GETTEXT.
+func classicEditSelection(element *comObject, value textReading) selectionReading {
+	if !value.available || value.length < 1 || value.length >= maxFieldTextUnits {
+		return selectionReading{}
+	}
+	identity, err := identifyElement(element)
+	if err != nil || identity.processID <= 0 || identity.controlType != controlTypeEdit ||
+		identity.isPassword || !identity.editable() {
+		return selectionReading{}
+	}
+	window := nativeWindow(element)
+	var owner uint32
+	if _, err := windows.GetWindowThreadProcessId(windows.HWND(window), &owner); err != nil || int(owner) != identity.processID {
+		return selectionReading{}
+	}
+	const esPassword, esReadOnly = 0x0020, 0x0800
+	style, _, _ := user32.NewProc("GetWindowLongW").Call(window, ^uintptr(15)) // GWL_STYLE = -16
+	if style == 0 || style&(esPassword|esReadOnly) != 0 {
+		return selectionReading{}
+	}
+	start, end, ok := editRange(window)
+	if !ok || start >= end || end > uint32(value.length) {
+		return selectionReading{}
+	}
+	// EM_SETPASSWORDCHAR can mask a control without setting ES_PASSWORD.
+	const emGetPasswordChar = 0x00d2
+	var mask uintptr
+	if sent, _, _ := procSendMessageTimeout.Call(window, emGetPasswordChar, 0, 0,
+		smtoAbortIfHung, editReplyTimeoutMS, uintptr(unsafe.Pointer(&mask))); sent == 0 || mask != 0 {
+		return selectionReading{}
+	}
+	return selectionReading{available: true, location: int(start), length: int(end - start), digest: value.digest}
+}
+
+func editRange(window uintptr) (uint32, uint32, bool) {
 	// The real class is still Edit where a framework registered its own on top, as Windows Forms does.
 	var class [32]uint16
 	length, _, _ := procRealGetWindowClass.Call(window, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
 	if !strings.EqualFold(windows.UTF16ToString(class[:min(int(length), len(class))]), "Edit") {
-		return selectionProbe{}
+		return 0, 0, false
 	}
 	var start, end uint32
 	var reply uintptr
 	if sent, _, _ := procSendMessageTimeout.Call(window, emGetSel,
 		uintptr(unsafe.Pointer(&start)), uintptr(unsafe.Pointer(&end)),
 		smtoAbortIfHung, editReplyTimeoutMS, uintptr(unsafe.Pointer(&reply))); sent == 0 {
-		return selectionProbe{}
+		return 0, 0, false
 	}
-	return selectionProbe{available: true, hasSelection: start != end}
+	return start, end, true
 }
 
 func (server *helperServer) copySelection(timeout time.Duration) (string, string, error) {
@@ -188,7 +239,6 @@ func (server *helperServer) copySelection(timeout time.Duration) (string, string
 	if err != nil {
 		return "", "copy: snapshot failed", err
 	}
-	defer snapshot.discard()
 	sequence, _, _ := procGetClipboardSequence.Call()
 	before := uint32(sequence)
 	if err := sendKeyCombo(virtualKeyC, []string{proto.ModControl}); err != nil {
@@ -210,7 +260,11 @@ func (server *helperServer) copySelection(timeout time.Duration) (string, string
 		return "", "copy: clipboard unchanged", nil
 	}
 	text, readErr := clipboardText()
-	restoreErr := snapshot.writeBack()
+	snapshot.ourSequence = uint32(sequence)
+	_, taken, restoreErr := snapshot.restore()
+	if taken {
+		return "", "copy: clipboard changed again", nil
+	}
 	if readErr != nil {
 		return "", "copy: read failed", readErr
 	}
@@ -218,19 +272,4 @@ func (server *helperServer) copySelection(timeout time.Duration) (string, string
 		return "", "copy: restore failed", restoreErr
 	}
 	return text, "copy: changed", nil
-}
-
-func clipboardObject() (*comObject, error) {
-	deadline := time.Now().Add(250 * time.Millisecond)
-	for {
-		var dataObject *comObject
-		result, _, _ := procOleGetClipboard.Call(uintptr(unsafe.Pointer(&dataObject)))
-		if int32(result) >= 0 {
-			return dataObject, nil
-		}
-		if uint32(result) != clipboardCantOpen && uint32(result) != clipboardCantClose || !time.Now().Before(deadline) {
-			return nil, hresultError("OleGetClipboard", result)
-		}
-		waitForClipboardMessage()
-	}
 }

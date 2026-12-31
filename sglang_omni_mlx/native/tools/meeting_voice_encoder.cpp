@@ -6,15 +6,32 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace mx = mlx::core;
 
 int main() {
+#ifdef _WIN32
+  // CRT text mode would translate CR/LF and treat 0x1a as end-of-file.
+  const int input = _fileno(stdin);
+  const int output = _fileno(stdout);
+  if (input < 0 || output < 0 || _isatty(input) || _isatty(output) ||
+      _setmode(input, _O_BINARY) == -1 ||
+      _setmode(output, _O_BINARY) == -1) {
+    return 2;
+  }
+#else
   if (isatty(STDIN_FILENO) || isatty(STDOUT_FILENO)) {
     return 2;
   }
+#endif
   try {
     mx::set_default_device(mx::Device::cpu);
     // Different group lengths otherwise retain many sizes of idle buffers.

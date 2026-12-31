@@ -32,6 +32,9 @@ type settingsMeetingViewState struct {
 	Speakers featureSelectViewState `json:"speakers"`
 	// SpeakerModel is the model that takes, while it is not installed.
 	SpeakerModel *meetingSpeakerModelViewState `json:"speaker_model,omitempty"`
+	// VoiceMatching is absent when the final pass cannot use CAM++.
+	// Its value belongs to this process only, never to synced preferences.
+	VoiceMatching *bool `json:"voice_matching,omitempty"`
 	// Spoken is the language the speech model listens for.
 	Spoken featureSelectViewState `json:"spoken"`
 }

@@ -132,7 +132,7 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))
-			clickOnboardingRowControl(t, host, tester, test.row, test.control)
+			clickOnboardingRowControl(t, host, tester, test.row, platformText(test.control))
 			if !slices.Equal(host.calls, []string{test.want}) {
 				t.Fatalf("calls %q, want %q", host.calls, test.want)
 			}

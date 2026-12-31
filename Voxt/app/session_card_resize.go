@@ -107,6 +107,6 @@ func fitSessionFace(w, h int, area mygo.Rectangle) (int, int) {
 // and Transcribe sizes selected in Settings.
 func (a *app) inheritSessionWidth(input *sessionCardProjectionInput, kind string) {
 	if _, picked := a.prefs.Features.CardSizes[kind]; len(input.Sessions) > 0 && !picked && input.Frame.W == 0 {
-		input.Frame.W = a.sessionWidth(a.ov.area)
+		input.Frame.W = a.sessionWidth(overlayLayoutArea(a.ov.area, a.prefs.Appearance.Scale))
 	}
 }

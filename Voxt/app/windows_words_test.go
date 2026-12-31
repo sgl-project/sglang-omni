@@ -46,10 +46,9 @@ var macWords = regexp.MustCompile(`Keychain|menu bar|\bDock\b|Finder|System Sett
 var macOnlyTexts = map[string]string{
 	// Permissions that Windows reports as allowed (permission.windowsSys),
 	// so the rows that ask or open the settings never show there.
-	"Voxt does not have microphone access. Allow it in System Settings.": "microphone always allowed",
-	"Adds Voxt to the list in System Settings":                           "asks only while not allowed",
-	"Open System Settings":                                               "opens only while not allowed",
-	"Asked: check System Settings":                                       "system audio needs no permission on Windows",
+	"Adds Voxt to the list in System Settings": "asks only while not allowed",
+	"Open System Settings":                     "opens only while not allowed",
+	"Asked: check System Settings":             "system audio needs no permission on Windows",
 	"If you allowed it when macOS asked, it is on. No prompt means macOS asked before. Check it in System Settings.":                           "system audio needs no permission on Windows",
 	"macOS cannot recognise your main language on this Mac. Add it in System Settings → Keyboard → Dictation, or choose another speech model.": "macOS dictation",
 	"The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)":                             "macOS dictation",
@@ -66,10 +65,6 @@ var macOnlyTexts = map[string]string{
 	"fn: matches Auralink and many Voxt 1.x setups. Watch for clashes with the Globe key and input sources.":                "fn preset",
 	"macOS may react to fn too (the Globe key). If it gets in the way, set it to Do Nothing in System Settings → Keyboard.": "fn preset",
 	"%s: one-handed and Voxt's default. Good when fn is the Globe key or shared with Auralink.":                             "fn and Auralink are Mac-only",
-	// Speaker recognition by voice: the voiceprint encoder is not built for
-	// Windows (docs/windows-packaging.md).
-	"For each eligible MOSS final pass, including re-transcription, Voxt compares remote voices on this Mac. Voiceprints may be regulated biometric data. Check local law and obtain any required consent before each meeting. Voxt does not upload or save voiceprints or compare people across meetings. Speaker numbers are saved with the transcript and may be wrong. Turning this off does not undo saved labels.": "voiceprints",
-	"Voxt will compare remote voices on this Mac. You can review the suggestions before saving. The recording, transcript text, translations and existing labels stay unchanged.":                                                                                                                                                                                                                                        "voiceprints",
 	// Speakers as they speak: the note of macOS's Core ML model; Windows
 	// shows its Sortformer's (buildMeetingSpeakersOn).
 	"199 MB, on this Mac. Up to eight voices": "macOS's branch of buildMeetingSpeakersOn",

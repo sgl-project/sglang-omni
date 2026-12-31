@@ -32,7 +32,7 @@ func buildPaletteViewState(commands []command, query string) paletteViewState {
 		if !cmd.enabled || !cmd.matches(query) {
 			continue
 		}
-		state.Items = append(state.Items, paletteItemViewState{ID: cmd.id, Group: cmd.group, Title: cmd.title, Keys: cmd.keys})
+		state.Items = append(state.Items, paletteItemViewState{ID: cmd.id, Group: cmd.group, Title: cmd.title, Keys: i18n.Keys(cmd.keys)})
 	}
 	return state
 }
@@ -71,11 +71,11 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 			{uitext.HotkeyGlyphs(features.PasteLast.Keys), translator.T("Paste the last result")},
 		}},
 		{translator.T("Navigation"), []sheetRowViewState{
-			{"⌘K", translator.T("Command palette")},
-			{"⌘1 … ⌘5", translator.T("Home, History, Notes, Meetings, Dictionary")},
-			{"⌘,", translator.T("Settings")},
-			{"⌘[  ⌘]", translator.T("Back, forward")},
-			{"⇧⌘L", translator.T("Show or hide the logs panel")},
+			{i18n.Keys("⌘K"), translator.T("Command palette")},
+			{i18n.Keys("⌘1 … ⌘5"), translator.T("Home, History, Notes, Meetings, Dictionary")},
+			{i18n.Keys("⌘,"), translator.T("Settings")},
+			{i18n.Keys("⌘[  ⌘]"), translator.T("Back, forward")},
+			{i18n.Keys("⇧⌘L"), translator.T("Show or hide the logs panel")},
 			{"?", translator.T("Keyboard shortcuts")},
 			{"Esc", translator.T("Close a dialog or popover")},
 		}},

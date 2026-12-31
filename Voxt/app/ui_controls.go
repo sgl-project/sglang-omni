@@ -168,15 +168,27 @@ func settingGroupBy(c *ui.Context, title string, trailing, rows func()) {
 	saved := groupRows
 	box := ui.Column(c).Shrink(0)
 	box.Children(func() {
+		matched := title != "" && settingsSearchShows(title)
+		findQuery := settingsFind.query
 		if title != "" {
+			before := settingsFind.n
 			groupTitle(c, title, trailing)
+			if settingsFind.reveal && !settingsSearchIndexing && before < settingsFind.cur && settingsFind.cur <= settingsFind.n {
+				// Reveal the controls too. A tall card aligns to its top.
+				box.ScrollIntoView()
+			}
+			if settingsTextMatches(findQuery, title) {
+				// A matching group is one result even when its rows are expanded.
+				settingsFind.query = ""
+			}
 		}
 		groupRows = 0
 		query := settingsSearchQuery
-		if title != "" && settingsSearchShows(title) {
+		if matched {
 			settingsSearchQuery = "" // its title matching shows the group whole
 		}
 		groupCard(c).Children(rows)
+		settingsFind.query = findQuery
 		settingsSearchQuery = query
 	})
 	if groupRows == 0 {

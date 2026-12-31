@@ -25,6 +25,7 @@ NOTICE_CHARACTERS = 300
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
 NAME_LIMITS = (40, 60, 100)
 MAX_TEXT_CHARACTERS = 10_000
+LIMIT_NOTICE_SECONDS = 4.0
 # Events the gateway may have waiting for the bar, and how long the bar gets to leave by itself.
 QUEUED_LINES = 256
 EXIT_SECONDS = 2.0
@@ -578,6 +579,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     ) + description
 
 
+def text_limit_message(chinese: bool) -> str:
+    return (
+        f"输入不能超过 {MAX_TEXT_CHARACTERS} 字"
+        if chinese
+        else f"Max {MAX_TEXT_CHARACTERS:,} characters"
+    )
+
+
 def feedback_label(status: str, chinese: bool) -> str:
     return {
         "no_effect": "屏幕未发生变化" if chinese else "No visible change",
@@ -662,6 +671,7 @@ class Bar:
     def __init__(self, chinese: bool = False) -> None:
         self.chinese = chinese
         self.heard = ""
+        self.heard_partial = False
         self.pending_status = ""
         self.is_hearing = False
         self.status = "等待指令" if chinese else READY
@@ -900,6 +910,7 @@ class Bar:
                 self.mic_active = self.mic_pending = False
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
+                self.heard_partial = False
                 self.command = self.pending_command = self.pending_status = ""
                 self.rows = {}
                 self.is_box_over = False
@@ -915,9 +926,11 @@ class Bar:
                 self.is_hearing = False
         elif kind == "speech_started":
             self.heard, self.is_hearing = "", True
+            self.heard_partial = False
             self.pending_command = ""
         elif kind == "user_text":
             self.heard = event["text"]
+            self.heard_partial = bool(event.get("partial"))
             # Until the router accepts a task these words can still be side talk or a progress question.
             if (
                 not self.is_dictating
@@ -934,6 +947,9 @@ class Bar:
             # Muting cancels a partial transcript. Otherwise keep it until the router answers.
             if event.get("discarded"):
                 self.pending_command = self.pending_status = ""
+                if self.heard_partial:
+                    self.heard = ""
+                    self.heard_partial = False
             else:
                 pass
         elif kind == "task":
