@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/text.h"
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <icu.h>
-#else
+#elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
+#else
+#include <unicode/uchar.h>
 #endif
 
 #include <algorithm>
@@ -311,7 +313,7 @@ bool Contains(const std::string &text, const char *needle) {
 
 bool ContainsStandaloneSpace(const std::string &text) {
   const std::vector<uint32_t> code_points = CodePoints(text);
-#ifdef _WIN32
+#ifndef __APPLE__
   // Note (Jiaxin Deng): CoreFoundation's NonBase set is the Unicode marks (M*).
   const auto is_mark = [](uint32_t code_point) {
     return (U_GET_GC_MASK(static_cast<UChar32>(code_point)) & U_GC_M_MASK) != 0;

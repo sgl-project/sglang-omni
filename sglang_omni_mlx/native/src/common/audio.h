@@ -45,11 +45,13 @@ mlx::core::array LogMel(const std::vector<float> &samples,
 // Whisper's fixed 30 s encoder window.
 inline constexpr int kWhisperWindowSampleCount = 30 * kSampleRate;
 
-// Whisper log-mel of one 30 s window, zero padded, [frames, mel_bins].
+// Whisper log-mel of one window, zero padded to window_sample_count (a
+// multiple of the hop), [frames, mel_bins].
 // Note (Dayuxiaoshui): the floor is taken per window, not over the recording,
 // because the reference extracts each 30 s window on its own.
-mlx::core::array WhisperWindowFeatures(const float *samples, int sample_count,
-                                       int mel_bin_count);
+mlx::core::array
+WhisperWindowFeatures(const float *samples, int sample_count, int mel_bin_count,
+                      int window_sample_count = kWhisperWindowSampleCount);
 
 bool PeakIsSilent(const float *samples, size_t sample_count,
                   float peak_threshold);

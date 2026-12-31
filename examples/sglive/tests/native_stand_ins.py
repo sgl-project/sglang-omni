@@ -67,6 +67,7 @@ def run_bar() -> None:
 
 def run_microphone() -> None:
     begin("microphone")
+    log("microphone.raw", str("--no-voice-processing" in sys.argv))
     if "microphone-fails" in MODES:
         print("ERROR no input device", file=sys.stderr, flush=True)
         return
@@ -89,7 +90,13 @@ def replace_the_mac() -> None:
 
     class Monitor:
         def __init__(self, callback: Callable[[bool], None]) -> None:
-            read_pipe("keys.pipe", lambda key: callback(key == "escape"))
+            self.escape_stops = True
+
+            def press(key: str) -> None:
+                if key != "escape" or self.escape_stops:
+                    callback(key == "escape")
+
+            read_pipe("keys.pipe", press)
 
         def stop(self) -> None:
             log("gateway.log", "monitor stopped")
@@ -114,6 +121,12 @@ def replace_the_mac() -> None:
 
         def apps_on_other_screens(self) -> list[str]:
             return []
+
+        def windows_on_screen(self, size: tuple[int, int]) -> str:
+            return ""
+
+        async def stop_capture(self, generation: int | None = None) -> None:
+            return None
 
     async def microphone_executable(client: native_client.NativeDesktopClient) -> str:
         return str(FOLDER / "microphone")

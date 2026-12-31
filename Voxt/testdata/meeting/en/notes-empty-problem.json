@@ -26,10 +26,37 @@
       ],
       "empty_hint": "Pick a key to start one."
     },
-    "empty_key": {
-      "id": "note/0",
-      "label": "Notes",
-      "text": "⌘Space"
+    "shortcuts": {
+      "prefix": "tr",
+      "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "note",
+          "index": 0,
+          "while_recording": false,
+          "title": "Shortcut",
+          "icon": "note",
+          "key_text": "⌘Space",
+          "trigger_text": "Tap",
+          "trigger": 0,
+          "key": {
+            "id": "note/0",
+            "label": "Shortcut",
+            "text": "⌘Space"
+          },
+          "second": {
+            "id": "note/0/second",
+            "label": "Shortcut 1: Save a note",
+            "text": "⌘Space"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": false,
+          "problems": [
+            "macOS uses these keys for Spotlight."
+          ]
+        }
+      ]
     }
   }
 }

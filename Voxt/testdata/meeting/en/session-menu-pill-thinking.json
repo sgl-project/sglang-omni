@@ -37,6 +37,7 @@
       "starting": false,
       "waiting": "",
       "can_think": true,
+      "can_skip": true,
       "cancel_tip": "Cancel"
     },
     "menu": {
@@ -116,7 +117,8 @@
       "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     },
     "pill_thinking_menu": {
       "kind": "pill-thinking",

@@ -118,6 +118,7 @@ type remoteGenerationFormViewState struct {
 }
 
 type remoteDialogStateInput struct {
+	Streaming    bool
 	Dialog       *providerDialog
 	Service      service
 	Model        string
@@ -132,7 +133,9 @@ type remoteDialogStateInput struct {
 func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogStateInput) remoteDialogViewState {
 	d, sv := input.Dialog, input.Service
 	model := input.Model
-	streams := d.kind == local.ASR && sv.speech.Streams(model)
+	// The address field follows the preset protocol even when the user
+	// changes the recognition mode (OpenAI Realtime takes an HTTPS address).
+	socketAddress := d.kind == local.ASR && sv.speech.Streams(model)
 	state := remoteDialogViewState{
 		Open: d.open, Kind: string(d.kind), ID: d.id, Account: providers.Account(d.kind, d.id), Name: sv.name,
 		Subtitle:  translator.T("Online language model with an OpenAI-compatible API"),
@@ -146,7 +149,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 	switch {
 	case sv.signIn:
 		state.Subtitle = translator.T("Online language model, on your ChatGPT plan")
-	case streams:
+	case input.Streaming:
 		state.Subtitle = translator.T("Online speech recognition while you speak")
 	case d.kind == local.ASR:
 		state.Subtitle = translator.T("Online speech recognition once you stop")
@@ -180,12 +183,12 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		if d.taskKeyOnly {
 			state.TaskKey = true
-			state.Subtitle = translator.T("For Tasks")
+			state.Subtitle = translator.T("For Vocode")
 			state.What = translator.T("Save your DeepSeek key to return to your draft.")
 			if d.endpoint != "" {
-				state.What = translator.T("DeepSeek in AI and speech shares this key. Check its custom address before replacing the key.")
+				state.What = translator.T("DeepSeek in Models shares this key. Check its custom address before replacing the key.")
 			} else if d.exists {
-				state.What = translator.T("Replacing this key also updates DeepSeek in AI and speech. Your draft stays unsent.")
+				state.What = translator.T("Replacing this key also updates DeepSeek in Models. Your draft stays unsent.")
 			}
 			state.CanTest, state.ShowRemove = false, false
 			state.ModelOptions = nil
@@ -193,7 +196,7 @@ func buildRemoteDialogViewState(translator *i18n.Translator, input remoteDialogS
 		}
 		endpointInfo := translator.T("The API root, ending in /v1. Leave it empty for the service's own. HTTP sends the API key and text without encryption.")
 		switch {
-		case streams:
+		case socketAddress:
 			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only wss://, or ws:// to this Mac.", "Leave it empty for the service's own. Only wss://, or ws:// to this PC.")
 		case d.kind == local.ASR:
 			endpointInfo = i18n.PlatformFor(translator, "Leave it empty for the service's own. Only https://, or http:// to this Mac.", "Leave it empty for the service's own. Only https://, or http:// to this PC.")

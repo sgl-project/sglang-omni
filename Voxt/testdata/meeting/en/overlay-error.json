@@ -38,7 +38,7 @@
     "notice": {
       "text": "Speech recognition failed: The speech model answered something Voxt does not understand.",
       "action": "models",
-      "action_label": "Open AI and speech",
+      "action_label": "Open Models",
       "tone": "error"
     }
   },
@@ -49,7 +49,8 @@
       "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

@@ -86,20 +86,11 @@ func (a *app) commands() []command {
 			add("go"+p.path, nav, pageTitle(p.path), p.title, pageKeys(p.path), true, func() { a.navigate(p.path) })
 		}
 	}
-	if !a.prefs.Appearance.HideLab {
-		for _, p := range labPages {
-			title := i18n.T("Lab")
-			if p.path != "/lab" {
-				if a.prefs.Features.IsHidden(p.path[len("/lab-"):]) {
-					continue
-				}
-				title = i18n.T("%s: %s", title, pageTitle(p.path))
-			}
-			add("go"+p.path, nav, title, "Lab "+p.title, "", true, func() { a.navigate(p.path) })
-		}
-	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
 	for _, s := range settingsSections(a.prefs.Features) {
+		if _, moved := movedPaths[settingsPath+"/"+s.id]; moved {
+			continue // the top-level feature page already has its command
+		}
 		id := "go/settings/" + s.id
 		switch s.id {
 		case "models":
@@ -331,18 +322,19 @@ func (a *app) openURL(raw string) {
 		path = "/" + u.Host + u.Path
 	}
 	path = "/" + strings.Trim(path, "/")
-	if to, ok := movedPaths[path]; ok {
+	to, ok := movedPaths[path]
+	if !ok {
+		to, ok = movedPaths[section(path)]
+	}
+	if ok {
 		path = to
 	}
 	switch sec := section(path); {
 	case path == "/dictionary/profile":
 		a.switchDictionaryProfileByName(u.Query().Get("name"))
-	case slices.ContainsFunc(slices.Concat(pages, labPages), func(p navPage) bool { return p.path == sec }): // every page, Lab's too
+	case slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
 		a.navigate(sec)
-	case sec == "/settings":
-		if path == "/settings" {
-			path = "/settings/" + a.lastSettings
-		}
+	case sec == settingsPath:
 		a.navigate(path)
 	default:
 		a.toast(i18n.T("Unknown link: %s", raw))

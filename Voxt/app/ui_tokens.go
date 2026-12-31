@@ -2,7 +2,7 @@ package main
 
 // Design tokens: the prototype's (docs/colours.md). One ink for every
 // text, fill and line, told apart by its opacity only; one green for what
-// is on, chosen or the main action; Lab's purple; and the state colours.
+// is on, chosen or the main action; the instructions' purple; and the state colours.
 // The main window, the overlays and the cards all read them. applyTheme
 // puts them into MyGo's Theme, so that MyGo's widgets follow them; views
 // read the rest with tok(t).
@@ -17,7 +17,7 @@ const (
 
 // Type scale, DIPs at 100 % (px(t, fsBody)).
 const (
-	fsTitle   = 20   // large numbers, not in Lab or Settings
+	fsTitle   = 20   // large numbers, not in Settings
 	fsSection = 15   // page titles (the top bar) and dialog titles, not in a page's content
 	fsBody    = 13   // text
 	fsCaption = 12   // a row's description, secondary lines
@@ -63,7 +63,7 @@ type tokens struct {
 	SubtleLine ui.Color // its outline
 
 	RowHover  ui.Color // a list's row under the pointer
-	NodeHover ui.Color // a Lab step or a layer of instructions under it
+	NodeHover ui.Color // a layer of instructions under it
 	Hover     ui.Color // navigation and ghost buttons under the pointer
 	Fill      ui.Color // chips, key recorders, bubbles
 	Pressed   ui.Color // what is chosen in a sidebar or among tabs; a ghost button pressed
@@ -89,33 +89,54 @@ func (k *tokens) Ink(a float32) ui.Color { return k.ink.Alpha(a) }
 func (k *tokens) Shade(a float32) ui.Color { return k.shade.Alpha(a * k.shadeK) }
 
 func makeTokens(dark bool, b brand) *tokens {
+	return makeTokensMode(dark, b, false)
+}
+
+func makeTokensMode(dark bool, b brand, black bool) *tokens {
+	black = black && dark
 	k := &tokens{
-		ink: ui.RGB(14, 28, 25), shade: ui.RGB(10, 40, 34), shadeK: .45,
-		Bg: ui.Hex("#F3F7F5"), Sidebar: ui.RGBA(226, 236, 232, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
-		Raised: ui.Hex("#FFFFFF"), Subtle: ui.Hex("#FFFFFF"), NodeHover: ui.Hex("#FAFCFB"),
+		ink: ui.RGB(17, 17, 17), shade: ui.RGB(0, 0, 0), shadeK: .45,
+		Bg: ui.Hex("#FFFCF5"), Sidebar: ui.RGBA(247, 244, 237, .9), Pop: ui.RGBA(255, 255, 255, .97), PopWindow: ui.RGBA(255, 255, 255, 1),
+		Raised: ui.Hex("#FFFFFF"), Subtle: ui.Hex("#FFFFFF"), NodeHover: ui.Hex("#FAF8F2"),
 		Lab: ui.Hex("#6B4FD8"), LabHover: ui.Hex("#5A3FC4"), LabButton: ui.Hex("#6B4FD8"), LabButtonHover: ui.Hex("#5C40C9"),
 		Success: ui.Hex("#1E9B47"), Warning: ui.Hex("#B86200"), Danger: ui.Hex("#D93025"), Yellow: ui.Hex("#8F7400"),
 	}
 	subtleLine := float32(.1)
 	if dark {
 		*k = tokens{
-			ink: ui.RGB(227, 240, 237), shade: ui.RGB(0, 0, 0), shadeK: 1,
-			Bg: ui.Hex("#0F1A19"), Sidebar: ui.RGBA(14, 27, 25, .9), Pop: ui.RGBA(22, 38, 36, .97), PopWindow: ui.RGBA(22, 38, 36, 1),
-			Raised: ui.Hex("#182A28"),
+			ink: ui.RGB(242, 242, 242), shade: ui.RGB(0, 0, 0), shadeK: 1,
+			Bg: ui.Hex("#151515"), Sidebar: ui.RGBA(28, 28, 28, .9), Pop: ui.RGBA(35, 35, 35, .97), PopWindow: ui.RGBA(35, 35, 35, 1),
+			Raised: ui.Hex("#232323"),
 			Lab:    ui.Hex("#B3A3FF"), LabHover: ui.Hex("#C7B9FF"), LabButton: ui.Hex("#7B5CF0"), LabButtonHover: ui.Hex("#8A6EF5"),
 			Success: ui.Hex("#34C759"), Warning: ui.Hex("#FFB340"), Danger: ui.Hex("#FF6961"), Yellow: ui.Hex("#FFD60A"),
 		}
 		k.Subtle, k.NodeHover, subtleLine = k.Ink(.035), k.Ink(.07), .07
 	}
+	if black {
+		// Neutral, not merely very dark: no green cast in the ink, cards or
+		// sidebar. The existing brand colour remains the user's accent.
+		k.ink = ui.RGB(255, 255, 255)
+		k.Bg = ui.Hex("#000000")
+		k.Sidebar = ui.Hex("#000000")
+		k.Pop = ui.RGBA(18, 18, 18, .97)
+		k.PopWindow = ui.Hex("#000000")
+		k.Raised = ui.Hex("#181818")
+		k.Subtle, k.NodeHover = k.Ink(.035), k.Ink(.07)
+	}
 	k.PopLine, k.SubtleLine, k.Field = k.Ink(.14), k.Ink(subtleLine), k.Shade(.25)
 	k.RowHover, k.Hover, k.Fill, k.Pressed, k.Line = k.Ink(.05), k.Ink(.06), k.Ink(.08), k.Ink(.12), k.Ink(.07)
-	k.Text, k.Text70, k.Text2, k.Text3 = k.Ink(.88), k.Ink(.70), k.Ink(.50), k.Ink(.40)
+	k.Text, k.Text70 = k.Ink(.88), k.Ink(.70)
+	// Dark ink on white needs more coverage than light ink on black.
+	k.Text2, k.Text3 = k.Ink(.66), k.Ink(.61)
+	if dark {
+		k.Text2, k.Text3 = k.Ink(.62), k.Ink(.55)
+	}
 	k.Accent, k.AccentHover, k.AccentPressed, k.OnAccent = b.accent, b.hover, b.pressed, b.on
 	k.AccentInk, k.Live, k.AccentSoft = b.ink, b.live, b.soft
 	return k
 }
 
-// cardFace gives e the face of a group's card, a Lab step or a layer of
+// cardFace gives e the face of a group's card, a layer of
 // instructions: white in a fine ring and a shadow; in the dark the ink at
 // fill inside a stroke at line.
 func cardFace(t *ui.Theme, e ui.Element, fill, line float32) ui.Element {
@@ -128,21 +149,35 @@ func cardFace(t *ui.Theme, e ui.Element, fill, line float32) ui.Element {
 }
 
 // The theme's Focus keeps the custom colour when a local theme overrides
-// Accent (Lab's buttons, the sidebar's icons).
+// Accent (the instructions' buttons, the sidebar's icons).
 const focusAlpha = .6
 
 func tok(t *ui.Theme) *tokens {
-	defaults := paletteTokens("", t.Dark)
+	black := t.Dark && t.Background == ui.Hex("#000000")
+	defaults := paletteTokensMode("", t.Dark, black)
 	accent := ui.RGB(t.Focus.R, t.Focus.G, t.Focus.B)
 	if accent != defaults.Accent && t.Focus == accent.Alpha(focusAlpha) && t.Selection == accent.Alpha(.22) {
-		return makeTokens(t.Dark, customBrand(accent, t.Dark))
+		defaults = makeTokensMode(t.Dark, customBrand(accent, t.Dark), black)
+	}
+	// A session card can tint its panel independently of the window.
+	if t.Panel != defaults.PopWindow && t.Panel.A == 255 && t.PanelBorder == defaults.PopLine {
+		card := *defaults
+		card.Pop, card.PopWindow = t.Panel.Alpha(.97), t.Panel
+		for step := 1; step <= 10 && contrastRatio(card.AccentInk, t.Panel) < 4.5; step++ {
+			card.AccentInk = defaults.AccentInk.Mix(card.ink, float32(step)/10)
+		}
+		return &card
 	}
 	return defaults
 }
 
 // styleTheme puts the tokens into th, MyGo's theme.
 func styleTheme(th *ui.Theme, palette string) {
-	styleThemeTokens(th, paletteTokens(palette, th.Dark))
+	styleThemeMode(th, palette, false)
+}
+
+func styleThemeMode(th *ui.Theme, palette string, black bool) {
+	styleThemeTokens(th, paletteTokensMode(palette, th.Dark, black))
 }
 
 func styleThemeTokens(th *ui.Theme, k *tokens) {

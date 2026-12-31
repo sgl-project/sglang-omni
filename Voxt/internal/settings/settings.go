@@ -78,31 +78,6 @@ type General struct {
 	CopyResult bool `json:"copyResult,omitempty"`
 }
 
-// Appearance: the main window's visual settings.
-type Appearance struct {
-	HideLab            bool    `json:"hideLab,omitempty"`
-	Theme              string  `json:"theme"`              // "system" | "light" | "dark" | "transparent"
-	Palette            string  `json:"palette"`            // user-selected color as #rrggbb
-	WindowTransparency int     `json:"windowTransparency"` // percent, used in transparent mode
-	Scale              float64 `json:"scale"`              // UI scale, 0.9–1.25 (1 = 100 %)
-	Font               string  `json:"font,omitempty"`     // "" (default) | "serif" | "mono"
-	ReduceMotion       bool    `json:"reduceMotion"`       // in addition to the system setting
-	// Opening plays Voxt's mark at each start of the app (on by default),
-	// in OpeningMillis: one of OpeningLengths.
-	Opening       bool `json:"opening"`
-	OpeningMillis int  `json:"openingMillis"`
-	// Rail shows the sidebar as icons only. Without it the sidebar is
-	// automatic (icons only in a narrow window) unless RailChosen: the
-	// user chose names and icons. SidebarWidth is its width in DIPs at
-	// 100 % (0 = the default).
-	Rail               bool    `json:"rail,omitempty"`
-	RailChosen         bool    `json:"railChosen,omitempty"`
-	SidebarWidth       float64 `json:"sidebarWidth,omitempty"`
-	HistoryDetailWidth float64 `json:"historyDetailWidth,omitempty"` // DIPs at 100 %, 0 = default
-	// HomeHidden are the features Home no longer suggests ("meetings").
-	HomeHidden []string `json:"homeHidden,omitempty"`
-}
-
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
 type Privacy struct {
 	// KeepHistory saves each result in the history; KeepAudio also saves
@@ -117,17 +92,14 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// the language model, with the text (session/window.go); off by
-	// default.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// SendClipboardImage sends the picture on the clipboard with
-	// Rewrite's text to the language model (session/window.go); off by
-	// default.
-	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
-	// SendClipboardImageWithSelection deliberately includes that picture
-	// with selected text too; off unless the user turns it on, in fresh
-	// installs and in documents migrated from before version 5 alike.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
+	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 
@@ -375,6 +347,7 @@ const (
 	// DefaultNote is the note shortcut's default, Voxt 1.x's: right
 	// Command tapped alone, which no ActNow app has.
 	DefaultNote = "RightCommand"
+	DefaultTask = "Control+Option+C"
 )
 
 // Defaults returns the settings of a fresh install.
@@ -382,17 +355,18 @@ func Defaults() Settings {
 	return Settings{
 		Version:    Version,
 		General:    General{MenuBar: true, CloseToTray: true},
-		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Opening: true, OpeningMillis: DefaultOpeningMillis},
+		Appearance: Appearance{Theme: ThemeSystem, Palette: DefaultPalette, WindowTransparency: DefaultWindowTransparency, Scale: 1, Font: FontSerif, Opening: true, OpeningMillis: DefaultOpeningMillis},
 		Privacy:    Privacy{KeepHistory: true},
 		Audio:      Audio{Sounds: true},
 		Overlay:    Overlay{Position: "bottom", Opacity: DefaultOpacity, Radius: DefaultRadius, Margin: 96, LiveLines: true},
 		Features: Features{
-			TasksOn: true, TaskAsk: true,
+			TasksOn: true, TaskPermission: TaskAutomatic,
 			Transcribe:     Transcribe{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranscribe, Trigger: TriggerTap}}}, Enhance: true, Cleanup: true, RecleanSentences: DefaultRecleanSentences},
 			Translate:      Translate{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultTranslate, Trigger: TriggerTap}}}, Cleanup: true},
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Task:           Hotkey{Keys: DefaultTask, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
 			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
 			ReturnFinishes: true,
@@ -403,6 +377,22 @@ func Defaults() Settings {
 	}
 }
 
+// migrateReadingFont keeps the old system-sans choice in stored documents.
+// Fresh installs start with serif; an existing empty or absent value stays
+// sans even when it used to be only the implicit default.
+func migrateReadingFont(data []byte, s *Settings) {
+	var doc struct {
+		Appearance struct {
+			Font string `json:"font"`
+		} `json:"appearance"`
+	}
+	// Migrate has already decoded data successfully.
+	_ = json.Unmarshal(data, &doc)
+	if doc.Appearance.Font == "" {
+		s.Appearance.Font = FontDefault
+	}
+}
+
 // Migrate reads a stored document, fills what it lacks with the defaults
 // and brings it to Version. Unknown fields are dropped.
 func Migrate(data []byte) (Settings, error) {
@@ -410,6 +400,8 @@ func Migrate(data []byte) (Settings, error) {
 	if len(data) == 0 {
 		return s, nil
 	}
+	// An omitted task shortcut in a saved document can mean the user cleared it.
+	s.Features.Task = Hotkey{}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Defaults(), err
 	}
@@ -428,11 +420,14 @@ func Migrate(data []byte) (Settings, error) {
 	if s.Version < 4 {
 		migrateShortcuts(&s.Features)
 	}
+	s.Features.TaskPermission = TaskMode(s.Features.TaskPermission)
 	migrateNoteKeys(data, &s.Features)
 	migrateSessionKeys(data, &s.Features)
 	migrateShowCard(data, &s.Features)
 	migratePanelPlace(&s)
+	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migrateTaskAccount(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)

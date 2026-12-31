@@ -119,7 +119,7 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 	}
 	if state.AskRequired {
 		ui.Row(c).Children(func() {
-			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("macOS asks for each in turn: the microphone, then Accessibility.", "Windows asks for the microphone the first time you record.")).Clicked() {
+			if ui.Button(c.Key("perm-ask-required"), i18n.T("Ask for the required permissions")).Tooltip(i18n.Platform("Set up the microphone first, then Accessibility in System Settings.", "Windows asks for the microphone the first time you record.")).Clicked() {
 				actions.askRequired()
 			}
 		})
@@ -137,10 +137,8 @@ func onboardingPermissionRows(c *ui.Context, state onboardingPermissionsViewStat
 					actions.askPermission(permission.AskAction, nil)
 				}
 			}
-			if permission.CanOpen {
-				if ghostIconButton(c.Key(key+"-open"), icons.SquareArrowRightUp, i18n.T("Open System Settings")).Label(i18n.T("Open System Settings")).Clicked() {
-					actions.onboardingOpenPrivacy(privacyURL)
-				}
+			if permission.CanOpen && permissionOpenButton(c.Key(key+"-open")) {
+				actions.openVoxtPrivacy(privacyURL)
 			}
 		})
 	}
@@ -231,7 +229,7 @@ func obMoreStep(c *ui.Context, state onboardingMoreViewState, actions onboarding
 	}
 	feature("ob-ae", appEnhancementIcon, i18n.T("App enhancement"),
 		i18n.T("Rules for each app or website: a casual tone in chats, a formal one in mail, or pressing Return after inserting in a messenger. The overlay shows which group applies."),
-		i18n.T("Open App enhancement"), "/app-enhancement")
+		i18n.T("Open App enhancement"), appRulesPath)
 	feature("ob-dict", dictionaryIcon, i18n.T("Dictionary"),
 		i18n.T("Names and jargon the speech model should expect and the language model should keep as written."),
 		i18n.T("Open Dictionary"), "/dictionary")

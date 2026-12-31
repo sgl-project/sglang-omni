@@ -70,16 +70,16 @@ func snapshotsAppEnhance(t *testing.T, out string) {
 			a.urlReads["com.apple.Safari"] = urlRead{err: "no web area"}
 			a.helperNotified(appActivated(slackApp))
 			a.aeUI.sel = "g-chat"
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			save("ae-page")
 			a.aeUI.editing = true
-			scrollTo("AI polish in these apps")
-			clickControl(t, tt, i18n.T("AI polish in these apps"))
+			scrollTo("LLM polish in these apps")
+			clickControl(t, tt, i18n.T("LLM polish in these apps"))
 			save("ae-cleanup-options")
 			tt.Key(0, ui.KeyEnd)
 			tt.Key(0, ui.KeyEnter)
 			save("ae-cleanup-off")
-			clickControl(t, tt, i18n.T("AI polish in these apps"))
+			clickControl(t, tt, i18n.T("LLM polish in these apps"))
 			tt.Key(0, ui.KeyHome)
 			tt.Key(0, ui.KeyEnter)
 			scrollTo("Instruction")
@@ -87,7 +87,7 @@ func snapshotsAppEnhance(t *testing.T, out string) {
 			scrollTo("Apps")
 			save("ae-apps")
 			a.navigate("/home")
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			a.aeUI.editing, a.aeUI.appsOpen = true, true
 			a.loadApps()
 			save("ae-apps-dialog")

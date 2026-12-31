@@ -11,11 +11,16 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import websockets
+from gateway.config import settings
+from gateway.executor.options import PREVIEW_SCALE
 from gateway.executor.requests import LOOPBACK_HOSTS, screen_upload
+from gateway.session.front_frames import ChangeGate
 from gateway.session.options import FRONT_WS
 
 # Screen frames fill the front model's 8192-token context quickly, so it gets one unsliced frame every few seconds.
 FRONT_FRAME_PERIOD_S = 4
+# The session limits the frames per second of audio, and that clock stands still while the microphone is paused.
+FRONT_FRAME_AUDIO_GAP_MS = 1000
 MAX_CANCELLED_RESPONSES = 32
 FRONT_DELEGATE = os.environ.get("FRONT_DELEGATE") == "1"
 DELEGATE_FUNCTION_NAME = "delegate"
@@ -35,6 +40,9 @@ FRONT_INSTRUCTIONS = (
     "When the user asks for something, acknowledge in a few words and stay quiet while it works. Never claim an action is done."
 )
 REQUEST_ID: ContextVar[str | None] = ContextVar("REQUEST_ID", default=None)
+CONVERSATION_GENERATION: ContextVar[int | None] = ContextVar(
+    "CONVERSATION_GENERATION", default=None
+)
 MAX_REQUEST_ID_CHARACTERS = 64
 
 
@@ -57,33 +65,83 @@ class Front:
             pass
 
     async def front_send(self, event: dict) -> None:
+        front = self.front
+        if front is None:
+            return
+        else:
+            pass
         try:
-            await self.front.send(
+            await front.send(
                 json.dumps({"event_id": f"gw-{time.monotonic_ns()}", **event})
             )
         except Exception as exc:
-            self.front = None
-            self.hooks.on_front_lost()
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
+            if self.front is not front:
+                return
+            else:
+                self.reset_front()
             # Note (Jiaxin Deng): a request that replaces a task can find the front closed; that is not the request's error.
             token = REQUEST_ID.set(None)
             try:
                 await self.broadcast(
-                    {"type": "error", "message": f"front closed: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front closed: {exc}",
+                        "terminal": False,
+                    }
                 )
             finally:
                 REQUEST_ID.reset(token)
 
-    async def close_front(self) -> None:
-        if self.front_task:
+    async def front_inject(self, text: str, *, role: str = "system") -> bool:
+        cleaned = text.strip()[:3000]
+        if not self.front or not self.front_supports_inject or not cleaned:
+            return False
+        await self.front_send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": role,
+                    "content": [{"type": "input_text", "text": cleaned}],
+                },
+            }
+        )
+        return self.front is not None
+
+    def reset_front(self) -> None:
+        self.front = None
+        self.hooks.on_front_lost()
+        self.front_delegate_ready = False
+        self.delegate_call_id = None
+        self.front_seq = 0
+        self.front_supports_inject = False
+        self.mic_ms = 0.0
+
+    def start_front(self) -> None:
+        if FRONT_WS and self.clients and self.front_task is None:
+            self.front_task = asyncio.create_task(self.front_loop())
+        else:
+            pass
+
+    def cancel_front(self) -> None:
+        """Stop forwarding immediately but keep the single session slot until the socket closes."""
+        if self.front_task is not None and not self.front_task.cancelling():
             self.front_task.cancel()
-            await asyncio.gather(self.front_task, return_exceptions=True)
-            self.front_task = self.front = None
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
+        else:
+            pass
+
+    async def close_front(self) -> None:
+        task = self.front_task
+        if task is not None:
+            self.cancel_front()
+            await asyncio.gather(task, return_exceptions=True)
+            if self.front_task is task:
+                self.front_task = None
+            else:
+                pass
+        else:
+            pass
 
     async def send_delegate_output(self, call_id: str, output: str) -> None:
         if self.front is None:
@@ -176,6 +234,15 @@ class Front:
                         if kind == "session.updated" and self.front is not front:
                             self.front = front
                             self.front_delegate_ready = FRONT_DELEGATE
+                            granted = (
+                                event.get("session", {})
+                                .get("sglang", {})
+                                .get("granted")
+                                or {}
+                            )
+                            self.front_supports_inject = bool(
+                                granted.get("supports_text_injection")
+                            )
                             await self.broadcast(
                                 {
                                     "type": "front_ready",
@@ -224,19 +291,22 @@ class Front:
                             )
             except Exception as exc:
                 await self.broadcast(
-                    {"type": "error", "message": f"front: {type(exc).__name__}: {exc}"}
+                    {
+                        "type": "error",
+                        "message": f"front: {type(exc).__name__}: {exc}",
+                        "terminal": False,
+                    }
                 )
             # A closed front session (for example context_exhausted) is replaced; the executor and its task are untouched.
-            self.front = None
-            self.hooks.on_front_lost()
-            self.front_delegate_ready = False
-            self.delegate_call_id = None
-            self.front_seq = 0
-            self.mic_ms = 0.0
+            self.reset_front()
             await asyncio.sleep(1)
 
     async def frame_loop(self) -> None:
         last_front = 0.0
+        front_session = None
+        heard_mic_ms = next_frame_after_ms = 0.0
+        gate = ChangeGate()
+        gated_mic_ms: float | None = None
         while True:
             await asyncio.sleep(0.2)
             if not self.clients:
@@ -251,38 +321,81 @@ class Front:
                 for client in self.clients
                 if client not in self.without_frames
             )
+            if self.front is not front_session:
+                # A new session has not seen any screen yet.
+                front_session = self.front
+                last_front = 0.0
+                heard_mic_ms = next_frame_after_ms = 0.0
+                gate, gated_mic_ms = ChangeGate(), None
+            else:
+                pass
+            is_timer_due = (
+                time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S
+                and self.mic_ms != heard_mic_ms
+                and self.mic_ms > next_frame_after_ms
+            )
+            heard_mic_ms = self.mic_ms
             if not preview and (
-                not self.front or time.monotonic() - last_front < FRONT_FRAME_PERIOD_S
+                not self.front
+                or (not settings.front_frames_on_change and not is_timer_due)
             ):
                 continue
             try:
                 page = self.tabs.page
                 url = page.url
-                shot = await page.screenshot(type="jpeg", quality=55, timeout=2000)
+                shot = await page.screenshot(
+                    type="jpeg", quality=55, timeout=2000, **PREVIEW_SCALE
+                )
                 if preview:
                     titles = await self.tabs.titles()
                 if self.tabs.page is not page or page.url != url:
                     continue
             except Exception:
                 continue
-            encoded = base64.b64encode(shot).decode()
             if preview:
                 await self.broadcast(
                     {
                         "type": "frame",
-                        "jpeg": encoded,
+                        "jpeg": base64.b64encode(shot).decode(),
                         "url": url,
                         "tabs": titles,
                         "active": self.tabs.index,
                     }
                 )
-            if self.front and time.monotonic() - last_front >= FRONT_FRAME_PERIOD_S:
+            if self.front is None or self.front is not front_session:
+                images = []
+            elif settings.front_frames_on_change:
+                if self.hooks.wants_frame:
+                    gate.sent = None
+                else:
+                    pass
+                # The session takes a few frames per second of audio, so frames wait while the microphone is paused.
+                if self.mic_ms != gated_mic_ms:
+                    images = gate.frames_to_send(shot, self.mic_ms / 1000)
+                else:
+                    images = []
+                gated_mic_ms = self.mic_ms
+                if images:
+                    self.hooks.wants_frame = False
+                else:
+                    pass
+            elif is_timer_due:
+                images = [shot]
+            else:
+                images = []
+            if images:
                 last_front = time.monotonic()
+                next_frame_after_ms = self.mic_ms + FRONT_FRAME_AUDIO_GAP_MS
                 async with screen_upload(self.broadcast):
-                    await self.front_send(
-                        {
-                            "type": "sglang.input_image.append",
-                            "image": encoded,
-                            "sglang": {"t_ms": self.mic_ms},
-                        }
-                    )
+                    for image in images:
+                        if self.front is not front_session:
+                            break
+                        else:
+                            pass
+                        await self.front_send(
+                            {
+                                "type": "sglang.input_image.append",
+                                "image": base64.b64encode(image).decode(),
+                                "sglang": {"t_ms": self.mic_ms},
+                            }
+                        )

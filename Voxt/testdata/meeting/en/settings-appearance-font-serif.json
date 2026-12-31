@@ -8,13 +8,13 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI and speech",
-        "english": "Speech models AI services download delete install recognition"
+        "title": "Models",
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,28 +58,48 @@
       },
       {
         "id": "language-models",
-        "title": "AI services",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "Translate",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
-        "title": "Ask",
-        "english": "Ask rewrite shortcut review before inserting"
+        "title": "Rewrite",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "Meetings",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "How it works",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "App rules",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "Experiments",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "overlay": {
@@ -118,12 +138,14 @@
         "Automatic",
         "Light",
         "Dark",
+        "Pure black",
         "Translucent"
       ],
       "theme_values": [
         "system",
         "light",
         "dark",
+        "black",
         "transparent"
       ],
       "scale": 1,
@@ -151,8 +173,90 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
+      "features": [
+        {
+          "id": "notes",
+          "title": "Notes",
+          "on": true
+        },
+        {
+          "id": "transcribe",
+          "title": "Transcribe",
+          "on": true
+        },
+        {
+          "id": "translate",
+          "title": "Translate",
+          "on": true
+        },
+        {
+          "id": "rewrite",
+          "title": "Rewrite",
+          "on": true
+        },
+        {
+          "id": "meetings",
+          "title": "Meetings",
+          "on": true
+        },
+        {
+          "id": "tasks",
+          "title": "Vocode",
+          "on": true
+        },
+        {
+          "id": "sglive",
+          "title": "SGLive",
+          "on": false
+        }
+      ],
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "Notes",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "Transcribe",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "Translate",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "Rewrite",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "Meetings",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Vocode",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "Dictionary",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "Snippets",
+          "visible": true
+        }
+      ],
       "palette": "#0d9384",
       "default_palette": "#0d9384"
     }

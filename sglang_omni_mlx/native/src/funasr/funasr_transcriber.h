@@ -34,8 +34,7 @@ struct FunAsrOptions {
 class FunAsrTranscriber {
 public:
   // With a DFlash draft directory, each window's greedy decoding verifies the
-  // draft's proposals instead of taking one token per step; a request with a
-  // repetition penalty decodes plainly.
+  // draft's proposals instead of taking one token per step.
   FunAsrTranscriber(const std::filesystem::path &model_directory,
                     const omni_common::DraftOptions &draft);
 

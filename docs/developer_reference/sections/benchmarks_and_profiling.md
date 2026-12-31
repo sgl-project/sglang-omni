@@ -12,6 +12,7 @@ titlesonly: true
 ../asr_bench.md
 ../tts_bench.md
 ../omni_offline_bench.md
+../full_duplex_bench_v3.md
 ../qwen3_asr_concurrency_profile.md
 ../qwen3_asr_dflash_benchmarks.md
 ../omni_reference_results.md
