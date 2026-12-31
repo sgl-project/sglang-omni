@@ -109,7 +109,11 @@ func (s *live) finalPrior(done int, hint string) prior {
 			}
 		}
 	} else if s.a.spec.Kind == kindMoss && done == 0 {
-		known.text = s.asm.text()
+		if s.a.wantsPlainText() {
+			known.text = s.rawAsm.text()
+		} else {
+			known.text = s.asm.text()
+		}
 	}
 	return known
 }

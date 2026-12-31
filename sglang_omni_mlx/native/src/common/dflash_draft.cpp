@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -329,9 +330,31 @@ DFlashDraft::DFlashDraft(DraftCheckpoint draft, int quantization_bits,
                }),
       policy_(policy) {}
 
+mx::array DFlashDraft::BuildDraftLogitMask(
+    const std::function<bool(int)> &should_mask_target_id) const {
+  const mx::array &d2t = network_.checkpoint().Weight("d2t");
+  const int draft_vocab_size = d2t.shape(0);
+  const mx::array target_ids =
+      mx::astype(mx::add(d2t, mx::arange(draft_vocab_size)), mx::int32);
+  mx::eval(target_ids);
+  const int32_t *target_id_data = target_ids.data<int32_t>();
+  std::vector<float> mask(static_cast<size_t>(draft_vocab_size), 0.0f);
+  for (int draft_id = 0; draft_id < draft_vocab_size; ++draft_id) {
+    if (should_mask_target_id(static_cast<int>(target_id_data[draft_id]))) {
+      mask[static_cast<size_t>(draft_id)] =
+          -std::numeric_limits<float>::infinity();
+    } else {
+    }
+  }
+  const mx::array array(mask.data(), {draft_vocab_size}, mx::float32);
+  mx::eval(array);
+  return array;
+}
+
 mx::array DFlashDraft::ProposeBlocks(
     const Qwen3Decoder &target, const std::vector<int> &anchor_ids,
-    const std::vector<std::vector<KVCache> *> &row_caches) const {
+    const std::vector<std::vector<KVCache> *> &row_caches,
+    const mx::array *draft_logit_bias) const {
   const int row_count = static_cast<int>(anchor_ids.size());
   std::vector<int> block_ids;
   for (const int anchor_id : anchor_ids) {
@@ -339,13 +362,15 @@ mx::array DFlashDraft::ProposeBlocks(
     block_ids.insert(block_ids.end(), network_.block_size() - 1,
                      mask_token_id_);
   }
-  const mx::array draft_ids =
-      mx::argmax(network_.BlockLogits(
-                     target.EmbedTokens(mx::array(
-                         block_ids.data(),
-                         {1, row_count * network_.block_size()}, mx::int32)),
-                     row_caches),
-                 -1);
+  mx::array logits = network_.BlockLogits(
+      target.EmbedTokens(mx::array(
+          block_ids.data(), {1, row_count * network_.block_size()}, mx::int32)),
+      row_caches);
+  if (draft_logit_bias != nullptr) {
+    logits = mx::add(logits, mx::astype(*draft_logit_bias, logits.dtype()));
+  } else {
+  }
+  const mx::array draft_ids = mx::argmax(logits, -1);
   // note (wilsonzheng0327): the draft predicts a reduced vocabulary; d2t
   // holds each draft id's offset to its target id.
   return mx::astype(
@@ -396,8 +421,8 @@ mx::array DFlashDraft::Prefill(const Qwen3Decoder &target,
 void DFlashDraft::DecodeGreedyBatch(
     const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
     const std::function<bool(size_t, int)> &commit,
-    const std::function<void(size_t, const DraftStatistics &)> &on_finished)
-    const {
+    const std::function<void(size_t, const DraftStatistics &)> &on_finished,
+    const mx::array *draft_logit_bias) const {
   std::vector<mx::array> first_tokens;
   for (const DraftSequence &sequence : sequences) {
     first_tokens.push_back(
@@ -440,8 +465,8 @@ void DFlashDraft::DecodeGreedyBatch(
       row_caches.push_back(&sequences[i].target.caches);
       row_draft_caches.push_back(&sequences[i].draft_caches);
     }
-    const mx::array proposed_ids =
-        ProposeBlocks(target, row_anchor_ids, row_draft_caches);
+    const mx::array proposed_ids = ProposeBlocks(
+        target, row_anchor_ids, row_draft_caches, draft_logit_bias);
     // The draft runs while the target's verify pass is built.
     mx::async_eval(proposed_ids);
     // As in Decode, each block is cut to the tokens its budget still allows.
@@ -523,7 +548,8 @@ DraftStatistics DFlashDraft::Decode(
     int prefill_step_tokens, const std::function<bool(int)> &commit,
     const std::atomic<bool> &cancel, std::vector<KVCache> &caches,
     std::vector<KVCache> &draft_caches, float repetition_penalty,
-    int *accepted_guess_count, int *verified_guess_count) const {
+    int *accepted_guess_count, int *verified_guess_count,
+    const DraftProposalHint *proposal_hint) const {
   if (accepted_guess_count != nullptr) {
     *accepted_guess_count = 0;
   } else {
@@ -629,19 +655,49 @@ DraftStatistics DFlashDraft::Decode(
     }
     const int guess_room = guessed_count - guess_cursor;
     const bool from_guesses = realigned.has_value() && guess_room > 0;
+    DraftProposalOverride proposal_override;
+    if (!from_guesses && proposal_hint != nullptr && proposal_hint->propose) {
+      proposal_override = proposal_hint->propose(anchor_id, committed_ids);
+    } else {
+    }
+    const int remaining_tokens = max_new_tokens - committed_token_count;
+    const bool prepend_fills_budget =
+        proposal_override.action == DraftProposalAction::kPrepend &&
+        remaining_tokens <=
+            1 + static_cast<int>(proposal_override.token_ids.size());
     mx::array proposed_ids = mx::array(0, mx::int32);
-    int proposal_count;
+    int proposal_count = 0;
     if (from_guesses) {
       proposal_count = std::min(kGuessRoundTokens, guess_room);
       proposed_ids = mx::array(guessed_ids.data() + guess_cursor,
                                {proposal_count}, mx::int32);
+    } else if ((proposal_override.action == DraftProposalAction::kReplace ||
+                prepend_fills_budget) &&
+               !proposal_override.token_ids.empty()) {
+      proposal_count = static_cast<int>(proposal_override.token_ids.size());
+      proposed_ids = mx::array(proposal_override.token_ids.data(),
+                               {proposal_count}, mx::int32);
     } else {
-      proposed_ids =
-          mx::reshape(ProposeBlocks(target, {anchor_id}, {&draft_caches}),
-                      {network_.block_size() - 1});
+      const mx::array *draft_bias =
+          proposal_hint != nullptr ? proposal_hint->draft_logit_bias : nullptr;
+      proposed_ids = mx::reshape(
+          ProposeBlocks(target, {anchor_id}, {&draft_caches}, draft_bias),
+          {network_.block_size() - 1});
+      proposal_count = network_.block_size() - 1;
+      if (proposal_override.action == DraftProposalAction::kPrepend &&
+          !proposal_override.token_ids.empty()) {
+        const int prefix_count =
+            static_cast<int>(proposal_override.token_ids.size());
+        proposed_ids =
+            mx::concatenate({mx::array(proposal_override.token_ids.data(),
+                                       {prefix_count}, mx::int32),
+                             proposed_ids},
+                            0);
+        proposal_count += prefix_count;
+      } else {
+      }
       // The draft runs while the target's verify pass is built.
       mx::async_eval(proposed_ids);
-      proposal_count = network_.block_size() - 1;
     }
     // note (wilsonzheng0327): the block is cut to the tokens the budget still
     // allows, so the caches never hold a position plain decoding would not

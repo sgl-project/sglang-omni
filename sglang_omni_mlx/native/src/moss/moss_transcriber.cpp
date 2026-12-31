@@ -39,6 +39,7 @@ namespace {
 constexpr const char *kAudioPad = "<|audio_pad|>";
 constexpr const char *kAudioStart = "<|audio_start|>";
 constexpr const char *kAudioEnd = "<|audio_end|>";
+constexpr const char *kPlainSpeakerPrefix = "[S01]";
 constexpr const char *kDefaultPrompt =
     "Transcribe the audio into text. Start each segment with the start "
     "timestamp and speaker label ([S01], [S02], [S03], ...), write the "
@@ -294,6 +295,125 @@ MossTranscriber::MossTranscriber(const std::filesystem::path &model_directory,
         processor.value("enable_time_marker", enable_time_marker_);
   } else {
   }
+  const auto single_token = [&](const std::string &piece) -> int {
+    const std::vector<int> ids = tokenizer_.Encode(piece);
+    return ids.size() == 1 ? ids[0] : -1;
+  };
+  plain_speaker_tag_tokens_.open_id = single_token("[S");
+  if (draft_.has_value()) {
+    plain_draft_timestamp_bias_ =
+        draft_->BuildDraftLogitMask([&](int target_id) {
+          const std::string piece = tokenizer_.Decode({target_id}, false);
+          return !piece.empty() && piece.back() == '[';
+        });
+    const int close_bracket_id = single_token("]");
+    const int space_id = single_token(" ");
+    const int comma_en_id = single_token(",");
+    const int comma_zh_id = single_token("\xef\xbc\x8c");
+    if (plain_speaker_tag_tokens_.open_id >= 0 && close_bracket_id >= 0 &&
+        digit_token_ids_.size() >= 3) {
+      plain_speaker_tag_tokens_.zero_digit_id = digit_token_ids_[0];
+      plain_speaker_tag_tokens_.default_digit_id = digit_token_ids_[1];
+      plain_speaker_tag_tokens_.alternate_digit_id = digit_token_ids_[2];
+      plain_speaker_tag_tokens_.close_id = close_bracket_id;
+      plain_speaker_tag_tokens_.space_anchor_id = space_id;
+      if (comma_en_id >= 0) {
+        plain_speaker_tag_tokens_.comma_anchor_ids.push_back(comma_en_id);
+      } else {
+      }
+      if (comma_zh_id >= 0) {
+        plain_speaker_tag_tokens_.comma_anchor_ids.push_back(comma_zh_id);
+      } else {
+      }
+      plain_speaker_tag_tokens_.digit_ids = digit_token_ids_;
+    } else {
+    }
+  } else {
+  }
+}
+
+PlainSpeakerTagProposer::PlainSpeakerTagProposer(
+    const PlainSpeakerTagTokens &tokens)
+    : tokens_(tokens), last_speaker_digit_id_(tokens.default_digit_id) {}
+
+omni_common::DraftProposalOverride
+PlainSpeakerTagProposer::NextProposal(int anchor_id,
+                                      std::span<const int> committed_ids) {
+  if (!tokens_.IsValid()) {
+    return {};
+  } else {
+  }
+  if (committed_ids.size() >= 4) {
+    const size_t scan_start =
+        scanned_token_count_ >= 3 ? scanned_token_count_ - 3 : 0;
+    const size_t scan_end = committed_ids.size() - 3;
+    for (size_t i = scan_start; i < scan_end; ++i) {
+      if (committed_ids[i] == tokens_.open_id &&
+          committed_ids[i + 1] == tokens_.zero_digit_id &&
+          committed_ids[i + 3] == tokens_.close_id) {
+        const int digit_id = committed_ids[i + 2];
+        const bool is_digit =
+            tokens_.digit_ids.empty() ||
+            std::find(tokens_.digit_ids.begin(), tokens_.digit_ids.end(),
+                      digit_id) != tokens_.digit_ids.end();
+        if (is_digit) {
+          last_speaker_digit_id_ = digit_id;
+        } else {
+        }
+      } else {
+      }
+    }
+  } else {
+  }
+  scanned_token_count_ = committed_ids.size();
+  if (tokens_.space_anchor_id >= 0 && anchor_id == tokens_.space_anchor_id) {
+    const int speaker_digit_id =
+        last_speaker_digit_id_ == tokens_.default_digit_id
+            ? tokens_.alternate_digit_id
+            : last_speaker_digit_id_;
+    return {omni_common::DraftProposalAction::kReplace,
+            {tokens_.open_id, tokens_.zero_digit_id, speaker_digit_id,
+             tokens_.close_id}};
+  } else if (std::find(tokens_.comma_anchor_ids.begin(),
+                       tokens_.comma_anchor_ids.end(),
+                       anchor_id) != tokens_.comma_anchor_ids.end()) {
+    return {omni_common::DraftProposalAction::kPrepend,
+            {tokens_.open_id, tokens_.zero_digit_id, last_speaker_digit_id_,
+             tokens_.close_id}};
+  } else {
+    return {};
+  }
+}
+
+std::vector<std::string> SplitPlainTextGuessPieces(std::string_view text) {
+  std::string normalized(text);
+  if (!normalized.empty() && static_cast<unsigned char>(normalized[0]) < 0x80 &&
+      normalized[0] != ' ' && normalized[0] != '[') {
+    normalized.insert(normalized.begin(), ' ');
+  } else {
+  }
+  std::vector<std::string> pieces;
+  size_t pos = 0;
+  while (pos < normalized.size()) {
+    const size_t hit = normalized.find("[S", pos);
+    if (hit == std::string::npos) {
+      pieces.push_back(normalized.substr(pos));
+      break;
+    } else if (hit + 2 < normalized.size() &&
+               std::isdigit(static_cast<unsigned char>(normalized[hit + 2])) !=
+                   0) {
+      if (hit > pos) {
+        pieces.push_back(normalized.substr(pos, hit - pos));
+      } else {
+      }
+      pieces.push_back("[S");
+      pos = hit + 2;
+    } else {
+      pieces.push_back(normalized.substr(pos, hit + 2 - pos));
+      pos = hit + 2;
+    }
+  }
+  return pieces;
 }
 
 std::vector<int> MossTranscriber::AudioSpanIds(int audio_token_count) const {
@@ -346,25 +466,34 @@ void MossTranscriber::WarmKernels() const {
        sample_count += kEncoderLengthStepSamples) {
     mx::eval(PromptEmbeddings(
         std::vector<float>(sample_count),
-        PromptIds(AudioTokenCount(sample_count), std::nullopt)));
+        PromptIds(AudioTokenCount(sample_count), std::nullopt, false)));
   }
 }
 
-std::vector<int>
-MossTranscriber::PromptIds(int audio_token_count,
-                           const std::optional<std::string> &prompt) const {
+std::string RenderMossPrompt(const std::optional<std::string> &prompt,
+                             bool prime_plain_text) {
   ValidatePrompt(prompt);
   const std::string instruction =
       StripUnicodeWhitespace(prompt.value_or("")).empty()
           ? std::string(kDefaultPrompt)
           : *prompt;
-  const std::string rendered =
-      instruction.find(kAudioPad) != std::string::npos
-          ? instruction
-          : "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
-            "<|im_start|>user\n" +
-                std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
-                instruction + "<|im_end|>\n<|im_start|>assistant\n";
+  if (instruction.find(kAudioPad) != std::string::npos) {
+    return instruction;
+  } else {
+    return "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+           "<|im_start|>user\n" +
+           std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
+           instruction + "<|im_end|>\n<|im_start|>assistant\n" +
+           (prime_plain_text ? std::string(kPlainSpeakerPrefix)
+                             : std::string());
+  }
+}
+
+std::vector<int>
+MossTranscriber::PromptIds(int audio_token_count,
+                           const std::optional<std::string> &prompt,
+                           bool prime_plain_text) const {
+  const std::string rendered = RenderMossPrompt(prompt, prime_plain_text);
   const size_t pad = rendered.find(kAudioPad);
   const std::string after =
       rendered.substr(pad + std::string(kAudioPad).size());
@@ -476,8 +605,9 @@ MossTranscriber::PromptEmbeddings(std::span<const float> samples,
 MossTranscriber::ChunkPrompt
 MossTranscriber::EncodePrompt(const std::vector<float> &samples,
                               const MossOptions &options) const {
-  const std::vector<int> prompt_ids = PromptIds(
-      AudioTokenCount(static_cast<int>(samples.size())), options.prompt);
+  const std::vector<int> prompt_ids =
+      PromptIds(AudioTokenCount(static_cast<int>(samples.size())),
+                options.prompt, options.prime_plain_text);
   const auto begins_with = [](const auto &whole, const auto &beginning) {
     return beginning.size() <= whole.size() &&
            std::equal(beginning.begin(), beginning.end(), whole.begin());
@@ -512,7 +642,7 @@ void MossTranscriber::PrefillWindow(const std::vector<float> &samples,
   window.samples.assign(samples.begin(),
                         samples.begin() + kWhisperWindowSampleCount);
   window.prompt_ids =
-      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt);
+      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt, false);
   while (window.prompt_ids.back() != model_.audio_token_id()) {
     window.prompt_ids.pop_back();
   }
@@ -664,12 +794,45 @@ MossTranscriber::TranscribeChunk(const std::vector<float> &samples,
   };
   DraftStatistics draft_statistics;
   if (draft_.has_value()) {
-    std::vector<int> guessed_ids = tokenizer_.Encode(options.guessed_text);
+    std::vector<int> guessed_ids;
+    if (options.prime_plain_text && plain_speaker_tag_tokens_.open_id >= 0 &&
+        !options.guessed_text.empty()) {
+      for (const std::string &piece :
+           SplitPlainTextGuessPieces(options.guessed_text)) {
+        if (piece == "[S") {
+          guessed_ids.push_back(plain_speaker_tag_tokens_.open_id);
+        } else {
+          const std::vector<int> ids = tokenizer_.Encode(piece);
+          guessed_ids.insert(guessed_ids.end(), ids.begin(), ids.end());
+        }
+      }
+    } else {
+      guessed_ids = tokenizer_.Encode(options.guessed_text);
+    }
     guessed_ids.resize(
         std::min(guessed_ids.size(), static_cast<size_t>(max_new_tokens)));
+    std::optional<omni_common::DraftProposalHint> hint;
+    if (options.prime_plain_text) {
+      hint.emplace();
+      if (plain_draft_timestamp_bias_.has_value()) {
+        hint->draft_logit_bias = &*plain_draft_timestamp_bias_;
+      } else {
+      }
+      if (plain_speaker_tag_tokens_.IsValid()) {
+        PlainSpeakerTagProposer proposer(plain_speaker_tag_tokens_);
+        hint->propose = [proposer = std::move(proposer)](
+                            int anchor_id,
+                            std::span<const int> committed_ids) mutable {
+          return proposer.NextProposal(anchor_id, committed_ids);
+        };
+      } else {
+      }
+    } else {
+    }
     draft_statistics = draft_->Decode(
         model_.decoder(), prompt.embeddings, guessed_ids, max_new_tokens,
-        kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches);
+        kPrefillStepTokens, commit, cancel, prompt.caches, prompt.draft_caches,
+        1.0f, nullptr, nullptr, hint.has_value() ? &*hint : nullptr);
   } else {
     PrefilledSequence sequence = Prefill(std::move(prompt), cancel);
     omni_common::RepetitionPenalty no_penalty(
@@ -896,8 +1059,15 @@ void MossTranscriber::DecodeRows(std::vector<DecodeRow> rows,
     }
   };
   if (draft_.has_value()) {
-    draft_->DecodeGreedyBatch(model_.decoder(), draft_sequences, accept,
-                              finish);
+    const bool all_plain_prime = std::all_of(
+        sequence_rows.begin(), sequence_rows.end(),
+        [&](size_t row) { return rows[row].options->prime_plain_text; });
+    const mx::array *batch_draft_bias =
+        all_plain_prime && plain_draft_timestamp_bias_.has_value()
+            ? &*plain_draft_timestamp_bias_
+            : nullptr;
+    draft_->DecodeGreedyBatch(model_.decoder(), draft_sequences, accept, finish,
+                              batch_draft_bias);
   } else {
     model_.decoder().DecodeGreedyBatch(
         sequences, [&](size_t index, int token_id) {

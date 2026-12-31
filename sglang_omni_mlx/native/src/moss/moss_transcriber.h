@@ -46,6 +46,45 @@ struct MossOptions {
   // Realtime: decode the samples as one window that starts this far into the
   // session, without chunking or padding.
   std::optional<double> window_offset_seconds;
+  // Prefills [S01] to reduce unwanted translation of short Mandarin and
+  // mixed Mandarin-English dictation. With DFlash, draft proposals and preview
+  // guesses also account for speaker tags.
+  bool prime_plain_text = false;
+};
+
+// Token ids used to steer DFlash draft proposals for speaker-prefixed
+// plain-text dictation.
+struct PlainSpeakerTagTokens {
+  int open_id = -1;
+  int zero_digit_id = -1;
+  int default_digit_id = -1;
+  int alternate_digit_id = -1;
+  int close_id = -1;
+  int space_anchor_id = -1;
+  std::vector<int> comma_anchor_ids;
+  std::vector<int> digit_ids;
+
+  bool IsValid() const {
+    return open_id >= 0 && zero_digit_id >= 0 && default_digit_id >= 0 &&
+           alternate_digit_id >= 0 && close_id >= 0;
+  }
+};
+
+// Tracks completed [S0<digit>] tags across committed tokens and produces
+// MOSS's draft-only proposal override for bare-space and comma anchors.
+class PlainSpeakerTagProposer {
+public:
+  explicit PlainSpeakerTagProposer(const PlainSpeakerTagTokens &tokens);
+
+  omni_common::DraftProposalOverride
+  NextProposal(int anchor_id, std::span<const int> committed_ids);
+
+  int last_speaker_digit_id() const { return last_speaker_digit_id_; }
+
+private:
+  PlainSpeakerTagTokens tokens_;
+  int last_speaker_digit_id_ = -1;
+  size_t scanned_token_count_ = 0;
 };
 
 // One request of a batch: its audio, options and cancel flag.
@@ -79,7 +118,8 @@ public:
                      const std::optional<std::string> &prompt,
                      const std::atomic<bool> &cancel) const;
   std::vector<int> PromptIds(int audio_token_count,
-                             const std::optional<std::string> &prompt) const;
+                             const std::optional<std::string> &prompt,
+                             bool prime_plain_text) const;
   // Whether the request can decode together with others: one chunk, without
   // a guessed text, which a request keeps by decoding alone.
   bool CanBatch(const std::vector<float> &samples,
@@ -180,6 +220,8 @@ private:
   // Written by PrefillWindow and taken by EncodePrompt, both on the worker's
   // one thread.
   mutable std::optional<PrefilledWindow> prefilled_window_;
+  std::optional<mlx::core::array> plain_draft_timestamp_bias_;
+  PlainSpeakerTagTokens plain_speaker_tag_tokens_;
 };
 
 // One request the worker may decode together with others. Called alone it
@@ -203,6 +245,17 @@ omni_server::BatchRunner BatchableTranscriptionRunner();
 // Throws std::invalid_argument for a prompt with more than one audio
 // placeholder, so the server can reject it before decoding.
 void ValidatePrompt(const std::optional<std::string> &prompt);
+
+// Renders the chat prompt carrying <|audio_pad|> for PromptIds, appending
+// [S01] to the assistant turn when prime_plain_text is true and prompt is not
+// already a raw template containing <|audio_pad|>.
+std::string RenderMossPrompt(const std::optional<std::string> &prompt,
+                             bool prime_plain_text);
+
+// Splits guessed text for a speaker-prefixed plain-text prompt around [S<digit>
+// boundaries (with a leading space for ASCII starts) so re-encoding emits
+// MOSS's native [S token id rather than BPE-merged punctuation+bracket pairs.
+std::vector<std::string> SplitPlainTextGuessPieces(std::string_view text);
 
 // Whether text holds timestamp and speaker tags alone, whole or cut: the
 // decoder counting them up over sound that is not speech.

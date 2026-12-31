@@ -67,7 +67,10 @@ type finalRequest struct {
 	// independentChunks lets MOSS's server cut long audio into chunks that
 	// number their speakers separately, which is faster.
 	independentChunks bool
-	known             prior // what the live session has of the audio
+	// primePlainText asks MOSS to prefill [S01] to reduce unwanted
+	// translation during short Mandarin and mixed-language dictation.
+	primePlainText bool
+	known          prior // what the live session has of the audio
 	// pieceEnd is the sample a piece of the live session's recording ends
 	// at (0: not a piece): the session decodes it from its Final's start
 	// and moves that start here.
@@ -117,6 +120,9 @@ func (r finalRequest) body(model string) (*bytes.Buffer, string) {
 	}
 	if r.independentChunks {
 		field("independent_chunks", "true")
+	}
+	if r.primePlainText {
+		field("prime_plain_text", "true")
 	}
 	if r.layout != "" {
 		field("audio_layout", r.layout)

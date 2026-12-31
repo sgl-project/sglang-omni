@@ -448,6 +448,25 @@ def two_speaker_wav() -> bytes:
 
 
 @pytest.mark.parametrize("moss_server", MOSS_SERVER_MODES, indirect=True)
+def test_moss_plain_text_keeps_mandarin_in_mixed_speech(
+    moss_server: ModelServer,
+) -> None:
+    """The plain-text instruction could translate an entire Mandarin clause into English."""
+    fields = {
+        "prompt": "Transcribe the audio as plain text without timestamps or speaker labels.",
+        "prime_plain_text": "true",
+        "stop_at_end_of_text": "true",
+        "stop_on_token_loop": "true",
+        "independent_chunks": "true",
+    }
+    status, body = moss_server.post_form(fields, clip("0302_mixed"))
+    assert status == 200
+    transcript = json.loads(body)["text"]
+    assert any("\u3400" <= ch <= "\u9fff" for ch in transcript), transcript
+    assert "robot" in transcript.lower(), transcript
+
+
+@pytest.mark.parametrize("moss_server", MOSS_SERVER_MODES, indirect=True)
 def test_moss_request_returns_speaker_segments(moss_server: ModelServer) -> None:
     assert moss_server.ready["model_name"].startswith("voxt-moss_transcribe_diarize-")
     status, body = moss_server.post_form({}, two_speaker_wav())

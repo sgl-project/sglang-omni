@@ -74,4 +74,7 @@ func TestMossPlainTextLive(t *testing.T) {
 	if got := evs[len(evs)-1].Text; got != want {
 		t.Errorf("final %q, want %q", got, want)
 	}
+	if lives := f.records("live"); len(lives) != 1 || lives[0].Fields["prime_plain_text"] != "true" {
+		t.Errorf("live records %+v, want prime_plain_text=true", lives)
+	}
 }

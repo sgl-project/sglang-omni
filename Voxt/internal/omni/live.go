@@ -74,7 +74,10 @@ type live struct {
 	ended          bool // the last event was sent (or Close): events is closed
 	events         chan asr.Event
 	asm            assembler
-	once           sync.Once // release
+	// rawAsm holds unstripped segments for MOSS guessed_text so speaker tags
+	// match the Final pass while asm stays clean for partials and Salvage.
+	rawAsm assembler
+	once   sync.Once // release
 	// wrapUpOnce runs the preview's wrap-up once (live_wrapup.go): a
 	// failed Final and a Salvage asked while the Final runs share it.
 	wrapUpOnce sync.Once
@@ -111,6 +114,9 @@ func openLive(ctx context.Context, a *ASR, l *lease, req asr.StreamRequest) (*li
 		}
 		if p := a.spec.ASR.Instruction; p != "" {
 			session["prompt"] = p
+		}
+		if a.wantsPlainText() {
+			session["prime_plain_text"] = true
 		}
 		if a.spec.Kind == kindQwen3ASR && !req.LiveResult {
 			// The server prefills the Final's prompt (empty without a
@@ -402,6 +408,9 @@ func (s *live) read() {
 func (s *live) handleSegment(ev realtimeEvent) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.a.wantsPlainText() {
+		s.rawAsm.apply(ev.Index, ev.Segment, ev.Text, ev.Final)
+	}
 	text, ok := s.asm.apply(ev.Index, ev.Segment, s.a.plainText(ev.Text), ev.Final)
 	if ok && !s.finished {
 		s.emit(asr.Event{Kind: asr.EventPartial, Text: text})

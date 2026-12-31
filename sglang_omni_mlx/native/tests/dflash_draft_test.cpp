@@ -1089,6 +1089,344 @@ void TestBatchedRows() {
   }
 }
 
+// A 2-token draft whose zero lm_head ties both logits at 0.0 so argmax picks
+// draft index 0 (first_token_id) unless draft_logit_bias masks it, in which
+// case argmax switches deterministically to draft index 1 (second_token_id).
+omni_common::DFlashDraft
+MakeTwoTokenTieDraft(const omni_common::Qwen3Decoder &target,
+                     int first_token_id, int second_token_id, int block_size,
+                     uint32_t seed) {
+  omni_test::TempDir dir("sglang_omni_dflash_test", "two_token_draft");
+  const nlohmann::json config = {
+      {"block_size", block_size},
+      {"mask_token_id", kMaskTokenId},
+      {"draft_vocab_size", 2},
+      {"aux_hidden_state_layer_ids", {0, 1}},
+      {"sample_from_anchor", false},
+      {"sliding_window_non_causal", false},
+      {"transformer_layer_config",
+       {
+           {"num_hidden_layers", kDraftLayers},
+           {"num_attention_heads", kHeads},
+           {"num_key_value_heads", kKvHeads},
+           {"head_dim", kHeadDim},
+           {"hidden_size", kHiddenSize},
+           {"vocab_size", kVocabSize},
+           {"rms_norm_eps", kRmsNormEps},
+           {"rope_theta", kRopeTheta},
+       }},
+  };
+  {
+    std::ofstream out(dir.path() / "config.json");
+    out << config.dump(2);
+  }
+
+  std::mt19937 rng(seed);
+  std::unordered_map<std::string, mx::array> weights;
+  weights.emplace("fc.weight",
+                  RandomMatrix(rng, {kHiddenSize, 2 * kHiddenSize}, 0.3f));
+  weights.emplace("hidden_norm.weight", NormWeights(rng, kHiddenSize));
+  weights.emplace("norm.weight", NormWeights(rng, kHiddenSize));
+  weights.emplace("lm_head.weight", mx::zeros({2, kHiddenSize}, mx::float32));
+  const int32_t d2t_values[2] = {static_cast<int32_t>(first_token_id),
+                                 static_cast<int32_t>(second_token_id - 1)};
+  weights.emplace("d2t", mx::array(d2t_values, {2}, mx::int32));
+  AddQwen3Layers(weights, rng, kDraftLayers, 0.3f);
+
+  mx::save_safetensors((dir.path() / "model.safetensors").string(), weights);
+
+  omni_common::DraftOptions options;
+  options.directory = dir.path();
+  return omni_common::DFlashDraft(options, target.config());
+}
+
+void TestDraftProposalHint() {
+  const std::atomic<bool> cancel{false};
+
+  // 1. draft_logit_bias steers both Decode and multi-row DecodeGreedyBatch from
+  // a rejected token (0 accepted) to the target's repeating token.
+  {
+    constexpr int kRepeatToken = 5;
+    constexpr int kWrongToken = 12;
+    const TargetModel model(102, kRepeatToken);
+    const auto &target = model.decoder;
+    const omni_common::DFlashDraft draft = MakeTwoTokenTieDraft(
+        target, kWrongToken, kRepeatToken, kBlockSize, 210);
+    const mx::array draft_mask = draft.BuildDraftLogitMask(
+        [](int target_id) { return target_id == kWrongToken; });
+
+    const std::vector<int> prompt_ids = {2, 6, 11, 15, 3};
+    const mx::array embeddings = PromptEmbeddings(target, prompt_ids);
+    constexpr int kBudget = 11;
+    const std::vector<int> plain =
+        RunPlainDecode(target, embeddings, kBudget, "mask plain");
+
+    auto run_decode = [&](const omni_common::DraftProposalHint *hint) {
+      auto caches = target.NewCaches();
+      auto draft_caches = draft.NewCaches();
+      std::vector<int> committed;
+      const omni_common::DraftStatistics stats = draft.Decode(
+          target, embeddings, {}, kBudget, 0,
+          [&](int token_id) {
+            committed.push_back(token_id);
+            return static_cast<int>(committed.size()) >= kBudget;
+          },
+          cancel, caches, draft_caches, 1.0f, nullptr, nullptr, hint);
+      RequireTokensEqual(committed, plain, "draft_logit_bias decode");
+      VerifyCaches(target, draft, embeddings, committed, caches, draft_caches,
+                   static_cast<int>(prompt_ids.size()) + kBudget - 1,
+                   "draft_logit_bias decode");
+      return stats;
+    };
+
+    const omni_common::DraftStatistics unmasked = run_decode(nullptr);
+    omni_common::DraftProposalHint mask_hint;
+    mask_hint.draft_logit_bias = &draft_mask;
+    const omni_common::DraftStatistics masked = run_decode(&mask_hint);
+    Require(unmasked.accepted_token_count == 0,
+            "unmasked tie draft must propose the wrong token");
+    Require(masked.accepted_token_count == 7 &&
+                masked.verify_round_count == 3 &&
+                masked.verify_round_count < unmasked.verify_round_count,
+            "draft_logit_bias must switch proposals to the accepted token");
+
+    // Multi-row batch with varying lengths and budgets.
+    struct BatchCase {
+      std::vector<int> prompt;
+      int budget;
+    };
+    const std::vector<BatchCase> cases = {
+        {{2, 6, 11, 15, 3}, 11},
+        {{4, 7, 1}, 7},
+        {{9, 1, 13, 5, 2, 8}, 2},
+    };
+    auto run_batch = [&](const mx::array *bias) {
+      std::vector<omni_common::DraftSequence> sequences;
+      std::vector<std::vector<int>> expected(cases.size());
+      for (size_t i = 0; i < cases.size(); ++i) {
+        const mx::array row_embeddings =
+            PromptEmbeddings(target, cases[i].prompt);
+        expected[i] = RunPlainDecode(target, row_embeddings, cases[i].budget,
+                                     "batch mask plain");
+        auto caches = target.NewCaches();
+        auto draft_caches = draft.NewCaches();
+        const mx::array hidden =
+            draft.Prefill(target, row_embeddings, caches, draft_caches);
+        sequences.push_back(
+            {{std::move(caches), static_cast<int>(cases[i].prompt.size()),
+              mx::argmax(target.LastLogits(hidden))},
+             std::move(draft_caches),
+             cases[i].budget});
+      }
+      std::vector<std::vector<int>> outputs(cases.size());
+      std::vector<omni_common::DraftStatistics> stats(cases.size());
+      draft.DecodeGreedyBatch(
+          target, sequences,
+          [&](size_t i, int token_id) {
+            outputs[i].push_back(token_id);
+            return static_cast<int>(outputs[i].size()) >= cases[i].budget;
+          },
+          [&](size_t i, const omni_common::DraftStatistics &row_stats) {
+            stats[i] = row_stats;
+          },
+          bias);
+      for (size_t i = 0; i < cases.size(); ++i) {
+        RequireTokensEqual(outputs[i], expected[i], "batch draft_logit_bias");
+      }
+      return stats;
+    };
+
+    const auto batch_unmasked = run_batch(nullptr);
+    const auto batch_masked = run_batch(&draft_mask);
+    Require(batch_unmasked[0].accepted_token_count == 0 &&
+                batch_unmasked[1].accepted_token_count == 0,
+            "unmasked batch must reject every draft proposal");
+    Require(batch_masked[0].accepted_token_count == 7 &&
+                batch_masked[0].verify_round_count == 3 &&
+                batch_masked[1].accepted_token_count == 4 &&
+                batch_masked[1].verify_round_count == 2 &&
+                batch_masked[2].verify_round_count == 1,
+            "masked batch must accept masked-in proposals across all rows");
+  }
+
+  // 2. kReplace and kPrepend proposal overrides against a constant-wrong draft
+  // must both preserve exact outputs/caches and measurably change statistics.
+  {
+    const TargetModel model(104);
+    const auto &target = model.decoder;
+    const std::vector<int> prompt_ids = {4, 7, 1, 13, 9, 2, 16};
+    const mx::array embeddings = PromptEmbeddings(target, prompt_ids);
+    constexpr int kMaxNewTokens = 12;
+
+    const std::vector<int> plain =
+        RunPlainDecode(target, embeddings, kMaxNewTokens, "override plain");
+    const int wrong_id = PickAbsentToken(plain);
+    const omni_common::DFlashDraft draft =
+        MakeConstantDraft(target, wrong_id, kBlockSize, 207);
+
+    // kReplace: replaces the draft round after plain[0] with plain[1..4].
+    omni_common::DraftProposalHint replace_hint;
+    replace_hint.propose = [&](int anchor_id,
+                               std::span<const int> committed_ids)
+        -> omni_common::DraftProposalOverride {
+      if (anchor_id == plain[0] && committed_ids.size() == 1) {
+        return {omni_common::DraftProposalAction::kReplace,
+                {plain[1], plain[2], plain[3], plain[4]}};
+      } else {
+        return {};
+      }
+    };
+    for (const int budget : {1, 4, kMaxNewTokens}) {
+      auto caches = target.NewCaches();
+      auto draft_caches = draft.NewCaches();
+      std::vector<int> committed;
+      const omni_common::DraftStatistics stats = draft.Decode(
+          target, embeddings, {}, budget, 0,
+          [&](int token_id) {
+            committed.push_back(token_id);
+            return static_cast<int>(committed.size()) >= budget;
+          },
+          cancel, caches, draft_caches, 1.0f, nullptr, nullptr, &replace_hint);
+      const std::vector<int> expected(plain.begin(), plain.begin() + budget);
+      RequireTokensEqual(committed, expected, "kReplace decode");
+      VerifyCaches(target, draft, embeddings, committed, caches, draft_caches,
+                   static_cast<int>(prompt_ids.size()) + budget - 1,
+                   "kReplace decode");
+      if (budget == kMaxNewTokens) {
+        Require(stats.accepted_token_count == 4 &&
+                    stats.verify_round_count == 7,
+                "kReplace must accept all 4 replacement tokens and skip 4 "
+                "rounds");
+      } else if (budget == 4) {
+        Require(stats.accepted_token_count == 2 &&
+                    stats.verify_round_count == 1,
+                "kReplace must clamp proposals to the remaining token budget");
+      } else {
+      }
+    }
+
+    // kPrepend: prepends plain[3..4] ahead of the draft block after plain[2].
+    omni_common::DraftProposalHint prepend_hint;
+    prepend_hint.propose = [&](int anchor_id,
+                               std::span<const int> committed_ids)
+        -> omni_common::DraftProposalOverride {
+      if (anchor_id == plain[2] && committed_ids.size() == 3) {
+        return {omni_common::DraftProposalAction::kPrepend,
+                {plain[3], plain[4]}};
+      } else {
+        return {};
+      }
+    };
+    auto caches = target.NewCaches();
+    auto draft_caches = draft.NewCaches();
+    std::vector<int> committed;
+    const omni_common::DraftStatistics prepend_stats = draft.Decode(
+        target, embeddings, {}, kMaxNewTokens, 0,
+        [&](int token_id) {
+          committed.push_back(token_id);
+          return static_cast<int>(committed.size()) >= kMaxNewTokens;
+        },
+        cancel, caches, draft_caches, 1.0f, nullptr, nullptr, &prepend_hint);
+    RequireTokensEqual(committed, plain, "kPrepend decode");
+    VerifyCaches(target, draft, embeddings, committed, caches, draft_caches,
+                 static_cast<int>(prompt_ids.size()) + kMaxNewTokens - 1,
+                 "kPrepend decode");
+    // Round 0 (3), Round 1 (3), Round 2 prepend+draft (2+3=5, accepts 2 ->
+    // commits 3), Rounds 3..8 (3, 3, 3, 2, 1, 0) => total proposed = 23.
+    Require(prepend_stats.accepted_token_count == 2 &&
+                prepend_stats.verify_round_count == 9 &&
+                prepend_stats.proposed_token_count == 23,
+            "kPrepend must prepend tokens ahead of the draft block");
+
+    // When remaining budget leaves no room past the prepended prefix
+    // (remaining_tokens <= 1 + prefix.size()), kPrepend must skip ProposeBlocks
+    // completely; one token more must invoke ProposeBlocks. A shape-mismatched
+    // draft_logit_bias fails inside ProposeBlocks, proving whether it ran.
+    {
+      const mx::array bad_bias = mx::zeros({kBlockSize, 2}, mx::float32);
+      omni_common::DraftProposalHint round0_prepend_hint;
+      round0_prepend_hint.draft_logit_bias = &bad_bias;
+      round0_prepend_hint.propose = [&](int anchor_id,
+                                        std::span<const int> committed_ids)
+          -> omni_common::DraftProposalOverride {
+        if (anchor_id == plain[0] && committed_ids.size() == 1) {
+          return {omni_common::DraftProposalAction::kPrepend,
+                  {plain[1], plain[2]}};
+        } else {
+          return {};
+        }
+      };
+
+      for (const int budget : {3, 4}) {
+        auto tight_caches = target.NewCaches();
+        auto tight_draft_caches = draft.NewCaches();
+        std::vector<int> tight_committed;
+        const omni_common::DraftStatistics tight_stats = draft.Decode(
+            target, embeddings, {}, budget, 0,
+            [&](int token_id) {
+              tight_committed.push_back(token_id);
+              return static_cast<int>(tight_committed.size()) >= budget;
+            },
+            cancel, tight_caches, tight_draft_caches, 1.0f, nullptr, nullptr,
+            &round0_prepend_hint);
+        const std::vector<int> tight_expected(plain.begin(),
+                                              plain.begin() + budget);
+        RequireTokensEqual(tight_committed, tight_expected,
+                           "kPrepend tight budget decode");
+        VerifyCaches(target, draft, embeddings, tight_committed, tight_caches,
+                     tight_draft_caches,
+                     static_cast<int>(prompt_ids.size()) + budget - 1,
+                     "kPrepend tight budget decode");
+        Require(tight_stats.accepted_token_count == budget - 2 &&
+                    tight_stats.verify_round_count == 1,
+                "kPrepend tight budget must finish in one round without draft");
+      }
+
+      {
+        constexpr int kBoundaryPlusOne = 5;
+        bool draft_called = false;
+        try {
+          auto probe_caches = target.NewCaches();
+          auto probe_draft_caches = draft.NewCaches();
+          draft.Decode(
+              target, embeddings, {}, kBoundaryPlusOne, 0,
+              [&](int) { return false; }, cancel, probe_caches,
+              probe_draft_caches, 1.0f, nullptr, nullptr, &round0_prepend_hint);
+        } catch (const std::invalid_argument &) {
+          draft_called = true;
+        }
+        Require(draft_called, "kPrepend past tight budget boundary must invoke "
+                              "ProposeBlocks");
+
+        round0_prepend_hint.draft_logit_bias = nullptr;
+        auto boundary_caches = target.NewCaches();
+        auto boundary_draft_caches = draft.NewCaches();
+        std::vector<int> boundary_committed;
+        const omni_common::DraftStatistics boundary_stats = draft.Decode(
+            target, embeddings, {}, kBoundaryPlusOne, 0,
+            [&](int token_id) {
+              boundary_committed.push_back(token_id);
+              return static_cast<int>(boundary_committed.size()) >=
+                     kBoundaryPlusOne;
+            },
+            cancel, boundary_caches, boundary_draft_caches, 1.0f, nullptr,
+            nullptr, &round0_prepend_hint);
+        const std::vector<int> boundary_expected(
+            plain.begin(), plain.begin() + kBoundaryPlusOne);
+        RequireTokensEqual(boundary_committed, boundary_expected,
+                           "kPrepend boundary+1 decode");
+        VerifyCaches(target, draft, embeddings, boundary_committed,
+                     boundary_caches, boundary_draft_caches,
+                     static_cast<int>(prompt_ids.size()) + kBoundaryPlusOne - 1,
+                     "kPrepend boundary+1 decode");
+        Require(boundary_stats.accepted_token_count == 2 &&
+                    boundary_stats.verify_round_count == 2,
+                "kPrepend boundary+1 must verify draft token after prefix");
+      }
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1110,6 +1448,7 @@ int main() {
       TestAdaptiveProbe(TargetModel(102, 5), 2.0f, resume);
     }
     TestBatchedRows();
+    TestDraftProposalHint();
   } catch (const std::exception &error) {
     std::cerr << "dflash_draft_test failed: " << error.what() << "\n";
     return 1;
