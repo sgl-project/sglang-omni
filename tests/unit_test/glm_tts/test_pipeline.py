@@ -31,7 +31,7 @@ from sglang_omni.models.glm_tts.preprocessing import (
 from sglang_omni.models.glm_tts.reference import GlmTtsReference
 from sglang_omni.models.glm_tts.request import GlmTtsSpeechRequestValidator
 from sglang_omni.models.glm_tts.stages import synthesize
-from sglang_omni.models.glm_tts.tokenizer import load_text_tokenizer
+from sglang_omni.models.glm_tts.tokenizer import load_text_tokenizer, normalize_sentence
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.serve.speech_errors import SpeechAPIError
 
@@ -217,3 +217,21 @@ def test_missing_speaker_checkpoint_has_setup_instructions(tmp_path: Path) -> No
         FileNotFoundError, match=r"campplus.onnx.*docs/cookbook/glm_tts.md"
     ):
         GlmTtsReference(str(tmp_path), torch.device("cpu"))
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("重3.5公斤,共1,000件", "重3.5公斤，共1,000件。"),
+        ("Pi is 3.14,not 2.5!", "pi is 3.14, not 2.5."),
+        ("Pay 1,000.50 now.", "pay 1,000.50 now."),
+    ],
+)
+def test_numeric_punctuation(text: str, expected: str) -> None:
+    assert normalize_sentence(text) == expected
+
+
+def test_long_target_rejected_even_with_explicit_output_cap() -> None:
+    assert speech_token_limits(64, 100, None) == (128, 1280)
+    with pytest.raises(ValueError, match="GLM-TTS request: split input"):
+        speech_token_limits(65, 100, 1)

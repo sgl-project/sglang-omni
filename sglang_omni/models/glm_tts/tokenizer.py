@@ -51,17 +51,21 @@ def normalize_sentence(text: str) -> str:
     """Match terminal punctuation for plain, already verbalized sentences."""
     sentence = " ".join(text.lower().split())
     if not sentence:
-        raise ValueError("GLM-TTS requires nonempty text and reference transcript")
+        raise ValueError(
+            "GLM-TTS request: text and reference transcript must be nonempty"
+        )
     else:
         pass
     chinese = re.search(r"[\u4e00-\u9fff]", sentence) is not None
     if chinese:
-        sentence = re.sub(r"[,:：;；、]", "，", sentence)
-        sentence = re.sub(r"[.…]", "。", sentence)
+        sentence = re.sub(r"(?!(?<=\d),(?=\d))[,:：;；、]", "，", sentence)
+        sentence = re.sub(r"(?!(?<=\d)\.(?=\d))[.…]", "。", sentence)
     else:
         sentence = sentence.replace("’", "'")
         sentence = re.sub(r"(?<=[a-z])-(?=[a-z])", " ", sentence)
-        sentence = re.sub(r"([.,!?;:])\s*", r"\1 ", sentence).strip()
+        sentence = re.sub(
+            r"(?!(?<=\d)[.,](?=\d))([.,!?;:])\s*", r"\1 ", sentence
+        ).strip()
     sentence = re.sub(r"(?<![a-z0-9.,!?;:]) | (?![a-z0-9])", "", sentence)
     sentence = re.sub(
         r"[。？！；：、.?!;:，,]+(?=[。？！；：、.?!;:，,])", "", sentence

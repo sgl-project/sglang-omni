@@ -45,10 +45,6 @@ def create_engine_executor(
     server_args_overrides: Mapping[str, JsonValue] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> OmniScheduler[GlmTtsRequest]:
-    if server_args_overrides and server_args_overrides.get("tp_size", 1) != 1:
-        raise ValueError("GLM-TTS supports tp_size=1 only")
-    else:
-        pass
     return GlmTtsEngineBuilder().build(
         model_path,
         device=device,

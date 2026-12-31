@@ -10,7 +10,7 @@ Install SGLang-Omni [from source](../get_started/installation.md#from-source) us
 hf download zai-org/GLM-TTS \
   --revision b3feb691fa4cf590eec4418f6275f95220e58844 \
   --local-dir ./GLM-TTS \
-  --include 'llm/*' 'speech_tokenizer/*' 'vq32k-phoneme-tokenizer/tokenizer*' 'flow/flow.pt' 'hift/hift.pt'
+  --include 'llm/*' --include 'speech_tokenizer/*' --include 'vq32k-phoneme-tokenizer/tokenizer*' --include 'flow/flow.pt' --include 'hift/hift.pt'
 mkdir -p ./GLM-TTS/frontend
 curl -fL https://raw.githubusercontent.com/zai-org/GLM-TTS/4b944f4be7b6c55454751715081f4dc83992897a/frontend/campplus.onnx \
   -o ./GLM-TTS/frontend/campplus.onnx
@@ -60,6 +60,6 @@ Path("speech.wav").write_bytes(response.content)
 
 - Provide one transcribed clip using `ref_audio` and `ref_text`, or one `references` entry with `audio` and `text`. The pipeline needs the original audio for both the speaker embedding and the acoustic prompt.
 - Reference audio must last between 45 milliseconds and 30 seconds. For stereo audio the speech tokenizer uses the first channel, while the speaker encoder and acoustic model use the channel mean.
-- Write the transcript and target as spoken sentences. Spell out numbers and abbreviations, and split long passages into separate requests. The frontend handles punctuation and whitespace, without phoneme hints or a text normalization service.
+- Write the transcript and target as spoken sentences. Spell out numbers and abbreviations, and split long passages into separate requests. Each request accepts up to 64 target text tokens after normalization, excluding the reference transcript. Longer targets return HTTP 400 instead of risking a truncated waveform. The frontend handles punctuation and whitespace, without phoneme hints or a text normalization service.
 - The Llama stage batches requests and uses repetition-aware sampling. Leave `temperature` and `seed` unset. The acoustic stage synthesizes whole utterances one at a time. Streaming and tensor parallelism are unavailable.
 - The model emits about 25 speech tokens per second. Use `max_new_tokens` only to bound the output length, since a low cap can cut off the sentence.

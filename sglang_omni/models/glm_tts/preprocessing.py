@@ -38,22 +38,24 @@ def speech_inputs(request: OmniRequest) -> tuple[str, str, str]:
         text = inputs.get("text")
         references = inputs.get("references")
     else:
-        raise ValueError("GLM-TTS requires text and a transcribed voice reference")
+        raise ValueError(
+            "GLM-TTS request: expected text and a transcribed voice reference"
+        )
 
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("GLM-TTS requires nonempty text")
+        raise ValueError("GLM-TTS request: expected nonempty text")
     elif not isinstance(references, list) or len(references) != 1:
-        raise ValueError("GLM-TTS requires exactly one voice reference")
+        raise ValueError("GLM-TTS request: expected exactly one voice reference")
     elif not isinstance(references[0], dict):
-        raise ValueError("Invalid GLM-TTS voice reference")
+        raise ValueError("GLM-TTS request: invalid voice reference")
     else:
         reference = references[0]
     transcript = reference.get("text")
     audio = audio_data_uri_from_reference(reference) or reference.get("audio_path")
     if not isinstance(transcript, str) or not transcript.strip():
-        raise ValueError("GLM-TTS requires a reference transcript")
+        raise ValueError("GLM-TTS request: expected a reference transcript")
     elif not isinstance(audio, str) or not audio:
-        raise ValueError("GLM-TTS requires reference audio")
+        raise ValueError("GLM-TTS request: expected reference audio")
     else:
         return text, transcript, audio
 
@@ -61,6 +63,12 @@ def speech_inputs(request: OmniRequest) -> tuple[str, str, str]:
 def speech_token_limits(
     target_length: int, prompt_length: int, requested: int | None
 ) -> tuple[int, int]:
+    if target_length > 64:
+        raise ValueError(
+            "GLM-TTS request: split input into segments of at most 64 text tokens"
+        )
+    else:
+        pass
     # note (Haoyang Ping): Only target text determines duration. Keep one free scheduler slot.
     lower = target_length * 2
     upper = target_length * 20
@@ -87,7 +95,7 @@ def preprocess(
     text, transcript, audio = speech_inputs(request)
     requested = request.params.get("max_new_tokens")
     if requested is not None and (not isinstance(requested, int) or requested <= 0):
-        raise ValueError("max_new_tokens must be positive")
+        raise ValueError("GLM-TTS request: max_new_tokens must be positive")
     elif request.params.get("temperature") is not None:
         raise ValueError("GLM-TTS request: custom temperature is not supported")
     else:
