@@ -11,7 +11,8 @@ from enum import Enum, auto
 from functools import cached_property
 from math import ceil, floor
 
-from gateway.executor.options import STYLE
+from gateway.executor.options import DESKTOP, STYLE
+from gateway.executor.prompts import UNSEEN_DONE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
@@ -73,6 +74,7 @@ class ScreenSample:
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
 CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
+MOVING_BLOCK_PX = 16
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
 # Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
@@ -157,6 +159,24 @@ def changed_bounds(difference: Image.Image) -> tuple[int, int, int, int] | None:
     if changed.histogram()[255] < CHANGED_PIXELS:
         return None
     return changed.getbbox()
+
+
+def changed_blocks(before: ScreenSample, after: ScreenSample) -> set[tuple[int, int]]:
+    """The column and row of every block of the screen that differs between two looks."""
+    first, second = before.comparison_image, after.comparison_image
+    if first.size != second.size or before.same_image(after):
+        return set()
+    else:
+        red, green, blue = ImageChops.difference(first, second).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        blocks = strongest.point(
+            lambda level: 255 if level >= CHANGED_LEVELS else 0
+        ).reduce(MOVING_BLOCK_PX)
+        return {
+            (place % blocks.width, place // blocks.width)
+            for place, level in enumerate(blocks.getdata())
+            if level
+        }
 
 
 def small_change(
@@ -387,6 +407,27 @@ def history_parts(line: str) -> tuple[str, str]:
     return action, feedback
 
 
+def left_line(before: bytes, after: bytes, strokes: list) -> bool:
+    """Whether the screen changed where the pen went, and not mostly elsewhere, as when a selection tool drags a shape."""
+    old, new = (Image.open(io.BytesIO(data)).convert("RGB") for data in (before, after))
+    if old.size != new.size:
+        return True
+    else:
+        # A red line on a green board is as bright as the board.
+        red, green, blue = ImageChops.difference(old, new).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        changed = strongest.filter(ImageFilter.MaxFilter(5))
+        right, bottom = new.width - 1, new.height - 1
+        levels = [
+            changed.getpixel((min(int(x), right), min(int(y), bottom)))
+            for stroke in strokes
+            for x, y in stroke
+        ]
+        # Note (Jiaxin Deng): on Excalidraw and tldraw a pen changed 65% of the points or more. A dragged outline changed up
+        # to 21%; a dragged filled shape can change more and is then taken for a line.
+        return sum(level >= 10 for level in levels) >= len(levels) / 4
+
+
 def no_effect(
     sample: ScreenSample,
     previous: ScreenSample | None,
@@ -395,12 +436,23 @@ def no_effect(
     pixels: bool = False,
 ) -> str:
     """The note the last action gets when the screen did not change after it, or an empty string."""
+    if history and history[-1] == UNSEEN_DONE:
+        is_same = (
+            previous is not None
+            and previous.data
+            and looks_same(sample, previous)
+            and (
+                sample is previous or not small_change(sample, previous, pixels=pixels)
+            )
+        )
+        return SAME_SCREEN_NOTE if is_same else ""
     if not (
         previous is not None
         and previous.data
         and history
         and not history_parts(history[-1])[1]
         and not history[-1].startswith("SKIPPED")
+        and not (DESKTOP and history[-1].startswith("annotate "))
         and looks_same(sample, previous)
     ):
         return ""
@@ -428,13 +480,22 @@ def no_effect(
             "If that area has nothing to do with your action, the action had no effect"
         )
     else:
-        return "NO EFFECT: the screen did not change"
+        return NO_EFFECT_NOTE
 
 
 # Note (Jiaxin Deng): Qwen kept clicking a search box that already held the query and never submitted it (c_change_wiki
 # 0/5 in text mode); "screen did not change" alone did not tell it why.
 FIELD_NOTE = (
     "; that is the focused text field: to submit it, write enter or click its button"
+)
+EDITOR_NOTE = "EDITOR FOCUSED: the text cursor is at the clicked position."
+NO_EFFECT_NOTE = "NO EFFECT: the screen did not change"
+# Note (Jiaxin Deng): for a done in the same reply as its action. Without it Qwen repeated "I opened it" of a dead link.
+# Told to look for the change itself, or with an "unless", Qwen3.8-27B still said so half of the time.
+SAME_SCREEN_NOTE = (
+    "THE VISIBLE PART LOOKS THE SAME as before the actions of that reply, and neither the tab list nor the history shows "
+    "a change: what should have opened did not, so do not say that it did. An action that shows nothing when it works, "
+    "such as a copy, needs no repeat for this alone"
 )
 CONTROL_NOTES = {
     "field": FIELD_NOTE,

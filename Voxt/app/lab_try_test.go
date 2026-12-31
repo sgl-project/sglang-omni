@@ -38,7 +38,7 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "MY-SAVED-RULES") || !strings.Contains(got[0], "um hello there") {
 		t.Fatalf("requests %q", got)
 	}
-	if a.shownPath() != "/settings/transcribe" || !hasExact(tt, "Hello there.") {
+	if a.shownPath() != "/transcribe" || !hasExact(tt, "Hello there.") {
 		t.Fatalf("at %q: %q", a.shownPath(), tt.Texts())
 	}
 	if a.labTestFor("translate").input == "um hello there" {
@@ -47,14 +47,18 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 }
 
 // TestLabTestShowsWhatIsInserted: the test's answer is tidied as a session's
-// is, for each feature.
+// is, for each feature, and a meeting's summary shows with all its parts.
 func TestLabTestShowsWhatIsInserted(t *testing.T) {
-	for feature, answer := range map[string]string{
-		"transcribe": "I removed the filler.\n<output>\nHello there.\n</output>",
-		"translate":  "“Hello there.”",
-		"rewrite":    "<selected_text>\nHello there.\n</selected_text>",
+	for feature, test := range map[string]struct{ answer, want string }{
+		"transcribe": {"I removed the filler.\n<output>\nHello there.\n</output>", "Hello there."},
+		"translate":  {"“Hello there.”", "Hello there."},
+		"rewrite":    {"<selected_text>\nHello there.\n</selected_text>", "Hello there."},
+		labSummary: {
+			`{"transcript_summary":{"title":"Weekly sync","summary":"We talked.","takeaways":["We ship on Friday"]},"todo_list":["Send the notes"]}`,
+			"Weekly sync\nWe talked.\nWe ship on Friday\nSend the notes",
+		},
 	} {
-		srv, _ := mockOpenAI(t, answer)
+		srv, _ := mockOpenAI(t, test.answer)
 		useKeys(t, &memKeys{m: map[string]string{"llm." + llm.Custom: "sk-mock-123"}})
 		a, _, tt := newTestApp(t)
 		a.updateSettings(func(s *settings.Settings) {
@@ -68,7 +72,7 @@ func TestLabTestShowsWhatIsInserted(t *testing.T) {
 		if res == nil {
 			t.Fatalf("%s: no answer", feature)
 		}
-		if res.answer != "Hello there." {
+		if res.answer != test.want {
 			t.Errorf("%s: %q, error %q", feature, res.answer, res.err)
 		}
 	}

@@ -75,7 +75,7 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(
         "tts_base_url: http://speech/v1//\ntts_voice: original\n"
-        "tts_model: clone\ntts_ref_audio: voice.wav\n"
+        "tts_model: clone\ntts_ref_audio: voice.wav\ntts_progress: false\n"
     )
     loaded = config.from_command_line(
         ["--config", str(file), "--tts-voice", "speaker", "--tts-ref-text", "Hello"]
@@ -83,6 +83,10 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     assert loaded.tts_base_url == "http://speech/v1"
     assert (loaded.tts_model, loaded.tts_voice) == ("clone", "speaker")
     assert (loaded.tts_ref_audio, loaded.tts_ref_text) == ("voice.wav", "Hello")
+    assert not loaded.tts_progress
+    assert config.from_command_line(
+        ["--config", str(file), "--tts-progress"]
+    ).tts_progress
     disabled = config.from_command_line(
         [
             "--config",
@@ -244,6 +248,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
+        ("reply_seconds: true", "reply_seconds"),
+        ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -266,8 +272,10 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\n")
-    assert config.from_command_line(["--config", str(file)]).port == 0
+    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded.port == 0
+    assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
@@ -460,3 +468,56 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+def test_decision_options_resolve_at_session_start() -> None:
+    script = """
+import json, sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.session import options as o
+print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None]))
+"""
+    import json
+
+    def resolve(*args: str) -> list:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    "--executor-base-url",
+                    "http://router/v1",
+                    "--executor-model",
+                    "router",
+                    "--executor-reasoning",
+                    "high",
+                    *args,
+                ],
+                cwd=ROOT,
+            )
+        )
+
+    assert resolve() == ["http://router/v1", "router", "high", None]
+    assert resolve("--decision-model", "other") == [
+        "http://router/v1",
+        "other",
+        None,
+        "EXECUTOR_API_KEY",
+    ]
+    assert resolve("--decision-base-url", "http://decision/v1/") == [
+        "http://decision/v1",
+        "router",
+        None,
+        "DECISION_API_KEY",
+    ]
+    assert resolve(
+        "--decision-base-url",
+        "http://decision/v1",
+        "--decision-model",
+        "other",
+        "--decision-reasoning",
+        "low",
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]

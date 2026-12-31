@@ -20,12 +20,13 @@ import (
 
 // ovFlowStep is what the overlay shows at one point of a flow.
 type ovFlowStep struct {
-	state  session.State
-	mode   overlayMode
-	w, h   int
-	bottom int    // the face's bottom edge (the anchor), screen DIPs
-	centre int    // twice its centre
-	text   string // what its text shows: "", "partial", "draft", "raw", "card:<…>"
+	state   session.State
+	session string
+	mode    overlayMode
+	w, h    int
+	bottom  int    // the face's bottom edge (the anchor), screen DIPs
+	centre  int    // twice its centre
+	text    string // what its text shows: "", "partial", "draft", "raw", "card:<…>"
 }
 
 func (s ovFlowStep) String() string {
@@ -42,7 +43,7 @@ type ovFlow struct {
 
 func (f *ovFlow) sample() {
 	a := f.a
-	st := ovFlowStep{state: a.sess.State, mode: a.ov.mode, w: a.ov.w, h: a.ov.h}
+	st := ovFlowStep{state: a.sess.State, session: a.sess.ID, mode: a.ov.mode, w: a.ov.w, h: a.ov.h}
 	if a.ov.shown {
 		st.bottom = a.ov.frame.Y + a.ov.frame.Height - layout.Pad
 		st.centre = 2*a.ov.frame.X + a.ov.frame.Width
@@ -262,6 +263,7 @@ func TestOverlayFlows(t *testing.T) {
 			var modes []string
 			var anchor *ovFlowStep
 			card := false
+			widened := false
 			previewW := 0
 			for i, s := range f.steps {
 				if s.mode == ovHidden {
@@ -269,6 +271,18 @@ func TestOverlayFlows(t *testing.T) {
 				}
 				if n := len(modes); n == 0 || modes[n-1] != s.mode.String() {
 					modes = append(modes, s.mode.String())
+				}
+				if anchor != nil && anchor.session != s.session {
+					// A follow-up is a new session and may take its own centre.
+					anchor = &f.steps[i]
+					widened = false
+				}
+				if s.mode == ovAnswer && !widened && anchor != nil && s.w > anchor.w {
+					widened = true
+					// A compact preview may expand once on its first result frame.
+					// That frame keeps the preview's left edge, but its centre moves.
+					// Every frame after it must keep the same anchor.
+					anchor = &f.steps[i]
 				}
 				if anchor == nil {
 					anchor = &f.steps[i]
@@ -293,9 +307,10 @@ func TestOverlayFlows(t *testing.T) {
 					if card {
 						t.Errorf("step %v: back to the pill after the card", s)
 					}
-					// Spec 4.2: the capsule with only the glowing word.
-					if s.h != layout.WorkH || s.w > layout.PillW+3*layout.Gap+120 {
-						t.Errorf("step %v: the working capsule is %d×%d, want %d high and small", s, s.w, s.h, layout.WorkH)
+					// Spec 4.2: the capsule with only the glowing word. With captions
+					// off it also keeps the recording preview's width.
+					if s.h != layout.WorkH || (s.w > layout.PillW+3*layout.Gap+120 && s.w != previewW) {
+						t.Errorf("step %v: the working capsule is %d×%d, want %d high and its preview's width", s, s.w, s.h, layout.WorkH)
 					}
 				case ovRecording:
 					previewW = s.w

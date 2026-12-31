@@ -13,19 +13,25 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 import websockets
-from gateway import server
+from gateway import config, server
+from gateway.bar.state import Bar, button_command
 from gateway.config import Settings
 from gateway.executor.executor import IGNORED, Executor, Ignored
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
+from gateway.router import route_request
+from gateway.session import first_words
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
+from gateway.session.routing import WaitingRequest
 from patching import judge_by, patch_all
 from playwright.async_api import Error as PlaywrightError
 
 TYPE = {"action": "type", "text": "hello"}
 STOP = {"type": "stop"}
+OPEN_REQUEST = WaitingRequest("open", from_text=True)
+CHECK_REQUEST = WaitingRequest("check", from_text=True)
 
 
 def text(words: str, request: object = None) -> dict:
@@ -221,6 +227,90 @@ def test_events_name_their_request(
     asyncio.run(run())
 
 
+def test_browser_keeps_text_when_the_question_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An early command answered an unseen question and a second reply was silently dropped."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask") | {"question_id": 0})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(
+                text("Open notes") | {"question_id": 0},
+                text("Friday") | {"question_id": 1},
+                text("Read notes") | {"question_id": 1},
+            )
+            await until(lambda: socket.of("done"))
+            assert [event["text"] for event in socket.of("question_changed")] == [
+                "Open notes",
+                "Read notes",
+            ]
+            assert [event["text"] for event in socket.of("question_answered")] == [
+                "Friday"
+            ]
+            assert session.acted == ["ask"]
+
+    asyncio.run(run())
+
+
+def test_browser_answers_the_open_question_in_its_own_conversation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask", "a") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            socket.send(text("Friday") | {"question_id": 1})
+            await until(
+                lambda: socket.of("question_answered") or socket.of("question_changed")
+            )
+            assert session.gateway.conversation == "work"
+            assert socket.of("question_answered")[0]["text"] == "Friday"
+            await until(lambda: socket.of("done"))
+
+    asyncio.run(run())
+
+
+def test_second_browser_reply_keeps_its_text_during_the_first_broadcast(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            socket.send(text("ask") | {"conversation": "work"})
+            await until(lambda: socket.of("assistant_message"))
+            started, release = asyncio.Event(), asyncio.Event()
+            broadcast = session.gateway.broadcast
+
+            async def hold_answer(event):
+                if event["type"] == "user_text" and event["text"] == "Friday":
+                    started.set()
+                    await release.wait()
+                await broadcast(event)
+
+            monkeypatch.setattr(session.gateway, "broadcast", hold_answer)
+            first = asyncio.create_task(session.gateway.answer_question(1, "Friday"))
+            try:
+                await until(started.is_set)
+                socket.send(
+                    text("Monday") | {"question_id": 1},
+                    text("Open notes") | {"question_id": 0},
+                )
+                await until(lambda: len(socket.of("question_changed")) == 2)
+                assert [e["text"] for e in socket.of("question_changed")] == [
+                    "Monday",
+                    "Open notes",
+                ]
+                assert session.gateway.conversation == "work"
+            finally:
+                release.set()
+                await first
+            await until(lambda: socket.of("done"))
+            assert [e["text"] for e in socket.of("question_answered")] == ["Friday"]
+
+    asyncio.run(run())
+
+
 def seen(kind: str) -> Callable[[Socket], object]:
     return lambda socket: socket.of(kind)
 
@@ -398,21 +488,19 @@ def test_words_with_an_id_are_judged_against_the_task(
     asyncio.run(run())
 
 
-def test_speech_that_interrupts_a_routed_text_names_it_before_it_ends(
+def test_a_sound_does_not_interrupt_a_routed_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
+            session.gateway.transcribe = AsyncMock(return_value="")
             socket.send(text("route slowly", "a"))
             await until(lambda: session.gateway.pending)
-            await session.gateway.on_mic(array("h", [2000] * 2048).tobytes())
+            await microphone_utterance(session.gateway)
+            session.resume_route.set()
             await until(socket.ended)
-            named = [
-                (event["type"], event.get("reason"))
-                for event in socket.events
-                if event.get("request") == "a"
-            ]
-            assert named[-2:] == [("ignored", "interrupted_by_speech"), ("ended", None)]
+            assert session.acted == ["route"]
+            assert [event["reason"] for event in socket.of("ignored")] == ["no_speech"]
 
     asyncio.run(run())
 
@@ -649,7 +737,7 @@ def test_a_late_route_cannot_share_progress_with_the_next_client(
                 )
                 assert not other.of("assistant_message")
                 assert other.of("ignored") == [
-                    {"type": "ignored", "text": "Any progress?"}
+                    {"type": "ignored", "text": "Any progress?", "from_text": True}
                 ]
             finally:
                 drained.set()
@@ -758,9 +846,35 @@ def test_a_closed_front_is_no_error_of_the_request_that_finds_it(
             socket.send(text("open", "b"))
             await until(lambda: "b" in socket.ended())
             assert socket.of("error") == [
-                {"type": "error", "message": "front closed: gone"}
+                {"type": "error", "message": "front closed: gone", "terminal": False}
             ]
             assert [event["request"] for event in socket.of("done")] == ["b"]
+
+    asyncio.run(run())
+
+
+def test_a_front_that_closes_leaves_the_bar_its_stop_button(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The realtime server closes a full or idle session with code 1008 while the task goes on."""
+
+    async def run() -> None:
+        async def serve(front: websockets.ServerConnection) -> None:
+            await front.recv()
+            await front.send('{"type":"session.updated"}')
+            await front.close(1008, "context_limit")
+
+        async with (
+            websockets.serve(serve, "127.0.0.1", 0) as listener,
+            connected(monkeypatch, tmp_path) as (session, socket),
+        ):
+            port = listener.sockets[0].getsockname()[1]
+            patch_all(monkeypatch, "session", "FRONT_WS", f"ws://127.0.0.1:{port}")
+            await until(lambda: socket.of("error"))
+            bar = Bar()
+            bar.apply({"type": "session_state", "connected": True})
+            bar.apply({"type": "task", "text": "find a flight", "route": "look"})
+            assert button_command(bar.apply(socket.of("error")[0])) == "stop"
 
     asyncio.run(run())
 
@@ -1058,8 +1172,6 @@ def test_change_finishes_while_a_sound_is_being_recognized(
             await gateway.on_mic(array("h", [2000] * 1600).tobytes())
             session.candidate_gate.set()
             session.steps.release()
-            await asyncio.sleep(0)
-            assert not session.acted and not socket.ended()
             await microphone_utterance(gateway)
             await until(lambda: "change" in socket.ended())
             assert gateway.executor is owner and gateway.memory.lines() == memory
@@ -1075,7 +1187,7 @@ def test_change_finishes_while_a_sound_is_being_recognized(
 
 
 @pytest.mark.parametrize("words", ["停", "open", "recognition failure"])
-def test_words_or_failed_recognition_block_a_change_in_flight(
+def test_words_block_a_change_in_flight_and_a_failed_recognition_does_not(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, words: str
 ) -> None:
     async def run() -> None:
@@ -1096,12 +1208,9 @@ def test_words_or_failed_recognition_block_a_change_in_flight(
             session.steps.release()
             await until(lambda: "change" in socket.ended() and gateway.pending is None)
             assert gateway.pending_executor is None
-            assert session.acted == (["open"] if words == "open" else [])
-            if words == "recognition failure":
-                assert gateway.resume_question and not owner.may_act.is_set()
-                assert socket.of("assistant_message")[-1]["request"] == "original"
-            else:
-                assert owner.stopped.is_set() and not gateway.resume_question
+            acted = {"open": ["open"], "recognition failure": ["slowchange"]}
+            assert session.acted == acted.get(words, [])
+            assert owner.stopped.is_set() and not gateway.resume_question
 
     asyncio.run(run())
 
@@ -1307,9 +1416,11 @@ def test_contextual_resume_waits_for_a_clear_reply(
 
 
 @pytest.mark.parametrize("verdict", ["resume", "change", "stop"])
-def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
+def test_a_finished_task_reports_its_end_only_after_the_reply_is_judged(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str
 ) -> None:
+    """A change said over the last step came after the end and was taken for a new task."""
+
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
@@ -1328,11 +1439,13 @@ def test_a_late_resume_verdict_cannot_act_on_a_finished_task(
             socket.send(text("yeah", "reply"))
             await asyncio.wait_for(session.route_started.wait(), 2)
             session.finish_original.set()
-            await until(lambda: "original" in socket.ended())
+            await asyncio.sleep(0.05)
+            assert "original" not in socket.ended()
             session.resume_route.set()
-            await until(lambda: "reply" in socket.ended())
-            assert not socket.of("question_answered") and not socket.of("stopped")
-            assert not session.acted and gateway.pending_question is None
+            await until(lambda: {"reply", "original"} <= set(socket.ended()))
+            assert session.acted == (["yeah"] if verdict == "change" else [])
+            assert bool(socket.of("stopped")) == (verdict != "resume")
+            assert gateway.pending_question is None and not gateway.paused_change
 
     asyncio.run(run())
 
@@ -1361,6 +1474,29 @@ def test_original_completion_dismisses_recovery_question(
             socket.send(text("open", "next"))
             await until(lambda: "next" in socket.ended())
             assert session.acted == ["open"]
+
+    asyncio.run(run())
+
+
+def test_side_talk_does_not_restart_a_task_whose_change_is_planned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            socket.send(text("work", "original"))
+            await until(lambda: socket.of("task"))
+            owner = gateway.executor
+            socket.send(text("slowchange", "change"))
+            await asyncio.wait_for(session.candidate_started.wait(), 2)
+            candidate = gateway.pending_executor
+            await gateway.on_mic(array("h", [2000] * 1600).tobytes())
+            judge = AsyncMock(return_value="ignore")
+            monkeypatch.setattr(first_words, "judge_for_task", judge)
+            await gateway.first_words.seam.hear("你晚上吃什么", False)
+            assert not owner.may_act.is_set()
+            gateway.release()
+            assert not owner.may_act.is_set() and candidate.may_act.is_set()
 
     asyncio.run(run())
 
@@ -1433,10 +1569,10 @@ def test_remark_while_planning_keeps_the_correction_until_the_verdict(
     asyncio.run(run())
 
 
-def test_a_cough_during_judgment_does_not_pause_a_reheard_remark(
+def test_a_cough_during_judgment_leaves_the_verdict_and_the_task_running(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The cancelled first verdict paused the task even after the repeated audio was ignored."""
+    """The cough used to cancel the verdict, and the cancelled verdict paused the task."""
 
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
@@ -1447,12 +1583,11 @@ def test_a_cough_during_judgment_does_not_pause_a_reheard_remark(
             gateway.transcribe = AsyncMock(return_value="route slowly")
             await microphone_utterance(gateway)
             await asyncio.wait_for(session.route_started.wait(), 2)
-            audio = gateway.pending_audio
-            gateway.transcribe_carried = AsyncMock(return_value="chat")
+            verdict = gateway.pending
+            gateway.transcribe = AsyncMock(return_value="")
             await microphone_utterance(gateway)
-            await until(lambda: socket.of("ignored"))
-            combined, carried = gateway.transcribe_carried.await_args.args
-            assert carried == len(audio) > 0 and combined.startswith(audio)
+            assert gateway.pending is verdict and not verdict.done()
+            assert len(gateway.heard) == 1
             assert not gateway.paused_change and not gateway.resume_question
             session.steps.release()
             await until(lambda: session.acted == ["work"])
@@ -1514,12 +1649,12 @@ def test_typed_remark_cannot_release_a_task_after_an_unjudged_instruction_is_los
             await asyncio.wait_for(session.route_started.wait(), 2)
             if lost_input == "original done":
                 session.finish_original.set()
-                await until(lambda: "original" in socket.ended())
             else:
                 pass
             socket.send(text("chat", "remark"))
             await until(lambda: "remark" in socket.ended())
             if lost_input == "original done":
+                await until(lambda: "original" in socket.ended())
                 session.candidate_gate.set()
                 await until(lambda: "change" in socket.ended())
                 assert not session.acted and not gateway.resume_question
@@ -1602,7 +1737,7 @@ def test_accepting_an_offer_runs_in_the_same_conversation(
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
             gateway.conversation = "one"
-            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
 
             socket.send(spoken("yes", "same", "one"))
             await until(lambda: "same" in socket.ended())
@@ -1636,9 +1771,9 @@ def test_switching_conversations_clears_open_offer_and_waiting_requests(
             socket.send(spoken("work", "a", "one"))
             await until(lambda: gateway.task is not None)
             socket.send(spoken("open", "b", "one"))
-            await until(lambda: list(gateway.waiting) == ["open"])
+            await until(lambda: list(gateway.waiting) == [OPEN_REQUEST])
             socket.send(spoken("check", "c", "one"))
-            await until(lambda: list(gateway.waiting) == ["open", "check"])
+            await until(lambda: list(gateway.waiting) == [OPEN_REQUEST, CHECK_REQUEST])
 
             assert gateway.task is not None
             session.steps.release()
@@ -1646,8 +1781,8 @@ def test_switching_conversations_clears_open_offer_and_waiting_requests(
             await gateway.on_executor_event(
                 {"type": "done", "status": "completed", "answer": "done work"}
             )
-            assert gateway.offer is not None and gateway.offer[0] == "open"
-            assert list(gateway.waiting) == ["check"]
+            assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
+            assert list(gateway.waiting) == [CHECK_REQUEST]
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)
             gateway.task = None
@@ -1676,9 +1811,9 @@ def test_disconnect_clears_open_offer_and_waiting_requests(
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
-            gateway.offer = ("open", time.monotonic() + 60)
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
             gateway.speech_offer = gateway.offer
-            gateway.waiting.append("check")
+            gateway.waiting.append(CHECK_REQUEST)
 
             socket.leave()
             await until(lambda: not gateway.clients)
@@ -1807,7 +1942,10 @@ def test_disconnect_during_fallback_or_offer_route_does_not_execute_deferred_req
         async with connected(monkeypatch, tmp_path) as (session, socket):
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
-            gateway.offer = ("route slowly", time.monotonic() + 60)
+            gateway.offer = (
+                WaitingRequest("route slowly", from_text=True),
+                time.monotonic() + 60,
+            )
             socket.send(text("yes"))
             await until(lambda: socket.of("phase"))
             socket.leave()
@@ -1923,6 +2061,95 @@ def test_pending_stop_still_stops_original_task_after_disconnect(
     asyncio.run(run())
 
 
+def test_words_that_are_over_stop_the_task_at_disconnect_though_more_are_being_said(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Finished words that waited for their verdict were dropped when new words had begun, and the task went on."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            judge_entered = asyncio.Event()
+
+            async def slow_judge(http, url, model, words, *context, **options) -> str:
+                judge_entered.set()
+                await asyncio.Event().wait()
+
+            patch_all(monkeypatch, "session", "judge_for_task", slow_judge)
+            monkeypatch.setattr(
+                first_words, "judge_for_task", AsyncMock(return_value="ignore")
+            )
+            gateway.transcribe = AsyncMock(return_value="never mind")
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            original_task = gateway.task
+            loud = array("h", [2000] * 1600).tobytes()
+            for chunk in [loud] * 5 + [bytes(3200)] * 8:
+                await gateway.on_mic(chunk)
+            await asyncio.wait_for(judge_entered.wait(), timeout=2)
+            await gateway.on_mic(loud)
+            assert gateway.speech
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            await until(lambda: gateway.task is None)
+            assert original_task is not None and original_task.done()
+            session.steps.release()
+            await asyncio.sleep(0.02)
+            assert session.acted == []
+
+    asyncio.run(run())
+
+
+def test_words_that_wait_for_their_turn_are_not_read_on_after_the_last_client_left(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Their transcript, read ahead, came back to the next client's task and took the hold of its "stop" away."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            judge_entered = asyncio.Event()
+            reading, dropped = asyncio.Event(), asyncio.Event()
+
+            async def slow_judge(http, url, model, words, *context, **options) -> str:
+                judge_entered.set()
+                await asyncio.Event().wait()
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                if options or not judge_entered.is_set():
+                    return "never mind"
+                else:
+                    reading.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        dropped.set()
+
+            patch_all(monkeypatch, "session", "judge_for_task", slow_judge)
+            monkeypatch.setattr(
+                first_words, "judge_for_task", AsyncMock(return_value="ignore")
+            )
+            gateway.transcribe = transcribe
+            socket.send(text("work"))
+            await until(lambda: gateway.task is not None)
+            loud = array("h", [2000] * 1600).tobytes()
+            for _ in range(2):
+                for chunk in [loud] * 5 + [bytes(3200)] * 8:
+                    await gateway.on_mic(chunk)
+                await asyncio.wait_for(judge_entered.wait(), timeout=2)
+            await asyncio.wait_for(reading.wait(), timeout=2)
+            [part] = gateway.heard
+
+            socket.leave()
+            await until(lambda: not gateway.clients)
+            await until(lambda: gateway.task is None)
+            await asyncio.wait_for(dropped.wait(), timeout=2)
+            assert part.ahead is None and part.ahead_check is None
+
+    asyncio.run(run())
+
+
 def test_reconnected_client_waiting_request_is_offered_when_surviving_task_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1965,10 +2192,10 @@ def test_reconnected_client_waiting_request_is_offered_when_surviving_task_fails
             try:
                 await until(lambda: other.of("ready"))
                 other.send(text("open"))
-                await until(lambda: list(gateway.waiting) == ["open"])
+                await until(lambda: list(gateway.waiting) == [OPEN_REQUEST])
                 fail_gate.set()
                 await until(lambda: other.of("error"))
-                assert gateway.offer is not None and gateway.offer[0] == "open"
+                assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
                 assert "open" in other.of("error")[0]["message"]
             finally:
                 fail_gate.set()
@@ -1991,8 +2218,8 @@ def test_superseded_conversation_switch_keeps_current_offer(
             gateway = session.gateway
             await until(lambda: socket.of("ready"))
             gateway.conversation = "one"
-            gateway.offer = ("open", time.monotonic() + 60)
-            gateway.waiting.append("check")
+            gateway.offer = (OPEN_REQUEST, time.monotonic() + 60)
+            gateway.waiting.append(CHECK_REQUEST)
 
             pause_entered = asyncio.Event()
             release_pause = asyncio.Event()
@@ -2023,8 +2250,8 @@ def test_superseded_conversation_switch_keeps_current_offer(
             release_pause.set()
             assert await switching is False
             assert gateway.conversation == "one"
-            assert gateway.offer is not None and gateway.offer[0] == "open"
-            assert list(gateway.waiting) == ["check"]
+            assert gateway.offer is not None and gateway.offer[0] == OPEN_REQUEST
+            assert list(gateway.waiting) == [CHECK_REQUEST]
 
     asyncio.run(run())
 
@@ -2099,6 +2326,122 @@ def chunk(level: int) -> bytes:
     return array("h", [level] * 2048).tobytes()
 
 
+@pytest.mark.parametrize(
+    ("transcript", "status", "on"),
+    [
+        ("结束听写。", "completed", False),
+        ("下一句。", "completed", True),
+        ("下一句。结束听写。", "completed", False),
+        ("", "failed", True),
+        ("停。", "cancelled", False),
+    ],
+)
+def test_browser_dictation_turn_settles_after_the_mode_change(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    transcript: str,
+    status: str,
+    on: bool,
+) -> None:
+    """A draft submitted during recognition could cancel the spoken end of dictation."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            socket.send(text("开始听写", "a"))
+            await until(lambda: "a" in socket.ended())
+            release = asyncio.Event()
+
+            async def transcribe(request: httpx.Request) -> httpx.Response:
+                if request.method == "GET":
+                    return httpx.Response(200, json={"data": []})
+                assert request.url.path.endswith("/audio/transcriptions")
+                await release.wait()
+                return httpx.Response(200, json={"text": transcript})
+
+            await gateway.http.aclose()
+            gateway.http = httpx.AsyncClient(transport=httpx.MockTransport(transcribe))
+            monkeypatch.setattr(
+                Executor, "focused_field_limits", AsyncMock(return_value=[True])
+            )
+            monkeypatch.setattr(Executor, "check_text_length", AsyncMock())
+            monkeypatch.setattr(Executor, "enter_text", AsyncMock())
+            for level in [4000] * 3 + [0] * 5:
+                await gateway.on_mic(chunk(level))
+            await until(lambda: socket.of("speech_stopped"))
+            turn = socket.of("speech_stopped")[-1]["dictation_turn"]
+            joining = Socket()
+            serving = asyncio.create_task(server.client_socket(joining))
+            try:
+                await until(lambda: joining.of("dictation"))
+                assert joining.of("dictation")[0]["on"]
+                assert joining.of("dictation")[0]["dictation_turn"] == turn
+                release.set()
+                await until(
+                    lambda: joining.of("dictation_resolved")
+                    and socket.of("dictation_resolved")
+                )
+                for client in (socket, joining):
+                    [event] = client.of("dictation_resolved")
+                    assert event["dictation_turn"] == turn
+                    assert event["status"] == status
+                    assert client.of("dictation")[-1]["on"] is on
+                    assert client.events.index(
+                        client.of("dictation")[-1]
+                    ) < client.events.index(event)
+            finally:
+                joining.leave()
+                await serving
+
+    asyncio.run(run())
+
+
+def test_mute_cancels_the_draft_release_before_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Muting during an editor write must keep that write but never release the next draft."""
+
+    async def run() -> None:
+        async with connected(monkeypatch, tmp_path) as (session, socket):
+            gateway = session.gateway
+            gateway.start_connecting = Mock()
+            gateway.transcribe = AsyncMock(return_value="第一句。")
+            socket.send(text("开始听写", "a"))
+            await until(lambda: "a" in socket.ended())
+            writing, finish = asyncio.Event(), asyncio.Event()
+            written = []
+
+            async def type_text(words: str) -> None:
+                writing.set()
+                await finish.wait()
+                written.append(words)
+
+            gateway.tabs.page.keyboard.type = type_text
+            monkeypatch.setattr(
+                Executor, "focused_field_limits", AsyncMock(return_value=[True])
+            )
+            monkeypatch.setattr(
+                Executor, "check_text_length", AsyncMock(return_value=None)
+            )
+            for level in [4000] * 3 + [0] * 5:
+                await gateway.on_mic(chunk(level))
+            await asyncio.wait_for(writing.wait(), timeout=2)
+            discard = gateway.discard_speech
+
+            async def cleanup(*, is_recognizing_discarded: bool) -> None:
+                finish.set()
+                await until(lambda: socket.of("dictation_resolved"))
+                await discard(is_recognizing_discarded=is_recognizing_discarded)
+
+            gateway.discard_speech = cleanup
+            await gateway.receive_mic_state({"active": False})
+            assert written == ["第一句。"]
+            [result] = socket.of("dictation_resolved")
+            assert result["status"] == "cancelled"
+
+    asyncio.run(run())
+
+
 def test_a_cancelled_draft_keeps_its_turn_after_ended(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2157,9 +2500,11 @@ def test_each_model_request_carries_the_id_of_its_record(
             assert [calls[call_id]["kind"] for call_id in sent_ids] == [
                 "asr",
                 "route",
+                "route",
             ] * 2
             turns = [calls[call_id]["turn"] for call_id in sent_ids]
-            assert turns[0] == turns[1] != turns[2] == turns[3]
+            assert len(set(turns[:3])) == len(set(turns[3:])) == 1
+            assert turns[0] != turns[3]
             assert all(
                 0 < call["sent_ns"] <= call["ended_ns"] for call in calls.values()
             )
@@ -2180,14 +2525,36 @@ def test_a_typed_request_names_its_model_calls_after_its_id(
         ):
             gateway.start_text("look at this", 0, request_id="voxt-7")
             await asyncio.wait_for(gateway.pending, timeout=2)
-            [call] = listener.calls().values()
-            assert (call["turn"], call["kind"], [call["id"]]) == (
-                "voxt-7",
-                "route",
-                sent_ids,
-            )
+            # The router ignores the words, and a second call asks whether they are for SGLive itself.
+            calls = list(listener.calls().values())
+            assert [(call["turn"], call["kind"]) for call in calls] == [
+                ("voxt-7", "route")
+            ] * 2
+            assert [call["id"] for call in calls] == sent_ids
 
     asyncio.run(run())
+
+
+def test_router_http_error_is_not_a_model_reply() -> None:
+    """A rate limit was logged as a returned route with a time to first text."""
+    events: list[dict] = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    async def run() -> None:
+        start_turn(emit, "voxt-7")
+        transport = httpx.MockTransport(lambda _: httpx.Response(429))
+        async with httpx.AsyncClient(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                await route_request(
+                    http, "http://model/v1", "model", "look at this", [], "", ""
+                )
+
+    asyncio.run(run())
+    [call] = events
+    assert call["turn"] == "voxt-7" and call["kind"] == "route"
+    assert call["outcome"] == "raised" and call["first_text_ms"] is None
 
 
 @pytest.mark.parametrize(
@@ -2243,3 +2610,193 @@ def test_a_model_call_records_how_it_ended(body: str, outcome: str) -> None:
     asyncio.run(run())
     [event] = events
     assert event["outcome"] == outcome
+
+
+def test_decision_requests_use_their_own_credentials_and_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import REASONING_TOKENS, RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens",
+        extra_body={"thinking": {"type": "disabled"}, "decision_only": 1},
+    )
+    options = RequestOptions("DECISION_API_KEY", shape)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(
+            (
+                str(request.url),
+                request.headers.get("authorization"),
+                json.loads(request.content),
+            )
+        )
+        if len(seen) == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": "ignore"}}]
+            },
+        )
+
+    async def run() -> None:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Kimi-K3",
+                "First sentence. Second sentence.",
+                ["task"],
+                [],
+                "screen",
+                "",
+                request_options=options,
+            )
+            await judge_for_task(
+                http,
+                "http://router/v1",
+                "router-model",
+                "hello",
+                ["task"],
+                [],
+                "screen",
+                "",
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                resume_question=True,
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+            await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "resume",
+                ["task"],
+                [],
+                "screen",
+                "",
+                "high",
+                resume_question=True,
+                request_options=RequestOptions("DECISION_API_KEY", None),
+            )
+
+    asyncio.run(run())
+    assert len(seen) == 7
+    for url, key, body in seen[:4]:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Kimi-K3" and body["decision_only"] == 1
+        assert "router_only" not in body and "thinking" not in body
+        assert (
+            body["reasoning_effort"] == "low"
+            and body["max_completion_tokens"] == 300 + REASONING_TOKENS
+        )
+    assert sum(body == seen[0][2] for _, _, body in seen[:4]) == 2
+    assert (
+        seen[4][0] == "http://router/v1/chat/completions"
+        and seen[4][1] == "Bearer router-secret"
+    )
+    assert seen[4][2]["router_only"] is True and "decision_only" not in seen[4][2]
+
+    url, key, body = seen[5]
+    assert (
+        url == "http://127.0.0.1:28910/v1/chat/completions"
+        and key == "Bearer decision-secret"
+    )
+    assert body["model"] == "Qwen3" and body["max_tokens"] == 300
+    assert body["rid"].startswith("gateway-route-")
+    assert (
+        "router_only" not in body
+        and body["chat_template_kwargs"] == {"enable_thinking": False}
+        and "reasoning_effort" not in body
+    )
+    explicit = seen[6][2]
+    assert explicit["reasoning_effort"] == "high"
+    assert explicit["max_tokens"] == 300 + REASONING_TOKENS
+    assert "chat_template_kwargs" not in explicit
+
+
+def test_decision_question_parallel_readings_share_request_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gateway.executor.requests import RequestOptions
+    from gateway.router import judge_for_task
+
+    monkeypatch.setenv("EXECUTOR_API_KEY", "router-secret")
+    monkeypatch.setenv("DECISION_API_KEY", "decision-secret")
+    monkeypatch.setattr(
+        config, "request_shape", config.RequestShape(extra_body={"router_only": True})
+    )
+    shape = config.RequestShape(
+        max_tokens_field="max_completion_tokens", extra_body={"decision_only": True}
+    )
+    options = RequestOptions("DECISION_API_KEY", shape)
+    seen = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.append((str(request.url), request.headers.get("authorization"), body))
+        is_addressee = "The agent asked:" in body["messages"][-1]["content"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"content": "agent" if is_addressee else "change"},
+                    }
+                ]
+            },
+        )
+
+    async def run() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+            return await judge_for_task(
+                http,
+                "http://127.0.0.1:28910/v1",
+                "Qwen3",
+                "blue",
+                ["task"],
+                [],
+                "screen",
+                "",
+                asked="Which color?",
+                to_agent=True,
+                request_options=options,
+            )
+
+    assert asyncio.run(run()) == "change"
+    assert len(seen) == 2
+    assert any(
+        "The agent asked:" in body["messages"][-1]["content"] for _, _, body in seen
+    )
+    for url, key, body in seen:
+        assert (
+            url == "http://127.0.0.1:28910/v1/chat/completions"
+            and key == "Bearer decision-secret"
+        )
+        assert body["model"] == "Qwen3" and body["decision_only"] is True
+        assert body["max_completion_tokens"] == 300
+        assert (
+            "router_only" not in body
+            and "reasoning_effort" not in body
+            and "rid" not in body
+        )

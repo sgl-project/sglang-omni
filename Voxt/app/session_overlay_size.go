@@ -23,7 +23,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		a.measure = a.ovText
 	}
 	var previewCard *sessionCardViewState
-	if state.Mode == ovRecording && state.Pill.Kind != "" {
+	if (state.Mode == ovRecording || state.Mode == ovWorking) && state.Pill.Kind != "" {
 		kind := state.Pill.Kind
 		frame := a.cardFrame(kind)
 		if _, picked := a.prefs.Features.CardSizes[kind]; picked || frame.W > 0 {

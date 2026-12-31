@@ -57,6 +57,7 @@ def fake_model() -> SimpleNamespace:
     return SimpleNamespace(
         loaded=loaded,
         temporal=replace(TEMPORAL_TRANSFORMER, num_layers=1),
+        quantizes_int8=False,
         llm=SimpleNamespace(load_weights=lambda w: setattr(loaded, "backbone", w)),
         audio_emb=nn.ModuleList(
             nn.Embedding(AUDIO_CARD + 1, DIM) for _ in range(NUM_AUDIO_STREAMS)
@@ -122,6 +123,17 @@ def test_load_weights_routes_every_checkpoint_group():
     assert torch.equal(backbone["model.embed_tokens.weight"], text_emb[:TEXT_CARD])
     assert torch.equal(model.text_emb.weight, text_emb)
     assert torch.equal(model.audio_emb[5].weight, audio["emb.5.weight"])
+
+    model.quantizes_int8 = True
+    PersonaPlexForCausalLM.load_weights(model, weights.items())
+    int8_backbone = dict(model.loaded.backbone)
+    projections = {name for name in backbone if name.endswith("_proj.weight")}
+    assert set(int8_backbone) - set(backbone) == {
+        name + "_scale" for name in projections
+    }
+    assert {
+        name for name, weight in int8_backbone.items() if weight.dtype == torch.int8
+    } == projections
     assert set(model.loaded.depformer) == {"depformer_in.0.weight", "linears.0.weight"}
 
     with pytest.raises(KeyError, match="unexpected PersonaPlex tensor"):

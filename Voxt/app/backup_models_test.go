@@ -30,8 +30,11 @@ func TestBackupModelsWording(t *testing.T) {
 	a, tt := newBackupModelsTestApp(t)
 	a.navigate(modelsPath)
 	frames(tt)
-	if !has(tt, "Backup models") || !has(tt, "Try the next model when one fails, in your order. Each model receives the same text.") {
-		t.Fatalf("Backup models wording missing: %q", tt.Texts())
+	if !has(tt, "Backup models") {
+		t.Fatalf("Backup models title missing: %q", tt.Texts())
+	}
+	if has(tt, "Try the next model when one fails, in your order. Each model receives the same text.") {
+		t.Fatalf("Backup models has a redundant explanatory caption: %q", tt.Texts())
 	}
 	if has(tt, "Backup services") {
 		t.Fatalf("old Backup services wording is still shown: %q", tt.Texts())
@@ -39,8 +42,11 @@ func TestBackupModelsWording(t *testing.T) {
 	i18n.SetLocale("zh-Hans")
 	a.navigate(modelsPath)
 	frames(tt)
-	if !has(tt, "备用模型") || !has(tt, "出错时按顺序改用下一个模型，每个模型都会收到相同的文字") {
-		t.Fatalf("Chinese Backup models wording missing: %q", tt.Texts())
+	if !has(tt, "备用模型") {
+		t.Fatalf("Chinese Backup models title missing: %q", tt.Texts())
+	}
+	if has(tt, "出错时按顺序改用下一个模型，每个模型都会收到相同的文字") {
+		t.Fatalf("Chinese Backup models has a redundant explanatory caption: %q", tt.Texts())
 	}
 	if has(tt, "备用服务") {
 		t.Fatalf("old Chinese Backup services wording is still shown: %q", tt.Texts())

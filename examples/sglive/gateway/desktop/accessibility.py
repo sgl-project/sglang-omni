@@ -52,6 +52,12 @@ PRESSED_ROLES = (
 )
 # Listed roles that do the same wherever they are clicked; in a field the point places the caret.
 SAME_ANYWHERE = ("button", "link", "menu", "checkbox", "radio")
+DIALOG_SUBROLES = (
+    "AXDialog",
+    "AXSystemDialog",
+    "AXApplicationDialog",
+    "AXApplicationAlertDialog",
+)
 # Fields of one line, where Enter submits.
 LINE_ROLES = ("AXTextField", "AXSearchField", "AXComboBox")
 TEXT_ROLES = (*LINE_ROLES, "AXTextArea")
@@ -64,6 +70,8 @@ OPTIONAL_ATTRIBUTE_ERRORS = (
 # How far a rebuilt field may move, in points, and still be the same field.
 REBUILT_FIELD_SHIFT = 2
 MAX_CONTROLS = 60
+# As many as browser mode lists.
+MAX_PAGE_CONTROLS = 120
 CONTAINERS = {
     "AXWebArea",
     "AXWindow",
@@ -235,6 +243,18 @@ def label(element: AXUIElementRef) -> str:
     }.get(attribute(element, "AXSubrole")) or UNNAMED.get(role, "")
 
 
+def is_named_by_placeholder(element: AXUIElementRef) -> bool:
+    """Whether label() has only the placeholder of a text field, which some search boxes change every few seconds."""
+    return attribute(element, "AXRole") in TEXT_ROLES and not any(
+        attributes(element, ("AXTitle", "AXDescription"))
+    )
+
+
+def is_renamed(control: Control) -> bool:
+    element = control["element"]
+    return label(element) != control["name"] and not is_named_by_placeholder(element)
+
+
 def pressed_labels(element: AXUIElementRef) -> list[str]:
     """The labels of an element and of the control around it. A page can answer a hit test with the text or the icon in a
     button, which has no label of its own."""
@@ -260,6 +280,20 @@ def pressed_button(element: AXUIElementRef) -> AXUIElementRef | None:
         if element is None or role in ROLES or role in PAGE_ROLES:
             break
     return None
+
+
+def is_in_dialog(element: AXUIElementRef | None) -> bool:
+    """Whether an element is in a sheet, an alert or a dialog, of an app or of a page."""
+    for _ in range(MAX_VISITS):
+        if element is None:
+            break
+        elif (
+            attribute(element, "AXRole") == "AXSheet"
+            or attribute(element, "AXSubrole") in DIALOG_SUBROLES
+        ):
+            return True
+        element = attribute(element, "AXParent")
+    return False
 
 
 def control_around(element: AXUIElementRef) -> tuple[str, AXUIElementRef]:
@@ -395,6 +429,27 @@ def has_page(pid: int) -> bool:
     return False
 
 
+def controls_on_screen(page: AXUIElementRef) -> list[AXUIElementRef]:
+    """The links and controls of a web page that are not scrolled away, or nothing from an app without this search."""
+    calls = AX_CALLS.get()
+    if calls is not None:
+        calls[0] += 1
+    else:
+        pass
+    error, found = AX.AXUIElementCopyParameterizedAttributeValue(
+        page,
+        "AXUIElementsForSearchPredicate",
+        {
+            "AXSearchKey": ["AXControlSearchKey", "AXLinkSearchKey"],
+            "AXDirection": "AXDirectionNext",
+            "AXVisibleOnly": True,
+            "AXResultsLimit": MAX_VISITS,
+        },
+        None,
+    )
+    return list(found) if error == AX.kAXErrorSuccess and found else []
+
+
 def controls(
     pid: int, display: Rectangle, deadline: float | None = None
 ) -> list[Control]:
@@ -412,6 +467,8 @@ def controls(
         # the page's places.
         page: deque = deque()
         queue = deque([window])
+        # Note (Jiaxin Deng): the heart of a post on X is about the 900th element of its page, too deep for a walk.
+        on_screen: deque = deque()
         found: list[Control] = []
         outside: list[Control] = []
         rows: list[Control] = []
@@ -420,13 +477,14 @@ def controls(
         deadline = min(limit, deadline) if deadline is not None else limit
         for _ in range(MAX_VISITS):
             if (
-                not (page or queue)
-                or len(found) == MAX_CONTROLS
+                not (on_screen or page or queue)
+                or len(found) == MAX_PAGE_CONTROLS
                 or time.monotonic() >= deadline
             ):
                 break
-            in_page = bool(page)
-            element = (page or queue).popleft()
+            is_searched = bool(on_screen)
+            in_page = bool(on_screen or page)
+            element = (on_screen or page or queue).popleft()
             hidden, raw_role, subrole = attributes(
                 element, ("AXHidden", "AXRole", "AXSubrole")
             )
@@ -436,14 +494,19 @@ def controls(
                 raw_role = "AXCheckBox"
             else:
                 pass
+            if is_searched:
+                children = []
+            elif raw_role == "AXWebArea" and (searched := controls_on_screen(element)):
+                on_screen.extend(searched)
+                children = []
             # Note (Jiaxin Deng): a list also gives the rows that are scrolled away, which would use up the visits.
-            if (
+            elif (
                 not in_page
                 and raw_role in ("AXOutline", "AXTable")
-                and (on_screen := attribute(element, "AXVisibleRows"))
+                and (shown := attribute(element, "AXVisibleRows"))
             ):
                 header = attribute(element, "AXHeader")
-                children = [*on_screen, *([] if header is None else [header])]
+                children = [*shown, *([] if header is None else [header])]
             else:
                 children = visible_children(element)
             if children:
@@ -501,7 +564,7 @@ def controls(
                     pass
                 group.append(control)
         # Note (Jiaxin Deng): rows are cut first, so a long list cannot use up the places of the buttons.
-        outside = (outside + rows)[: MAX_CONTROLS - len(found)]
+        outside = (outside + rows)[: max(0, MAX_CONTROLS - len(found))]
         # The prompt shows only #N, role and name; controls that share a name keep the screen's top-to-bottom order.
         # The page and the browser are ordered apart, so a page's Back stays before the toolbar's.
         for group in (found, outside):
@@ -531,11 +594,7 @@ def in_place(control: Control, x: float, y: float) -> bool:
     if rect is None:
         return False
     left, top, right, bottom = rect
-    return (
-        left <= x < right
-        and top <= y < bottom
-        and label(control["element"]) == control["name"]
-    )
+    return left <= x < right and top <= y < bottom and not is_renamed(control)
 
 
 def contains(ancestor: AXUIElementRef, element: AXUIElementRef) -> bool:
@@ -571,6 +630,34 @@ def is_empty_layer(element: AXUIElementRef, control: AXUIElementRef) -> bool:
     return False
 
 
+def is_control(element: AXUIElementRef) -> bool:
+    role = attribute(element, "AXRole")
+    return role in ROLES or role in PRESSED_ROLES
+
+
+def has_own_press(element: AXUIElementRef) -> bool:
+    if attribute(element, "AXRole") == "AXStaticText":
+        return False
+    error, actions = AX.AXUIElementCopyActionNames(element, None)
+    return bool(error) or "AXPress" in (actions or ())
+
+
+def pressable_parts(
+    element: AXUIElementRef | None, control: AXUIElementRef
+) -> list[AXUIElementRef] | None:
+    """What takes a click of its own between an element and the control around it; None outside of the control."""
+    parts = []
+    for _ in range(MAX_DEPTH):
+        if element is None:
+            return None
+        elif element == control:
+            return parts
+        elif is_control(element) or has_own_press(element):
+            parts.append(element)
+        element = attribute(element, "AXParent")
+    return None
+
+
 def press_control(
     control: Control,
     x: float,
@@ -602,7 +689,7 @@ def press_control(
         and attribute(parent, "AXRole") not in CONTAINERS
         and any(label(item) == control["name"] for item in chain[: chain.index(parent)])
     )
-    if label(element) != control["name"] or is_disabled(element):
+    if is_renamed(control) or is_disabled(element):
         raise ControlMoved("Control changed; look again")
     # Note (Jiaxin Deng): an app can answer a hit test with the group or toolbar around the control instead of the control.
     # That container does not cover it; a popup or another control at the point is not an ancestor.
@@ -623,22 +710,18 @@ def press_control(
         raise ControlMoved(f"Control is covered by {cover}; look again")
     # In a fresh Chromium page AXPress can return success without sending a DOM click.
     # Choose the pointer before pressing. Retrying an uncertain press could submit twice.
-    if chromium and direct and control.get("in_page") and control["role"] == "button":
-        if not chain:
-            return False
-        hit_role = attribute(chain[0], "AXRole")
-        if len(chain) == 1 and hit_role in ("AXStaticText", "AXImage"):
-            return False
-        # A text span can have its own group inside the button. Avoid clicking
-        # through a nested control or a group whose actions we cannot read.
-        if (
-            len(chain) == 2
-            and hit_role == "AXStaticText"
-            and attribute(chain[1], "AXRole") == "AXGroup"
-        ):
-            error, actions = AX.AXUIElementCopyActionNames(chain[1], None)
-            if not error and actions is not None and "AXPress" not in actions:
-                return False
+    if (
+        chromium
+        and direct
+        and control.get("in_page")
+        and control["role"] in (*SAME_ANYWHERE, "row")
+        # Note (Jiaxin Deng): a click handler inside a list row, as in Slack, does not hear a press of the row itself.
+        and not any(
+            is_control(item) or (control["role"] != "row" and has_own_press(item))
+            for item in chain
+        )
+    ):
+        return False
     if held and not double:
         # An accessibility press cannot carry a held key. A click on the label of a web control does.
         return False

@@ -11,7 +11,7 @@ import json
 import os
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -129,11 +129,29 @@ async def model_call(kind: str) -> AsyncIterator[str]:
             pass
 
 
-def with_call_id(body: dict, call_id: str, base_url: str) -> dict:
+@dataclass(frozen=True)
+class RequestOptions:
+    """Credentials and request shape for a separately configured service."""
+
+    key_variable: str
+    request_shape: config.RequestShape | None
+
+
+def request_options_kwargs(options: RequestOptions | None) -> dict[str, RequestOptions]:
+    return {"request_options": options} if options is not None else {}
+
+
+def request_shape(options: RequestOptions | None) -> config.RequestShape | None:
+    return config.request_shape if options is None else options.request_shape
+
+
+def with_call_id(
+    body: dict, call_id: str, base_url: str, options: RequestOptions | None = None
+) -> dict:
     """SGLang names its own records of a request after its rid; hosted APIs reject the field."""
     # Note (Jiaxin Deng): Voxt gives a custom service no request shape, also when it is a hosted one.
     if (
-        config.request_shape is None
+        request_shape(options) is None
         and model_profile(body["model"]).sglang_extensions
         and is_own_server(base_url)
     ):
@@ -162,9 +180,14 @@ def merge_patch(document: dict, patch: dict[str, JsonValue]) -> dict:
     return merged
 
 
-def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
+def with_reasoning(
+    body: dict,
+    reasoning: str | None,
+    base_url: str,
+    options: RequestOptions | None = None,
+) -> dict:
     """Replace the thinking switch with an effort level; any thinking shares max_tokens, so that grows."""
-    shape = config.request_shape
+    shape = request_shape(options)
     profile = model_profile(body["model"])
     extra_body = dict(shape.extra_body) if shape else {}
     if not profile.thinking_switch and extra_body.get("thinking") == THINKING_OFF:
@@ -178,6 +201,12 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
         body["reasoning_effort"] = reasoning
         if reasoning != "none":
             body["max_tokens"] += REASONING_TOKENS
+            if profile.thinking_budget:
+                del body["reasoning_effort"]
+                body["chat_template_kwargs"] = {
+                    "enable_thinking": True,
+                    "thinking_budget": profile.thinking_budget,
+                }
     elif not profile.thinking_switch:
         body["max_tokens"] += REASONING_TOKENS
     # A custom service has no request shape, even when a hosted API rejects SGLang's fields.
@@ -195,6 +224,14 @@ def with_reasoning(body: dict, reasoning: str | None, base_url: str) -> dict:
     elif not profile.sglang_extensions and "max_tokens" in body:
         body["max_completion_tokens"] = body.pop("max_tokens")
     return body
+
+
+def least_reasoning(model: str, options: RequestOptions | None = None) -> str | None:
+    """The effort for a one-word answer of a model that cannot stop thinking, unless the user set how it thinks."""
+    shape = request_shape(options)
+    chosen = shape.extra_body if shape else {}
+    is_set = {"thinking", "reasoning", "reasoning_effort"} & chosen.keys()
+    return None if model_profile(model).thinking_switch or is_set else "low"
 
 
 def with_more_room(body: dict) -> dict:
@@ -217,14 +254,26 @@ def with_more_room(body: dict) -> dict:
 LineImages = str | tuple[str, str, str]
 
 
+def look_message(images: Sequence[str], text: str) -> dict:
+    """What one step shows the model: the screen, then the words about it."""
+    return {
+        "role": "user",
+        "content": [
+            *[{"type": "image_url", "image_url": {"url": url}} for url in images],
+            {"type": "text", "text": text},
+        ],
+    }
+
+
 def line_body(
     model: str,
     image: LineImages,
     text: str,
     system: str = SYSTEM_PROMPT,
     max_tokens: int = LINE_MAX_TOKENS,
+    earlier: Sequence[dict] = (),
 ) -> dict:
-    """The request of one line-style step."""
+    """The request of one line-style step. earlier: the messages of the steps before it."""
     images = [image] if isinstance(image, str) else image
     return {
         "model": model,
@@ -233,16 +282,8 @@ def line_body(
         "chat_template_kwargs": {"enable_thinking": False},
         "messages": [
             {"role": "system", "content": system},
-            {
-                "role": "user",
-                "content": [
-                    *[
-                        {"type": "image_url", "image_url": {"url": url}}
-                        for url in images
-                    ],
-                    {"type": "text", "text": text},
-                ],
-            },
+            *earlier,
+            look_message(images, text),
         ],
         "stream": True,
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},
@@ -294,6 +335,7 @@ async def chunks_in_time(
 async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
     """Read nonempty SSE lines. HTTPX also splits text at Unicode separators inside JSON."""
     pending = bytearray()
+    encoding = "utf-8-sig"
     clock = asyncio.get_running_loop().time
     heard = [clock()]
     chunks = chunks_in_time(reply, heard)
@@ -302,10 +344,10 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
         for part in chunk.splitlines(keepends=True):
             pending.extend(part)
             if part.endswith((b"\r", b"\n")):
-                line = pending.rstrip(b"\r\n")
+                text = pending.rstrip(b"\r\n").decode(encoding, errors="replace")
+                encoding = "utf-8"
                 pending.clear()
-                if line:
-                    text = line.decode(errors="replace")
+                if text:
                     yield text
                     payload = sse_payload(text)
                     if payload == "[DONE]":
@@ -327,8 +369,9 @@ async def sse_lines(reply: httpx.Response) -> AsyncIterator[str]:
                     pass
             else:
                 pass
-    if pending:
-        yield pending.decode(errors="replace")
+    tail = pending.decode(encoding, errors="replace")
+    if tail:
+        yield tail
     else:
         pass
 

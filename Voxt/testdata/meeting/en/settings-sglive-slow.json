@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -168,7 +168,7 @@
         "text": "Not set"
       },
       "problems": null,
-      "steps": 25,
+      "steps": 50,
       "keys_do": "Opens SGLive with the microphone on. While SGLive is open, it turns the microphone on or off.",
       "stop_key": {
         "id": "sglive-stop/0",

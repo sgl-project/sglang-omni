@@ -18,11 +18,13 @@ type settingsAppearanceActions interface {
 	setInterfaceScale(scale float64)
 	setFont(font string)
 	setReduceMotion(on bool)
+	setSidebarVisible(path string, show bool)
 	setNotesOn(on bool)
 	setMeetingsOn(on bool)
 	setFeatureOn(id string, on bool)
 	setTasksFeatureOn(on bool)
 	setSGLiveOn(on bool)
+	setCardTint(color string)
 	setPaletteColor(color string) // "#0d9384"
 }
 
@@ -86,9 +88,10 @@ type settingsShortcutsActions interface {
 
 type settingsTasksActions interface {
 	keyActions
+	setTasksFeatureOn(on bool)
 	setTaskModel(id string)
 	chooseTasksFolder()
-	setTaskExtension(on bool)
+	setTaskAccount(chrome bool)
 	setTaskRememberMail(on bool)
 	setTaskComputer(on bool)
 	showTaskComputerHelper()

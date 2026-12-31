@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions tasksActions) {
@@ -17,7 +18,7 @@ func taskResultView(c *ui.Context, result *taskResult, color ui.Color, actions t
 			return
 		}
 		if result.Summary != "" {
-			ui.Text(c, result.Summary).FontSize(15).TextColor(color).Selectable().MinWidth(0)
+			ui.Text(c, result.Summary).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color).Selectable().MinWidth(0)
 		}
 		if len(result.Previews) == 1 {
 			taskSourceCard(c.Key("web-preview"), result.Previews[0], actions, k, 0)

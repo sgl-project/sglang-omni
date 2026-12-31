@@ -39,8 +39,8 @@ model you are serving.
 | [Zonos3](../cookbook/zonos3.md) | Yes | ZONOS3-Mini and ZONOS3-Small; optional reference audio, no transcript needed |
 | [Irodori-TTS](../cookbook/irodori_tts.md) | No | Japanese; optional reference clip without transcript, or a Voice caption; `instructions` is the Style caption |
 | [Audar-TTS-V1 Turbo](https://github.com/sgl-project/sglang-omni/blob/main/sglang_omni/models/audar_tts/README.md) | No | Arabic and English; one 5 to 15 second reference clip and its transcript; launch with `examples/configs/audar_tts_turbo.yaml` |
-| [MiniCPM-o](../cookbook/minicpm_o.md#text-to-speech) | No | Omni model with a default voice; optional `ref_audio` as a base64 data URI |
-| [AuK](../cookbook/auk.md) | No | Serial, non-streaming engine; `stage_params.auk_engine.gen_seconds` is required for speech |
+| [MiniCPM-o](../cookbook/minicpm_o_4_5.md#text-to-speech) | No | Omni model with a default voice; optional `ref_audio` as a base64 data URI |
+| [AuK and AuK-Flash](../cookbook/auk.md) | No | Torch supports dynamic batching; `stage_params.auk_engine.gen_seconds` is required without a reference clip; both Torch and native MLX infer duration from one reference clip and its transcript when `gen_seconds` is omitted |
 
 Ming-Omni-TTS sets its first and steady chunk cadence through the
 `audio_decode.factory.initial_chunk_patches` and `steady_chunk_patches` server

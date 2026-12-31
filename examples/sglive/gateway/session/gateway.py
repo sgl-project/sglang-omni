@@ -23,9 +23,10 @@ from gateway.executor.requests import DIRECT_LOOPBACK, LOG_PREFIX, is_own_server
 from gateway.model_profiles import model_profile
 from gateway.session.bar_control import BarControl
 from gateway.session.failures import ending_sentence, stopped_at
+from gateway.session.first_words import FirstWords
 from gateway.session.front import REQUEST_ID, Front
 from gateway.session.listen_ahead import LISTEN_AHEAD, AsrPartials, ListenAhead
-from gateway.session.memory import EventKind, SessionMemory
+from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ROOT,
     TTS_BASE_URL,
@@ -39,10 +40,12 @@ from gateway.session.options import (
 from gateway.session.phrases import is_stop
 from gateway.session.progress import TaskProgress
 from gateway.session.questions import Questions
-from gateway.session.routing import Routing
+from gateway.session.routing import Routing, WaitingRequest
+from gateway.session.speaker import Speakers
 from gateway.session.speech import (
     LISTEN_PREFILL,
     NOISE_WINDOW_CHUNKS,
+    Heard,
     Speech,
     TaskChange,
 )
@@ -147,6 +150,14 @@ class RunningStop:
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+@dataclass(kw_only=True)
+class DictationTurn:
+    job: asyncio.Task[None]
+    generation: int
+    completed: bool = False
+    cancelled: bool = False
+
+
 class Gateway(Speech, Routing, Questions, BarControl, Front):
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
@@ -157,6 +168,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        # The microphone opens without echo cancellation from now on.
+        self.raw_microphone = False
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None
@@ -166,6 +179,15 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # Note (Yanchuan Tang): the bar is a process of its own because a window needs the main thread, which runs the server.
         self.bar: BarProcess | None = None
         self.bar_cleanup: asyncio.Task | None = None
+        # In browser mode: the pages on this computer, oldest first; the bar opens the microphone of the first.
+        self.local_pages: list[WebSocket] = []
+        # The page opening or using the microphone. All pages share one speech clock.
+        self.microphone_page: WebSocket | None = None
+        # A rejected page can still have audio in flight until it reports that it stopped.
+        self.refused_microphones: set[WebSocket] = set()
+        self.task_event: dict[str, object] | None = None
+        # The height of the browser's own bars above the page, where the bar can show the pointer of the agent.
+        self.page_top: float | None = None
         self.tabs = None
         self.task: asyncio.Task | None = None
         self.task_text: str | None = None
@@ -180,12 +202,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         # What the task did, without the actions that failed.
         self.task_steps: list[dict[str, object]] = []
         # Requests heard during a task that have nothing to do with it, and the one the user was asked about last.
-        self.waiting: collections.deque[str] = collections.deque(
+        self.waiting: collections.deque[WaitingRequest] = collections.deque(
             maxlen=WAITING_REQUESTS
         )
-        self.offer: tuple[str, float] | None = None
+        self.offer: tuple[WaitingRequest, float] | None = None
         # The question that was open when the user began to speak: a yes to anything else must not start a request.
-        self.speech_offer: tuple[str, float] | None = None
+        self.speech_offer: tuple[WaitingRequest, float] | None = None
         self.pending: asyncio.Task | None = None
         self.checking_stop = False
         # The language of the native bar, for what the user reads there when a request fails.
@@ -194,10 +216,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.pending_text_received = 0.0
         self.pending_text: str | None = None
         self.pending_request: str | None = None
-        # The audio of the utterance self.pending handles, and that of one cut off before it started a task.
+        # The audio of the utterance self.pending handles.
         self.pending_audio = b""
-        self.carried = b""
-        self.carried_bytes = 0
+        # The speech being heard, or the last one, and the job begun in a pause of it while it may still go on.
+        self.hearing: Heard | None = None
+        self.early: asyncio.Task | None = None
+        # The part that the newest job for speech during a task has transcribed and routed, or still does.
+        self.routed: Heard | None = None
+        # The parts of a task whose words were lost or read in two ways, and when, until the user is asked.
+        self.doubted: list[tuple[Heard, float]] = []
+        # The last spoken part that was judged as talk, and when: words soon after it are read as going on from it.
+        self.talk_before: tuple[Heard, float] | None = None
+        # The parts of the speech during a task that wait for the job before them.
+        self.heard: collections.deque[Heard] = collections.deque()
         self.screen: ScreenPrefill | None = None
         self.screen_task: asyncio.Task | None = None
         self.screen_capture_lease = None
@@ -214,8 +245,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.held_change: TaskChange | None = None
         self.pending_confirm: asyncio.Future[bool] | None = None
         self.confirm_is_extra = False
-        # Words during a task that no model could read: the task waits, because they may have been a stop.
-        self.is_unheard = False
+        # A request during the task has failed, or typing cut off its verdict: the task waits until the user says how to go on.
         self.paused_change = False
         self.resume_question = False
         self.pending_question: asyncio.Future[str] | None = None
@@ -270,6 +300,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.reply_generation = 0
         # Dictation mode: every utterance is typed as it was said, with no model in the way.
         self.dictating = False
+        self.dictation_turn: DictationTurn | None = None
         # Speech accumulated in this utterance with barge-in enabled, and whether it already interrupted TTS.
         self.tts_barge_in_speech_seconds = 0.0
         self.is_tts_interrupted_by_voice = False
@@ -324,6 +355,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.listen_prefill, ahead = LISTEN_PREFILL, LISTEN_AHEAD
         self.listen_ahead = ListenAhead(self) if ahead else None
         self.partials = AsrPartials(self, self.listen_ahead) if ahead else None
+        self.first_words = FirstWords(self)
+        self.speakers = Speakers()
 
     def build_tts(self) -> SpeechSynthesizer | None:
         if not TTS_BASE_URL:
@@ -396,11 +429,36 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.memory.reset()
         self.other_memories.clear()
         self.conversation = None
+        self.talk_before = None
+        self.speakers.forget()
 
     def record_tts_interruption(self, interrupted: InterruptedSpeech) -> None:
         self.memory.record(
             EventKind.DIALOGUE, format_interrupted_memory_entry(interrupted)
         )
+
+    def finish_dictation_turn(self, job: asyncio.Task[None]) -> None:
+        """Release a submitted browser draft only after the sentence and any mode change are complete."""
+        turn = self.dictation_turn
+        if turn is None or turn.job is not job:
+            return
+        self.dictation_turn = None
+        if (
+            turn.cancelled
+            or job.cancelled()
+            or turn.generation != self.input_generation
+        ):
+            status = "cancelled"
+        else:
+            status = "completed" if turn.completed else "failed"
+        event = {
+            "type": "dictation_resolved",
+            "dictation_turn": turn.generation,
+            "status": status,
+        }
+        text = json.dumps(event)
+        for sender in self.browser_senders.values():
+            sender.enqueue(event["type"], text)
 
     async def broadcast(self, event: dict[str, object]) -> None:
         if event["type"] in (
@@ -428,6 +486,19 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.record("model_first_text_ms", first_text)
         else:
             pass
+        if (
+            event["type"] == "speech_stopped"
+            and not event.get("discarded")
+            and self.browser_senders
+            and self.dictating
+            and self.pending is not None
+            and not self.pending.done()
+        ):
+            self.dictation_turn = DictationTurn(
+                job=self.pending, generation=self.input_generation
+            )
+            self.pending.add_done_callback(self.finish_dictation_turn)
+            event = {**event, "dictation_turn": self.input_generation}
         request_id = REQUEST_ID.get()
         # Note (Jiaxin Deng): a stop can end several requests, so it names none of them.
         # A cancelled prefill can end after its request's "ended", which must stay the request's last event.
@@ -478,6 +549,12 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         if event["type"] in DIAGNOSTIC_EVENTS:
             return
+        if event["type"] == "task":
+            self.task_event = event
+        elif event["type"] in ("done", "stopped", "declined") or event.get("terminal"):
+            self.task_event = None
+        else:
+            pass
         if self.bar and event["type"] not in (
             "frame",
             "front_audio",
@@ -524,10 +601,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             blocked
             and event["type"] == "user_text"
             and isinstance(words := event.get("text"), str)
-            and (
-                is_stop(words)
-                or (self.pending_caption and self.pending_caption[1] is event)
-            )
+            and is_stop(words)
         ):
             return
         else:
@@ -554,6 +628,13 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 await self.tts.speak(
                     speech_text, kind, confirmation=self.pending_confirm
                 )
+            elif kind == "question" and "id" in event and not event.get("resume"):
+                if event["id"] == self.current_question_id():
+                    await self.tts.speak(
+                        speech_text, kind, question=self.pending_question
+                    )
+                else:
+                    pass
             else:
                 await self.tts.speak(speech_text, kind)
 
@@ -676,23 +757,26 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 self.record("prompt_tokens", event["prompt_tokens"])
             if event.get("cached_tokens") is not None:
                 self.record("cached_tokens", event["cached_tokens"])
-            description = " ".join(
-                str(value)
-                for name, value in event["action"].items()
-                if name not in ("x", "y", "to_x", "to_y", "path")
-            )
+            description = action_words(event["action"])
             if event.get("status") == "failed":
                 description = f"FAILED: {event.get('message', '')}: {description}"
             self.memory.record(EventKind.ACTION, description[:200])
             self.task_actions.append(description[:200])
-            if event.get("status") != "failed":
-                self.task_steps.append(event["action"])
-            else:
-                pass
+            self.task_steps.append(
+                {
+                    "action": event["action"],
+                    "status": event.get("status"),
+                    "step": event.get("step", -1),
+                }
+            )
             event = {**event, "summary": self.summary()}
         elif event["type"] == "action_text":
-            action = event["action"]
-            self.memory.replace_action(f"{action['action']} {action['text']}"[:200])
+            description = action_words(event["action"])[:200]
+            self.memory.replace_action(description)
+            if self.task_actions:
+                self.task_actions[-1] = description
+            else:
+                pass
         elif event["type"] == "assistant_message":
             if self.task_progress is not None and event.get("kind") == "progress":
                 self.task_progress.record_update(event["text"])
@@ -705,12 +789,18 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 if event.get("status") in ("failed", "stuck")
                 else EventKind.RESULT
             )
-            self.memory.record(kind, event["answer"][:200])
+            partial = event.get("partial_result", "")
+            known = f" Partial result, not a final answer: {partial}" if partial else ""
+            self.memory.record(kind, event["answer"][:200] + known[:500])
             if reason := event.get("reason"):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
                 )
-                why = ending_sentence(reason, self.speaks_chinese())
+                why = (
+                    event.get("answer")
+                    if reason == "cannot"
+                    else ending_sentence(reason, self.speaks_chinese(), partial)
+                )
                 event = {**event, "answer": self.with_place(why)}
             else:
                 pass
@@ -780,7 +870,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.cancel_question()
         stopped_dictation = self.dictating and reason != "superseded"
         plans = []
-        final = self.utterance_final
         if reason == "superseded":
             pending = None
         else:
@@ -802,7 +891,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.checking_stop = False
             self.pending_text = None
             self.utterance_final = None
-            self.carried = self.pending_audio = b""
+            self.pending_audio = b""
+            self.drop_heard()
             self.close_screen()
             self.drop_held_audio()
             self.drop_speech()
@@ -810,6 +900,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.silence_s = 0.0
             if self.listen_ahead:
                 self.listen_ahead.reset()
+        # Note (Jiaxin Deng): the stop that ended a task held the Send of the task typed 0.5 s after it, 6 of 6.
+        self.doubted.clear()
         executor, front = self.executor, self.front
         if executor:
             executor.stopped.set()
@@ -818,24 +910,26 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         if self.pending_confirm and not self.pending_confirm.done():
             self.pending_confirm.set_result(False)
         active = self.task
-        self.task = self.task_text = self.task_request = None
-        self.is_unheard = False
+        self.task = self.task_text = self.task_request = self.task_event = None
         self.paused_change = False
         self.task_words, self.task_actions, self.task_steps = [], [], []
         self.task_progress = self.held_progress = None
         cancelled_call_id, self.delegate_call_id = self.delegate_call_id, None
         self.delegate_received_at = None
         self.last_action_t = None
-        # Mute and cancel any active front response before the first await so the old reply stops immediately
-        # and cannot cancel text injected by a newer task that begins while stop_loading() waits for the page.
-        cancel_front = False
-        if front is not None and self.hooks.cancel_on_stop:
-            if self.front_response_id is None:
-                self.cancel_pending = reason != "superseded"
-            else:
-                self.remember_cancelled_response(self.front_response_id)
-                self.cancel_pending = False
-            cancel_front = True
+        # Note (shichangs): Sophon sends its own cancellation, but late tool calls must stop before browser cleanup.
+        cancel_front = front is not None and self.hooks.cancel_on_stop
+        if (
+            front is not None
+            and self.front_response_id is not None
+            and (cancel_front or reason != "superseded")
+        ):
+            self.remember_cancelled_response(self.front_response_id)
+            self.cancel_pending = False
+        elif cancel_front:
+            self.cancel_pending = reason != "superseded"
+        else:
+            pass
         # A spoken stop is itself the pending request.
         interrupted = [
             task
@@ -852,16 +946,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             self.memory.record(EventKind.INTERRUPTION, reason)
         else:
             pass
-        # The button cancels routing but keeps a finished sentence, even if ASR beat the endpoint.
-        if (
-            reason == "button"
-            and final is not None
-            and final.is_set()
-            and self.pending_caption
-            and self.pending_caption[0] is pending
-        ):
-            await self.broadcast(self.pending_caption[1])
-        elif typed_stop is not None:
+        if typed_stop is not None:
             # Note (guoeho): A desktop writes directly to the socket. Cancel the task before that write can block.
             await self.broadcast(
                 {"type": "user_text", "text": typed_stop, "partial": False}
@@ -901,7 +986,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             # A new page may start speaking during cleanup, even after a reload.
             if (
                 not DESKTOP
-                and reason in ("button", "disconnect")
+                and reason in ("button", "bar", "disconnect")
                 and speech_generation != self.speech_generation
             ):
                 event["new_speech"] = True

@@ -33,6 +33,7 @@ def patch_windows_desktop(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(module, "DESKTOP", True)
         monkeypatch.setattr(module, "MACOS", False)
         monkeypatch.setattr(module, "CLIENT", False)
+    monkeypatch.setattr(checks, "WINDOWS", True)
 
 
 async def no_events(event: dict) -> None:

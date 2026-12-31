@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,6 +47,9 @@ type taskRun interface {
 	SayWithBackup(words, context, backupDir string, resume harness.ResumeFrom) error
 	Answer(ask string, answers map[string]string) error
 	Allow(ask string, yes bool) error
+	AllowMore(ask string) error
+	Holds() bool
+	Revoke()
 	Stop()
 	Close()
 	InUse() bool
@@ -361,7 +365,6 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		item.permissions = taskPermissions{}
 		item.pathChecks = nil
 	}
-	item.checkTaskRead()
 	a.checkTaskPaths(item)
 	a.panelChanged(item, old)
 	if snap.State.Busy() || !old.State.Busy() {
@@ -371,12 +374,10 @@ func (a *app) taskChanged(item *taskItem, snap harness.Snapshot) {
 		return
 	}
 	a.prefetchTaskCover(item, snap)
-	// What was typed for its requests goes with them.
-	for key := range a.tasksUI.typed {
-		if strings.HasPrefix(key, item.id+"/") {
-			delete(a.tasksUI.typed, key)
-		}
-	}
+	// What was typed and chosen for its requests goes with them.
+	ofTask := func(key string) bool { return strings.HasPrefix(key, item.id+"/") }
+	maps.DeleteFunc(a.tasksUI.typed, func(key string, _ *string) bool { return ofTask(key) })
+	maps.DeleteFunc(a.tasksUI.choices, func(key string, _ map[string]string) bool { return ofTask(key) })
 	a.taskFolderChanged(item) // tasks_files.go
 	a.saveTasks()             // tasks_store.go
 	a.checkTaskServices(item.id, nil)
@@ -454,7 +455,8 @@ func (a *app) chooseTaskOption(id, ask, question, label string) {
 
 // sendTaskAnswers answers the request ask of task id with what was chosen
 // and typed; a question without either goes unanswered. Nothing is sent
-// with no answer at all: Skip the question is for that.
+// with no answer at all: Skip the question is for that. The answers stay
+// until the turn ends: a question comes back if they do not get through.
 func (a *app) sendTaskAnswers(id, ask string) {
 	item, questions := a.taskQuestionsOf(id, ask)
 	answers := a.taskAnswers(id, ask, questions)
@@ -464,7 +466,6 @@ func (a *app) sendTaskAnswers(id, ask string) {
 	if item.run == nil || item.run.Answer(ask, answers) != nil {
 		return
 	}
-	a.forgetTaskAnswers(id+"/"+ask, questions)
 	a.panelAnswered()
 }
 
@@ -503,7 +504,7 @@ func (a *app) removeTask(id string) {
 func (a *app) tasksAsking() int {
 	n := 0
 	for _, item := range a.tasks.items {
-		if item.snap.State == harness.Asking {
+		if item.visibleSnapshot().State == harness.Asking {
 			n++
 		}
 	}
@@ -516,7 +517,7 @@ func (a *app) taskInput(item *taskItem, now time.Time) taskStateInput {
 	for _, ask := range item.snap.Asks {
 		choices[ask.ID] = a.taskAnswers(item.id, ask.ID, ask.Questions)
 	}
-	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.snap, FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
+	return taskStateInput{mailEdit: item.currentMail(), CustomModel: item.model.Provider != "", ID: item.id, HasDraft: item.waitingDraft != nil, Title: item.request(), Name: item.name, Dir: item.dir, Home: a.homeDir, Turns: item.turns, Snapshot: item.visibleSnapshot(), FollowedSteps: item.followedSteps, PathChecks: item.pathChecks, NoDiff: item.noDiff, Files: item.files, FinderOnly: item.finderOnly, Undo: item.undo, Services: item.services, Choices: choices, CanInsert: a.canInsertTask(item), Sends: a.sgliveSends != nil && a.sgliveSends(item.run), Paused: a.taskPaused(item), NoRepeat: a.sgliveNoRepeat(item), Reports: item.reports(), Now: now}
 }
 
 func (a *app) tasksPageModel(now time.Time) tasksViewState {
