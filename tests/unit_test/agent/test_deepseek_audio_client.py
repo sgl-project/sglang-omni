@@ -136,3 +136,22 @@ async def test_missing_key_fails_before_sending_http(monkeypatch):
         await tts.synthesize("Hello", None)
     assert server.requests == []
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_deepseek_tts_falls_back_to_config_voice_for_unknown_voice_names():
+    server = FakeDeepSeekServer()
+    pcm_out = b"\x01\x00" * 200
+    server.tts_queue.extend([httpx.Response(200, content=pcm_out) for _ in range(3)])
+    client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    tts = DeepSeekTtsSynthesizer(
+        DeepSeekTtsConfig(api_key="k", voice_id="stella"), client=client
+    )
+
+    await tts.synthesize("one", "default")
+    await tts.synthesize("two", "alloy")
+    await tts.synthesize("three", "tide")
+    assert json.loads(server.requests[0][2])["voice_id"] == "stella"
+    assert json.loads(server.requests[1][2])["voice_id"] == "stella"
+    assert json.loads(server.requests[2][2])["voice_id"] == "tide"
+    await client.aclose()

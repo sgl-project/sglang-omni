@@ -32,6 +32,7 @@ from sglang_omni.agent.mock_backend import (
     MockTextStep,
     MockTurnPlan,
 )
+from sglang_omni.agent.session import ItemKind
 from tests.unit_test.fixtures.agent_fakes import GateSpeechSynthesizer, MemoryWireSender
 
 MODEL_NAME = "qwen4-agent"
@@ -445,3 +446,97 @@ async def test_websocket_server_auth_binary_guard_and_full_roundtrip():
     finally:
         server.should_exit = True
         await asyncio.wait_for(server_task, timeout=5.0)
+
+
+class TwoGateTranscriber:
+    def __init__(self) -> None:
+        self.call_count = 0
+        self.g1 = asyncio.Event()
+        self.g2 = asyncio.Event()
+        self.first_started = asyncio.Event()
+        self.second_started = asyncio.Event()
+
+    async def transcribe(self, pcm_bytes: bytes, sample_rate_hz: int) -> str:
+        self.call_count += 1
+        if self.call_count == 1:
+            self.first_started.set()
+            await self.g1.wait()
+            return "OLD_QUESTION"
+        self.second_started.set()
+        await self.g2.wait()
+        return "NEW_QUESTION"
+
+
+@pytest.mark.asyncio
+async def test_asr_nonblocking_and_stale_utterance_result_dropped_after_barge_in():
+    backend = MockAgentBackend(
+        [MockTurnPlan(steps=[MockTextStep(text="Reply received")])]
+    )
+    coordinator = AsyncAgentCoordinator(backend)
+    sender = MemoryWireSender()
+    transcriber = TwoGateTranscriber()
+    handler = OpenAIRealtimeSessionHandler(
+        session_id="ws_test_asr_nonblock",
+        model_name=MODEL_NAME,
+        coordinator=coordinator,
+        sender=sender,
+        transcriber=transcriber,
+        synthesizer=SilenceSpeechSynthesizer(),
+        vad=EnergyVoiceActivityDetector(silence_duration_ms=100, min_speech_ms=60),
+    )
+    await handler.start()
+    await handler.handle_client_frame(json.dumps(make_session_update()))
+
+    loud = base64.b64encode(pcm_bytes_with_amplitude(5000, 120)).decode("ascii")
+    quiet = base64.b64encode(pcm_bytes_with_amplitude(0, 160)).decode("ascii")
+    await handler.handle_client_event(
+        {"type": "input_audio_buffer.append", "audio": loud}
+    )
+    await handler.handle_client_event(
+        {"type": "input_audio_buffer.append", "audio": quiet}
+    )
+
+    await asyncio.wait_for(transcriber.first_started.wait(), timeout=5.0)
+    assert len(sender.of_type("input_audio_buffer.speech_stopped")) == 1
+    assert sender.of_type("response.created") == []
+
+    await handler.handle_client_event(
+        {"type": "input_audio_buffer.append", "audio": loud}
+    )
+    assert len(sender.of_type("input_audio_buffer.speech_started")) == 2
+    epoch_after_second_onset = (
+        await coordinator.sessions.get_snapshot(handler.session_id)
+    ).current_epoch
+
+    transcriber.g1.set()
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert epoch_after_second_onset > 1
+    assert sender.of_type("response.created") == []
+    snap = await coordinator.sessions.get_snapshot(handler.session_id)
+    user_texts = [
+        r.text
+        for r in snap.items
+        if r.item_type == ItemKind.MESSAGE and r.role == "user"
+    ]
+    assert "OLD_QUESTION" not in user_texts
+
+    await handler.handle_client_event(
+        {"type": "input_audio_buffer.append", "audio": quiet}
+    )
+    await asyncio.wait_for(transcriber.second_started.wait(), timeout=5.0)
+    transcriber.g2.set()
+    await asyncio.wait_for(
+        wait_until(lambda: len(sender.of_type("response.done")) >= 1), timeout=5.0
+    )
+
+    snap = await coordinator.sessions.get_snapshot(handler.session_id)
+    user_texts = [
+        r.text
+        for r in snap.items
+        if r.item_type == ItemKind.MESSAGE and r.role == "user"
+    ]
+    assert "NEW_QUESTION" in user_texts and "OLD_QUESTION" not in user_texts
+    done = sender.of_type("response.done")[0]
+    assert as_dict(done["response"])["status"] == "completed"
+    await handler.close()

@@ -23,6 +23,7 @@ from sglang_omni.agent.adapters.openai_audio_client import (
 logger = logging.getLogger(__name__)
 
 DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com"
+DEEPSEEK_VALID_VOICES = frozenset({"stella", "tide"})
 DEEPSEEK_TTS_SAMPLE_RATE = 24000
 DEEPSEEK_MAX_TTS_CHARS = 10000
 SUPPORTED_ASR_SAMPLE_RATES = frozenset({8000, 16000, 22050, 24000, 32000, 44100, 48000})
@@ -160,7 +161,9 @@ class DeepSeekTtsSynthesizer(SpeechSynthesizer):
         api_key = resolve_api_key(self.config.api_key, self.config.api_key_env)
         payload: dict[str, object] = {
             "text": cleaned[:DEEPSEEK_MAX_TTS_CHARS],
-            "voice_id": voice or self.config.voice_id,
+            "voice_id": (
+                voice if voice in DEEPSEEK_VALID_VOICES else self.config.voice_id
+            ),
             "format": "pcm",
             "filter_markdown": self.config.filter_markdown,
         }

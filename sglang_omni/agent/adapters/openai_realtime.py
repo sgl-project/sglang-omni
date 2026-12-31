@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -70,6 +71,8 @@ class OpenAIRealtimeSessionHandler:
         self.tools: list[dict[str, object]] = []
         self.turn_detection: dict[str, object] = {}
         self.user_speaking = False
+        self.utterance_serial = 0
+        self.utterance_tasks: set[asyncio.Task[None]] = set[asyncio.Task[None]]()
 
     async def emit(self, event: dict[str, object]) -> None:
         event.setdefault("event_id", self.event_ids.next_id())
@@ -249,7 +252,7 @@ class OpenAIRealtimeSessionHandler:
                     )
                 )
                 if vad_event.segment is not None:
-                    await self.handle_utterance_end(
+                    self.schedule_utterance_asr(
                         vad_event.item_id, vad_event.segment.pcm_bytes
                     )
                 else:
@@ -257,7 +260,19 @@ class OpenAIRealtimeSessionHandler:
             else:
                 pass
 
-    async def handle_utterance_end(self, item_id: str, pcm_bytes: bytes) -> None:
+    def schedule_utterance_asr(self, item_id: str, pcm_bytes: bytes) -> None:
+        self.utterance_serial += 1
+        serial = self.utterance_serial
+        task = asyncio.create_task(self.run_utterance_asr(serial, item_id, pcm_bytes))
+        self.utterance_tasks.add(task)
+        task.add_done_callback(self.utterance_tasks.discard)
+
+    async def run_utterance_asr(
+        self, serial: int, item_id: str, pcm_bytes: bytes
+    ) -> None:
+        epoch_at_start = (
+            await self.coordinator.sessions.get_snapshot(self.session_id)
+        ).current_epoch
         try:
             transcript = await self.transcriber.transcribe(
                 pcm_bytes, self.vad.sample_rate_hz
@@ -266,12 +281,23 @@ class OpenAIRealtimeSessionHandler:
             logger.warning(
                 f"External ASR failed for {self.session_id}; skipping turn: {exc}"
             )
-            transcript = ""
-        if not transcript:
+            return
+        if self.closed:
             return
         else:
             pass
         snapshot = await self.coordinator.sessions.get_snapshot(self.session_id)
+        if serial != self.utterance_serial or snapshot.current_epoch != epoch_at_start:
+            logger.info(
+                f"Dropping stale ASR result for utterance {serial} in {self.session_id}"
+            )
+            return
+        else:
+            pass
+        if not transcript:
+            return
+        else:
+            pass
         await self.coordinator.record_item(
             self.session_id,
             ItemRecord(
@@ -411,6 +437,13 @@ class OpenAIRealtimeSessionHandler:
         else:
             pass
         self.closed = True
+        for task in list(self.utterance_tasks):
+            task.cancel()
+        if self.utterance_tasks:
+            await asyncio.gather(*list(self.utterance_tasks), return_exceptions=True)
+        else:
+            pass
+        self.utterance_tasks.clear()
         await self.driver.stop()
         await self.coordinator.close_session(self.session_id)
 
