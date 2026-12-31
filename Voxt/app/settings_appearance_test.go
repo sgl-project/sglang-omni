@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -251,6 +252,42 @@ func TestInterfaceSizeShortcuts(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyMinus)
 	check(1.15)
 	a.settings = store
+}
+
+// Block before the store takes its write lock, so a later save could overtake it.
+type heldScaleSave struct {
+	settings.Service
+	release <-chan struct{}
+}
+
+func (s heldScaleSave) Update(ctx context.Context, edit func(*settings.Settings)) error {
+	<-s.release
+	return s.Service.Update(ctx, edit)
+}
+
+func TestInterfaceSizeSaveOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := settings.NewMemory()
+		release := make(chan struct{})
+		a := &app{}
+		a.prefs = store.Get()
+		a.settings = heldScaleSave{store, release}
+		// With no window async runs inline. Start each edit separately and
+		// let it reach its first blocking operation before the next edit.
+		go a.setInterfaceScale(1.05)
+		synctest.Wait()
+		a.settings = store
+		go a.setInterfaceScale(1.10)
+		synctest.Wait()
+		if live, saved := a.prefs.Appearance.Scale, store.Get().Appearance.Scale; live != 1.10 || saved != 1 {
+			t.Errorf("first save held: live %g, saved %g, want 1.10 and 1", live, saved)
+		}
+		close(release)
+		synctest.Wait()
+		if live, saved := a.prefs.Appearance.Scale, store.Get().Appearance.Scale; live != 1.10 || saved != 1.10 {
+			t.Errorf("both saves done: live %g, saved %g, want 1.10 for both", live, saved)
+		}
+	})
 }
 
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
