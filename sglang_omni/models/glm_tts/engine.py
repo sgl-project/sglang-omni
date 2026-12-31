@@ -98,7 +98,10 @@ def collect_speech(utterance: GlmTtsRequest) -> StagePayload:
         return store_state(payload, state)
     else:
         pass
-    state.finish_reason = utterance.finish_reason or ""
+    if state.finish_reason != "length":
+        state.finish_reason = utterance.finish_reason or ""
+    else:
+        pass
     return store_state(payload, state)
 
 

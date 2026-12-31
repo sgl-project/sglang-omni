@@ -292,6 +292,24 @@ def test_segments_preserve_budget_and_usage() -> None:
     assert output.data["finish_reason"] == "length"
 
 
+def test_earlier_segment_length_survives_final_stop() -> None:
+    state = GlmTtsState(
+        input_ids=[1, 2],
+        min_speech_tokens=2,
+        max_speech_tokens=2,
+        pending=[([3, 4], 1)],
+    )
+    first = build_request(StagePayload("test", OmniRequest("text"), state.to_dict()))
+    first.output_ids.extend([SPEECH_TOKEN_START] * 2)
+    first.finish_reason = "length"
+    second = build_request(StagePayload.from_dict(collect_speech(first).to_dict()))
+    second.output_ids.extend([SPEECH_TOKEN_START] * 2 + [END_OF_AUDIO])
+    second.finish_reason = "stop"
+    output = collect_speech(second)
+    assert output.data["finish_reason"] == "length"
+    assert next_segment("test", output) == "vocoder"
+
+
 def test_mixed_segment_batch_keeps_request_order() -> None:
     payloads = []
     for i, previous in enumerate(([[1], [2], [3], [4]], [], [[6]])):
