@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,12 +19,12 @@ import (
 const (
 	CodeNoKey         = "llm.no_key"           // provider: a remote service has no API key saved
 	CodeAuth          = "llm.auth"             // provider, status: refused (401/403)
-	CodeRateLimited   = "llm.rate_limited"     // provider, retry_after (seconds, may be empty)
+	CodeRateLimited   = "llm.rate_limited"     // provider, retry_after (seconds, may be empty), detail
 	CodeServer        = "llm.server"           // provider, status: 5xx
 	CodeOverloaded    = "llm.overloaded"       // provider: 529 / "overloaded"
 	CodeBadRequest    = "llm.bad_request"      // provider, status, detail
 	CodeModelNotFound = "llm.model_not_found"  // provider, model, status, detail
-	CodeContextLength = "llm.context_length"   // provider, model: prompt too long
+	CodeContextLength = "llm.context_length"   // provider, model, detail: prompt too long
 	CodeFiltered      = "llm.content_filter"   // provider: refused by a safety filter
 	CodeTimeout       = "llm.timeout"          // provider, seconds; without progress also wait (WaitFirstToken, WaitStall), deltas, elapsed
 	CodeCancelled     = "llm.cancelled"        //
@@ -169,11 +170,14 @@ func ctxErr(ctx context.Context, provider string, err error, timeout time.Durati
 func HTTPError(provider, model string, status int, detail string, retryAfter time.Duration) *Error {
 	low := strings.ToLower(detail)
 	var e *Error
+	tooLong := slices.ContainsFunc([]string{"context_length", "context length", "too long", "maximum context", "exceeds the maximum number of tokens"}, func(words string) bool { return strings.Contains(low, words) })
 	switch {
 	case status == 401 || status == 403:
 		e = newErr(CodeAuth, "provider", provider, "status", fmt.Sprint(status))
+	case status == 429 && strings.Contains(low, "request too large"): // larger than the account's tokens a minute: no retry helps
+		e = newErr(CodeContextLength, "provider", provider, "model", model, "detail", clip(detail, 300))
 	case status == 429:
-		e = newErr(CodeRateLimited, "provider", provider, "retry_after", retryAfterParam(retryAfter))
+		e = newErr(CodeRateLimited, "provider", provider, "retry_after", retryAfterParam(retryAfter), "detail", clip(detail, 300))
 		e.Retryable = true
 		// A 429 that names a spent quota will not pass on a retry.
 		if strings.Contains(low, "insufficient_quota") || strings.Contains(low, "quota exceeded") && !strings.Contains(low, "per minute") {
@@ -185,8 +189,8 @@ func HTTPError(provider, model string, status int, detail string, retryAfter tim
 	case status == 404 || (status == 400 && (strings.Contains(low, "model_not_found") || strings.Contains(low, "model not found") || strings.Contains(low, "does not exist") || strings.Contains(low, "model not exist"))):
 		e = newErr(CodeModelNotFound, "provider", provider, "model", model, "status", fmt.Sprint(status), "detail", clip(detail, 300))
 	case status == 400 || status == 413 || status == 422:
-		if strings.Contains(low, "context_length") || strings.Contains(low, "context length") || strings.Contains(low, "too long") || strings.Contains(low, "maximum context") || status == 413 {
-			e = newErr(CodeContextLength, "provider", provider, "model", model)
+		if tooLong || status == 413 {
+			e = newErr(CodeContextLength, "provider", provider, "model", model, "detail", clip(detail, 300))
 		} else {
 			e = newErr(CodeBadRequest, "provider", provider, "status", fmt.Sprint(status), "detail", clip(detail, 300))
 		}

@@ -30,6 +30,7 @@ from sglang.srt.parser.inkling_output import (  # noqa: leading-underscore  # th
     _DeltaBuilder,
 )
 from sglang.srt.parser.inkling_renderer import load_tml_renderers
+from typing_extensions import TypedDict, Unpack
 
 STRING_TYPES = frozenset({"string", "str", "text", "varchar", "char"})
 TOOL_CALL_START = "<tool_call>"
@@ -488,6 +489,13 @@ class StreamingInklingChatEncodingAdapter(InklingChatEncodingAdapter):
             )
 
 
+class ToolCallStreamOptions(TypedDict, total=False):
+    """What SGLang 1.0.1 also passes to its streamed tool call parsing; the pinned Inkling build passes neither."""
+
+    finish_reason: dict[str, str | int | None] | None
+    stop_token_ids: list[int] | None
+
+
 async def stream_continued_call(
     serving_chat: OpenAIServingChat,
     index: int,
@@ -502,6 +510,7 @@ async def stream_continued_call(
     wire: chat_encoding_adapters.ChatWireResponse = (
         chat_encoding_adapters.OPENAI_CHAT_WIRE
     ),
+    **stream_options: Unpack[ToolCallStreamOptions],
 ) -> AsyncIterator[str]:
     """SGLang's streamed tool call parsing, which first reads the call that a continued assistant message opened and left open, so the completion streams as that call's arguments rather than as text; the cascade's openai_chat node sends such a message with required_call_opening."""
     final_message = request.messages[-1]
@@ -532,6 +541,7 @@ async def stream_continued_call(
         continuous_usage_stats=continuous_usage_stats,
         flush=flush,
         wire=wire,
+        **stream_options,
     ):
         yield chunk
 

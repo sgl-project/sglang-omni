@@ -101,13 +101,19 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
             {**params, "messages": payload.request.inputs}
         )
         token_ids, audio_embeddings = self.frontend.prepare(request, cancel)
-        context_length = self.engine.tokenizer_manager.model_config.context_len
+        tokenizer_manager = self.engine.tokenizer_manager
         audio_positions = [
             index
             for index, token_id in enumerate(token_ids)
             if token_id == self.frontend.audio_pad_id
         ]
-        if len(token_ids) + request.max_tokens > context_length:
+        if (
+            len(token_ids) > tokenizer_manager.max_req_input_len
+            or len(token_ids)
+            + tokenizer_manager.num_reserved_tokens
+            + request.max_tokens
+            > tokenizer_manager.max_req_len
+        ):
             raise ValueError(
                 "Fish prompt and requested output exceed the engine context"
             )

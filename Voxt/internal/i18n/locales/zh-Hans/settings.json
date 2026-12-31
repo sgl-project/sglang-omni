@@ -1,4 +1,9 @@
 {
+  "Choose file…": "选择文件…",
+  "Double-tap to record a task. Press once to finish and review the draft.": "双击开始录音，再按一次结束并查看任务草稿",
+  "Press once to record a task. Press again to finish and review the draft.": "按一次开始录音，再按一次结束并查看任务草稿",
+  "Double-tap to record a task. Double-tap again to finish and review the draft.": "双击开始录音，再次双击结束并查看任务草稿",
+  "Hold to record a task. Release to finish and review the draft.": "按住开始录音，松开结束并查看任务草稿",
   "When a site needs my account": "网站需要我的账号时",
   "Use Voxt’s browser": "使用 Voxt 的浏览器",
   "Use my Chrome (for developers)": "使用我的 Chrome（面向开发者）",

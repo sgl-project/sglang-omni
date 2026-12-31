@@ -374,16 +374,12 @@ func (s *stream) read() {
 				})
 				return
 			}
-			// If we already sent Finish and have accumulated text, treat graceful close as Final.
-			if s.finishing.Load() && strings.TrimSpace(settled.String()) != "" {
-				s.emitFinal(strings.TrimSpace(settled.String()), buildSpeakerSegments(settledTokens, nil))
-				return
-			}
 			select {
 			case <-s.done:
 				return
 			default:
 			}
+			// Also after Finish: only finished:true says the last words are in.
 			s.emit(asr.Event{Kind: asr.EventError, Err: asr.HideKey(asr.WSError(s.ctx, ID, err), s.key)})
 			return
 		}

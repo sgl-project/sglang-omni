@@ -58,6 +58,8 @@ func TestCanonicalPattern(t *testing.T) {
 		"https://example.com./path/":  "example.com/path/*",
 		"https://example.com/路径/":     "example.com/路径/*",
 		"https://WWW.EXAMPLE.COM/Abc": "example.com/abc",
+		"example.com/100%":            "example.com/100%",
+		"example.com/what%3F/x?q=1":   "example.com/what?/x*",
 	} {
 		if got := CanonicalPattern(in); got != want {
 			t.Errorf("CanonicalPattern(%q) = %q, want %q", in, got, want)
@@ -118,6 +120,10 @@ func TestMatchPattern(t *testing.T) {
 		{"bad rule", "https://bad/", false},
 		{"https://example.com/a*b", "https://example.com/a/x/b", true},
 		{"https://example.com/a*b", "https://example.com/a/x/c", false},
+		// As a browser copies an address.
+		{"https://zh.wikipedia.org/wiki/%E8%AF%AD%E9%9F%B3", "https://zh.wikipedia.org/wiki/%E8%AF%AD%E9%9F%B3", true},
+		{"zh.wikipedia.org/wiki/语音", "https://zh.wikipedia.org/wiki/%E8%AF%AD%E9%9F%B3", true},
+		{"docs.example.com/My%20Notes/*", "https://docs.example.com/My%20Notes/plan", true},
 	} {
 		a, _ := ParseAddress(tc.url)
 		if got := MatchPattern(tc.pattern, a); got != tc.want {

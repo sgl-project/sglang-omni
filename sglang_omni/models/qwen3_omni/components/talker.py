@@ -12,11 +12,11 @@ from sglang.kernels.fused_op import get_fused_op_backend
 from sglang.kernels.spec import KernelBackend
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.utils.common import add_prefix
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.model_executor.runner_utils.capture_mode import get_is_capture_mode
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.runtime_context import get_context, get_schedule
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.utils import async_h2d
 from torch import nn
@@ -1648,32 +1648,16 @@ class Qwen3OmniTalker(nn.Module):
 
     def build_static_sampling_info(self, batch_size: int) -> SamplingBatchInfo:
         return SamplingBatchInfo(
+            vocab_size=self.config.text_config.vocab_size,
+            device=current_platform.device_type,
             temperatures=self.sampling_temperatures[:batch_size],
             top_ps=self.sampling_top_ps[:batch_size],
             top_ks=self.sampling_top_ks[:batch_size],
             min_ps=self.sampling_min_ps[:batch_size],
+            sampling_seeds=self.sampling_seeds[:batch_size],
             # Keep sampler control flow static during graph capture while
             # preserving SGLang's actual sampling kernel semantics.
-            is_all_greedy=False,
-            # A required field. Only the dspark speculative
-            # verify path reads it (the regular sampler branches on
-            # is_all_greedy alone), and this scheduler refuses speculative
-            # decoding, so False is inert here -- it also matches what upstream
-            # itself passes for the equivalent static, capture-time info in
-            # eagle_draft_cuda_graph_runner.
-            is_any_greedy=False,
-            need_top_p_sampling=True,
-            need_top_k_sampling=True,
-            need_min_p_sampling=False,
-            vocab_size=self.config.text_config.vocab_size,
-            grammars=[],
-            penalizer_orchestrator=None,
-            has_custom_logit_processor=False,
-            custom_params=None,
-            custom_logit_processor=None,
-            sampling_seed=self.sampling_seeds[:batch_size],
-            device=current_platform.device_type,
-            logit_bias=None,
+            facts=SamplingFacts(need_top_p=True, need_top_k=True, seeded=True),
         )
 
     def extend_last_index(
@@ -2245,6 +2229,10 @@ class Qwen3OmniTalker(nn.Module):
             )
         )
 
+    @staticmethod
+    def is_unused_checkpoint_weight(name: str) -> bool:
+        return name.startswith(("thinker.", "code2wav."))
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load weights from HuggingFace checkpoint."""
         from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
@@ -2274,10 +2262,10 @@ class Qwen3OmniTalker(nn.Module):
 
         for name, loaded_weight in weights:
             # Support both monolithic (talker.xxx) and split (xxx) checkpoints
-            if name.startswith("talker."):
-                name = name[len("talker.") :]
-            elif "." in name and name.split(".")[0] in ("thinker", "code2wav"):
+            if self.is_unused_checkpoint_weight(name):
                 continue
+            elif name.startswith("talker."):
+                name = name[len("talker.") :]
             else:
                 pass
 

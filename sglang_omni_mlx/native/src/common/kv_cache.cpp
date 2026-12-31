@@ -103,6 +103,18 @@ void KVCache::Trim(int token_count) {
   offset_ -= token_count;
 }
 
+void KVCache::DropOldest(int token_count) {
+  assert(window_size_ < 0);
+  assert(token_count <= offset_);
+  if (token_count > 0) {
+    const mx::Shape start = {0, 0, token_count, 0};
+    keys_ = mx::slice(*keys_, start, keys_->shape());
+    values_ = mx::slice(*values_, start, values_->shape());
+    offset_ -= token_count;
+  } else {
+  }
+}
+
 std::pair<mx::array, mx::array> KVCache::Filled() const {
   assert(keys_.has_value());
   if (window_size_ > 0) {

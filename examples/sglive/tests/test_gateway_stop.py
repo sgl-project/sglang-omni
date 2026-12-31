@@ -513,7 +513,9 @@ class GatewayStopTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(typed.done())
             self.resume.set()
             while gateway.pending:
-                await asyncio.wait_for(gateway.pending, timeout=5)
+                # The next words may cancel a request that has acted and is only cleaning up.
+                done, _ = await asyncio.wait([gateway.pending], timeout=5)
+                self.assertTrue(done)
         return [call.args[0] for call in gateway.broadcast.await_args_list]
 
     async def test_a_sound_does_not_interrupt_a_routing_text(self) -> None:
@@ -1561,6 +1563,9 @@ def test_stop_phrases_stop_the_agent() -> None:
         "stop it please",
         "Stop now, please.",
         "Stop it, stop it!",
+        # "Wait" leads a stop as 等等 does in Chinese.
+        "Wait, stop!",
+        "Wait wait, stop it.",
         "Keep going. Stop it.",
         "Don't. Stop it.",
         "Don't. Stop now.",
@@ -1593,6 +1598,8 @@ def test_stop_phrases_stop_the_agent() -> None:
         "输入停一下",
         "停。改搜 vLLM。",
         "等一下。先打开设置。",
+        "Wait, stop the music",
+        "Wait.",
         "Stop. Open Safari instead.",
         "对，继续",
         "好的，别停",

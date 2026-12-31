@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import math
+from array import array
 from dataclasses import dataclass
 from typing import TypedDict
 
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.personaplex.architecture import (
@@ -155,7 +156,8 @@ class LMInputs(TypedDict, total=False):
     """The model runner's state for one request, or for every unit of one session.
 
     timeline through pending_frames are set when the request is built, and
-    num_samples for an offline request; the runner adds the rest.
+    num_samples for an offline request; silences_agent for each session unit; the
+    runner adds the rest.
     """
 
     timeline: Timeline
@@ -164,6 +166,7 @@ class LMInputs(TypedDict, total=False):
     frames: list[torch.Tensor]
     pending_frames: list[torch.Tensor]
     num_samples: int
+    silences_agent: bool
     decode_feedback: DecodeFeedback
     prefill_forced: torch.Tensor
     audio_generator: torch.Generator
@@ -281,7 +284,7 @@ def build_lm_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=input_ids,
+        origin_input_ids=array("q", input_ids),
         sampling_params=lm_sampling_params(
             sampling, max_new_tokens=timeline.num_frames, vocab_size=vocab_size
         ),

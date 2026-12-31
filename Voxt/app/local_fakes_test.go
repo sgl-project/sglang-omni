@@ -201,6 +201,7 @@ func (f *fakeChat) requests() []map[string]any {
 type fakeTranscriptions struct {
 	mu    sync.Mutex
 	text  string
+	err   error
 	calls int
 	size  int
 }
@@ -212,7 +213,7 @@ func (f *fakeTranscriptions) Transcribe(_ context.Context, req asr.FileRequest) 
 	defer f.mu.Unlock()
 	f.calls++
 	f.size = len(req.Audio)
-	return asr.Result{Text: f.text, Model: fakeASRModel.ID}, nil
+	return asr.Result{Text: f.text, Model: fakeASRModel.ID}, f.err
 }
 
 func (f *fakeTranscriptions) setText(text string) {

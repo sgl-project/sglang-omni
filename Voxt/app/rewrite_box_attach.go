@@ -1,8 +1,10 @@
 package main
 
-// Pictures pasted into or dropped on the Ask card.
+// Pictures and files copied, then pasted into the Ask card.
 
 import (
+	"context"
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,116 +13,94 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/imgconv"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/macx"
 )
 
-// boxClipboardImages are the clipboard's picture formats the helper reads
-// (clipboard.image: PNG, JPEG, HEIC, TIFF, WebP; MyGo lists TIFF as PNG).
-var boxClipboardImages = []transfer.Format{transfer.PNG, "image/jpeg", "image/heic", "image/webp"}
+// boxClipboardImages are the clipboard's picture formats, those the model
+// takes as they are first; MyGo lists TIFF and bitmaps as PNG.
+var boxClipboardImages = []transfer.Format{"image/jpeg", "image/heic", "image/webp", transfer.PNG}
 
-// boxImageFileExtensions are the copied files the helper turns into a
-// picture (an image type ImageIO decodes).
-var boxImageFileExtensions = []string{".png", ".jpg", ".jpeg", ".heic", ".heif", ".tif", ".tiff", ".gif", ".webp", ".bmp"}
+// The files the card takes, by their extensions.
+var (
+	boxImageFileExtensions = []string{"png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp"}
+	boxTextFileExtensions  = boxTextFiles(macx.ReadsPDF)
+)
 
-// boxCopiedImageFile says whether the clipboard's first copied file is a
-// picture: the helper reads only that one.
-func boxCopiedImageFile(svc uiServices) bool {
-	paths, err := svc.ReadClipboardData(transfer.FileList).Files()
-	return err == nil && len(paths) > 0 && slices.Contains(boxImageFileExtensions, strings.ToLower(filepath.Ext(paths[0])))
+func boxTextFiles(pdf bool) []string {
+	if pdf {
+		return []string{"pdf", "txt", "md"}
+	}
+	return []string{"txt", "md"}
 }
 
-// boxPaste is ⌘V in the box: a picture on the clipboard goes into the
-// box. An image file copied in Finder is the picture although Finder
-// also puts its name there as text (the helper reads the file, HEIC
-// too); any other text wins, as with the copied-image setting (a copied
-// spreadsheet range or styled text brings a picture of itself along).
-// Text pastes as ever. It reports whether the key was taken.
+func boxFileExtension(path string) string {
+	return strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+}
+
+func boxIsPicture(path string) bool {
+	return slices.Contains(boxImageFileExtensions, boxFileExtension(path))
+}
+
+// boxCopiedFiles are the files on the clipboard that the card takes.
+func boxCopiedFiles(svc uiServices) []string {
+	paths, _ := svc.ReadClipboardData(transfer.FileList).Files() // none when it cannot be read
+	return slices.DeleteFunc(paths, func(path string) bool {
+		return !boxIsPicture(path) && !slices.Contains(boxTextFileExtensions, boxFileExtension(path))
+	})
+}
+
+// boxPaste is ⌘V in the box: pictures and files on the clipboard go into
+// the box. Files copied in Finder are the files although Finder also puts
+// their names there as text; any other text wins, as with the copied-image
+// setting (a copied spreadsheet range or styled text brings a picture of
+// itself along). Text pastes as ever. It reports whether the key was taken.
 func (a *app) boxPaste(svc uiServices) bool {
 	formats := svc.ClipboardFormats()
 	has := func(f transfer.Format) bool { return slices.Contains(formats, f) }
 	switch {
 	case has(transfer.FileList):
-		if !boxCopiedImageFile(svc) {
-			return false // another file: its name pastes
-		}
+		paths := boxCopiedFiles(svc)
+		a.boxAddFiles(paths, false)
+		return len(paths) > 0 // else only files it cannot take: their names paste
 	case has(transfer.Text), !slices.ContainsFunc(boxClipboardImages, has):
 		return false
 	}
-	switch {
-	case a.boxImageBlocked():
-		return true
-	case len(a.box.images)+a.boxPending >= boxMaxImages:
-		a.box.limit = true
-		a.boxSync()
-		return true
-	default:
-		gen := a.boxGen
-		seq := a.boxReserve()
-		helperCall(a, proto.MethodClipboardImage, proto.ClipboardImageParams{}, 3*time.Second, func(res proto.ClipboardImageResult, err error) {
-			errText := ""
-			switch {
-			case err != nil:
-				res.JPEG, errText = nil, i18n.T("This image could not be read.")
-			case res.TooLarge || len(res.JPEG) > imgconv.MaxFileBytes:
-				res.JPEG, errText = nil, i18n.T("This image is too large.")
-			case len(res.JPEG) == 0:
-				errText = i18n.T("This image could not be read.")
-			}
-			a.boxConverted(gen, seq, res.JPEG, errText, i18n.T("Clipboard"))
-		})
-		return true
-	}
-}
-
-// The sent turn owns the thumbnails until the reply finishes.
-func (a *app) boxImageBlocked() bool {
-	if !a.boxSent() && !(a.box.typedFollowUp && a.boxSessionID() != "") {
-		return false
-	}
-	a.box.err = i18n.T("Wait for the reply to finish before adding an image.")
-	a.boxSync()
+	a.boxPastePicture(svc, false)
 	return true
 }
 
-// boxDrop takes picture files dropped on the box.
-func (a *app) boxDrop(files []string) {
-	if !a.box.open || len(files) == 0 || a.boxImageBlocked() {
-		return
-	}
-	remaining := max(0, boxMaxImages-len(a.box.images)-a.boxPending)
-	rejected := len(files) > remaining
-	files = files[:min(len(files), remaining)]
-	if len(files) == 0 {
-		if rejected {
-			a.box.limit = true
-			a.boxSync()
+// boxPastePicture takes the clipboard's picture; copied: as the card opens.
+func (a *app) boxPastePicture(svc uiServices, copied bool) {
+	in := boxInput{Source: i18n.T("Clipboard"), Copied: copied, helper: a.boxHelperPicture}
+	formats := svc.ClipboardFormats()
+	for _, format := range boxClipboardImages {
+		if !slices.Contains(formats, format) {
+			continue
 		}
-		return
-	}
-	gen := a.boxGen
-	seqs := make([]int, len(files))
-	for i := range files {
-		seqs[i] = a.boxReserve()
-	}
-	a.async(func() {
-		for i, f := range files {
-			jpeg, err := imgconv.JPEGFile(f)
-			seq := seqs[i]
-			a.post(func() {
-				errText := ""
-				if err != nil {
-					errText, jpeg = i18n.T("This image could not be read; paste it (%s) instead.", i18n.Keys("⌘V")), nil
-				}
-				a.boxConverted(gen, seq, jpeg, errText, filepath.Base(f))
-			})
+		// One by one: a format that cannot be read fails all that are asked for.
+		if data, err := svc.ReadClipboardData(format).Read(format); err == nil && len(data) > 0 {
+			in.Data = data
+			break
 		}
-		if rejected {
-			a.post(func() {
-				if gen == a.boxGen {
-					a.box.limit = true
-					a.boxSync()
-				}
-			})
-		}
-	})
+	}
+	if len(in.Data) == 0 {
+		in.Data = boxReadPasteboard()
+	}
+	a.boxTake([]boxInput{in})
 }
+
+// boxHelperPicture reads the clipboard's picture through the helper, for what
+// the app cannot read itself, on Windows also one over MyGo's 64 MB. The
+// helper makes it as small as its answer has to be.
+func (a *app) boxHelperPicture(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var picture proto.ClipboardImageResult
+	raw, err := a.host.sup.Call(ctx, "", proto.MethodClipboardImage, proto.ClipboardImageParams{MaxSide: boxAnySide}, nil)
+	if err == nil {
+		err = json.Unmarshal(raw, &picture)
+	}
+	return picture.JPEG, err
+}
+
+const boxAnySide = 1 << 20 // no smaller than the helper needs
