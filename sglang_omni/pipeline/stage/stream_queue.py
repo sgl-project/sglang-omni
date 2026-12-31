@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from dataclasses import dataclass
+
+from sglang_omni.scheduling.stream_ingress_budget import (
+    StreamIngressByteBudget,
+    StreamIngressStats,
+    StreamPayloadBytes,
+    measure_stream_item_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,8 +50,18 @@ class StreamQueue:
         sq.close("req-1")             # cleanup
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        max_host_bytes: int | None = None,
+        max_device_bytes: int | None = None,
+    ) -> None:
         self.queues: dict[str, asyncio.Queue[StreamItem | StreamSignal]] = {}
+        self.item_bytes: dict[str, deque[StreamPayloadBytes]] = {}
+        self.ingress_budget = StreamIngressByteBudget(
+            max_host_bytes=max_host_bytes,
+            max_device_bytes=max_device_bytes,
+        )
         self.closed: set[str] = set()  # track closed request IDs for abort race
 
     def open(self, request_id: str) -> None:
@@ -52,11 +70,18 @@ class StreamQueue:
             self.queues[request_id] = (
                 asyncio.Queue()
             )  # unbounded; backpressure at sender
+            self.item_bytes[request_id] = deque()
         else:
             pass
 
     def has(self, request_id: str) -> bool:
         return request_id in self.queues
+
+    def stats(self) -> StreamIngressStats:
+        return self.ingress_budget.snapshot()
+
+    def is_over_budget(self) -> bool:
+        return self.ingress_budget.is_over_budget()
 
     def put(self, request_id: str, item: StreamItem) -> None:
         queue = self.queues.get(request_id)
@@ -66,6 +91,9 @@ class StreamQueue:
             return
         else:
             pass
+        payload_bytes = measure_stream_item_bytes(item)
+        self.item_bytes.setdefault(request_id, deque()).append(payload_bytes)
+        self.ingress_budget.record(request_id, payload_bytes)
         queue.put_nowait(item)
 
     def put_done(self, request_id: str, from_stage: str | None = None) -> None:
@@ -110,8 +138,8 @@ class StreamQueue:
                 pass
             return None
         else:
-            pass
-        return item
+            self.release_dequeued_item_bytes(request_id)
+            return item
 
     async def get_with_source(self, request_id: str) -> StreamItem | StreamSignal:
         """Get next item or signal while preserving the upstream stage info."""
@@ -129,10 +157,24 @@ class StreamQueue:
             item = queue.get_nowait()
         except asyncio.QueueEmpty:
             item = await queue.get()
+        if isinstance(item, StreamItem):
+            self.release_dequeued_item_bytes(request_id)
+        else:
+            pass
         return item
+
+    def release_dequeued_item_bytes(self, request_id: str) -> None:
+        sizes = self.item_bytes.get(request_id)
+        if sizes:
+            released = sizes.popleft()
+            self.ingress_budget.release_chunks(request_id, released, chunk_count=1)
+        else:
+            pass
 
     def close(self, request_id: str) -> None:
         q = self.queues.pop(request_id, None)
+        self.item_bytes.pop(request_id, None)
+        self.ingress_budget.release_request(request_id)
         self.closed.add(request_id)
         # Cap _closed size to prevent unbounded growth
         if len(self.closed) > 10000:
