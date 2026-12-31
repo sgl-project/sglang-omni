@@ -65,6 +65,16 @@ func (f *fake) records(event string) []omnitest.Record {
 	return omnitest.Of(omnitest.Records(f.log), event)
 }
 
+// waitRecords is records once there are n: a fake server notes a request
+// after it has answered, so the client can be done first.
+func (f *fake) waitRecords(event string, n int) []omnitest.Record {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if got := f.records(event); len(got) >= n || time.Now().After(deadline) {
+			return got
+		}
+	}
+}
+
 func (f *fake) asr(t *testing.T, id string) *ASR {
 	t.Helper()
 	a, err := NewASR(f.rt, id, f.model(id))

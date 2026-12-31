@@ -71,9 +71,13 @@ func transcribeCLI(args []string, stdout, stderr io.Writer, socket string, decod
 	}
 	total := time.Duration(len(pcm)/2) * time.Second / asr.SampleRate
 	var segs []fileasr.Segment
-	shown := false
+	shown, done := false, time.Duration(0)
+	// Only forward: with --speakers the segments come after the work is done.
 	progress := func(at time.Duration) {
-		shown = true
+		if shown && at < done {
+			return
+		}
+		shown, done = true, at
 		fmt.Fprintf(stderr, "\r%s of %s", hms(at), hms(total))
 	}
 	each := func(s fileasr.Segment) error {

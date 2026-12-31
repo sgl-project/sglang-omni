@@ -47,7 +47,7 @@ Tasks: what is said later goes to the same conversation	same	Vocode runs on Wind
 Tasks: Stop, and Continue	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet; resuming a task that named Safari, Firefox or my Chrome stays in Voxt’s browser
 Tasks: stop one background service and keep talking	same	Windows tracks a task’s services in a job object where the Mac uses a POSIX session; the harness service tests pass on Windows
 Tasks: the task folder backup is opt-in	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
-Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	differs	The file tools keep the same rules and refuse private folders (keys, credentials, mail, browser profiles; junctions followed), and a read outside the task folder asks. PowerShell commands run in DeepSeek’s Windows sandbox, which keeps their writes in the task folder but takes no list of private folders, so a command can read them
+Tasks: file permission presets, refusal, single-file and same-folder grants, revocation within one turn	differs	The file tools keep the same rules and refuse private folders (keys, credentials, mail, browser profiles; junctions followed), and a read outside the task folder asks. PowerShell commands run in DeepSeek’s Windows sandbox, which keeps their writes in the task folder but takes no list of private folders: a command that names a place outside the task folder (a drive or share path, .., ~, $HOME, an environment variable, a registry drive) asks first, as a Mac command would be refused. The check reads the command’s text, so it is a prompt, not a sandbox
 Tasks: with Automatic on, a request is shown whole	same	Vocode runs on Windows since 12-29 (same code as the Mac; its app tests pass on Windows); not tried by hand there yet
 Tasks: computer access is opt-in and missing Mac permissions are checked together	differs	Opt-in as on a Mac; Windows asks no permission to read or control apps, so there are no permission rows: Voxt only checks that DeepSeek signed its UI Automation helper. Apps are chosen by an id from a find step or by their program, one window at a time
 Tasks: Apple Mail accessibility reads can reuse explicit approval within a turn	differs	Windows has no Apple Mail; every app read asks once per step, Outlook included
@@ -67,7 +67,7 @@ Meeting detection	differs	The card sits at the bottom right above the taskbar, w
 Meeting permissions	unchecked
 Meeting system audio	unchecked
 Meeting recordings line up	unchecked
-Kept meeting recordings become M4A	differs	Media Foundation now encodes AAC and decodes M4A on Windows (macx, from #7052), and its tests pass, but no kept recording has been checked on the real app yet: differs until it is
+Kept meeting recordings become M4A	same	Media Foundation encodes AAC on Windows (macx, from #7052): checked 12-30, a kept test meeting became mic.m4a and system.m4a, and M4A files decode for playback and transcription
 History	same	Shared code; TestHistoryAllTab passes on Windows
 Reopen a card from the menu bar, history for other programs	same	Shared code; TestHistoryAccessReopens passes on Windows
 Local speech models	same	Qwen3-ASR and Whisper Large v3 run on CUDA (joint test 12-29)

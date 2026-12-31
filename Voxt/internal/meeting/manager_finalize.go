@@ -51,6 +51,9 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	retry := mt.Status != store.MeetingDone
 	if retry { // the lines its failed pass had from the recording
 		cfg.livePieces = m.piecesFor(id)
+		// Speakers labelled as they spoke stay, as in the pass that failed;
+		// a pass that labels them after the meeting does it again.
+		cfg.preserveLiveSpeakers = cfg.Settings().LiveSpeakers
 	}
 	mt.Status = store.MeetingFinishing
 	if err := cfg.Store.UpdateMeeting(ctx, mt); err != nil {
@@ -68,6 +71,7 @@ func (m *Manager) Reprocess(ctx context.Context, id string) error {
 	m.mu.Unlock()
 	m.notify(s) // an earlier meeting's page shows the pass too (Finishing)
 	err = FinalizePass(ctx, cfg, mt, m.finalizeProgress(id))
+	cfg.logFailedPass(err)
 	m.mu.Lock()
 	current = m.id == id
 	if current && err != nil {
@@ -124,6 +128,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
 	cfg.keepLive = (cfg.LiveOnly != nil && cfg.LiveOnly()) || streamOnlyLive(ctx, cfg, mt)
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
+	cfg.logFailedPass(err)
 	// A failed pass keeps the pieces: Continue processing takes their lines
 	// again instead of recognising the whole track (Reprocess).
 	// shortcut: they stay in memory until that rerun succeeds, text only;
@@ -311,5 +316,13 @@ func (m *Manager) correctAndSummarize(ctx context.Context, id string) {
 func (m *Manager) warn(msg string) {
 	if m.cfg.Warn != nil {
 		m.cfg.Warn(msg)
+	}
+}
+
+// logFailedPass says why a final pass stopped: the meeting only shows
+// that it did not finish.
+func (c Config) logFailedPass(err error) {
+	if err != nil && c.Log != nil {
+		c.Log("final pass stopped: " + err.Error())
 	}
 }

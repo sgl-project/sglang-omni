@@ -180,7 +180,7 @@ func meetingProgress(c *ui.Context, state *meetingDetailViewState, actions meeti
 				ui.Icon(c, icons.DangerTriangle.Linear).Size(px(t, 16), px(t, 16)).TextColor(tok(t).Warning).Shrink(0)
 				rowText(c).Grow(1).Gap(px(t, 2)).Children(func() {
 					ui.Text(c, i18n.T("This meeting didn’t finish"))
-					caption(c, i18n.T("Voxt quit while recording. The end of the transcript and the summary are missing"))
+					caption(c, i18n.T("Voxt quit while recording, or could not finish processing it. The end of the transcript and the summary are missing"))
 				})
 				if primaryButton(c.Key("mt-continue"), i18n.T("Continue processing")).Shrink(0).Clicked() {
 					actions.continueMeeting(state.ID)

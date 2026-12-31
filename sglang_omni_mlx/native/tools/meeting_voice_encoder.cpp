@@ -23,8 +23,7 @@ int main() {
   const int input = _fileno(stdin);
   const int output = _fileno(stdout);
   if (input < 0 || output < 0 || _isatty(input) || _isatty(output) ||
-      _setmode(input, _O_BINARY) == -1 ||
-      _setmode(output, _O_BINARY) == -1) {
+      _setmode(input, _O_BINARY) == -1 || _setmode(output, _O_BINARY) == -1) {
     return 2;
   }
 #else

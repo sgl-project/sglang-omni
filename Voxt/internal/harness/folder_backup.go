@@ -148,6 +148,10 @@ func removePartialBackup(path string, before time.Time) error {
 	if err != nil || !os.SameFile(current, named) {
 		return err
 	}
+	// Windows removes no file that is open, this one included.
+	if err := f.Close(); err != nil {
+		return err
+	}
 	return os.Remove(path)
 }
 

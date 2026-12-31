@@ -63,7 +63,7 @@ func TestSpeakersStream(t *testing.T) {
 	if len(launches) != 1 || launches[0].Binary != "sortformer_server" || !slices.Contains(launches[0].Args, "sortformer") {
 		t.Fatalf("launches %+v", launches)
 	}
-	streams := f.records("diarization-stream")
+	streams := f.waitRecords("diarization-stream", 2)
 	if len(streams) != 2 || streams[0].Samples != speakerWarmFeeds*feed || streams[1].Samples != 2*feed {
 		t.Fatalf("streams %+v, want the warm-up's %d feeds and two of %d samples", streams, speakerWarmFeeds, feed)
 	}

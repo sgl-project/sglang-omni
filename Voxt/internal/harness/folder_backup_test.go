@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -218,21 +219,24 @@ func TestBackupCleansOldPartials(t *testing.T) {
 	if err := tryLock(f); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(dest, ".partial-789")
-	if err := symlink(t, active, link); err != nil {
-		t.Fatal(err)
+	// A link to a file needs Developer Mode on Windows: test the rest without it.
+	var links []string
+	if link := filepath.Join(dest, ".partial-789"); os.Symlink(active, link) == nil {
+		links = append(links, link)
+	} else if runtime.GOOS != "windows" {
+		t.Fatal("cannot make a link")
 	}
 	previous := makeFile("prior.zip", header, old)
 	hard := filepath.Join(dest, ".partial-333")
 	if err := os.Link(previous, hard); err != nil {
 		t.Fatal(err)
 	}
-	keep := []string{
-		active, link, previous, hard,
+	keep := append([]string{
+		active, previous, hard,
 		makeFile(".partial-111", header, time.Now()),
 		makeFile(".partial-222", "notes", old),
 		makeFile(".partial-notes", header, old),
-	}
+	}, links...)
 	if err := s.saveFolder(dest); err != nil {
 		t.Fatal(err)
 	}

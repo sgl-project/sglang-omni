@@ -269,3 +269,30 @@ test('a call may see whether a parent folder has .git, and nothing else outside 
     assert.throws(() => fs.stat({ path: marker }), /outside/);
   });
 });
+
+test('Windows commands that name a place outside the task folder ask first', { skip: process.platform !== 'win32' }, async t => {
+  let answer = 'allowed-once';
+  const { call, gate, prompts, other } = fixture(t, () => answer);
+  const work = dirname(other) + '\\workspace';
+  const exec = command => ({ ...call(''), name: 'pwsh', arguments: { command } });
+  for (const command of [
+    `Get-Content '${other}'`, `Get-ChildItem ${dirname(other)}`, 'Get-Content ~\\.ssh\\id_rsa', 'Get-Content $HOME\\.aws\\credentials',
+    'Get-ChildItem $env:APPDATA', 'type %USERPROFILE%\\notes.txt', 'Get-Content ..\\workspace-other', 'Set-Location ..',
+    'Get-ChildItem \\\\server\\share', 'Get-ChildItem HKCU:\\Software', 'Get-ChildItem env:', '[Environment]::GetFolderPath("Desktop")',
+  ]) {
+    assert.equal((await gate(exec(command))).kind, 'allow', command);
+    assert.equal(prompts.pop()?.reason, 'voxt-outside-command', command);
+  }
+  for (const command of [
+    'Get-ChildItem', 'Get-Content notes.txt', `Get-Content '${work}\\notes.txt'`, 'Set-Content made.txt ok',
+    'Invoke-WebRequest https://example.com/a.txt -OutFile a.txt', 'Get-Content .\\sub\\..\\notes.txt',
+  ]) {
+    assert.equal((await gate(exec(command))).kind, 'allow', command);
+    assert.equal(prompts.length, 0, command);
+  }
+  answer = 'denied';
+  assert.equal((await gate(exec(`Get-Content '${other}'`))).kind, 'deny');
+  // The SDK asks about it already: Voxt asks no second time.
+  assert.equal((await gate(exec(`Get-Content '${other}'`), 'ask')).kind, 'ask');
+  assert.equal(prompts.length, 1);
+});

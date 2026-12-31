@@ -32,13 +32,18 @@ const (
 var procRegisterClipboardFormat = user32.NewProc("RegisterClipboardFormatW")
 
 // clipboardImage is the clipboard's picture as JPEG bytes (nil when it
-// holds none): DIB, PNG, or a copied image file (PNG or JPEG only).
+// holds none): DIB, PNG, or a copied image file (PNG or JPEG only). Text
+// beside a picture is the copy: a spreadsheet range or styled text brings a
+// picture of itself (proto.ClipboardImageResult).
 func clipboardImage(maxSide int) ([]byte, error) {
 	release, err := openClipboard()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	if text, _, _ := procIsClipboardFormatAvailable.Call(clipboardUnicodeText); text != 0 {
+		return nil, nil
+	}
 
 	for _, format := range []uintptr{clipboardDIBV5, clipboardDIB} {
 		available, _, _ := procIsClipboardFormatAvailable.Call(format)

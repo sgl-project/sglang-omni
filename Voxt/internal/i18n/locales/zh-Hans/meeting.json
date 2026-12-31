@@ -185,7 +185,7 @@
   "This meeting didn’t finish": "这场会议没有完成",
   "Voice memo at %s": "%s 的语音备忘",
   "Voxt is set not to keep a history": "Voxt 已设为不保留历史记录",
-  "Voxt quit while recording. The end of the transcript and the summary are missing": "Voxt 在录制时退出了。缺少转录的结尾和总结",
+  "Voxt quit while recording, or could not finish processing it. The end of the transcript and the summary are missing": "Voxt 在录制时退出了，或无法处理完这场会议。缺少转录的结尾和总结",
   "Voxt won’t offer to record calls": "Voxt 不会再提示录制通话",
   "Writing the summary": "正在写总结",
   "a button\u0004Record": "录制",

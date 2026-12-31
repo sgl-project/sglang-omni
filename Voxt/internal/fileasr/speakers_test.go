@@ -84,7 +84,8 @@ func TestSpeakersKeepTheirNumbersAcrossParts(t *testing.T) {
 	if len(got) == 3 && (got[2].Start < 119*time.Second || got[2].Start > 123*time.Second) {
 		t.Errorf("the second part's segment starts at %v", got[2].Start)
 	}
-	if len(progress) < 3 || progress[0] != 0 || progress[1] != 0.5 || progress[len(progress)-1] != 1 {
+	// By audio: the first part's share of the speech, then done.
+	if len(progress) != 3 || progress[0] != 0 || progress[1] <= 0 || progress[1] >= 1 || progress[2] != 1 {
 		t.Errorf("progress %v", progress)
 	}
 }

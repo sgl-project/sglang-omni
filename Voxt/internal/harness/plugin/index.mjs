@@ -91,7 +91,71 @@ export function protect(ctx, roots, cwd, pluginDir) {
       return { path, version: [info.dev, info.ino, info.ctimeNs].join(':') };
     } catch { return; }
   }
+  // The file tools that change a file. The SDK looks at the file first.
+  const writes = new Set(['write', 'edit']);
+  // askOnce asks the user about this one call through Voxt: undefined when
+  // allowed, else what the call gets instead.
+  async function askOnce(scope, exec, reason) {
+    const { signal, agent, callId } = exec;
+    if (signal.aborted) return { kind: 'cancel' };
+    let cancel;
+    const interrupted = new Promise(resolve => {
+      cancel = () => resolve('cancelled');
+      signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+      const approval = ctx.waterfall(scope, 'approval/request', {
+        agent, signal, callId, toolName: exec.name, reason,
+      }, () => Promise.resolve('unavailable'));
+      const result = await Promise.race([approval, interrupted]);
+      if (signal.aborted) return { kind: 'cancel' };
+      if (result !== 'allowed-once') return { kind: 'deny', reason: 'Access declined. Stop.' };
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+  // namesOutside reports a PowerShell command that names a place outside
+  // the task folder: a path on a drive or a share, .. out of the folder,
+  // the home folder or an environment variable, or a provider drive. It
+  // reads the text only, so it is a prompt for the user, not a sandbox.
+  const namesOutside = command => {
+    if (/(^|[\s'"(=,;|])~(?=$|[\s'"\\/])|\$home\b|\$\{?env:|%[a-z_][\w()]*%|\[(system\.)?environment\]|\b(hkcu|hklm|hkcr|hku|hkcc|env|registry|cert|variable|wsman):/i.test(command)) return true;
+    for (const [, single, double, bare] of command.matchAll(/'([^']*)'|"([^"]*)"|([^\s'"]+)/g)) {
+      const word = single ?? double ?? bare;
+      if (/^\\\\[^\\]/.test(word) || /(^|[\\/])\.\.($|[\\/])/.test(word) && !inside(resolve(workspace, word.replace(/[;,|)]+$/, '')))) return true;
+      const drive = word.match(/(?<![a-z0-9])[a-z]:[\\/].*/i);
+      if (drive && !inside(resolve(drive[0].replace(/[;,|)]+$/, '')))) return true;
+    }
+    return false;
+  };
   ctx.on('tools/pre-execute', async function (exec, next) {
+    if (writes.has(exec.name)) {
+      let path;
+      try {
+        path = checkPath(fs.processPath(await fs.resolve(exec.arguments.file_path, { signal: exec.signal })));
+      } catch {
+        return { kind: 'deny', reason: 'File unavailable to tasks.' };
+      }
+      const gate = await next();
+      // Only a write with sandbox_permissions reaches outside, and the user is
+      // asked about this exact file: then it may look at it, and at nothing else.
+      if (gate.kind !== 'deny' && gate.kind !== 'cancel' && exec.arguments.sandbox_permissions === 'danger-full-access' &&
+          !inside(path) && path === exec.arguments.file_path &&
+          exec.agent && !exec.parent && !exec.agent.session.header.parentSession && exec.callId) {
+        grants.set(exec.token, { path });
+      }
+      return gate;
+    }
+    // Windows' sandbox keeps a command's writes in the task folder but not
+    // its reads: a command that names a place outside asks first (01).
+    if (windows && exec.name === 'pwsh') {
+      const gate = await next();
+      if (gate.kind !== 'allow' || !namesOutside(String(exec.arguments.command ?? ''))) return gate;
+      if (!exec.agent || exec.parent || exec.agent.session.header.parentSession || !exec.callId) {
+        return { kind: 'deny', reason: 'Run commands that reach outside the task folder from the main task.' };
+      }
+      return (await askOnce(this, exec, 'voxt-outside-command')) ?? gate;
+    }
     const tool = exec.name === 'bash' && executable(exec.arguments.command);
     if (!tool && exec.name !== 'read') return next();
     let path;
@@ -112,23 +176,8 @@ export function protect(ctx, roots, cwd, pluginDir) {
     // The unrestricted preset rejects ordinary SDK asks before they
     // reach Voxt. Route through this call's scoped approval channel.
     if (gate.kind === 'allow') {
-      const { signal, agent, callId } = exec;
-      if (signal.aborted) return { kind: 'cancel' };
-      let cancel;
-      const interrupted = new Promise(resolve => {
-        cancel = () => resolve('cancelled');
-        signal.addEventListener('abort', cancel, { once: true });
-      });
-      try {
-        const approval = ctx.waterfall(this, 'approval/request', {
-          agent, signal, callId, toolName: exec.name, reason: tool ? 'voxt-home-tool' : 'voxt-outside-read',
-        }, () => Promise.resolve('unavailable'));
-        const result = await Promise.race([approval, interrupted]);
-        if (signal.aborted) return { kind: 'cancel' };
-        if (result !== 'allowed-once') return { kind: 'deny', reason: 'Access declined. Stop.' };
-      } finally {
-        signal.removeEventListener('abort', cancel);
-      }
+      const refused = await askOnce(this, exec, tool ? 'voxt-home-tool' : 'voxt-outside-read');
+      if (refused) return refused;
     } else if (gate.kind !== 'ask') return { kind: 'deny', reason: 'Access unavailable.' };
     grants.set(exec.token, { path, tool });
     return gate;
@@ -137,7 +186,7 @@ export function protect(ctx, roots, cwd, pluginDir) {
     // This waterfall runs only after the SDK has approved the call.
     const grant = grants.get(exec.token);
     grants.delete(exec.token);
-    return dispatch.run(grant ?? {}, next);
+    return dispatch.run(grant ?? { name: exec.name }, next);
   }, { prepend: true });
   const checkRead = (path, name) => {
     const real = checkPath(path);
@@ -147,7 +196,9 @@ export function protect(ctx, roots, cwd, pluginDir) {
     const parent = dataPath(dirname(real));
     const marker = name === 'stat' && basename(real) === '.git' && same(root + sep).startsWith(same(parent.endsWith(sep) ? parent : parent + sep));
     if (current && !inside(real) && current.path !== real && !marker) {
-      throw Error('Use read and request approval for this file outside the task folder.');
+      throw Error(writes.has(current.name)
+        ? 'Writing outside the task folder needs the user\'s approval: write again with sandbox_permissions "danger-full-access" and a justification.'
+        : 'Use read and request approval for this file outside the task folder.');
     }
   };
   // lstat takes an unresolved path and optional working directory.

@@ -155,6 +155,10 @@ func copyAsUser(t *testing.T) {
 func restoreAndRead(t *testing.T) {
 	desktop := ownDesktop(t)
 	runClipboardRole(t, "copier", desktop, 5*time.Second)
+	// The copy is text with a picture of itself: no picture for Rewrite.
+	if jpeg, err := clipboardImage(0); err != nil || jpeg != nil {
+		t.Fatalf("clipboard.image beside text: %d bytes, %v", len(jpeg), err)
+	}
 	thread, err := startAutomationThread()
 	if err != nil {
 		t.Fatal(err)

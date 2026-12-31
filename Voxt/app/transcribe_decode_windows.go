@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,11 +21,14 @@ func decodeAudio(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not an audio or video file")
 	}
-	if strings.EqualFold(filepath.Ext(path), ".wav") {
-		if data, err := os.ReadFile(path); err == nil {
-			if pcm, rate, ch, err := asr.ReadWAV(data); err == nil {
-				return pcm16Mono(asr.SampleRate, pcm, rate, ch), nil
-			}
+	// Media Foundation reads no AIFF or CAF, and WAV needs no codec.
+	if data, err := os.ReadFile(path); err == nil {
+		pcm, rate, ch, err := asr.ReadPCMFile(path, data)
+		if err == nil {
+			return pcm16Mono(asr.SampleRate, pcm, rate, ch), nil
+		}
+		if ext := strings.ToLower(filepath.Ext(path)); ext != ".wav" && !errors.Is(err, asr.ErrNotPCMFile) {
+			return nil, fmt.Errorf("Voxt reads uncompressed %s files on Windows: %w", strings.TrimPrefix(ext, "."), err)
 		}
 	}
 	pcm, rate, err := macx.ReadAudioFile(path)

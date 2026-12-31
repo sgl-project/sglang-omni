@@ -95,8 +95,9 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 				case tc.name == "outside-plain" && n == 1:
 					streamDispatchFixture(w, n, "write", map[string]string{"file_path": outside, "content": "updated"}, 110)
 				case tc.name == "outside-plain" && n == 2:
-					if !bytes.Contains(body, []byte("sandbox")) {
-						t.Error("the model was not told the write was refused")
+					// Told how to ask, as the sandbox tells it for a command.
+					if !bytes.Contains(body[max(0, bytes.LastIndex(body, []byte(`"role":"tool"`))):], []byte("danger-full-access")) {
+						t.Error("the model was not told how to ask for the write")
 					}
 					streamDispatchFixture(w, n, "", nil, 110)
 				case strings.HasPrefix(tc.name, "read-outside") && n == 1:
@@ -117,10 +118,9 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 				case tc.name != "read-write" && n == 1:
 					streamDispatchFixture(w, n, "write", map[string]string{"file_path": outside, "content": "updated", "sandbox_permissions": "danger-full-access", "justification": "Update one test document."}, 110)
 				case tc.name == "outside-allow" && n == 2:
-					// As on a Mac: the write looks at the file, which the plugin
-					// lets only an approved read do outside the task folder.
-					if !bytes.Contains(body[max(0, bytes.LastIndex(body, []byte(`"role":"tool"`))):], []byte("Use read and request approval")) {
-						t.Error("the model was not told")
+					// The approved write looks at its own file, and only that one.
+					if result := body[max(0, bytes.LastIndex(body, []byte(`"role":"tool"`))):]; bytes.Contains(result, []byte(`"isError":true`)) || bytes.Contains(result, []byte("Error:")) {
+						t.Errorf("the approved write failed: %.400s", result)
 					}
 					streamDispatchFixture(w, n, "", nil, 110)
 				default:
@@ -152,10 +152,13 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 				}
 			}
 			now := wait()
-			if tc.name == "outside-allow" || tc.name == "outside-deny" || strings.HasPrefix(tc.name, "read-outside") {
+			// A command that names a path outside the task folder asks first too.
+			if tc.name == "outside-allow" || tc.name == "outside-deny" || strings.HasPrefix(tc.name, "read-outside") || tc.name == "shell" {
 				tool := "write"
 				if strings.HasPrefix(tc.name, "read-") {
 					tool = "read"
+				} else if tc.name == "shell" {
+					tool = "pwsh"
 				}
 				if len(now.Asks) != 1 || now.Asks[0].Step.Tool != tool {
 					t.Fatalf("missing %s approval in %s", tool, now.State)
@@ -200,7 +203,9 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 			}
 			if tc.name != "read-write" && !strings.HasPrefix(tc.name, "shell") {
 				path = outside
-
+			}
+			if tc.name == "outside-allow" {
+				want = "updated"
 			}
 			if b, err := os.ReadFile(path); err != nil || string(b) != want {
 				t.Errorf("%s: %q, %v", path, b, err)
