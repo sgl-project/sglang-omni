@@ -1,8 +1,8 @@
 package main
 
-// The Ask card stays above the other apps while the user selects text in
-// them, and quotes what they select: a look at the app in front's selection
-// every boxLookEvery, through Accessibility only. An app that shows nothing
+// The Ask card quotes what the user selects in other apps, whether or not
+// they are covering it: a look at the app in front's selection every
+// boxLookEvery, through Accessibility only. An app that shows nothing
 // there (a terminal) is read with a ⌘C once the shortcut ends the question
 // (session.Manager.StopIn), never while the user only selects.
 
