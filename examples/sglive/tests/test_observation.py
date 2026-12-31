@@ -227,7 +227,7 @@ def virtual_clock(monkeypatch):
         ),
         pytest.param("slow-weak", 0.0, 24, 0.20, True, [0, 0.30], id="aged-slow-zero"),
         pytest.param(
-            "higher-pressure", 0.0, 24, 0.20, False, [0.48], id="higher-pressure"
+            "higher-pressure", 0.0, 24, 0.20, False, [0.25], id="higher-pressure"
         ),
     ],
 )
@@ -342,7 +342,7 @@ def test_first_weak_backoff_allows_one_strong_only_probe(
             entered = now()
 
             async def higher_pressure_capture(deadline):
-                assert now() - entered == pytest.approx(0.48)
+                assert now() - entered == pytest.approx(0.25)
                 return strong
 
             assert await pacing.wait(higher_pressure_capture) is strong
@@ -368,7 +368,7 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
         async def quiet_capture(deadline):
             return baseline
 
-        for index, minimum in enumerate((0.12, 0.24, 0.48, 0.96)):
+        for index, minimum in enumerate((0.12, 0.24, 0.25, 0.25)):
             await advance(4)
             pacing.decision("tab", baseline, remaining_steps=24)
             assert not pacing.progress_credit
@@ -396,10 +396,26 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
                 )
 
         assert len(captures) == 4
+        repayment_probes = []
+        first_repayment = True
+
+        async def repayment_capture(deadline):
+            repayment_probes.append(now() - entered)
+            return (
+                changed if first_repayment and len(repayment_probes) == 1 else baseline
+            )
+
         while saved > 0.00001:
             pacing.decision("tab", baseline, remaining_steps=24)
             entered = now()
-            assert await pacing.wait(capture) is None
+            repayment_probes.clear()
+            assert await pacing.wait(repayment_capture) is None
+            assert repayment_probes[0] == pytest.approx(0.25)
+            if first_repayment:
+                assert repayment_probes[1] == pytest.approx(0.35)
+                first_repayment = False
+            else:
+                pass
             payment = min(0.5, saved)
             assert now() - entered == pytest.approx(1.5 + payment)
             saved -= payment
@@ -412,9 +428,32 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
 
         pacing.decision("tab", baseline, remaining_steps=24)
         entered = now()
-        assert await pacing.wait(capture) is None
+        quiet_probes = []
+
+        async def quiet_probe(deadline):
+            quiet_probes.append(now() - entered)
+            return baseline
+
+        assert await pacing.wait(quiet_probe) is None
         assert now() - entered == pytest.approx(1.5)
-        assert len(captures) == 4
+        assert quiet_probes == pytest.approx([0.25, 0.5, 0.75, 1.0, 1.25])
+        assert pacing.pressure == wait.MAX_WAIT_PRESSURE
+        assert pacing.saved_wait_s == pytest.approx(0)
+
+        pacing.action_succeeded(origin=baseline, surface="tab")
+        pacing.decision("tab", baseline, remaining_steps=24)
+        assert not pacing.action_pending and pacing.action_origin is baseline
+        entered = now()
+        change_probes = []
+
+        async def delayed_change(deadline):
+            change_probes.append(now() - entered)
+            return baseline if len(change_probes) == 1 else changed
+
+        assert await pacing.wait(delayed_change) is changed
+        assert change_probes == pytest.approx([0.12, 0.37])
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == pytest.approx(1.13)
 
         pacing.decision("other tab", baseline, remaining_steps=2)
         entered = now()

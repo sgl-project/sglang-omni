@@ -22,6 +22,8 @@ from gateway.executor.screen import (
 WAIT_TIMEOUT_S = 1.5
 WAIT_FIRST_WAKE_S = 0.12
 WAIT_POLL_S = 0.1
+BOUNDED_OBSERVATION_PRESSURE = 2
+BOUNDED_OBSERVATION_POLL_S = 0.25
 # Weak mixed signals need time to settle independently
 # of the polling cadence.
 MIXED_WEAK_COALESCE_S = 0.52
@@ -264,6 +266,22 @@ class WaitPace:
             next_poll = entered + WAIT_FIRST_WAKE_S
         else:
             pass
+        bounded_observation = (
+            post_action_surface is None
+            and release_not_before is None
+            and can_probe
+            and not protect_decision_budget
+            and not self.action_pending
+            and not self.progress_credit
+            and self.pressure >= BOUNDED_OBSERVATION_PRESSURE
+        )
+        if bounded_observation:
+            regular_first_poll = min(
+                regular_first_poll, entered + BOUNDED_OBSERVATION_POLL_S
+            )
+            next_poll = min(next_poll, regular_first_poll)
+        else:
+            pass
         first_poll = next_poll
         observation_age_s = (
             max(0.0, entered - self.observed_at)
@@ -372,6 +390,17 @@ class WaitPace:
                     observed_late_effect = True
                 else:
                     pass
+            if (
+                bounded_observation
+                and sample is not None
+                and change is VisualChange.STRONG
+            ):
+                bounded_observation = False
+            else:
+                pass
+            poll_interval = (
+                BOUNDED_OBSERVATION_POLL_S if bounded_observation else WAIT_POLL_S
+            )
             now = monotonic()
             if accelerated_probe and now + CREDIT_TOLERANCE_S < first_poll:
                 next_poll = first_poll
@@ -379,14 +408,14 @@ class WaitPace:
                 next_poll = (
                     regular_first_poll
                     if now + CREDIT_TOLERANCE_S < regular_first_poll
-                    else now + WAIT_POLL_S
+                    else now + poll_interval
                 )
                 fast_probe_pending = False
             else:
                 next_poll = (
                     regular_first_poll
                     if strong_only and not accelerated_probe
-                    else now + WAIT_POLL_S
+                    else now + poll_interval
                 )
             if now >= deadline:
                 break
