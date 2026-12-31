@@ -1311,6 +1311,7 @@ async def chat_stream_events(
     role_sent = False
     requested_modalities = req.modalities or ["text"]
     finish_reason: str | None = None
+    text_finished = False
     final_usage: UsageResponse | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
 
@@ -1329,10 +1330,13 @@ async def chat_stream_events(
             else:
                 pass
             if chunk.finish_reason is not None:
-                if finish_reason != "tool_calls":
+                if finish_reason != "tool_calls" and (
+                    chunk.modality != "audio" or not text_finished
+                ):
                     finish_reason = chunk.finish_reason
                 else:
                     pass
+                text_finished = text_finished or chunk.modality == "text"
                 if chunk.usage is not None:
                     final_usage = UsageResponse(
                         prompt_tokens=chunk.usage.prompt_tokens or 0,

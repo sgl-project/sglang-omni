@@ -17,7 +17,9 @@ def render_turn(
 ):
     """Convert OpenAI argument strings to template objects without mutating history."""
     if tool_choice not in ("auto", "none"):
-        raise ValueError("Expected auto or none for tool_choice")
+        raise ValueError(
+            "Invalid SherryOmni request: Expected auto or none for tool_choice"
+        )
     else:
         pass
     history = deepcopy(messages)

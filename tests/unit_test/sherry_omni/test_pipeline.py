@@ -11,6 +11,7 @@ from sglang.srt.managers.schedule_batch import FINISH_MATCHED_STR
 from sglang_omni.models.sherry_omni.config import EntryClass
 from sglang_omni.models.sherry_omni.stages import SpeechInputEngine, parse_messages
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.serve.openai_errors import generation_error_status_code
 
 
 class PipelineTest(unittest.TestCase):
@@ -45,8 +46,20 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(messages[0]["content"], [text, {"type": "audio"}])
         self.assertEqual(len(audio[0]), 4000)
         self.assertEqual(source[0]["content"][1]["type"], "input_audio")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as error:
             parse_messages([{"role": "user", "content": [{"type": "audio"}]}])
+        self.assertEqual(generation_error_status_code(error.exception), 400)
+
+    def test_top_level_media_is_rejected_as_a_caller_error(self) -> None:
+        messages = [{"role": "user", "content": "Hello"}]
+        self.assertEqual(
+            parse_messages({"messages": messages, "audios": []}), (messages, [])
+        )
+        for media in ("audios", "images", "videos"):
+            with self.subTest(media=media):
+                with self.assertRaisesRegex(ValueError, "inline input_audio") as error:
+                    parse_messages({"messages": messages, media: ["clip"]})
+                self.assertEqual(generation_error_status_code(error.exception), 400)
 
     def test_colocation(self):
         pipeline = EntryClass(model_path="local")

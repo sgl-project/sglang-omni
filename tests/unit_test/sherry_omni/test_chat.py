@@ -3,11 +3,13 @@ import base64
 import json
 import struct
 import unittest
+from unittest.mock import Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sglang_omni.client.client import Client
+from sglang_omni.models.sherry_omni.decision import render_turn
 from sglang_omni.proto.messages import CompleteMessage
 from sglang_omni.serve.openai_api import register_chat_completions
 
@@ -26,12 +28,20 @@ TOOLS = [
 
 class FixtureCoordinator:
     speech_waveform: bytes = b""
+    text_finish_reason: str = "stop"
+    audio_first: bool = False
 
     async def submit(self, request_id, request):
         self.request = request
+        render_turn(
+            Mock(),
+            request.inputs,
+            request.params.get("tools", []),
+            tool_choice=request.params.get("tool_choice", "auto"),
+        )
         if self.speech_waveform:
             return {
-                "decode": {"text": "Hola", "finish_reason": "stop"},
+                "decode": {"text": "Hola", "finish_reason": self.text_finish_reason},
                 "code2wav": {
                     "modality": "audio",
                     "sample_rate": 24000,
@@ -54,7 +64,8 @@ class FixtureCoordinator:
         }
 
     async def stream(self, request_id, request):
-        for stage, result in (await self.submit(request_id, request)).items():
+        results = list((await self.submit(request_id, request)).items())
+        for stage, result in reversed(results) if self.audio_first else results:
             yield CompleteMessage(request_id, stage, True, result)
 
 
@@ -133,3 +144,41 @@ class ChatTest(unittest.TestCase):
         self.assertFalse(
             any(c["delta"].get("audio") or c["delta"].get("content") for c in choices)
         )
+
+    def test_stream_keeps_text_length_with_audio_in_either_order(self) -> None:
+        self.coordinator.speech_waveform = struct.pack("<ff", 0.5, -0.5)
+        self.coordinator.text_finish_reason = "length"
+        for audio_first in (False, True):
+            with self.subTest(audio_first=audio_first):
+                self.coordinator.audio_first = audio_first
+                response = self.http.post(
+                    "/v1/chat/completions", json=dict(self.body, stream=True)
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                events = [
+                    json.loads(line[6:])
+                    for line in response.text.splitlines()
+                    if line.startswith("data: ") and line != "data: [DONE]"
+                ]
+                self.assertEqual(events[-1]["choices"][0]["finish_reason"], "length")
+                self.assertTrue(
+                    any(event["choices"][0]["delta"].get("audio") for event in events)
+                )
+
+    def test_unsupported_tool_choice_is_a_caller_error(self) -> None:
+        choices = ("required", {"type": "function", "function": {"name": "weather"}})
+        for tool_choice in choices:
+            with self.subTest(tool_choice=tool_choice):
+                body = dict(self.body, tool_choice=tool_choice)
+                response = self.http.post("/v1/chat/completions", json=body)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertIn("auto or none", response.json()["detail"])
+
+                response = self.http.post(
+                    "/v1/chat/completions", json=dict(body, stream=True)
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                first_event = json.loads(response.text.splitlines()[0][6:])
+                self.assertEqual(first_event["error"]["type"], "invalid_request_error")
+                self.assertEqual(first_event["error"]["code"], 400)
+                self.assertIn("data: [DONE]", response.text)

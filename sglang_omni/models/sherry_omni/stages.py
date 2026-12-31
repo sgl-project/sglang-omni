@@ -23,6 +23,15 @@ from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 
 
 def parse_messages(inputs):
+    if isinstance(inputs, dict) and any(
+        inputs.get(media) for media in ("audios", "images", "videos")
+    ):
+        raise ValueError(
+            "Invalid SherryOmni request: Use inline input_audio for audio; "
+            "images and videos are not supported."
+        )
+    else:
+        pass
     messages = deepcopy(inputs["messages"] if isinstance(inputs, dict) else inputs)
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
@@ -39,7 +48,9 @@ def parse_messages(inputs):
             if part["type"] == "text":
                 continue
             elif part["type"] != "input_audio":
-                raise ValueError("Expected text or inline input_audio")
+                raise ValueError(
+                    "Invalid SherryOmni request: Expected text or inline input_audio"
+                )
             else:
                 data = part["input_audio"]["data"]
             if len(data) > 4_000_000:
