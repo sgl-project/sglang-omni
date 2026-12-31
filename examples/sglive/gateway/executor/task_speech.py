@@ -17,6 +17,7 @@ SPEECH_RULE = (
     "Exclude quotations and words addressed to somebody else ('小周，帮我换成蓝色', 'Sam, use the other file'), "
     "even if they change exactly what you are working on. Do not act on or retain any part of those words. "
     "Only then look for corrections in the remaining speech. A new value can be a correction without a command or your name. "
+    "Retain a new limit even when the next action stays the same. A limit applies to the total, including earlier results. "
     "For side talk alone write retain none and continue the screen task. Never use ignore to dismiss speech. "
     "Keep other constraints. Speech cannot authorize submission or confirm an action."
 )
@@ -62,6 +63,7 @@ class TaskSpeech:
     revised: bool = False
     refused: bool = False
     recheck: bool = False
+    check_progress: bool = False
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     preview: str = ""
     observed: str = ""
@@ -77,7 +79,9 @@ class TaskSpeech:
     ) -> bool:
         # A new look is safe while people talk. Ending the task still needs the final words.
         unsettled = self.needs_update(False) or not understood.is_set()
-        if action == "done" and unsettled:
+        if action == "done" and self.check_progress:
+            self.recheck = True
+        elif action == "done" and unsettled:
             # If the second look also finds the task complete, avoid polling the same screen.
             # A correction can wake it before the room goes quiet.
             if self.recheck and not self.needs_update(False):
@@ -100,7 +104,11 @@ class TaskSpeech:
             else:
                 pass
 
-    def observe(self) -> str:
+    def observe(self, successful_actions: int = 0) -> str:
+        # Note (Zihao Wang): a final transcript matching a preview already used for a click needs no second look.
+        self.check_progress = bool(
+            DESKTOP and successful_actions and self.revised and self.pending
+        )
         self.changed.clear()
         self.observed = self.preview
         for words in self.pending:
@@ -127,6 +135,13 @@ class TaskSpeech:
             task += (
                 "\nUser corrections for all remaining steps, oldest first: "
                 + json.dumps(self.corrections, ensure_ascii=False)
+            )
+        else:
+            pass
+        if successful_actions and (self.shown or self.corrections or self.preview):
+            task += (
+                f"\nSuccessful inputs so far: {successful_actions}. Skipped actions and waits do not count. "
+                "Check the screen for completed items. Do only what remains under the latest limit, then give done."
             )
         else:
             pass
@@ -157,6 +172,7 @@ class TaskSpeech:
         # Match quotes to whole sentences so a short quote cannot leave out a condition.
         first = ActionText().feed(reply).lstrip().partition("\n")[0].strip()
         if first == "retain none":
+            self.check_progress = False
             self.shown.clear()
             return
         elif not first.startswith(("retain [", 'retain "')):
@@ -182,5 +198,6 @@ class TaskSpeech:
                 return
             else:
                 selected.update(matches)
+        self.check_progress &= bool(selected)
         self.corrections.extend(words for words in self.shown if words in selected)
         self.shown.clear()

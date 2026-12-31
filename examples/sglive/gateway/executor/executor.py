@@ -602,7 +602,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     pass
             else:
                 pass
-            self.speech_context = update.observe()
+            self.speech_context = update.observe(successful_actions)
             return True
 
         async def complete(

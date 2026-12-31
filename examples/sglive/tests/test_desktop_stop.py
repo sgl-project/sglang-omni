@@ -1261,6 +1261,65 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
     asyncio.run(asyncio.wait_for(scenario(), 4))
 
 
+@pytest.mark.parametrize(
+    ("words", "correction", "total"),
+    [
+        ("改一下，只点赞前两条，第三条不要点。", True, 2),
+        ("改成只点赞第一条。", True, 1),
+        ("小王，改成只点赞第一条。", False, 1),
+    ],
+)
+def test_done_with_a_new_limit_checks_the_actions_already_taken(
+    monkeypatch: pytest.MonkeyPatch, words: str, correction: bool, total: int
+) -> None:
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        session = listening_task(monkeypatch, desktop, words, router)
+        session.task_words = [
+            "Like all three posts in order." if correction else "Like the first post."
+        ]
+        agent = session.executor
+        assert agent is not None
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                yield "click 500 500 Like\n"
+            elif len(prompts) == 2:
+                assert len(desktop.injected) == 1
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+                yield "done Old plan\n"
+            elif len(prompts) == 3:
+                assert words in text
+                if not correction:
+                    yield "retain none\ndone Checked\n"
+                else:
+                    yield f'retain ["{words}"]\ndone Liked two posts\n'
+            else:
+                assert correction and len(prompts) <= 5
+                assert words in text and "New speech:" not in text
+                assert f"Successful inputs so far: {len(desktop.injected)}." in text
+                if total == 2 and "Successful inputs so far: 1." in text:
+                    yield "click 500 500 Like\n"
+                else:
+                    yield "done Checked\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run(session.task_words[0]) == "Checked"
+        assert desktop.injected == [(1, "click")] * total
+        assert len(prompts) == (3 + total if correction else 3)
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 def test_ignore_dismisses_the_remark_and_keeps_the_correction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

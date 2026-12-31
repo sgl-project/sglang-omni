@@ -2128,7 +2128,10 @@ class BrowserActions:
         ):
             await asyncio.sleep(WATCH_POLL_S)
             now = ScreenSample(await self.screenshot())
-            if len(self.clarifications) > told:
+            speech = self.may_act.speech
+            if len(self.clarifications) > told or (
+                speech is not None and speech.pending and speech.revised
+            ):
                 return True
             elif not looks_same(now, last, 1.5):
                 await self.until_still()
