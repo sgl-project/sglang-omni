@@ -56,6 +56,8 @@ def test_requests_that_skip_the_speech_validator_are_refused() -> None:
         ({"stage_params": {"generation": {"duration_seconds": 1000}}}, "duration"),
         ({"stage_params": {"generation": {"steps": 4}}}, "steps"),
         ({"stage_params": "fast"}, "stage_params"),
+        ({"stage_params": []}, "stage_params"),
+        ({"stage_params": {"vocoder": {}}}, "stage_params"),
     ):
         with pytest.raises(ValueError, match=message) as error:
             build_state(payload_with(params))

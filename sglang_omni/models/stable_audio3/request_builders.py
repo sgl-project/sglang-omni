@@ -44,7 +44,7 @@ def build_state(payload: StagePayload) -> StableAudio3State:
     params = request.params
     prompt = request.inputs
     seed = params.get("seed")
-    stage_params = params.get("stage_params") or {}
+    stage_params = params.get("stage_params")
     # note (ruilin): only the speech endpoint validates its request, and /generate passes the caller's metadata through, so the prompt, seed and options are checked again before they reach a batch.
     if not isinstance(metadata.get("tts_params"), dict):
         raise ValueError(f"{REQUEST_ERROR_PREFIX} only /v1/audio/speech is served")
@@ -56,8 +56,14 @@ def build_state(payload: StagePayload) -> StableAudio3State:
         )
     elif seed is not None and not seed_in_range(seed):
         raise ValueError(f"{REQUEST_ERROR_PREFIX} seed must be in [0, {SEED_LIMIT})")
+    elif stage_params is None:
+        stage_params = {}
     elif not isinstance(stage_params, dict):
         raise ValueError(f"{REQUEST_ERROR_PREFIX} stage_params must be an object")
+    elif set(stage_params) - {GENERATION_STAGE}:
+        raise ValueError(
+            f"{REQUEST_ERROR_PREFIX} stage_params must target {GENERATION_STAGE}"
+        )
     else:
         pass
     try:
