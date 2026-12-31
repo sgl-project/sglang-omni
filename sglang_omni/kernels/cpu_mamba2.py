@@ -66,7 +66,7 @@ def scan_state_space(
     return torch.cat(output_chunks)
 
 
-class VoiceChatCPUMamba2Backend(Mamba2AttnBackend):
+class CPUMamba2Backend(Mamba2AttnBackend):
     """SGLang's AMX convolution followed by a PyTorch state-space scan."""
 
     def forward(
@@ -82,7 +82,7 @@ class VoiceChatCPUMamba2Backend(Mamba2AttnBackend):
         assert output is None and mup_vector is None
         assert (
             forward_batch.mamba_track_mask is None
-        ), "VoiceChat on CPU does not checkpoint Mamba state"
+        ), "the CPU Mamba2 backend does not checkpoint Mamba state"
         metadata = self.forward_metadata
         layer_cache = self.state_layer_cache(layer_id)
         convolution_state, scan_state = layer_cache.conv[0], layer_cache.temporal
