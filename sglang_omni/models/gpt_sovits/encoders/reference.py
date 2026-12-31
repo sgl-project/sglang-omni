@@ -45,6 +45,24 @@ HUBERT_LOWPASS_FILTER_WIDTH = 64
 HUBERT_ROLLOFF = 0.9475937167399596
 # note (XXXXRT666): each cache holds one module per reference rate in use, plus the SoVITS rate to 16 kHz
 MAX_CACHED_RESAMPLERS = 8
+# A quiet v2ProPlus reference can suppress the entire waveform. Bound the gain to avoid amplifying the noise floor without limit.
+QUIET_REFERENCE_POWER = 1e-3  # -30 dBFS
+MAX_REFERENCE_GAIN = 4.0
+
+
+def normalize_timbre_audio(audio: torch.Tensor, *, boost_quiet: bool) -> torch.Tensor:
+    """Limit peaks before the style and speaker encoders, after HuBERT."""
+    peak = audio.abs().amax()
+    divisor = peak.clamp_min(1.0)
+    if boost_quiet:
+        divisor = torch.where(
+            audio.square().mean() < QUIET_REFERENCE_POWER,
+            peak.clamp_min(1.0 / MAX_REFERENCE_GAIN),
+            divisor,
+        )
+    else:
+        pass
+    return audio / divisor
 
 
 @functools.lru_cache(maxsize=MAX_CACHED_RESAMPLERS)
@@ -201,7 +219,12 @@ class ReferenceEncoder:
             reference_mel = normalize_mel(log_mel_spectrogram(sovits_audio))
         else:
             reference_mel = None
-        sovits_audio = sovits_audio / torch.clamp(sovits_audio.abs().max(), min=1.0)
+        sovits_audio = normalize_timbre_audio(
+            sovits_audio,
+            boost_quiet=(
+                self.device.type == "npu" and self.sovits_config.version == "v2ProPlus"
+            ),
+        )
         reference_spectrogram = spectrogram(
             sovits_audio,
             filter_length=self.sovits_config.filter_length,

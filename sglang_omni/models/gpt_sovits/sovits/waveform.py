@@ -10,6 +10,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 from sglang_omni.utils.channels_last_conv import channels_last_conv1d
 
 ELEMENTS_PER_PROGRAM = 1024
@@ -682,7 +683,7 @@ def fused_residual_block(
 class WaveformGraph:
     """One frame bucket for a fixed batch size. Results must outlive the next replay."""
 
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
     latent: torch.Tensor
     timbre_bias: torch.Tensor | None
     lengths: torch.Tensor

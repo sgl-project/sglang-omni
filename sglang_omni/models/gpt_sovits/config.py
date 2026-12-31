@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from typing import ClassVar, Literal
 
+import torch
 from pydantic import Field
 
 from sglang_omni.config.schema import (
@@ -17,6 +19,8 @@ from sglang_omni.models.gpt_sovits.hf_config import ARCHITECTURE, MAX_SEMANTIC_T
 from sglang_omni.models.gpt_sovits.sovits.config import SoVITSVersion
 from sglang_omni.models.gpt_sovits.sovits_v5.block_cache import BlockCacheMode
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import DeviceGraphPool, ReplayableGraph
+from sglang_omni.platforms.npu import validate_npu_graph_environment
 
 PACKAGE = "sglang_omni.models.gpt_sovits"
 MAX_REQUEST_CHARACTERS = 10_000
@@ -30,6 +34,23 @@ CUDA_V5DEV_CACHE_WARMUP_STEPS = 1
 # note (XXXXRT666): with 32-wide heads Triton decodes as fast as FA3 at small batches and faster from 32 requests (measured on H200)
 ATTENTION_BACKEND = "triton"
 ModelDtype = Literal["float32", "float16", "bfloat16"]
+
+
+def graph_pool(device: torch.device) -> DeviceGraphPool:
+    if device.type == "npu":
+        validate_npu_graph_environment("GPT-SoVITS")
+    else:
+        pass
+    return torch.get_device_module(device).graph_pool_handle()
+
+
+def capture_graph(
+    stream: torch.Stream, pool: DeviceGraphPool
+) -> AbstractContextManager[ReplayableGraph]:
+    """Capture on the stage's own stream without checking other serving threads."""
+    backend = current_platform.get_device_graph_backend(stream.device)
+    assert backend is not None
+    return backend.capture(stream=stream, pool=pool, thread_local_errors=True)
 
 
 class GPTSoVITSPreprocessingFactoryArgs(FactoryArgs):
@@ -63,7 +84,7 @@ class GPTSoVITSEngineFactoryArgs(FactoryArgs):
     async_decode: bool = True
     # note (XXXXRT666): CUDA only; torch.compile of the draw distribution at startup
     compile_sampler: bool = True
-    # note (XXXXRT666): CUDA only and needs cuda_graph; replays the whole per-step draw as one CUDA graph per padded batch size
+    # note (XXXXRT666): CUDA and Ascend with cuda_graph; replays the whole per-step draw as one graph per padded batch size
     sampler_cuda_graph: bool = True
     # note (XXXXRT666): Linux only; keeps every CPU the stage may run on out of deep C-states, whose ~150 us exit delays each thread wakeup, at the cost of holding those CPUs at full load. B200 host with C6 on, V2 Pro AR32: C128 786x -> 972x; no change on an H200 host with C6 off.
     keep_cpus_awake: bool = False
@@ -99,7 +120,7 @@ class GPTSoVITSPipelineConfig(PipelineConfig):
     architecture: ClassVar[str] = ARCHITECTURE
     server_warmup_request_factory: ClassVar[str | None] = (
         f"{PACKAGE}.request_builders.build_server_warmup_request"
-        if current_platform.is_cuda()
+        if current_platform.is_cuda() or current_platform.is_npu()
         else None
     )
     max_speech_input_chars: ClassVar[int] = MAX_REQUEST_CHARACTERS
@@ -146,9 +167,8 @@ class GPTSoVITSPipelineConfig(PipelineConfig):
     ]
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, int | None]:
-        if (
-            stage_name not in ("tts_engine", "preprocessing")
-            or not current_platform.is_cuda()
+        if stage_name not in ("tts_engine", "preprocessing") or not (
+            current_platform.is_cuda() or current_platform.is_npu()
         ):
             return {}
         else:
@@ -178,10 +198,22 @@ class GPTSoVITSPipelineConfig(PipelineConfig):
         else:
             return {}
 
+    def resolved_env_defaults(self) -> dict[str, str]:
+        defaults = super().resolved_env_defaults()
+        if current_platform.is_npu():
+            defaults.setdefault("PER_STREAM_QUEUE", "1")
+        else:
+            pass
+        return defaults
+
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         defaults = super().resolved_stage_env_defaults(stage_name)
         stage = self.stage_named(stage_name)
-        if isinstance(stage, GPTSoVITSEngineStageConfig) and current_platform.is_cuda():
+        if isinstance(stage, GPTSoVITSEngineStageConfig) and current_platform.is_npu():
+            defaults.setdefault("SGLANG_NPU_USE_TRITON_PREFIX_KV_CACHE_STORE", "1")
+        elif (
+            isinstance(stage, GPTSoVITSEngineStageConfig) and current_platform.is_cuda()
+        ):
             overrides = stage.engine.overrides() if stage.engine else {}
             backend = overrides.get("decode_attention_backend") or overrides.get(
                 "attention_backend", ATTENTION_BACKEND

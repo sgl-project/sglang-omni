@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from sglang_omni.models.gpt_sovits.config import capture_graph, graph_pool
 from sglang_omni.models.gpt_sovits.sovits.waveform import (
     WaveformGraph,
     fused_conv_post_tanh,
@@ -379,10 +380,11 @@ class Generator(nn.Module):
         self.fuse_activations = all(
             block.convs1[0].dilation[0] == 1 for block in self.resblocks
         )
-        stream = torch.cuda.Stream(device=weight.device)
-        pool = torch.cuda.graph_pool_handle()
-        stream.wait_stream(torch.cuda.current_stream(weight.device))
-        with torch.cuda.stream(stream):
+        device_module = torch.get_device_module(weight.device)
+        stream = device_module.Stream(device=weight.device)
+        pool = graph_pool(weight.device)
+        stream.wait_stream(device_module.current_stream(weight.device))
+        with device_module.stream(stream):
             # note (XXXXRT666): Capture the largest activations first so smaller shapes reuse their blocks in the shared pool.
             shapes = product(range(1, max_batch_size + 1), frame_capacities)
             for rows, frames in sorted(shapes, key=prod, reverse=True):
@@ -395,19 +397,15 @@ class Generator(nn.Module):
                 lengths = torch.full(
                     (rows,), frames, dtype=torch.int32, device=weight.device
                 )
-                self.forward_channels_last(latent, bias, None, frame_lengths=lengths)
-                graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(
-                    graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-                ):
-                    # note (XXXXRT666): The inverse flow can leave nonzero padding inside a shorter row. Mask it before the first convolution.
-                    valid_mask = frame_mask(lengths, frames) if rows > 1 else None
-                    waveform = self.forward_channels_last(
-                        mask_padding(latent, valid_mask),
-                        bias,
-                        valid_mask,
-                        frame_lengths=lengths,
-                    )
+                self.forward_uncaptured(latent, bias, lengths)
+                with capture_graph(stream, pool) as graph:
+                    if self.uses_channels_last and rows == 1:
+                        # note (celestial-micha): WaveformGraph.replay already zero-pads a single row.
+                        waveform = self.forward_channels_last(
+                            latent, bias, None, frame_lengths=lengths
+                        )
+                    else:
+                        waveform = self.forward_uncaptured(latent, bias, lengths)
                 self.waveform_graphs.setdefault(rows, []).insert(
                     0,
                     WaveformGraph(
@@ -444,6 +442,14 @@ class Generator(nn.Module):
                     pass
         else:
             pass
+        return self.forward_uncaptured(latent, timbre_bias, frame_lengths)
+
+    def forward_uncaptured(
+        self,
+        latent: torch.Tensor,
+        timbre_bias: torch.Tensor | None,
+        frame_lengths: torch.Tensor | None,
+    ) -> torch.Tensor:
         valid_mask = frame_mask(frame_lengths, latent.shape[-1])
         latent = mask_padding(latent, valid_mask)
         if self.uses_channels_last:

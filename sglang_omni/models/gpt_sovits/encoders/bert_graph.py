@@ -13,7 +13,9 @@ from torch.nn.attention.varlen import varlen_attn
 from transformers import BertModel
 
 from sglang_omni.models.gpt_sovits.attention import CUDNN_ATTENTION_OFF
+from sglang_omni.models.gpt_sovits.config import capture_graph
 from sglang_omni.platforms import current_platform
+from sglang_omni.platforms.device_graph import ReplayableGraph
 
 if current_platform.is_cuda():
     import triton
@@ -137,7 +139,7 @@ class BertGraph:
     input_ids: torch.Tensor
     attention_bias: torch.Tensor
     hidden_states: torch.Tensor
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -164,7 +166,7 @@ class PackedBertGraph:
     offsets: torch.Tensor
     valid_token_lengths: torch.Tensor
     hidden_states: torch.Tensor
-    graph: torch.cuda.CUDAGraph
+    graph: ReplayableGraph
 
 
 def supports_fast_bert(model: BertModel) -> bool:
@@ -350,7 +352,7 @@ class FastBertEncoder:
         return hidden_states
 
     @torch.no_grad()
-    def capture_graphs(self, stream: torch.cuda.Stream, pool: tuple[int, int]) -> None:
+    def capture_graphs(self, stream: torch.Stream, pool: tuple[int, int]) -> None:
         """Capture fixed-width varlen graphs for small and medium frontend batches."""
         captured: list[PackedBertGraph] = []
         with torch.cuda.stream(stream):
@@ -470,11 +472,11 @@ class FastBertEncoder:
 @torch.no_grad()
 @CUDNN_ATTENTION_OFF
 def capture_bert_graphs(
-    model: BertModel, stream: torch.cuda.Stream, pool: tuple[int, int]
+    model: BertModel, stream: torch.Stream, pool: tuple[int, int]
 ) -> list[BertGraph]:
     """Capture independent text rows on the frontend's serving stream."""
     graphs = []
-    with torch.cuda.stream(stream):
+    with torch.get_device_module(stream.device).stream(stream):
         for rows in (1, 4, 8):
             input_ids = torch.zeros(
                 (rows, GRAPH_CONTEXT_TOKENS), dtype=torch.long, device=stream.device
@@ -483,10 +485,7 @@ def capture_bert_graphs(
             attention_bias = torch.zeros_like(input_ids, dtype=model.dtype)
             mask = attention_bias[:, None, None, :]
             model(input_ids=input_ids, attention_mask=mask)
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
+            with capture_graph(stream, pool) as graph:
                 hidden_states = model(
                     input_ids=input_ids, attention_mask=mask
                 ).last_hidden_state

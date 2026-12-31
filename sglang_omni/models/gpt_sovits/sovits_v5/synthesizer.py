@@ -37,6 +37,7 @@ from sglang_omni.models.gpt_sovits.sovits.synthesizer import (
     SemanticCodec,
     VoiceReference,
     batch_content,
+    requires_single_row_decode,
     shared_voice,
 )
 from sglang_omni.models.gpt_sovits.sovits.text_encoder import (
@@ -428,6 +429,24 @@ class SoVITSV5Synthesizer(SemanticCodec):
     ) -> list[torch.Tensor]:
         """Decode each sentence with its voice and return 48 kHz float32 waveforms in input order."""
         assert len(semantic_ids) == len(phone_ids) == len(generators) == len(references)
+        if requires_single_row_decode(semantic_ids, generators):
+            return [
+                self.decode(
+                    [codes],
+                    [phones],
+                    [voice],
+                    speed=speed,
+                    flow_steps=flow_steps,
+                    guidance_rate=guidance_rate,
+                    generators=[generator],
+                    block_cache_config=block_cache_config,
+                )[0]
+                for codes, phones, voice, generator in zip(
+                    semantic_ids, phone_ids, references, generators, strict=True
+                )
+            ]
+        else:
+            pass
         # note (XXXXRT666): sorting once keeps the active sentences contiguous as shorter rows finish their last flow chunk
         order = sorted(
             range(len(semantic_ids)),

@@ -13,6 +13,7 @@ from safetensors.torch import load_file
 from torch import nn
 from torch.nn.utils.rnn import pad_sequence
 
+from sglang_omni.models.gpt_sovits.config import capture_graph, graph_pool
 from sglang_omni.models.gpt_sovits.frontend.symbols import SYMBOLS
 from sglang_omni.models.gpt_sovits.sovits.config import (
     SEMANTIC_FRAME_STRIDE,
@@ -145,6 +146,17 @@ class SemanticQuantizer(nn.Module):
         return F.embedding(semantic_ids[0], self.codebook).transpose(1, 2)
 
 
+def requires_single_row_decode(
+    semantic_ids: list[torch.Tensor], generators: list[torch.Generator | None]
+) -> bool:
+    """On Ascend, padded vocoder batches can change the waveform even with a fixed seed."""
+    return (
+        len(semantic_ids) > 1
+        and semantic_ids[0].device.type == "npu"
+        and any(generator is not None for generator in generators)
+    )
+
+
 class SemanticCodec(nn.Module):
     """HuBERT features to semantic ids and semantic ids back to codewords, the layers every SoVITS version shares; attribute names follow the checkpoint keys."""
 
@@ -237,32 +249,35 @@ class SoVITSSynthesizer(SemanticCodec):
         )
         # note (XXXXRT666): only the generator leaves float32; fp16 in the cheap 50 Hz prior encoder alone cuts waveform SNR from about 50 dB to 34 dB (H200)
         model.dec.to(dtype=dtype)
-        if is_channels_last_conv_device(device):
+        channels_last = is_channels_last_conv_device(device)
+        if channels_last:
             model.dec.use_channels_last()
-            if (
-                dtype == torch.float16
-                and torch.cuda.get_device_capability(device)[0] >= 8
-            ):
-                model.dec.capture_waveforms(
-                    WAVEFORM_FRAME_CAPACITIES,
-                    max_batch_size=(
-                        min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
-                        if config.uses_speaker_embedding
-                        else 1
-                    ),
-                )
-                if config.uses_speaker_embedding:
-                    stream = torch.cuda.Stream(device=device)
-                    stream.wait_stream(torch.cuda.current_stream(device))
-                    pool = torch.cuda.graph_pool_handle()
-                    model.prior_graphs = [
-                        PriorGraph(model, rows, frames, stream, pool)
-                        for rows in (16, 8, 4, 1)
-                        for frames in reversed(PRIOR_FRAME_CAPACITIES)
-                    ]
-                    model.prior_graphs.reverse()
-                else:
-                    pass
+        else:
+            pass
+        if dtype == torch.float16 and (
+            device.type == "npu"
+            or (channels_last and torch.cuda.get_device_capability(device)[0] >= 8)
+        ):
+            max_rows = (
+                min(max_batch_size, MAX_WAVEFORM_GRAPH_ROWS)
+                if config.uses_speaker_embedding
+                else 1
+            )
+            model.dec.capture_waveforms(
+                WAVEFORM_FRAME_CAPACITIES,
+                max_batch_size=max_rows,
+            )
+            if config.uses_speaker_embedding:
+                device_module = torch.get_device_module(device)
+                stream = device_module.Stream(device=device)
+                stream.wait_stream(device_module.current_stream(device))
+                pool = graph_pool(device)
+                model.prior_graphs = [
+                    PriorGraph(model, rows, frames, stream, pool)
+                    for rows in (16, 8, 4, 1)
+                    for frames in reversed(PRIOR_FRAME_CAPACITIES)
+                ]
+                model.prior_graphs.reverse()
             else:
                 pass
         else:
@@ -311,7 +326,22 @@ class SoVITSSynthesizer(SemanticCodec):
         generators: list[torch.Generator | None],
     ) -> list[torch.Tensor]:
         """Decode one waveform per sentence, broadcasting conditioning for a shared voice."""
-        batch = batch_content(semantic_ids, phone_ids)
+        if requires_single_row_decode(semantic_ids, generators):
+            return [
+                self.decode(
+                    [codes],
+                    [phones],
+                    [reference],
+                    speed=speed,
+                    noise_scale=noise_scale,
+                    generators=[generator],
+                )[0]
+                for codes, phones, reference, generator in zip(
+                    semantic_ids, phone_ids, references, generators, strict=True
+                )
+            ]
+        else:
+            batch = batch_content(semantic_ids, phone_ids)
         assert len(references) == len(semantic_ids)
         if shared_voice(references):
             content_timbre, flow_bias, style_bias = self.condition(references[0])
@@ -375,11 +405,11 @@ class PriorGraph:
         model: SoVITSSynthesizer,
         rows: int,
         frames: int,
-        stream: torch.cuda.Stream,
+        stream: torch.Stream,
         pool: tuple[int, int],
     ) -> None:
         weight = model.enc_p.ssl_proj.weight
-        with torch.cuda.stream(stream):
+        with torch.get_device_module(weight.device).stream(stream):
             self.codes = weight.new_zeros(
                 (1, rows, frames // SEMANTIC_FRAME_STRIDE), dtype=torch.long
             )
@@ -415,11 +445,9 @@ class PriorGraph:
                 )
 
             decode()
-            self.graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(
-                self.graph, stream=stream, pool=pool, capture_error_mode="thread_local"
-            ):
+            with capture_graph(stream, pool) as graph:
                 self.latent = decode()
+            self.graph = graph
 
     def replay(
         self,
