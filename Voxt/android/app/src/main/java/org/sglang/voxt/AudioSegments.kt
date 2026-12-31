@@ -27,7 +27,7 @@ internal class AudioSegments(meeting: Boolean = false) {
         }
     }
 
-    fun finish(limit: Int = maximum): FloatArray = pending.copyOfRange(maxOf(0, pending_samples - limit), pending_samples)
+    fun finish(): FloatArray = pending.copyOf(pending_samples)
 }
 
 private fun FloatArray.quiet_boundary(minimum: Int, maximum: Int): Int =
@@ -36,16 +36,6 @@ private fun FloatArray.quiet_boundary(minimum: Int, maximum: Int): Int =
         for (i in start until start + BLOCK_SAMPLES) energy += this[i] * this[i]
         energy
     }
-
-internal fun FloatArray.speech_parts(start: Int, end: Int): Sequence<FloatArray> = sequence {
-    var position = start
-    while (end - position > MAX_SEGMENT_SAMPLES) {
-        val cut = quiet_boundary(position + MIN_SEGMENT_SAMPLES, position + MAX_SEGMENT_SAMPLES)
-        yield(copyOfRange(position, cut))
-        position = cut
-    }
-    if (position < end) yield(copyOfRange(position, end)) else Unit
-}
 
 internal fun join_transcript(previous: String, next: String): String {
     val words_meet = (previous.lastOrNull()?.code ?: 0) in 1..127 && (next.firstOrNull()?.code ?: 0) in 1..127

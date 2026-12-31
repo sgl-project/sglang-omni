@@ -86,7 +86,7 @@ internal fun MainPage(workspace: Workspace, access: (Boolean) -> Unit) {
             workspace.tab == Tab.SETTINGS && workspace.section != null -> workspace.section = workspace.section?.parent
             workspace.tab == Tab.HISTORY && workspace.detail != null -> workspace.back_from_detail()
             workspace.tab != Tab.VOICE -> workspace.tab = Tab.VOICE
-            else -> workspace.open(Feature.TRANSCRIBE)
+            else -> workspace.switch_mode(Feature.TRANSCRIBE)
         }
     }
     Column(Modifier.expose_test_tags().fillMaxSize().background(colors.background).windowInsetsPadding(WindowInsets.safeDrawing),
@@ -100,7 +100,7 @@ internal fun MainPage(workspace: Workspace, access: (Boolean) -> Unit) {
             }
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 when (workspace.tab) {
-                    Tab.VOICE -> VoicePage(workspace, settings, history, access)
+                    Tab.VOICE -> VoicePage(workspace, settings, history) { access(true) }
                     Tab.HISTORY -> HistoryPage(workspace, history, settings, selection)
                     Tab.SETTINGS -> SettingsPage(workspace, settings, history, access)
                 }

@@ -94,7 +94,7 @@ internal fun List<Entry>.recordings_on(day: LocalDate, zone: ZoneId): List<Entry
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReviewRecordings(review: RecordingReview, workspace: Workspace, history: List<Entry>, settings: Preferences) {
-    val writer_available = workspace.app.models.can_write(settings.language_model)
+    val writer_available = settings.language_choice != null
     val recent = review == RecordingReview.RECENT
     val zone = ZoneId.systemDefault()
     val now = remember { Instant.now() }
@@ -138,7 +138,7 @@ internal fun ReviewRecordings(review: RecordingReview, workspace: Workspace, his
                 else {
                     if (writer_available) Caption("${stringResource(R.string.selected_count, selected.size)} · ${settings.language_name()}")
                     else Caption(stringResource(R.string.writing_required))
-                    if (settings.language_model == LanguageModel.SERVICE) Caption(stringResource(R.string.summary_service_warning))
+                    if (writer_available) Caption(stringResource(R.string.summary_service_warning))
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(entries, key = { it.id }) { entry ->
                             val label = if (recent) "${date.format(Date(entry.created))} · ${stringResource(entry.feature.title)}\n" else ""
@@ -195,7 +195,7 @@ internal fun AskHistory(entries: List<Entry>, settings: Preferences, dismiss: ()
                 Line(stringResource(R.string.selected_count, reviewed.size), Modifier.testTag("history.ask.sources"),
                     value = stringResource(if (expanded) R.string.collapse_preview else R.string.expand_preview)) { expanded = !expanded }
                 if (expanded) SelectionContainer { Text(source, Modifier.testTag("history.ask.context")) }
-                if (LocalContext.current.voxt.models.can_write(settings.language_model)) Caption(settings.language_name())
+                if (settings.language_choice != null) Caption(settings.language_name())
                 FollowUp(source, "", settings, visible = true, enabled = source.isNotBlank())
             }
         }, confirmButton = { TextButton(dismiss, Modifier.testTag("history.ask.done")) { Text(stringResource(R.string.done)) } })
@@ -213,7 +213,7 @@ private fun FollowUp(source: String, summary: String, settings: Preferences, vis
     var work by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<Int?>(null) }
     if (!visible) return
-    if (!context.voxt.models.can_write(settings.language_model)) {
+    if (settings.language_choice == null) {
         Caption(stringResource(R.string.writing_required))
         return
     }
@@ -223,10 +223,8 @@ private fun FollowUp(source: String, summary: String, settings: Preferences, vis
         SelectionContainer { Text(turn.answer, Modifier.testTag("meeting.answer.$index"), lineHeight = 24.sp) }
         TextButton({ context.copy_text(turn.answer) }, Modifier.testTag("meeting.answer.copy.$index")) { Text(stringResource(R.string.copy_answer)) }
     }
-    if (settings.language_model == LanguageModel.SERVICE) {
-        Caption(stringResource(R.string.reprocess_service_text, settings.service(Download.LANGUAGE).endpoint))
-        Caption(stringResource(R.string.summary_service_warning))
-    }
+    Caption(stringResource(R.string.reprocess_service_text, settings.service(ServiceKind.LANGUAGE).endpoint))
+    Caption(stringResource(R.string.summary_service_warning))
     error?.let { Caption(stringResource(it), Modifier.testTag("meeting.error")) }
     if (work != null) Row(verticalAlignment = Alignment.CenterVertically) {
         Caption(stringResource(R.string.answering), Modifier.weight(1f))
@@ -244,7 +242,7 @@ private fun FollowUp(source: String, summary: String, settings: Preferences, vis
             on_running(true)
             work = scope.launch {
                 try {
-                    val answer = compose_text(context.voxt, request, settings) { draft = it }
+                    val answer = compose_text(request, settings) { draft = it }
                     if (answer.warning != null) error = answer.warning else {
                         conversation = conversation + Exchange(request.question, answer.text)
                         question = ""
@@ -299,7 +297,7 @@ internal fun SummaryPanel(workspace: Workspace, entry: Entry, settings: Preferen
         work = scope.launch {
             try {
                 val started = SystemClock.elapsedRealtime()
-                val answer = compose_text(app, request, options) { draft = it }
+                val answer = compose_text(request, options) { draft = it }
                 when {
                     answer.warning != null -> error = answer.warning
                     else -> {
@@ -453,8 +451,6 @@ private fun RegenerateSummary(app: Voxt, settings: Preferences, version: Summary
     var instruction by rememberSaveable { mutableStateOf(version.instruction) }
     var options by remember { mutableStateOf(settings) }
     var save_default by rememberSaveable { mutableStateOf(false) }
-    val initial by app.models.initial.progress.collectAsState()
-    val progress by app.models[Download.LANGUAGE].progress.collectAsState()
     AlertDialog(onDismissRequest = dismiss, modifier = Modifier.expose_test_tags(), title = { Text(stringResource(R.string.regenerate)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -464,25 +460,18 @@ private fun RegenerateSummary(app: Voxt, settings: Preferences, version: Summary
                         selected = choice == template) { template = choice }
                 }
                 Caption(stringResource(R.string.language_models))
-                for (choice in LanguageModel.entries) {
-                    if (choice == LanguageModel.SMALL && !initial.installed) continue
-                    if (choice == LanguageModel.LARGE && !progress.installed) continue
-                    if (choice == LanguageModel.SERVICE) continue
-                    Line(settings.copy(language_model = choice).language_name(), Modifier.testTag("meeting.regenerate.model.${choice.name.lowercase()}"),
-                        selected = options.language_model == choice) { options = options.copy(language_model = choice) }
-                }
-                show_online_models(settings, Download.LANGUAGE, options.language_choice.takeIf { options.language_model == LanguageModel.SERVICE },
-                    "meeting.regenerate.model.service") { options = options.copy(language_model = LanguageModel.SERVICE, language_choice = it) }
-                if (options.language_model == LanguageModel.SERVICE) Caption(stringResource(R.string.reprocess_service_text, options.service(Download.LANGUAGE).endpoint))
+                if (options.language_choice == null) Caption(stringResource(R.string.writing_required))
+                show_online_models(settings, ServiceKind.LANGUAGE, options.language_choice,
+                    "meeting.regenerate.model.service") { options = options.copy(language_choice = it) }
+                if (options.language_choice != null) Caption(stringResource(R.string.reprocess_service_text, options.service(ServiceKind.LANGUAGE).endpoint))
                 Toggle("meeting.regenerate.saveDefault", R.string.save_summary_model, save_default) { save_default = it }
                 OutlinedTextField(instruction, { instruction = it.take(500) }, Modifier.testTag("meeting.regenerate.instruction").fillMaxWidth(),
                     label = { Text(stringResource(R.string.extra_instructions)) }, maxLines = 4)
             }
         }, confirmButton = {
             TextButton({
-                if (save_default) app.save(app.preferences.value.copy(summary_model = options.language_model,
-                    summary_choice = options.language_choice.takeIf { options.language_model == LanguageModel.SERVICE }))
+                if (save_default) app.save(app.preferences.value.copy(inherit_summary = false, summary_choice = options.language_choice, auto_summary = false))
                 confirm(template, instruction.trim(), options)
-            }, Modifier.testTag("meeting.regenerate.confirm"), enabled = app.models.can_write(options.language_model)) { Text(stringResource(R.string.regenerate)) }
+            }, Modifier.testTag("meeting.regenerate.confirm"), enabled = options.language_choice != null) { Text(stringResource(R.string.regenerate)) }
         }, dismissButton = { TextButton(dismiss, Modifier.testTag("dialog.cancel")) { Text(stringResource(R.string.cancel)) } })
 }

@@ -22,17 +22,6 @@ internal const val MAX_SPEECH_CONTEXT_CHARACTERS = 500
 internal const val MAX_CLEANUP_RULE_CHARACTERS = 600
 internal const val MAX_SYSTEM_CHARACTERS = 1200
 private const val MIN_PREDICTION_CHARACTERS = 20
-private const val MAX_HOTWORD_BYTES = 240
-
-internal fun Preferences.local_hotwords(): String {
-    val words = if (vocabulary) words.map { it.written }.distinct() else emptyList()
-    val hints = (listOf(speech_prompt()) + words).filter { it.isNotBlank() }.joinToString(",").replace('<', ' ')
-    val bytes = hints.toByteArray()
-    if (bytes.size <= MAX_HOTWORD_BYTES) return hints
-    var end = MAX_HOTWORD_BYTES
-    while (end > 0 && bytes[end].toInt() and 0xc0 == 0x80) end--
-    return String(bytes, 0, end, Charsets.UTF_8)
-}
 
 internal fun changed_term(original: String, edited: String): Term? {
     val prefix = original.commonPrefixWith(edited).length
@@ -155,37 +144,21 @@ internal data class WritingRequest(
 
 internal data class Exchange(val question: String, val answer: String)
 
-private const val LOCAL_CONVERSATION_CHARACTERS = 680
 private const val SERVICE_CONVERSATION_CHARACTERS = 8000
 
-internal fun List<Exchange>.recent_turns(settings: Preferences): List<Exchange> {
-    var remaining = if (settings.language_model == LanguageModel.SERVICE) SERVICE_CONVERSATION_CHARACTERS else LOCAL_CONVERSATION_CHARACTERS
+internal fun List<Exchange>.recent_turns(): List<Exchange> {
+    var remaining = SERVICE_CONVERSATION_CHARACTERS
     return asReversed().takeWhile { turn ->
         remaining -= turn.question.length + turn.answer.length
         remaining >= 0
     }.asReversed()
 }
 
-internal data class Prompt(val system: String, val input: String, val conversation: List<Exchange> = emptyList(), val predict: Boolean = false) {
-    fun local(): String = buildString {
-        fun message(role: String, text: String) {
-            append("<|im_start|>$role\n${text.replace("<|", "< |")}<|im_end|>\n")
-        }
-        message("system", system)
-        for (turn in conversation) {
-            message("user", turn.question)
-            message("assistant", turn.answer)
-        }
-        message("user", input)
-        append("<|im_start|>assistant\n<think>\n\n</think>\n\n")
-    }
-}
+internal data class Prompt(val system: String, val input: String, val conversation: List<Exchange> = emptyList(), val predict: Boolean = false)
 
-internal val local_speech_languages = listOf(
+internal val spoken_languages = listOf(
     "zh", "en", "yue", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar", "hi", "vi", "th", "id", "nl", "tr", "pl",
     "ms", "sv", "da", "fi", "cs", "fil", "fa", "el", "hu", "mk", "ro",
-)
-internal val spoken_languages = local_speech_languages + listOf(
     "zh-Hans", "zh-Hant", "af", "am", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cy", "et", "eu", "fo",
     "gl", "gu", "ha", "haw", "he", "hr", "ht", "hy", "is", "jv", "ka", "kk", "km", "kn", "la", "lb", "ln", "lo", "lt", "lv",
     "mg", "mi", "ml", "mn", "mr", "mt", "my", "ne", "nn", "no", "oc", "pa", "ps", "sa", "sd", "si", "sk", "sl", "sn", "so",
@@ -235,7 +208,7 @@ internal fun prompt_for(request: WritingRequest, settings: Preferences): Prompt 
     }
     if (settings.developer && template.isNotBlank()) return Prompt(template.trim().replace("{language}", language), request.source)
     val system = built_in_system(request, chinese, settings.paragraphs).replace("{language}", language)
-    val history = if (request.feature == Feature.REWRITE) request.conversation.recent_turns(settings) else emptyList()
+    val history = if (request.feature == Feature.REWRITE) request.conversation.recent_turns() else emptyList()
     val input = when {
         request.feature != Feature.REWRITE -> request.source
         request.new_draft || history.lastOrNull()?.answer == request.source -> request.instruction
@@ -251,6 +224,6 @@ internal fun prompt_for(request: WritingRequest, settings: Preferences): Prompt 
             .filter { it.isNotBlank() }.joinToString("\n")
     }
     val predict = settings.developer && settings.predicted_outputs && request.feature == Feature.TRANSCRIBE &&
-        settings.language_model == LanguageModel.SERVICE && extra.isBlank() && input.codePointCount(0, input.length) >= MIN_PREDICTION_CHARACTERS
+        extra.isBlank() && input.codePointCount(0, input.length) >= MIN_PREDICTION_CHARACTERS
     return Prompt(listOf(system, extra).filter { it.isNotBlank() }.joinToString("\n"), input, history, predict)
 }

@@ -1,6 +1,4 @@
 <resources>
-    <string name="early_cleanup">Обработка во время пауз</string>
-    <string name="early_cleanup_hint">При короткой записи в приложении с локальным предпросмотром и без разделения голосов черновики отправляются выбранному онлайн-сервису до остановки. Даже при отмене возможна дополнительная плата.</string>
     <string name="system_prompts">Системные инструкции</string>
     <string name="system_prompts_hint">Заменяют стандартные инструкции и дополнительные правила этой задачи в приложении и на клавиатуре. Для сброса очистите поле.</string>
     <string name="target_placeholder">Для текущего языка перевода используйте {language}.</string>
@@ -22,7 +20,7 @@
     <string name="wired_headset">Проводная гарнитура</string>
     <string name="debug_logging">Включить журнал отладки</string>
     <string name="diagnostic_hint">В памяти остаются только тип задачи, статус, время обработки и число символов для последних 50 операций. Текст, аудио и ввод с клавиатуры не записываются. При отключении журнал очищается.</string>
-    <string name="recording_preview">Показывать локальную расшифровку во время записи</string>
+    <string name="recording_preview">Показывать расшифровку во время записи</string>
     <string name="reset_developer">Сбросить и скрыть параметры разработчика</string>
     <string name="untranslated">После двух попыток текст не переведён. Проверьте язык перевода или выберите другую модель.</string>
     <string name="reverse_translation">Если текст уже на языке перевода, его можно перевести на основной язык.</string>
@@ -41,7 +39,6 @@
     <string name="audio_error">Микрофон недоступен. Проверьте доступ и попробуйте снова.</string>
     <string name="need_permission">Разрешите доступ к микрофону в Voxt, чтобы говорить.</string>
     <string name="sample_error">Образец не был прочитан.</string>
-    <string name="model_error">Не удалось запустить локальную модель. Закройте другие приложения и повторите попытку.</string>
     <string name="editor_changed">Поле ввода изменено. Ничего не вставлено.</string>
     <string name="copy">Скопировать</string>
     <string name="copied">Скопировано</string>
@@ -50,7 +47,7 @@
     <string name="cleared">Транскрипция очищена</string>
     <string name="keyboard_help">Включите Voxt Голос в настройках системы, затем выберите его как клавиатуру.</string>
     <string name="keyboard_available">Выберите Voxt Голос и нажмите любое поле ввода, чтобы говорить.</string>
-    <string name="keyboard_active">Нажмите, чтобы начать, и снова, чтобы остановиться, или удерживайте, чтобы говорить, и отпустите, чтобы завершить. Нажмите Switch keyboard, чтобы вернуться к вводу.</string>
+    <string name="keyboard_active">Коснитесь панели, чтобы начать и остановить запись, или удерживайте её, пока говорите. Во время записи можно менять режим и микрофон.</string>
     <string name="hold_release">Отпустите для завершения</string>
     <string name="enable_keyboard">Включить клавиатуру</string>
     <string name="select_keyboard">Выбрать клавиатуру</string>
@@ -59,9 +56,9 @@
     <string name="open_app">Открыть Voxt</string>
     <string name="password">Говорение отключено в полях пароля.</string>
     <string name="delete">Удалить</string>
-    <string name="privacy">Встроенные модели работают без интернета. Загрузки, онлайн-модели, тесты сервиса и приложения, связанные с интернетом, используют сеть. История остается до того, как вы её удалите.</string>
+    <string name="privacy">Выбранные сервисы получают звук, текст и инструкции для ваших задач. Длинные записи могут отправляться по частям до остановки. При отмене отправленные части отозвать нельзя. История хранится на устройстве до удаления.</string>
     <string name="about">О приложении</string>
-    <string name="about_detail">Распознавание речи использует Qwen3-ASR с sherpa-onnx на CPU. Письмо использует Qwen с llama.cpp. Маленький модель может ошибаться. Проверяйте имена, даты и числа.</string>
+    <string name="about_detail">Voxt обрабатывает речь и текст через Google Gemini или ваш сервис с поддержкой API OpenAI. Проверяйте важные имена, даты и числа.</string>
     <string name="voice">Голос</string>
     <string name="history">История</string>
     <string name="settings">Настройки</string>
@@ -72,7 +69,7 @@
     <string name="transcript">Расшифровка</string>
     <string name="regenerate">Пересоздать</string>
     <string name="auto_summary">Автоматически суммарировать встречи</string>
-    <string name="auto_summary_hint">Для сохраненных в приложении записей с заметками, несколькими говорящими людьми или длинным транскриптом. Использует только локальную модель, с чисткой или включенной отдельной моделью суммарирования. Не влияет на диктовку клавиатуры.</string>
+    <string name="auto_summary_hint">Автоматически отправлять сохранённую расшифровку и заметки в текстовый сервис для длинных записей, разговоров с несколькими участниками и записей с заметками. Не применяется к диктовке с клавиатуры.</string>
     <string name="auto_summary_failed">Транскрипция сохранена. Нажмите Суммарировать, чтобы попробовать снова.</string>
     <string name="preview_speakers">Собеседники в последних репликах · %1$d</string>
     <string name="jump_to_live">Вернуться к последней реплике</string>
@@ -109,8 +106,6 @@
     <string name="original_spacing">Оставить исходный</string>
     <string name="space_english">Китайский и английский</string>
     <string name="space_numbers">Китайский, английский и цифры</string>
-    <string name="storage_error">Проверьте свободное пространство на этом телефоне и попробуйте снова.</string>
-    <string name="download_error">Загрузка прервана или проверка не прошла. Нажмите, чтобы повторить.</string>
     <string name="pause">Пауза</string>
     <string name="resume">Продолжить</string>
     <string name="paused">Пауза · %1$d:%2$02d</string>
@@ -126,7 +121,6 @@
     <string name="rewriting">Перепись…</string>
     <string name="summarizing">Аннотация…</string>
     <string name="done">Готово</string>
-    <string name="failed_writing">Модель записи не завершилась. Ваш исходный текст доступен ниже.</string>
     <string name="kept_original">Правки ИИ, которые могли изменить смысл, пропущены. Сверьтесь с исходной расшифровкой.</string>
     <string name="history_error">Результат не был сохранен в истории.</string>
     <string name="service_error">Не удалось подключиться к настроенному сервису. Проверьте его URL, модель и ключ.</string>
@@ -206,7 +200,7 @@
     <string name="configure">Настроить</string>
     <string name="service_removed">Удалить этот сервис и его сохраненный ключ?</string>
     <string name="remove_term">Удалить эту запись?</string>
-    <string name="service_saved">Сервис сохранен. Выберите его в Моделях для использования.</string>
+    <string name="service_saved">Сервис сохранён</string>
     <string name="exported">Файл сохранен</string>
     <string name="file_error">Не удалось прочитать или сохранить этот файл.</string>
     <string name="delete_confirm">Удалить выбранные записи (%1$d) и связанные аудиофайлы? Отменить это действие невозможно.</string>
@@ -234,7 +228,7 @@
     <string name="add_keyboard">Добавьте клавиатуру Voxt</string>
     <string name="open_settings">Открыть настройки</string>
     <string name="microphone_help">Только запись требует доступа к микрофону. Вы можете разрешить это позже и попробовать образец или ввести сейчас.</string>
-    <string name="setup_models">Выбрать модель речи и написания</string>
+    <string name="setup_models">Подключите сервисы речи и текста</string>
     <string name="try_keyboard">Попробуйте</string>
     <string name="skip">Пропустить</string>
     <string name="progress_step">Шаг %1$d из %2$d</string>
@@ -259,12 +253,12 @@
     <string name="longest_recording">Самая длинная запись</string>
     <string name="counts_retained">Удаление истории сохраняет накопленные счетчики и длительности. Счетчики не включают текст или аудио.</string>
     <string name="reset_counts">Удалить историю, записи и статистику речи</string>
-    <string name="reset_counts_confirm">Удалить все расшифровки, сводки, записи, журналы диагностики и статистику речи? Модели, настройки, словарь и ключи API сохранятся.</string>
+    <string name="reset_counts_confirm">Удалить все расшифровки, сводки, записи, журналы диагностики и статистику речи? Сервисы, настройки, словарь и ключи API останутся на устройстве.</string>
     <string name="reset_final">Навсегда удалить все голосовые данные и журналы диагностики? Это действие нельзя отменить.</string>
     <string name="reset_complete">Голосовые данные и журналы удалены</string>
     <string name="continue_action">Продолжить</string>
     <string name="feature_guide">Возможности Voxt</string>
-    <string name="guide_record">Добавьте Voxt в быстрые настройки для запуска записи.</string>
+    <string name="guide_record">Откройте экран записи из быстрых настроек.</string>
     <string name="guide_save">Подключите приложение для заметок и выберите, где сохранять новые сводки.</string>
     <string name="guide_combine">Выберите несколько записей в истории, чтобы создать общую сводку.</string>
     <string name="raw_mode_hint">Выключить очистку для диктовки. Перевод, переписывание и подведения итогов остаются доступными.</string>
@@ -275,7 +269,7 @@
     <string name="recovered_take">Запись сохранена. Повторите её в истории</string>
     <string name="recording_now">Запись</string>
     <string name="transcribe_after_stop">Транскрипция завершается, когда вы остановите запись</string>
-    <string name="live_preview">Говорите несколько секунд, чтобы увидеть предварительный просмотр. Остановитесь, чтобы получить полный транскрипт.</string>
+    <string name="live_preview">Готовые фрагменты отображаются по мере получения от сервиса. Короткие записи обрабатываются после остановки.</string>
     <string name="bookmark">Закладка</string>
     <string name="bookmark_saved">Выделение</string>
     <string name="add_note">Заметка</string>
@@ -292,7 +286,7 @@
     <string name="time_saved">Оценка времени ввода, сохраненного</string>
     <string name="minutes">%1$d мин</string>
     <string name="insights_hint">Каждый китайский символ или английская слово считается за одно. Оценка предполагает 38 слов или символов в минуту и вычитает время речи.</string>
-    <string name="intro">Транскрипция, перевод и переписывание на вашем телефоне. Оба модуля включены и работают без подключения к интернету.</string>
+    <string name="intro">Используйте ключ Google Gemini или свой API для расшифровки, перевода и редактирования. Выбранный сервис получает обрабатываемый звук или текст.</string>
     <string name="intro_privacy">История текста включена. Сохранение аудио и истории клавиатуры выключено. Вы можете изменить эти настройки в Настройках.</string>
     <string name="get_started">Начать</string>
     <string name="try_without_mic">Попробуйте образец на мандаринском</string>
@@ -301,7 +295,7 @@
     <string name="shortcuts">Быстрые действия и обмен</string>
     <string name="tile_name">Запись Voxt</string>
     <string name="add_tile">Добавить Voxt в быстрые настройки</string>
-    <string name="tile_help">Добавьте «Запись Voxt» в быстрые настройки. Если выбраны локальные модели и разрешён доступ к микрофону, нажатие откроет Voxt и запустит запись. В остальных случаях подтвердите запуск в приложении.</string>
+    <string name="tile_help">Добавьте запись Voxt в быстрые настройки. Нажмите на плитку, чтобы открыть Voxt, затем подтвердите начало записи.</string>
     <string name="shortcuts_help">Нажмите и удерживайте значок Voxt, чтобы открыть меню быстрых действий. Выделите текст в другом приложении и выберите «Изменить в Voxt» или поделитесь текстом с Voxt. Проверьте результат перед заменой.</string>
     <string name="writing">Текст</string>
     <string name="languages">Языки</string>
@@ -326,7 +320,7 @@
     <string name="disabled_keyboard">Настройка</string>
     <string name="microphone">Микрофон</string>
     <string name="permission_given">Доступ к микрофону разрешен</string>
-    <string name="keyboard_privacy">Переключение полей или скрытие клавиатуры отменяет дикцию. Голосовое ввода отключено в полях паролей.</string>
+    <string name="keyboard_privacy">При диктовке звук отправляется в речевой сервис. Скрытие клавиатуры или смена поля отменяет диктовку. В полях паролей она отключена.</string>
     <string name="space">Пробел</string>
     <string name="enter">Ввод</string>
     <string name="cleanup">AI-очистка</string>
@@ -340,9 +334,7 @@
     <string name="system">Следовать системе</string>
     <string name="speech_language">Основной говоренный язык</string>
     <string name="other_languages">Другие языки, на которых я говорю</string>
-    <string name="multilingual_hint">Выберите другие языки для смешанного речевого распознавания. Инструкции, произнесенные вслух, используют основной язык. Перевод имеет отдельную цель. Встроенные модели речевого распознавания поддерживают 30 языков. Другие языки требуют совместимого сервиса.</string>
-    <string name="online_language">Требуется совместимый сервис речевого распознавания</string>
-    <string name="language_unavailable">Этот язык требует онлайн-сервиса речевого распознавания. Выберите один в моделях речевого распознавания или измените основной язык.</string>
+    <string name="multilingual_hint">Добавьте языки для смешанной речи. Для голосовых инструкций используется основной язык. Язык перевода задаётся отдельно. Поддержка языков зависит от речевого сервиса.</string>
     <string name="recent_recordings">Записи сегодня</string>
     <string name="summarize_today">Суммарируйте записи сегодня</string>
     <string name="no_recordings_today">Нет сохраненных транскриптов сегодня</string>
@@ -364,10 +356,10 @@
     <string name="advanced_dictionary">Показать продвинутые настройки</string>
     <string name="advanced_hint">Скрытие этих полей не отключает их содержимое. Очистите поле, чтобы прекратить его использование.</string>
     <string name="speech_context">Контекст речи</string>
-    <string name="speech_context_hint">Опишите тему или языки. Модель речи получает этот контекст вместе с аудио, даже если словарь выключен. Локальные модели также используют предпочтительные спеллинги, если включены.</string>
+    <string name="speech_context_hint">Укажите тему или языки. Даже если словарь отключён, речевой сервис получит этот контекст вместе с записью.</string>
     <string name="cleanup_rules">Правила обработки</string>
     <string name="cleanup_rules_hint">Добавьте правила форматирования для модели текста. Эти правила применяются, когда включены словарь и чистка AI. Они не участвуют в распознавании речи.</string>
-    <string name="import_rules">Это включает в себя контекст речи или правила чистки. Если вы используете онлайн-модели, соответствующая модель получит эти инструкции.</string>
+    <string name="import_rules">Файл содержит контекст речи или правила правки. Выбранные сервисы получат соответствующие инструкции.</string>
     <string name="written">Исправление орфографии</string>
     <string name="trigger">Говорящий триггер</string>
     <string name="expansion">Текст для вставки</string>
@@ -393,23 +385,9 @@
     <string name="rewrite_preferences">Дополнительные инструкции по переписыванию</string>
     <string name="import_confirm">Заменить настройки написания этим файлом? Термины %1$d · Фрагменты %2$d</string>
     <string name="imported">Настройки загружены</string>
-    <string name="built_in">Включено · Работает без интернета</string>
-    <string name="download">Скачать</string>
-    <string name="resume_download">Повторить скачивание</string>
-    <string name="downloaded">Скачано · На этом телефоне</string>
-    <string name="download_progress">Скачивается %1$d%%</string>
-    <string name="remove_model">Удалить скачку</string>
-    <string name="remove_model_confirm">Удалить эту скачку? Встроенный модель остается доступен.</string>
-    <string name="speech_size">2.40 GB · Требуется больше памяти</string>
-    <string name="language_size">2.50 GB · Требуется больше памяти</string>
-    <string name="download_note">По умолчанию большие модели загружаются только через безлимитную сеть. Не закрывайте Voxt. Загрузку можно приостановить и продолжить позже.</string>
-    <string name="use_metered">Разрешить загрузку моделей через мобильную или лимитную сеть</string>
-    <string name="waiting_wifi">Ожидание безлимитного Wi-Fi. При включении этой опции возможна плата за трафик.</string>
-    <string name="waiting_network">Ожидание подключения к интернету</string>
     <string name="online">Онлайн-сервис</string>
-    <string name="on_device">На устройстве</string>
-    <string name="service_description">Добавьте OpenAI-совместимые учетные записи и выберите, какие модели использовать в моделях речи или языковых моделях. Сохранение учетной записи отключает обработку в интернете, пока не будет выбрана.</string>
-    <string name="account_count">На устройстве + %1$d</string>
+    <string name="service_description">Подключите Google Gemini или API, совместимый с OpenAI. Для речи и текста можно выбрать разные сервисы.</string>
+    <string name="account_count">Подключено · %1$d</string>
     <string name="account_name">Имя учетной записи</string>
     <string name="search_accounts">Искать учетные записи или модели</string>
     <string name="add_provider">Добавить провайдера в облаке</string>
@@ -420,7 +398,6 @@
     <string name="recent_models">Недавние модели</string>
     <string name="enable_and_choose">Включить и использовать</string>
     <string name="test_service_hint">Для проверки модели, указанной на кнопке, отправляется запись на китайском языке или «Hello». Провайдер может взимать плату.</string>
-    <string name="test_service">Тестирование соединения · %1$s</string>
     <string name="service_connected">%1$s подключен в %2$d ms\n%3$s</string>
     <string name="recording_service_warning">Этот сервис получает ваши записи в приложении и может получать контекст речи или активные слова словаря. Клавиатура сохраняет свою стандартную модель речи.</string>
     <string name="summary_service_warning">Этот сервис получает текст и ваши краткие инструкции или дополнительные вопросы.</string>
@@ -436,8 +413,25 @@
     <string name="choose">Использовать эту модель</string>
     <string name="confirm">Подтвердить</string>
     <string name="ask_history">Задать вопрос по записям</string>
-    <string name="reduce_memory">Экономить память</string>
-    <string name="local_speakers">Различать голоса на устройстве</string>
-    <string name="local_speakers_hint">Для локальных записей в приложении длиной от 5 секунд. Обработка может занять больше времени. Нумерация начинается заново примерно каждые две минуты. На диктовку с клавиатуры это не влияет.</string>
-    <string name="reduce_memory_hint">Перед обработкой текста на устройстве модель распознавания выгружается из памяти. Обработка следующей записи может занять больше времени.</string>
+    <string name="connect_title">Подключить сервис</string>
+    <string name="connect_google">Подключить Google Gemini</string>
+    <string name="connect_custom">Использовать свой API</string>
+    <string name="google_key">Ключ API Gemini</string>
+    <string name="get_google_key">Получить ключ в Google AI Studio ↗</string>
+    <string name="google_key_required">Введите ключ API Gemini, чтобы продолжить.</string>
+    <string name="connect_hint">Кнопка «Сохранить и использовать» выбирает первую доступную модель для каждой ненастроенной задачи. Сервис получает нужные записи, текст и инструкции, включая диктовку с клавиатуры. Возможна плата за использование.</string>
+    <string name="save_use">Сохранить и использовать</string>
+    <string name="test_speech">Проверить речь · %1$s</string>
+    <string name="test_writing">Проверить текст · %1$s</string>
+    <string name="writing_required">Выберите текстовый сервис для перевода, редактирования и сводок.</string>
+    <string name="recording_model_required">Выберите речевой сервис для расшифровки записей.</string>
+    <string name="keyboard_tap">Коснитесь панели и говорите</string>
+    <string name="keyboard_stop">Коснитесь для завершения</string>
+    <string name="keyboard_recover">Восстановить</string>
+    <string name="keyboard_setup">Откройте Voxt для подключения сервиса</string>
+    <string name="mic_auto">Автоматически</string>
+    <string name="mic_unavailable">Не удалось сменить микрофон. Проверьте активный вход.</string>
+    <string name="keyboard_repolish">Улучшить ещё раз</string>
+    <string name="use_raw_now">Исходный текст</string>
+    <string name="raw_inserted">Правка не удалась. Вставлен исходный текст.</string>
 </resources>

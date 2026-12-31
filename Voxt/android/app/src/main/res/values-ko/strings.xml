@@ -1,6 +1,4 @@
 <resources>
-    <string name="early_cleanup">말을 멈춘 동안 미리 정리</string>
-    <string name="early_cleanup_hint">앱에서 짧게 녹음할 때 기기 미리 보기를 켜고 화자 구분을 끄면 녹음이 끝나기 전에 초안을 선택한 온라인 서비스로 전송합니다. 취소해도 요금이 발생할 수 있습니다.</string>
     <string name="system_prompts">시스템 프롬프트</string>
     <string name="system_prompts_hint">앱과 키보드에서 이 작업의 기본 지침과 추가 규칙을 대체합니다. 비워 두면 기본값으로 돌아갑니다.</string>
     <string name="target_placeholder">현재 번역 대상 언어에 {language}를 사용하세요.</string>
@@ -22,7 +20,7 @@
     <string name="wired_headset">유선 헤드셋</string>
     <string name="debug_logging">디버그 로그 사용</string>
     <string name="diagnostic_hint">최근 50건의 작업 유형, 상태, 소요 시간과 글자 수만 메모리에 보관합니다. 본문, 녹음, 키보드 입력은 기록하지 않습니다. 끄면 로그가 삭제됩니다.</string>
-    <string name="recording_preview">녹음 중 기기 내 음성 인식 결과 미리 보기</string>
+    <string name="recording_preview">녹음 중 전사 미리 보기</string>
     <string name="reset_developer">개발자 옵션 초기화 및 숨기기</string>
     <string name="untranslated">다시 시도해도 번역되지 않았습니다. 대상 언어를 확인하거나 다른 모델을 선택하세요.</string>
     <string name="reverse_translation">원문이 이미 대상 언어로 작성된 경우 기본 언어로 번역을 시도합니다.</string>
@@ -41,7 +39,6 @@
     <string name="audio_error">마이크 사용 불가능합니다. 접근 권한을 확인하고 다시 시도해주세요.</string>
     <string name="need_permission">Voxt 마이크 접근을 시스템 설정에서 허용해 주세요. 키보드로 선택해 주세요.</string>
     <string name="sample_error">샘플이 읽히지 못했습니다.</string>
-    <string name="model_error">오프라인 모델 실행 불가능합니다. 다른 앱을 닫고 다시 시도해주세요.</string>
     <string name="editor_changed">입력 필드가 변경되었습니다. 아무것도 입력되지 않았습니다.</string>
     <string name="copy">복사</string>
     <string name="copied">복사됨</string>
@@ -50,7 +47,7 @@
     <string name="cleared">스크립트가 지워졌습니다</string>
     <string name="keyboard_help">시스템 설정에서 Voxt 음성을 활성화하고, 그를 키보드로 선택해 주세요.</string>
     <string name="keyboard_available">Voxt 음성 선택하고, 아무 입력 필드를 터치해 녹음해 주세요.</string>
-    <string name="keyboard_active">터치하여 시작하고 다시 터치하여 중지하거나, 말을 하며 터치를 놓아 끝내세요. 키보드 전환을 터치해 텍스트 입력으로 돌아가세요.</string>
+    <string name="keyboard_active">패드 어디든 탭하여 녹음을 시작하고 종료하세요. 길게 눌러 말한 뒤 손을 떼도 됩니다. 녹음 중에 모드와 마이크를 바꿀 수 있습니다.</string>
     <string name="hold_release">떼서 완료</string>
     <string name="enable_keyboard">키보드 활성화</string>
     <string name="select_keyboard">키보드 선택</string>
@@ -59,9 +56,9 @@
     <string name="open_app">Voxt 열기</string>
     <string name="password">비밀번호 입력 시 음성 입력이 비활성화 되었습니다.</string>
     <string name="delete">백스페이스</string>
-    <string name="privacy">내장 모델은 오프라인으로 작동합니다. 다운로드, 온라인 모델, 서비스 테스트 및 연결된 앱은 네트워크를 사용합니다. 기존 기록은 삭제할 때까지 유지됩니다.</string>
+    <string name="privacy">선택한 서비스에 작업에 필요한 음성, 텍스트 및 지시가 전송됩니다. 긴 녹음은 중지하기 전에 나누어 보낼 수 있습니다. 취소해도 이미 보낸 부분은 회수할 수 없습니다. 기록은 삭제할 때까지 기기에 남습니다.</string>
     <string name="about">정보</string>
-    <string name="about_detail">음성 인식은 Qwen3-ASR와 sherpa-onnx를 CPU에서 사용합니다. 글쓰기는 Qwen와 llama.cpp를 사용합니다. 작은 모델은 오류가 생길 수 있습니다. 이름, 날짜, 숫자를 확인하세요.</string>
+    <string name="about_detail">Voxt는 Google Gemini 또는 직접 설정한 OpenAI 호환 서비스로 음성과 텍스트를 처리합니다. 중요한 이름, 날짜 및 숫자를 확인하세요.</string>
     <string name="voice">음성</string>
     <string name="history">기록</string>
     <string name="settings">설정</string>
@@ -72,7 +69,7 @@
     <string name="transcript">전체 기록</string>
     <string name="regenerate">다시 생성</string>
     <string name="auto_summary">회의 자동 요약</string>
-    <string name="auto_summary_hint">메모가 있거나 여러 명이 말했거나 긴 녹음을 앱에 저장할 때 기기에서 자동으로 요약합니다. 정리를 켜거나 별도의 요약 모델을 선택하세요. 키보드 받아쓰기에는 영향을 주지 않습니다.</string>
+    <string name="auto_summary_hint">긴 녹음, 여러 화자가 있는 녹음 또는 메모가 있는 녹음의 경우 저장된 전사문과 메모를 선택한 글쓰기 서비스로 자동 전송합니다. 키보드 받아쓰기는 제외됩니다.</string>
     <string name="auto_summary_failed">문자열이 저장되었습니다. 요약을 클릭하여 다시 시도하세요.</string>
     <string name="preview_speakers">최근 대화 · 화자 %1$d명</string>
     <string name="jump_to_live">최근 발언으로 돌아가기</string>
@@ -109,8 +106,6 @@
     <string name="original_spacing">원본 유지</string>
     <string name="space_english">중국어와 영어</string>
     <string name="space_numbers">중국어, 영어 및 숫자</string>
-    <string name="storage_error">이 휴대폰의 무료 저장공간을 확인하고 다시 시도하십시오.</string>
-    <string name="download_error">다운로드가 중단되었거나 인증이 실패했습니다. 다시 시도하려면 터치하십시오.</string>
     <string name="pause">일시 정지</string>
     <string name="resume">계속</string>
     <string name="paused">일시 중지 · %1$d:%2$02d</string>
@@ -126,7 +121,6 @@
     <string name="rewriting">재작성 중…</string>
     <string name="summarizing">요약 중…</string>
     <string name="done">완료</string>
-    <string name="failed_writing">작성 모델이 완료되지 않았습니다. 원래 텍스트는 아래에 있습니다.</string>
     <string name="kept_original">의미가 달라질 수 있는 AI 수정은 건너뛰었습니다. 원본 전사 내용을 확인하세요.</string>
     <string name="history_error">결과를 역사에 저장할 수 없습니다.</string>
     <string name="service_error">구형 서비스에 연결할 수 없습니다. 그 서비스의 URL, 모델 및 키를 확인하십시오.</string>
@@ -206,7 +200,7 @@
     <string name="configure">설정</string>
     <string name="service_removed">이 서비스와 저장된 키를 삭제하시겠습니까?</string>
     <string name="remove_term">이 항목을 삭제하시겠습니까?</string>
-    <string name="service_saved">서비스가 저장되었습니다. 모델 아래에서 사용할 수 있습니다.</string>
+    <string name="service_saved">서비스 저장됨</string>
     <string name="exported">파일 저장됨</string>
     <string name="file_error">이 파일을 읽거나 저장할 수 없습니다.</string>
     <string name="delete_confirm">선택한 항목과 관련된 오디오를 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다. 선택된 항목 · %1$d</string>
@@ -234,7 +228,7 @@
     <string name="add_keyboard">Voxt 키보드 추가</string>
     <string name="open_settings">설정 열기</string>
     <string name="microphone_help">녹음만 필요합니다. 이후에 허용할 수 있고, 샘플을 시도하거나 지금 입력할 수 있습니다.</string>
-    <string name="setup_models">말과 글 모델 선택</string>
+    <string name="setup_models">음성 및 글쓰기 서비스 연결</string>
     <string name="try_keyboard">직접 써 보기</string>
     <string name="skip">지금은 건너뛰기</string>
     <string name="progress_step">단계 %1$d of %2$d</string>
@@ -259,12 +253,12 @@
     <string name="longest_recording">가장 긴 녹음</string>
     <string name="counts_retained">히스토리 삭제는 누적 수와 지속 시간을 보존합니다. 카운터는 텍스트 또는 오디오를 포함하지 않습니다.</string>
     <string name="reset_counts">히스토리, 녹음 및 음성 통계 삭제</string>
-    <string name="reset_counts_confirm">모든 전사문, 요약, 녹음, 진단 로그와 음성 통계를 삭제할까요? 모델, 설정, 사전과 API 키는 유지됩니다.</string>
+    <string name="reset_counts_confirm">전사문, 요약, 녹음, 진단 로그 및 음성 통계를 모두 삭제할까요? 서비스, 설정, 사전 및 API 키는 기기에 남습니다.</string>
     <string name="reset_final">모든 음성 데이터와 진단 로그를 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.</string>
     <string name="reset_complete">음성 데이터와 로그를 삭제했습니다</string>
     <string name="continue_action">계속</string>
     <string name="feature_guide">Voxt 새 기능 둘러보기</string>
-    <string name="guide_record">빠른 설정에 Voxt를 추가해 녹음을 시작하세요.</string>
+    <string name="guide_record">빠른 설정에서 녹음 화면을 엽니다.</string>
     <string name="guide_save">메모 앱을 연결하고 새 요약을 자동으로 저장할 위치를 선택하세요.</string>
     <string name="guide_combine">기록에서 여러 녹음을 선택해 하나로 요약하세요.</string>
     <string name="raw_mode_hint">dictation cleanup 비활성화. 번역, 재작성 및 요약 기능은 계속 가능합니다.</string>
@@ -275,7 +269,7 @@
     <string name="recovered_take">녹음이 저장되었습니다. History에서 다시 시도해보세요.</string>
     <string name="recording_now">녹음</string>
     <string name="transcribe_after_stop">말을 멈추면 텍스트가 완료됩니다</string>
-    <string name="live_preview">몇 초간 말해보세요. 미리보기 확인 후 멈추면 전체 텍스트가 표시됩니다.</string>
+    <string name="live_preview">음성 서비스가 결과를 보내면 완료된 부분부터 표시합니다. 짧은 녹음은 중지한 후에 표시합니다.</string>
     <string name="bookmark">마크</string>
     <string name="bookmark_saved">강조</string>
     <string name="add_note">메모 추가</string>
@@ -292,7 +286,7 @@
     <string name="time_saved">추정된 타이핑 시간 절약</string>
     <string name="minutes">%1$d 분</string>
     <string name="insights_hint">한 중국자 또는 영어 단어는 1개로 계산됩니다. 추정은 분당 38단어 또는 문자를 기준으로 하며, 말하는 시간을 제외합니다.</string>
-    <string name="intro">휴대폰에서 텍스트를 녹음, 번역, 재작성할 수 있습니다. 두 가지 모델이 모두 포함되어 있으며, 오프라인으로 작동합니다.</string>
+    <string name="intro">Google Gemini 키 또는 직접 설정한 API로 전사, 번역 및 다시 쓰기를 할 수 있습니다. 선택한 서비스에 처리할 음성이나 텍스트가 전송됩니다.</string>
     <string name="intro_privacy">텍스트 역사가 켜져 있습니다. 오디오 및 키보드 역사는 꺼져 있습니다. 설정에서 이 선택을 변경할 수 있습니다.</string>
     <string name="get_started">시작하기</string>
     <string name="try_without_mic">중국어 샘플 시도</string>
@@ -301,7 +295,7 @@
     <string name="shortcuts">바로가기 및 공유</string>
     <string name="tile_name">Voxt 녹음</string>
     <string name="add_tile">빠른 설정에 Voxt 녹음 추가</string>
-    <string name="tile_help">빠른 설정을 편집해 Voxt 녹음을 추가할 수 있습니다. 기기 내 모델을 사용하고 마이크 권한이 있으면 탭할 때 Voxt가 열리면서 녹음이 시작됩니다. 그 외에는 앱에서 확인하세요.</string>
+    <string name="tile_help">빠른 설정에 Voxt 녹음을 추가하세요. 타일을 탭하여 Voxt를 열고 확인한 후 녹음을 시작합니다.</string>
     <string name="shortcuts_help">Voxt 아이콘을 길게 눌러 바로가기를 여세요. 다른 앱에서 텍스트를 선택하고 Voxt에서 편집을 누르거나 Voxt로 공유하세요. 결과를 확인한 후 원문을 바꿀 수 있습니다.</string>
     <string name="writing">글쓰기</string>
     <string name="languages">언어</string>
@@ -326,7 +320,7 @@
     <string name="disabled_keyboard">설정</string>
     <string name="microphone">마이크</string>
     <string name="permission_given">마이크로폰 접근 허용</string>
-    <string name="keyboard_privacy">필드 전환 또는 키보드 숨기기로는 텍스트 녹음이 중단됩니다. 비밀번호 입력란에서는 음성 입력이 비활성화됩니다.</string>
+    <string name="keyboard_privacy">받아쓰기 음성은 음성 서비스로 전송됩니다. 키보드를 숨기거나 입력란을 바꾸면 받아쓰기가 취소됩니다. 비밀번호 입력란에서는 사용할 수 없습니다.</string>
     <string name="space">공백</string>
     <string name="enter">줄바꿈</string>
     <string name="cleanup">AI 정리</string>
@@ -340,9 +334,7 @@
     <string name="system">시스템 따라</string>
     <string name="speech_language">주요 구두어</string>
     <string name="other_languages">함께 사용하는 언어</string>
-    <string name="multilingual_hint">혼합된 말을 위한 다른 언어 선택. 구두 지시문은 주 언어를 사용합니다. 번역은 별도의 대상입니다. 내장된 구두 모델은 30개 언어를 지원합니다. 다른 언어는 호환 가능한 서비스가 필요합니다.</string>
-    <string name="online_language">호환 가능한 구두 서비스가 필요합니다</string>
-    <string name="language_unavailable">이 언어는 온라인 구두 서비스가 필요합니다. 구두 모델에서 하나를 선택하거나 주 언어를 변경하십시오.</string>
+    <string name="multilingual_hint">여러 언어를 섞어 말할 때는 언어를 추가하세요. 다시 쓰기 음성 지시는 기본 언어를 사용합니다. 번역 대상 언어는 별도로 정합니다. 지원 언어는 음성 서비스에 따라 다릅니다.</string>
     <string name="recent_recordings">오늘의 녹음</string>
     <string name="summarize_today">오늘의 녹음 요약</string>
     <string name="no_recordings_today">오늘의 저장된 텍스트가 없습니다.</string>
@@ -364,10 +356,10 @@
     <string name="advanced_dictionary">고급 설정 보기</string>
     <string name="advanced_hint">이 필드를 숨기면 그 내용은 계속 사용됩니다. 필드를 클리어하면 사용을 중지합니다.</string>
     <string name="speech_context">인식 컨텍스트</string>
-    <string name="speech_context_hint">주제나 언어를 설명해 주세요. 사전이 꺼져도 오디오와 함께 이 맥락이 모델에 전달됩니다. 로컬 모델도 활성화된 경우 선호된 단어를 사용합니다.</string>
+    <string name="speech_context_hint">주제나 언어를 입력하세요. 사전을 꺼도 음성과 함께 이 정보가 음성 서비스로 전송됩니다.</string>
     <string name="cleanup_rules">다듬기 규칙</string>
     <string name="cleanup_rules_hint">작성 모델에 대한 포맷 지침을 추가하세요. 이 규칙은 사전과 AI 정리가 켜진 상태에서 적용됩니다. 음성 인식에는 영향을 미치지 않습니다.</string>
-    <string name="import_rules">이것은 음성 맥락이나 정리 규칙을 포함합니다. 온라인 모델을 사용하는 경우 관련 모델이 이 지침을 받습니다.</string>
+    <string name="import_rules">이 파일에는 음성 관련 정보나 교정 규칙이 있습니다. 선택한 서비스로 관련 지시가 전송됩니다.</string>
     <string name="written">맞춤 단어</string>
     <string name="trigger">말로 트리거</string>
     <string name="expansion">입력할 텍스트</string>
@@ -393,23 +385,9 @@
     <string name="rewrite_preferences">추가 재작성 지시사항</string>
     <string name="import_confirm">이 파일로 기록 설정을 대체할까요? 조건 %1$d · 단어 조각 %2$d</string>
     <string name="imported">설정이 불러졌습니다</string>
-    <string name="built_in">포함 · 오프라인 사용</string>
-    <string name="download">다운로드</string>
-    <string name="resume_download">다운로드 재개</string>
-    <string name="downloaded">다운로드 완료 · 이 휴대폰에서</string>
-    <string name="download_progress">다운로드 중 %1$d%%</string>
-    <string name="remove_model">다운로드 제거</string>
-    <string name="remove_model_confirm">이 다운로드를 삭제할까요? 내장 모델은 계속 사용 가능합니다.</string>
-    <string name="speech_size">2.40 GB · 더 많은 메모리가 필요합니다</string>
-    <string name="language_size">2.50 GB · 더 많은 메모리가 필요합니다</string>
-    <string name="download_note">기본적으로 대용량 모델은 데이터 요금이 부과되지 않는 네트워크에서만 다운로드합니다. Voxt를 열어 두세요. 일시 중지한 뒤 다시 시작할 수 있습니다.</string>
-    <string name="use_metered">모바일 데이터 또는 요금제 네트워크로 모델 다운로드 허용</string>
-    <string name="waiting_wifi">무제한 Wi-Fi를 기다리는 중입니다. 이 옵션을 켜면 데이터 요금이 부과될 수 있습니다.</string>
-    <string name="waiting_network">인터넷 연결을 기다리는 중</string>
     <string name="online">온라인 서비스</string>
-    <string name="on_device">디바이스에 저장</string>
-    <string name="service_description">OpenAI와 호환되는 계정을 추가하고, 음성 모델 또는 언어 모델에서 사용할 모델을 선택하세요. 계정을 저장하면 온라인 처리가 비활성화됩니다.</string>
-    <string name="account_count">디바이스 + %1$d</string>
+    <string name="service_description">Google Gemini 또는 OpenAI 호환 API에 연결하세요. 음성과 글쓰기에 서로 다른 서비스를 사용할 수 있습니다.</string>
+    <string name="account_count">연결됨 · %1$d</string>
     <string name="account_name">계정 이름</string>
     <string name="search_accounts">계정 또는 모델 검색</string>
     <string name="add_provider">클라우드 제공자 추가</string>
@@ -420,7 +398,6 @@
     <string name="recent_models">최근 사용</string>
     <string name="enable_and_choose">활성화하고 사용</string>
     <string name="test_service_hint">테스트를 위해 버튼에 표시된 모델에 중국어 음성 샘플 또는 “Hello”를 전송합니다. 이용 요금이 부과될 수 있습니다.</string>
-    <string name="test_service">연결 테스트 · %1$s</string>
     <string name="service_connected">%1$s가 %2$d ms\n%3$s 내에 연결되었습니다</string>
     <string name="recording_service_warning">이 서비스는 앱 내 녹음 기능을 받고, 음성 맥락 또는 활성화된 사전 단어를 받을 수 있습니다. 키보드는 기본 음성 모델을 유지합니다.</string>
     <string name="summary_service_warning">이 서비스는 텍스트와 당신의 요약 지시사항 또는 후속 질문을 받습니다.</string>
@@ -436,8 +413,25 @@
     <string name="choose">이 모델 사용</string>
     <string name="confirm">확인</string>
     <string name="ask_history">선택한 기록에 대해 질문하기</string>
-    <string name="reduce_memory">메모리 사용량 줄이기</string>
-    <string name="local_speakers">기기에서 화자 구분</string>
-    <string name="local_speakers_hint">앱에서 5초 이상 녹음한 음성을 기기에서 받아쓸 때 화자를 구분합니다. 처리 시간이 더 걸릴 수 있습니다. 약 2분마다 번호를 다시 매깁니다. 키보드 받아쓰기에는 영향을 주지 않습니다.</string>
-    <string name="reduce_memory_hint">기기에서 글쓰기 모델을 실행하기 전에 음성 모델을 메모리에서 해제합니다. 다음 녹음 처리에 시간이 더 걸릴 수 있습니다.</string>
+    <string name="connect_title">서비스 연결</string>
+    <string name="connect_google">Google Gemini 연결</string>
+    <string name="connect_custom">내 API 사용</string>
+    <string name="google_key">Gemini API 키</string>
+    <string name="get_google_key">Google AI Studio에서 키 받기 ↗</string>
+    <string name="google_key_required">계속하려면 Gemini API 키를 입력하세요.</string>
+    <string name="connect_hint">‘저장 후 사용’은 아직 설정하지 않은 작업마다 사용 가능한 첫 모델을 활성화합니다. 키보드 받아쓰기를 비롯한 관련 녹음, 텍스트 및 지시가 서비스로 전송됩니다. 요금이 부과될 수 있습니다.</string>
+    <string name="save_use">저장 후 사용</string>
+    <string name="test_speech">음성 테스트 · %1$s</string>
+    <string name="test_writing">글쓰기 테스트 · %1$s</string>
+    <string name="writing_required">번역, 다시 쓰기 및 요약에 사용할 글쓰기 서비스를 선택하세요.</string>
+    <string name="recording_model_required">녹음을 전사할 음성 서비스를 선택하세요.</string>
+    <string name="keyboard_tap">아무 곳이나 탭하여 말하기</string>
+    <string name="keyboard_stop">탭하여 종료</string>
+    <string name="keyboard_recover">복원</string>
+    <string name="keyboard_setup">Voxt를 열어 서비스 연결</string>
+    <string name="mic_auto">자동</string>
+    <string name="mic_unavailable">마이크를 전환하지 못했습니다. 현재 입력 장치를 확인하세요.</string>
+    <string name="keyboard_repolish">다시 다듬기</string>
+    <string name="use_raw_now">원문 사용</string>
+    <string name="raw_inserted">교정에 실패하여 원문을 삽입했습니다</string>
 </resources>

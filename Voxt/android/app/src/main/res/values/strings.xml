@@ -1,6 +1,4 @@
 <resources>
-    <string name="early_cleanup">Start cleanup during pauses</string>
-    <string name="early_cleanup_hint">For short app recordings with local preview and speaker detection off, send drafts to the selected online writing service before you stop, even if you later cancel. Extra charges may apply.</string>
     <string name="system_prompts">System prompts</string>
     <string name="system_prompts_hint">Replaces the built-in instructions and extra rules for this task in the app and keyboard. Leave blank to restore them.</string>
     <string name="target_placeholder">Use {language} for the current target language.</string>
@@ -22,7 +20,7 @@
     <string name="wired_headset">Wired headset</string>
     <string name="debug_logging">Enable debug logging</string>
     <string name="diagnostic_hint">Keep the task, status, elapsed time and character count for up to 50 runs in memory. Text, audio and keyboard input are excluded. Switching this off clears the log.</string>
-    <string name="recording_preview">Preview on-device transcription while recording</string>
+    <string name="recording_preview">Preview transcription during recording</string>
     <string name="reset_developer">Reset and hide developer options</string>
     <string name="untranslated">The model returned the source text twice. Check the translation language or try another model.</string>
     <string name="reverse_translation">Text already in the target language can be translated back into your main language.</string>
@@ -41,7 +39,6 @@
     <string name="audio_error">Microphone unavailable. Check access and try again.</string>
     <string name="need_permission">Allow microphone access in Voxt to speak.</string>
     <string name="sample_error">The sample could not be read.</string>
-    <string name="model_error">Could not run the offline model. Close other apps and retry.</string>
     <string name="editor_changed">The input field changed. Nothing was inserted.</string>
     <string name="copy">Copy</string>
     <string name="copied">Copied</string>
@@ -50,7 +47,7 @@
     <string name="cleared">Transcript cleared</string>
     <string name="keyboard_help">Enable Voxt Voice in system settings, then select it as your keyboard.</string>
     <string name="keyboard_available">Select Voxt Voice and tap any text field to dictate.</string>
-    <string name="keyboard_active">Tap to start and stop, or hold to talk and release to finish. You can switch modes while recording. With local models, hold and slide right to translate or left to transcribe.</string>
+    <string name="keyboard_active">Tap anywhere on the pad to start and stop, or hold to talk and release to finish. You can change modes and microphones while recording.</string>
     <string name="hold_release">Release to finish</string>
     <string name="enable_keyboard">Enable keyboard</string>
     <string name="select_keyboard">Choose keyboard</string>
@@ -59,9 +56,9 @@
     <string name="open_app">Open Voxt</string>
     <string name="password">Voice typing is off in password fields.</string>
     <string name="delete">Backspace</string>
-    <string name="privacy">Built-in models work offline. Downloads, online models, service tests and connected apps use the network. Existing history stays until you delete it.</string>
+    <string name="privacy">Your chosen services receive audio, text and instructions for the tasks you use. Long recordings may be sent in sections before you stop. Cancelling cannot recall sections already sent. Saved history stays on this device until you delete it.</string>
     <string name="about">About</string>
-    <string name="about_detail">Speech recognition uses Qwen3-ASR with sherpa-onnx on the CPU. Writing uses Qwen with llama.cpp. A small model can make mistakes. Check names, dates and numbers.</string>
+    <string name="about_detail">Voxt uses Google Gemini or your own OpenAI-compatible services for speech and writing. Check important names, dates and numbers.</string>
     <string name="voice">Voice</string>
     <string name="history">History</string>
     <string name="settings">Settings</string>
@@ -72,7 +69,7 @@
     <string name="transcript">Transcript</string>
     <string name="regenerate">Regenerate</string>
     <string name="auto_summary">Summarize meetings automatically</string>
-    <string name="auto_summary_hint">For saved in-app recordings with notes, multiple speakers or a long transcript. Uses a local model only, with cleanup or a separate summary model enabled. Does not affect keyboard dictation.</string>
+    <string name="auto_summary_hint">Automatically send saved recordings’ transcripts and notes to your chosen writing service for long recordings, multiple speakers or notes. Excludes keyboard dictation.</string>
     <string name="auto_summary_failed">The transcript is saved. Tap Summarize to try again.</string>
     <string name="preview_speakers">Recent speakers · %1$d</string>
     <string name="jump_to_live">Jump to the latest speech</string>
@@ -109,8 +106,6 @@
     <string name="original_spacing">Keep original</string>
     <string name="space_english">Chinese and English</string>
     <string name="space_numbers">Chinese, English and numbers</string>
-    <string name="storage_error">Check the free space on this phone and try again.</string>
-    <string name="download_error">Download interrupted or verification failed. Tap to retry.</string>
     <string name="pause">Pause</string>
     <string name="resume">Resume</string>
     <string name="paused">Paused · %1$d:%2$02d</string>
@@ -126,7 +121,6 @@
     <string name="rewriting">Rewriting…</string>
     <string name="summarizing">Summarizing…</string>
     <string name="done">Done</string>
-    <string name="failed_writing">The writing model could not finish. Your original text is available below.</string>
     <string name="kept_original">Skipped AI edits that might change the meaning. Check the original transcript for details.</string>
     <string name="history_error">The result could not be saved to history.</string>
     <string name="service_error">Could not reach the configured service. Check its URL, model and key.</string>
@@ -206,7 +200,7 @@
     <string name="configure">Configure</string>
     <string name="service_removed">Remove this service and its saved key?</string>
     <string name="remove_term">Delete this entry?</string>
-    <string name="service_saved">Service saved. Select it under Models to use it.</string>
+    <string name="service_saved">Service saved</string>
     <string name="exported">File saved</string>
     <string name="file_error">Could not read or save this file.</string>
     <string name="delete_confirm">Delete the selection and associated audio? This cannot be undone. Selected · %1$d</string>
@@ -234,7 +228,7 @@
     <string name="add_keyboard">Add the Voxt keyboard</string>
     <string name="open_settings">Open settings</string>
     <string name="microphone_help">Only recording requires microphone access. You can allow it later and try a sample or type now.</string>
-    <string name="setup_models">Choose speech and writing models</string>
+    <string name="setup_models">Connect speech and writing services</string>
     <string name="try_keyboard">Try it</string>
     <string name="skip">Skip for now</string>
     <string name="progress_step">Step %1$d of %2$d</string>
@@ -259,12 +253,12 @@
     <string name="longest_recording">Longest recording</string>
     <string name="counts_retained">Deleting history preserves cumulative counts and durations. The counters do not contain text or audio.</string>
     <string name="reset_counts">Delete history, recordings and voice statistics</string>
-    <string name="reset_counts_confirm">Remove all transcripts, summaries, recordings, diagnostic logs and voice statistics? Your models, settings, dictionary and API keys will stay on this device.</string>
+    <string name="reset_counts_confirm">Delete transcripts, summaries, recordings, diagnostic logs and voice statistics? Your services, settings, dictionary and API keys will stay on this device.</string>
     <string name="reset_final">Permanently delete all voice data and diagnostic logs? This cannot be undone.</string>
     <string name="reset_complete">Voice data and logs deleted</string>
     <string name="continue_action">Continue</string>
     <string name="feature_guide">Explore Voxt</string>
-    <string name="guide_record">Add Voxt to Quick Settings to start a recording.</string>
+    <string name="guide_record">Open the recording screen from Quick Settings.</string>
     <string name="guide_save">Connect a notes app and choose where to save new summaries.</string>
     <string name="guide_combine">Select multiple recordings in History to create one summary.</string>
     <string name="raw_mode_hint">Turn off cleanup for dictation. Translation, rewriting and summaries remain available.</string>
@@ -275,7 +269,7 @@
     <string name="recovered_take">Recording saved. Retry it in History.</string>
     <string name="recording_now">Recording</string>
     <string name="transcribe_after_stop">Transcription finishes when you stop</string>
-    <string name="live_preview">Speak for a few seconds to see a preview. Stop to get the full transcript.</string>
+    <string name="live_preview">Show completed sections as your speech service returns them. Short recordings finish after you stop.</string>
     <string name="bookmark">Bookmark</string>
     <string name="bookmark_saved">Highlight</string>
     <string name="add_note">Add note</string>
@@ -293,7 +287,7 @@
     <string name="time_saved">Estimated typing time saved</string>
     <string name="minutes">%1$d min</string>
     <string name="insights_hint">Each Chinese character or English word counts once. The estimate assumes 38 words or characters per minute and subtracts speaking time.</string>
-    <string name="intro">Transcribe, translate and rewrite on your phone. Both models are included and work offline.</string>
+    <string name="intro">Use a Google Gemini key or your own API to transcribe, translate and rewrite. Your chosen service receives the audio or text it processes.</string>
     <string name="intro_privacy">Text history is on. Saving audio and keyboard history is off. You can change these choices in Settings.</string>
     <string name="get_started">Get started</string>
     <string name="try_without_mic">Try a Mandarin sample</string>
@@ -302,7 +296,7 @@
     <string name="shortcuts">Shortcuts and sharing</string>
     <string name="tile_name">Voxt recording</string>
     <string name="add_tile">Add Voxt to Quick Settings</string>
-    <string name="tile_help">Edit Quick Settings to add Voxt recording. With local models and microphone permission, tapping it opens Voxt and starts recording. Otherwise, confirm in the app.</string>
+    <string name="tile_help">Add Voxt recording to Quick Settings. Tap the tile to open Voxt, then confirm before recording.</string>
     <string name="shortcuts_help">Touch and hold the Voxt icon for shortcuts. Select text in another app and choose Edit in Voxt, or share text to Voxt. Review the result before replacing the selection.</string>
     <string name="writing">Writing</string>
     <string name="languages">Languages</string>
@@ -327,7 +321,7 @@
     <string name="disabled_keyboard">Set up</string>
     <string name="microphone">Microphone</string>
     <string name="permission_given">Microphone access allowed</string>
-    <string name="keyboard_privacy">Switching fields or hiding the keyboard cancels dictation. Voice input is disabled in password fields.</string>
+    <string name="keyboard_privacy">Dictation sends audio to your speech service. Hiding the keyboard or changing fields cancels the session. Voice input is off in password fields.</string>
     <string name="space">Space</string>
     <string name="enter">Return</string>
     <string name="cleanup">AI cleanup</string>
@@ -341,9 +335,7 @@
     <string name="system">Follow system</string>
     <string name="speech_language">Main spoken language</string>
     <string name="other_languages">Other languages I speak</string>
-    <string name="multilingual_hint">Choose other languages for mixed speech. Spoken rewrite instructions use the main language. Translation has a separate target. The built-in speech models support 30 languages. Other languages require a compatible service.</string>
-    <string name="online_language">Requires a compatible speech service</string>
-    <string name="language_unavailable">This language needs an online speech service. Choose one in Speech models or change the main language.</string>
+    <string name="multilingual_hint">Choose other languages for mixed speech. Spoken rewrite instructions use the main language. Translation has a separate target. Language support depends on your speech service.</string>
     <string name="recent_recordings">Today’s recordings</string>
     <string name="summarize_today">Summarize today’s recordings</string>
     <string name="no_recordings_today">There are no saved transcripts for today.</string>
@@ -365,10 +357,10 @@
     <string name="advanced_dictionary">Show advanced settings</string>
     <string name="advanced_hint">Hiding these fields keeps their contents active. Clear a field to stop using it.</string>
     <string name="speech_context">Speech context</string>
-    <string name="speech_context_hint">Describe your topic or languages. The speech model receives this context with your audio even when the dictionary is off. Local models also use preferred spellings when enabled.</string>
+    <string name="speech_context_hint">Describe the topic or languages. Your speech service receives this context with your audio even when the dictionary is off.</string>
     <string name="cleanup_rules">Cleanup rules</string>
     <string name="cleanup_rules_hint">Add formatting guidance for the writing model. These rules apply when the dictionary and AI cleanup are on. They stay out of speech recognition.</string>
-    <string name="import_rules">This includes speech context or cleanup rules. If you use online models, the relevant model will receive those instructions.</string>
+    <string name="import_rules">This file contains speech context or cleanup rules. Your chosen services will receive the relevant instructions.</string>
     <string name="written">Correct spelling</string>
     <string name="trigger">Spoken trigger</string>
     <string name="expansion">Text to insert</string>
@@ -394,23 +386,9 @@
     <string name="rewrite_preferences">Additional rewriting instructions</string>
     <string name="import_confirm">Replace writing settings with this file? Terms %1$d · Snippets %2$d</string>
     <string name="imported">Settings imported</string>
-    <string name="built_in">Included · Works offline</string>
-    <string name="download">Download</string>
-    <string name="resume_download">Resume download</string>
-    <string name="downloaded">Downloaded · On this phone</string>
-    <string name="download_progress">Downloading %1$d%%</string>
-    <string name="remove_model">Remove download</string>
-    <string name="remove_model_confirm">Delete this download? The built-in model remains available.</string>
-    <string name="speech_size">2.40 GB · More memory needed</string>
-    <string name="language_size">2.50 GB · More memory needed</string>
-    <string name="download_note">Large models use unmetered networks by default. Keep Voxt open. You can pause and resume later.</string>
-    <string name="use_metered">Allow model downloads over mobile or metered networks</string>
-    <string name="waiting_wifi">Waiting for unmetered Wi-Fi. Mobile data charges may apply if you turn this on.</string>
-    <string name="waiting_network">Waiting for an internet connection</string>
     <string name="online">Online service</string>
-    <string name="on_device">On device</string>
-    <string name="service_description">Add OpenAI-compatible accounts and choose which models to use in Speech models or Language models. Saving an account leaves online processing off until selected.</string>
-    <string name="account_count">On device + %1$d</string>
+    <string name="service_description">Connect Google Gemini or an OpenAI-compatible API. You can use separate services for speech and writing.</string>
+    <string name="account_count">Connected · %1$d</string>
     <string name="account_name">Account name</string>
     <string name="search_accounts">Search accounts or models</string>
     <string name="add_provider">Add cloud provider</string>
@@ -421,7 +399,6 @@
     <string name="recent_models">Recently used</string>
     <string name="enable_and_choose">Enable and use</string>
     <string name="test_service_hint">Testing sends the Mandarin sample or “Hello” to the model named on the button. Your provider may charge for use.</string>
-    <string name="test_service">Test connection · %1$s</string>
     <string name="service_connected">%1$s connected in %2$d ms\n%3$s</string>
     <string name="recording_service_warning">This service receives your in-app recordings and may receive speech context or enabled dictionary terms. The keyboard keeps its default speech model.</string>
     <string name="summary_service_warning">This service receives the transcript and your summary instructions or follow-up questions.</string>
@@ -437,8 +414,31 @@
     <string name="choose">Use this model</string>
     <string name="confirm">Confirm</string>
     <string name="ask_history">Ask about these entries</string>
-    <string name="reduce_memory">Use less memory</string>
-    <string name="local_speakers">Separate speakers on device</string>
-    <string name="local_speakers_hint">Label voices in local app recordings of at least 5 seconds. Processing can take longer. Labels restart about every two minutes. Keyboard dictation is unchanged.</string>
-    <string name="reduce_memory_hint">Unload the speech model before running the local writing model. The next recording may take longer to process.</string>
+    <string name="connect_title">Connect a service</string>
+    <string name="connect_google">Connect Google Gemini</string>
+    <string name="connect_custom">Use your own API</string>
+    <string name="google_key">Gemini API key</string>
+    <string name="get_google_key">Get a key in Google AI Studio ↗</string>
+    <string name="google_key_required">Enter your Gemini API key to continue.</string>
+    <string name="connect_hint">Save and use enables the first available model for each unconfigured task. The service receives recordings, text and instructions for those tasks, including keyboard input. Usage charges may apply.</string>
+    <string name="save_use">Save and use</string>
+    <string name="test_speech">Test speech · %1$s</string>
+    <string name="test_writing">Test writing · %1$s</string>
+    <string name="writing_required">Choose a writing service for translation, rewriting and summaries.</string>
+    <string name="recording_model_required">Choose a speech service to transcribe recordings.</string>
+    <string name="keyboard_tap">Tap anywhere to speak</string>
+    <string name="key_alphabet" translatable="false">ABC</string>
+    <string name="key_down" translatable="false">↓</string>
+    <string name="key_target" translatable="false">%1$s → %2$s</string>
+    <string name="key_mode_time" translatable="false">%1$s\u2002%2$s</string>
+    <string name="key_input_menu" translatable="false">%1$s\u2002▾</string>
+    <string name="key_dismiss" translatable="false">×</string>
+    <string name="keyboard_stop">Tap anywhere to finish</string>
+    <string name="keyboard_recover">Restore</string>
+    <string name="keyboard_repolish">Re-polish</string>
+    <string name="use_raw_now">Use raw text</string>
+    <string name="raw_inserted">Cleanup failed. Original text inserted.</string>
+    <string name="keyboard_setup">Open Voxt to connect a service</string>
+    <string name="mic_auto">Automatic</string>
+    <string name="mic_unavailable">Could not switch microphones. Check the active input.</string>
 </resources>

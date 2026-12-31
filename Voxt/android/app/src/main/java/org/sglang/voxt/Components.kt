@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -172,7 +173,7 @@ internal enum class LanguageUse(val title: Int, val tag: String) {
 }
 
 @Composable
-internal fun LanguagePicker(app: Voxt, settings: Preferences, use: LanguageUse = LanguageUse.TARGET) {
+internal fun LanguagePicker(app: Voxt, settings: Preferences, use: LanguageUse = LanguageUse.TARGET, compact: Boolean = false) {
     val locale = LocalConfiguration.current.locales[0]
     var choose by remember { mutableStateOf(false) }
     val automatic = stringResource(R.string.auto_detect)
@@ -182,7 +183,19 @@ internal fun LanguagePicker(app: Voxt, settings: Preferences, use: LanguageUse =
         LanguageUse.MAIN -> listOf(settings.main_language)
         LanguageUse.OTHER -> settings.other_languages
     }
-    Line(stringResource(use.title), value = selected.joinToString(", ", transform = ::display), modifier = Modifier.testTag(use.tag)) { choose = true }
+    val label = selected.joinToString(", ", transform = ::display)
+    if (compact) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Caption(stringResource(use.title), Modifier.weight(1f))
+            TextButton({ choose = true }, Modifier.testTag(use.tag)) {
+                Row(Modifier.background(MaterialTheme.colorScheme.surface, CircleShape).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Outlined.ExpandMore, null, Modifier.size(18.dp))
+                }
+            }
+        }
+    } else Line(stringResource(use.title), value = label, modifier = Modifier.testTag(use.tag)) { choose = true }
     if (choose) AlertDialog(onDismissRequest = { choose = false }, modifier = Modifier.expose_test_tags(), title = { Text(stringResource(use.title)) },
         text = {
             var query by remember { mutableStateOf("") }
@@ -205,7 +218,6 @@ internal fun LanguagePicker(app: Voxt, settings: Preferences, use: LanguageUse =
                         val native = options.getValue(language)[2]
                         val note = when {
                             language.isEmpty() -> ""
-                            use != LanguageUse.TARGET && language.substringBefore('-') !in local_speech_languages -> stringResource(R.string.online_language)
                             native != display(language) -> native
                             else -> ""
                         }

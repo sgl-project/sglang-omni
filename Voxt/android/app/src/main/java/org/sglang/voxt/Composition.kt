@@ -8,41 +8,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
-
-private fun interface DraftListener {
-    fun update(bytes: ByteArray)
-}
-
-private object LocalLanguage {
-    private val sequence = AtomicLong()
-    private val inference = Dispatchers.Default.limitedParallelism(1)
-
-    init {
-        System.loadLibrary("voxt_language")
-    }
-
-    private external fun generate(filename: String, prompt: ByteArray, limit: Int, request: Long, listener: DraftListener?): ByteArray?
-    private external fun cancel(request: Long)
-
-    suspend fun write(app: Voxt, model: LanguageModel, prompt: Prompt, preview: ((String) -> Unit)?): String = withContext(inference) {
-        val path = app.models.language_file(model).absolutePath
-        val request = sequence.incrementAndGet()
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { cancel(request) }
-            val listener = preview?.let { emit -> DraftListener { bytes -> emit(bytes.toString(Charsets.UTF_8)) } }
-            val bytes = generate(path, prompt.local().toByteArray(), 1024, request, listener)
-            continuation.resume(bytes?.toString(Charsets.UTF_8)?.trim().orEmpty())
-        }
-    }
-}
 
 internal data class Written(val text: String, val warning: Int? = null, val title: String = "")
 
@@ -170,9 +140,9 @@ internal suspend fun write_text(
     return Written(formatted.ifBlank { original }, warning)
 }
 
-internal suspend fun compose_text(app: Voxt, request: WritingRequest, settings: Preferences,
+internal suspend fun compose_text(request: WritingRequest, settings: Preferences,
     preview: ((String) -> Unit)? = null): Written = coroutineScope {
-    if ((request.feature != Feature.TRANSCRIBE || settings.cleanup) && !app.models.can_write(settings.language_model)) {
+    if (request.feature != Feature.TRANSCRIBE && settings.language_choice == null) {
         return@coroutineScope Written(request.source, R.string.writing_required)
     }
     val drafts = if (request.feature == Feature.SUMMARY && preview != null) Channel<String>(Channel.CONFLATED) else null
@@ -190,25 +160,17 @@ internal suspend fun compose_text(app: Voxt, request: WritingRequest, settings: 
         }
     }
     try {
-        generate_text(app, request, settings, publish)
+        generate_text(request, settings.copy(cleanup = settings.cleaning), publish)
     } finally {
         drafts?.close()
     }
 }
 
-private suspend fun generate_text(app: Voxt, request: WritingRequest, settings: Preferences, preview: ((String) -> Unit)?): Written =
+private suspend fun generate_text(request: WritingRequest, settings: Preferences, preview: ((String) -> Unit)?): Written =
     withContext(Dispatchers.Default) {
         try {
-            var release_speech = settings.reduce_memory && settings.language_model != LanguageModel.SERVICE
             write_text(request, settings) { prompt ->
-                if (release_speech) {
-                    LocalSpeech.unload()
-                    release_speech = false
-                }
-                when (settings.language_model) {
-                    LanguageModel.SERVICE -> Services.write(settings.service(Download.LANGUAGE), prompt, preview)
-                    else -> LocalLanguage.write(app, settings.language_model, prompt, preview)
-                }
+                Services.write(settings.service(ServiceKind.LANGUAGE), prompt, preview)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -218,11 +180,7 @@ private suspend fun generate_text(app: Voxt, request: WritingRequest, settings: 
         } catch (failure: Exception) {
             ensureActive()
             Log.w("Voxt", "Writing failed (${failure.javaClass.simpleName})")
-            val reason = if (settings.language_model == LanguageModel.SERVICE) R.string.service_error else R.string.failed_writing
             val fallback = if (request.feature == Feature.TRANSCRIBE) write_text(request, settings.copy(cleanup = false)) { throw failure }.text else request.source
-            Written(fallback, reason)
-        } catch (failure: UnsatisfiedLinkError) {
-            Log.e("Voxt", "Writing runtime unavailable", failure)
-            Written(request.source, R.string.failed_writing)
+            Written(fallback, R.string.service_error)
         }
     }

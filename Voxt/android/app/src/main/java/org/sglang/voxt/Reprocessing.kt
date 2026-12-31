@@ -47,11 +47,11 @@ internal suspend fun Voxt.reprocess(entry: Entry, mode: Reprocess, options: Pref
     val speech = if (mode == Reprocess.AUDIO) {
         val recognition = if (entry.feature == Feature.REWRITE) options.copy(other_languages = emptyList()) else options
         val identify = entry.feature == Feature.TRANSCRIBE
-        transcribe_audio(this, saved_wave(history.audio(entry.audio)), recognition,
+        transcribe_audio(saved_wave(history.audio(entry.audio)), recognition,
             if (identify) { result -> meeting = result } else null) {}.also { check(it.isNotBlank()) }
     } else null
     val request = entry.writing_request(speech)
-    val result = if (mode == Reprocess.AUDIO && meeting.multiple) Written(request.source) else compose_text(this, request, options)
+    val result = if (mode == Reprocess.AUDIO && meeting.multiple) Written(request.source) else compose_text(request, options)
     check(result.warning == null && result.text.isNotBlank())
     currentCoroutineContext().ensureActive()
     val model = listOfNotNull(options.speech_name().takeIf { speech != null },
@@ -67,9 +67,6 @@ internal suspend fun Voxt.reprocess(entry: Entry, mode: Reprocess, options: Pref
 internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: Reprocess, dismiss: () -> Unit) {
     val app = workspace.app
     val scope = rememberCoroutineScope()
-    val initial by app.models.initial.progress.collectAsState()
-    val speech_pack by app.models[Download.SPEECH].progress.collectAsState()
-    val language_pack by app.models[Download.LANGUAGE].progress.collectAsState()
     val selected = remember { entries.filter(mode::accepts) }
     val defaults by app.preferences.collectAsState()
     val settings = remember { defaults.for_session(Feature.TRANSCRIBE) }
@@ -82,8 +79,8 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
     var stopping by remember { mutableStateOf(false) }
     val speech = mode == Reprocess.AUDIO
     val writing = selected.any { it.feature != Feature.TRANSCRIBE } || options.cleanup
-    val needs_speech = speech && options.speech_model == SpeechModel.SYSTEM
-    val needs_writer = writing && !app.models.can_write(options.language_model)
+    val needs_speech = speech && options.speech_choice == null
+    val needs_writer = writing && options.language_choice == null
     fun process() {
         running = true
         scope.launch {
@@ -121,15 +118,8 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
                         if (speech) {
                             Caption(stringResource(R.string.speech_models))
                             if (needs_speech) Caption(stringResource(R.string.recording_model_required))
-                            for (model in SpeechModel.entries) {
-                                if (!model.local || model == SpeechModel.SMALL && !initial.installed) continue
-                                if (model == SpeechModel.LARGE && !speech_pack.installed) continue
-                                val choice = options.copy(speech_model = model)
-                                Line(choice.speech_name(), Modifier.testTag("reprocess.speech.${model.name.lowercase()}"),
-                                    selected = options.speech_model == model) { options = choice }
-                            }
-                            show_online_models(settings, Download.SPEECH, options.speech_choice.takeIf { options.speech_model == SpeechModel.SERVICE },
-                                "reprocess.speech.service") { options = options.copy(speech_model = SpeechModel.SERVICE, speech_choice = it) }
+                            show_online_models(settings, ServiceKind.SPEECH, options.speech_choice,
+                                "reprocess.speech.service") { options = options.copy(speech_choice = it) }
                         }
                         Caption(stringResource(R.string.language_models))
                         if (needs_writer) Caption(stringResource(R.string.writing_required))
@@ -138,18 +128,10 @@ internal fun ReprocessDialog(workspace: Workspace, entries: List<Entry>, mode: R
                                 options = options.copy(cleanup = false)
                             }
                         }
-                        for (model in LanguageModel.entries) {
-                            if (model == LanguageModel.SMALL && !initial.installed) continue
-                            if (model == LanguageModel.LARGE && !language_pack.installed) continue
-                            if (model == LanguageModel.SERVICE) continue
-                            val choice = options.copy(language_model = model, cleanup = true)
-                            Line(choice.language_name(), Modifier.testTag("reprocess.language.${model.name.lowercase()}"),
-                                selected = writing && model == options.language_model) { options = choice }
-                        }
-                        show_online_models(settings, Download.LANGUAGE, options.language_choice.takeIf { writing && options.language_model == LanguageModel.SERVICE },
-                            "reprocess.language.service") { options = options.copy(language_model = LanguageModel.SERVICE, language_choice = it, cleanup = true) }
-                        if (speech && options.speech_model == SpeechModel.SERVICE) Caption(stringResource(R.string.reprocess_service_audio, options.service(Download.SPEECH).endpoint))
-                        if (writing && options.language_model == LanguageModel.SERVICE) Caption(stringResource(R.string.reprocess_service_text, options.service(Download.LANGUAGE).endpoint))
+                        show_online_models(settings, ServiceKind.LANGUAGE, options.language_choice.takeIf { writing && options.language_choice != null },
+                            "reprocess.language.service") { options = options.copy(language_choice = it, cleanup = true) }
+                        if (speech && options.speech_choice != null) Caption(stringResource(R.string.reprocess_service_audio, options.service(ServiceKind.SPEECH).endpoint))
+                        if (writing && options.language_choice != null) Caption(stringResource(R.string.reprocess_service_text, options.service(ServiceKind.LANGUAGE).endpoint))
                     }
                 }
             }

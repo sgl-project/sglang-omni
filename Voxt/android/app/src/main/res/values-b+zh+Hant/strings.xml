@@ -1,6 +1,4 @@
 <resources>
-    <string name="early_cleanup">停頓時提前整理</string>
-    <string name="early_cleanup_hint">App 內短錄音開啟本機預覽並關閉說話者辨識時，停頓會將草稿傳給所選的線上語言模型。之後取消也無法收回，可能額外收費。</string>
     <string name="system_prompts">系統提示詞</string>
     <string name="system_prompts_hint">填寫後會取代應用程式和鍵盤中這項功能的內建指令及補充規則。留空可恢復預設值。</string>
     <string name="target_placeholder">以 {language} 代表目前的翻譯目標語言。</string>
@@ -22,7 +20,7 @@
     <string name="wired_headset">有線耳機</string>
     <string name="debug_logging">啟用偵錯記錄</string>
     <string name="diagnostic_hint">僅在記憶體中保留最近 50 次的工作類型、狀態、耗時和字數。不記錄內文、錄音或鍵盤輸入。關閉後清空。</string>
-    <string name="recording_preview">錄音時預覽本機轉錄結果</string>
+    <string name="recording_preview">錄音時預覽轉錄結果</string>
     <string name="reset_developer">還原預設值並隱藏開發人員選項</string>
     <string name="untranslated">模型重試後仍未翻譯。請檢查目標語言，或換個模型再試。</string>
     <string name="reverse_translation">如果原文已是目標語言，會嘗試譯回你的主要語言。</string>
@@ -41,7 +39,6 @@
     <string name="audio_error">麥克風不可用，請檢查權限或稍後重試。</string>
     <string name="need_permission">請在 Voxt 中允許使用麥克風</string>
     <string name="sample_error">示例錄音讀取失敗</string>
-    <string name="model_error">本地模型運行失敗，請關閉其他應用後重試</string>
     <string name="editor_changed">輸入框已切換，本次文字未寫入</string>
     <string name="copy">複製</string>
     <string name="copied">已複製</string>
@@ -50,7 +47,7 @@
     <string name="cleared">已清空文字</string>
     <string name="keyboard_help">先在系統設定中打開「Voxt 語音輸入」，再回來選擇鍵盤。</string>
     <string name="keyboard_available">選擇「Voxt 語音輸入」後，點開任意普通文字框就能說話打字。</string>
-    <string name="keyboard_active">輕點開始，再點結束。也可以按住說話，放開結束。錄音時可以切換轉錄和翻譯。在裝置上處理時，按住向右滑可翻譯，向左滑可轉錄。</string>
+    <string name="keyboard_active">輕點面板任意位置開始或結束錄音，也可以按住說話、放開結束。錄音時可切換模式與麥克風。</string>
     <string name="hold_release">松開結束錄音</string>
     <string name="enable_keyboard">啟用鍵盤</string>
     <string name="select_keyboard">選擇鍵盤</string>
@@ -59,9 +56,9 @@
     <string name="open_app">打開 Voxt</string>
     <string name="password">密碼框已關閉語音輸入</string>
     <string name="delete">刪除</string>
-    <string name="privacy">內建模型可離線使用。下載模型、使用在線模型、測試服務和連接應用時需要聯網。關閉儲存後，已有歷史仍會保留，直到手動刪除。</string>
+    <string name="privacy">你選擇的服務會收到相關錄音、文字和指令。長錄音可能會在停止前分段傳送，取消後也無法收回已傳送的部分。歷史記錄會保留在此裝置上，直到你刪除為止。</string>
     <string name="about">關於</string>
-    <string name="about_detail">語音識別通過 sherpa-onnx 在 CPU 上運行千問語音模型。文字處理通過 llama.cpp 運行千問語言模型。小模型可能出錯，請核對人名、日期和數字。</string>
+    <string name="about_detail">Voxt 透過 Google Gemini 或你設定的 OpenAI 相容服務處理語音和文字。請核對重要的人名、日期與數字。</string>
     <string name="voice">語音</string>
     <string name="history">歷史</string>
     <string name="settings">設定</string>
@@ -72,7 +69,7 @@
     <string name="transcript">逐字稿</string>
     <string name="regenerate">重新生成</string>
     <string name="auto_summary">自動生成會議總結</string>
-    <string name="auto_summary_hint">應用內儲存的錄音中，有筆記、多人發言或較長的逐字稿時，自動用本機模型總結。需要開啟整理或單獨選擇總結模型。鍵盤聽寫不受影響。</string>
+    <string name="auto_summary_hint">遇到長錄音、多人發言或附有筆記的錄音時，自動將已儲存的逐字稿和筆記傳送給你選擇的寫作服務。鍵盤聽寫除外。</string>
     <string name="auto_summary_failed">逐字稿已儲存。可點「生成總結」重試。</string>
     <string name="preview_speakers">最近的對話 · %1$d 位發言人</string>
     <string name="jump_to_live">回到最新發言</string>
@@ -109,8 +106,6 @@
     <string name="original_spacing">保留原樣</string>
     <string name="space_english">中英文之間</string>
     <string name="space_numbers">中英文與數字之間</string>
-    <string name="storage_error">請檢查手機的可用空間後重試。</string>
-    <string name="download_error">下載中斷或檔案校驗失敗，點按重試。</string>
     <string name="pause">暫停</string>
     <string name="resume">繼續</string>
     <string name="paused">已暫停 · %1$d:%2$02d</string>
@@ -126,7 +121,6 @@
     <string name="rewriting">正在改寫…</string>
     <string name="summarizing">正在生成總結…</string>
     <string name="done">完成</string>
-    <string name="failed_writing">文字處理未完成，下方保留了原文。</string>
     <string name="kept_original">已略過可能改變原意的 AI 修改。可展開辨識原文核對。</string>
     <string name="history_error">本次結果未能存入歷史。</string>
     <string name="service_error">無法使用已配置的服務，請檢查網址、模型和密鑰。</string>
@@ -206,7 +200,7 @@
     <string name="configure">去配置</string>
     <string name="service_removed">移除服務和已儲存的密鑰？</string>
     <string name="remove_term">刪除這條內容？</string>
-    <string name="service_saved">已儲存服務，請在模型選擇裡啟用。</string>
+    <string name="service_saved">已儲存服務</string>
     <string name="exported">檔案已儲存</string>
     <string name="file_error">無法讀取或儲存檔案。</string>
     <string name="delete_confirm">刪除 %1$d 條記錄和對應的錄音？刪除後無法恢復。</string>
@@ -234,7 +228,7 @@
     <string name="add_keyboard">添加 Voxt 鍵盤</string>
     <string name="open_settings">打開設定</string>
     <string name="microphone_help">只有錄音才需要麥克風。你可以稍後授權，也可以先試用示例或輸入文字。</string>
-    <string name="setup_models">選擇語音和寫作模型</string>
+    <string name="setup_models">連接語音與寫作服務</string>
     <string name="try_keyboard">試一試</string>
     <string name="skip">先跳過</string>
     <string name="progress_step">第 %1$d 步，共 %2$d 步</string>
@@ -259,12 +253,12 @@
     <string name="longest_recording">最長一次錄音</string>
     <string name="counts_retained">刪除歷史後，累計字數、次數和時長仍保留。統計資料不含原文和錄音。</string>
     <string name="reset_counts">同時清空歷史、錄音和語音統計</string>
-    <string name="reset_counts_confirm">要清除所有逐字稿、摘要、錄音、診斷日誌和語音統計嗎？模型、設定、詞典和 API 金鑰都會保留。</string>
+    <string name="reset_counts_confirm">刪除所有逐字稿、摘要、錄音、診斷記錄和語音統計資料？服務、設定、詞典與 API 金鑰會保留在此裝置上。</string>
     <string name="reset_final">確定永久刪除全部語音資料和診斷日誌嗎？此操作無法復原。</string>
     <string name="reset_complete">已清除語音資料和日誌</string>
     <string name="continue_action">繼續</string>
     <string name="feature_guide">探索 Voxt 新功能</string>
-    <string name="guide_record">將 Voxt 加入快速設定，下拉通知欄就能開始錄音。</string>
+    <string name="guide_record">從快速設定開啟錄音畫面。</string>
     <string name="guide_save">連結筆記應用程式，選擇自動儲存新摘要的位置。</string>
     <string name="guide_combine">在歷史紀錄中選取多段錄音，合併產生一份摘要。</string>
     <string name="raw_mode_hint">僅關閉轉錄時的 AI 整理。翻譯、改寫和總結仍可使用。</string>
@@ -275,7 +269,7 @@
     <string name="recovered_take">錄音已保留，可在歷史中重試。</string>
     <string name="recording_now">正在錄音</string>
     <string name="transcribe_after_stop">停止後自動轉錄</string>
-    <string name="live_preview">說幾秒後會顯示預覽，停止後生成完整文字</string>
+    <string name="live_preview">語音服務傳回結果後就會顯示已完成的片段。短錄音會在停止後顯示結果。</string>
     <string name="bookmark">標記重點</string>
     <string name="bookmark_saved">重點標記</string>
     <string name="add_note">記筆記</string>
@@ -292,7 +286,7 @@
     <string name="time_saved">估計省下的打字時間</string>
     <string name="minutes">%1$d 分鐘</string>
     <string name="insights_hint">中文按字、英文按詞統計。按每分鐘輸入 38 個字或詞估算，扣除說話時長。</string>
-    <string name="intro">轉錄、翻譯、改寫都能在手機上完成。兩個模型已內建，離線就能用。</string>
+    <string name="intro">使用 Google Gemini 金鑰或自己的 API 來轉錄、翻譯與改寫。錄音或文字會傳送給你選擇的服務。</string>
     <string name="intro_privacy">預設保留應用內的文字歷史，不儲存錄音和鍵盤歷史。可在設定裡調整。</string>
     <string name="get_started">開始使用</string>
     <string name="try_without_mic">試聽普通話示例</string>
@@ -301,7 +295,7 @@
     <string name="shortcuts">快捷操作與分享</string>
     <string name="tile_name">Voxt 錄音</string>
     <string name="add_tile">將 Voxt 錄音加入快速設定</string>
-    <string name="tile_help">也可以編輯快速設定來加入「Voxt 錄音」。已授權麥克風且使用本機模型時，點一下就會開啟 Voxt 並開始錄音。其他情況請在應用程式內確認。</string>
+    <string name="tile_help">將 Voxt 錄音加入快速設定。輕點圖塊開啟 Voxt，確認後開始錄音。</string>
     <string name="shortcuts_help">長按桌面上的 Voxt 圖示即可開啟快速操作。在其他 App 中選取文字後，點選「用 Voxt 編輯」，也可以將文字分享到 Voxt。確認結果後再取代原文。</string>
     <string name="writing">寫作</string>
     <string name="languages">語言</string>
@@ -326,7 +320,7 @@
     <string name="disabled_keyboard">去設定</string>
     <string name="microphone">麥克風</string>
     <string name="permission_given">已允許使用麥克風</string>
-    <string name="keyboard_privacy">切換輸入框或收起鍵盤會取消聽寫。密碼框裡無法使用語音輸入。</string>
+    <string name="keyboard_privacy">聽寫會將錄音傳送給你的語音服務。隱藏鍵盤或切換輸入欄位會取消聽寫。密碼欄位無法聽寫。</string>
     <string name="space">空格</string>
     <string name="enter">換行</string>
     <string name="cleanup">AI 整理</string>
@@ -340,9 +334,7 @@
     <string name="system">跟隨系統</string>
     <string name="speech_language">主要語言</string>
     <string name="other_languages">我說的其他語言</string>
-    <string name="multilingual_hint">添加其他語言後，聽寫會自動識別混合語言。口述改寫要求時使用主要語言。翻譯目標單獨設定。本機語音模型支援 30 種語言，其餘語言需要支援該語言的在線服務。</string>
-    <string name="online_language">需要支援該語言的在線服務</string>
-    <string name="language_unavailable">本機模型無法識別這種語言。請在語音識別模型中選擇支援它的在線服務，或修改主要語言。</string>
+    <string name="multilingual_hint">混合語言可加入其他語言。口述改寫指令使用主要語言，翻譯目標語言另行設定。支援的語言取決於語音服務。</string>
     <string name="recent_recordings">今天的錄音</string>
     <string name="summarize_today">總結今天的錄音</string>
     <string name="no_recordings_today">今天還沒有儲存的轉錄。</string>
@@ -364,10 +356,10 @@
     <string name="advanced_dictionary">顯示高級設定</string>
     <string name="advanced_hint">收起後，已填寫的內容仍然生效。清空對應內容即可停用。</string>
     <string name="speech_context">語音背景</string>
-    <string name="speech_context_hint">可填寫話題和常用語言。語音模型會同時收到錄音和這段背景，關閉詞典後也會收到。開啟詞典時，本機模型還會參考你指定的寫法。</string>
+    <string name="speech_context_hint">填寫主題或語言。即使關閉詞典，語音服務仍會隨錄音收到這段背景資訊。</string>
     <string name="cleanup_rules">整理規則</string>
     <string name="cleanup_rules_hint">可填寫標點、排版等偏好。開啟詞典和 AI 整理後，這些規則只給整理文字的模型使用，不發給語音識別服務。</string>
-    <string name="import_rules">配置含語音背景或整理規則。使用在線模型時，相關模型會收到對應內容。</string>
+    <string name="import_rules">檔案包含語音背景資訊或整理規則。你選擇的服務會收到相關指令。</string>
     <string name="written">正確寫法</string>
     <string name="trigger">口令</string>
     <string name="expansion">要插入的內容</string>
@@ -393,23 +385,9 @@
     <string name="rewrite_preferences">補充改寫要求</string>
     <string name="import_confirm">用檔案中的寫作設定、%1$d 個詞條和 %2$d 條常用語替換當前設定？</string>
     <string name="imported">已匯入設定</string>
-    <string name="built_in">已內建 · 離線可用</string>
-    <string name="download">下載</string>
-    <string name="resume_download">繼續下載</string>
-    <string name="downloaded">已下載 · 本機運行</string>
-    <string name="download_progress">正在下載 %1$d%%</string>
-    <string name="remove_model">刪除下載檔案</string>
-    <string name="remove_model_confirm">刪除已下載的檔案？內建模型仍然可用。</string>
-    <string name="speech_size">2.40 GB · 需要更多記憶體</string>
-    <string name="language_size">2.50 GB · 需要更多記憶體</string>
-    <string name="download_note">大型模型預設只使用不計流量的網路下載。請保持 Voxt 開啟，可暫停後繼續。</string>
-    <string name="use_metered">允許使用行動數據或計費網路下載模型</string>
-    <string name="waiting_wifi">正在等待不計流量的 Wi-Fi。開啟下方選項可能產生數據費用。</string>
-    <string name="waiting_network">正在等待網路連線</string>
     <string name="online">在線服務</string>
-    <string name="on_device">本機運行</string>
-    <string name="service_description">可以為兼容 OpenAI 的服務添加多個帳號。儲存後，在語音識別模型或語言模型裡選擇才會啟用。</string>
-    <string name="account_count">本機 + %1$d</string>
+    <string name="service_description">連接 Google Gemini 或 OpenAI 相容 API。語音和寫作可以分別使用不同的服務。</string>
+    <string name="account_count">已連接 · %1$d</string>
     <string name="account_name">帳號名稱</string>
     <string name="search_accounts">搜索帳號或模型</string>
     <string name="add_provider">添加雲端提供方</string>
@@ -420,7 +398,6 @@
     <string name="recent_models">最近使用</string>
     <string name="enable_and_choose">啟用並使用</string>
     <string name="test_service_hint">測試會向按鈕上標示的模型傳送內建華語範例或「Hello」。服務商可能收取費用。</string>
-    <string name="test_service">測試連接 · %1$s</string>
     <string name="service_connected">%1$s 連接成功，用時 %2$d 毫秒\n%3$s</string>
     <string name="recording_service_warning">應用內的錄音會發給這個服務。服務也可能收到語音背景或已啟用的詞典詞條。鍵盤仍使用預設語音識別模型。</string>
     <string name="summary_service_warning">逐字稿、總結要求或追問內容會傳送給這個服務。</string>
@@ -436,8 +413,25 @@
     <string name="choose">使用此模型</string>
     <string name="confirm">確認</string>
     <string name="ask_history">針對這些記錄提問</string>
-    <string name="reduce_memory">節省記憶體</string>
-    <string name="local_speakers">在裝置上區分發言人</string>
-    <string name="local_speakers_hint">在 App 內用本機模型轉錄至少 5 秒的錄音時，嘗試標示誰說了哪句話。處理時間可能較長，約每兩分鐘重新編號。鍵盤聽寫不受影響。</string>
-    <string name="reduce_memory_hint">在裝置上整理文字前先釋放語音模型。下次錄音時會重新載入，可能需要多等一下。</string>
+    <string name="connect_title">連接服務</string>
+    <string name="connect_google">連接 Google Gemini</string>
+    <string name="connect_custom">使用自己的 API</string>
+    <string name="google_key">Gemini API 金鑰</string>
+    <string name="get_google_key">前往 Google AI Studio 取得金鑰 ↗</string>
+    <string name="google_key_required">請輸入 Gemini API 金鑰以繼續。</string>
+    <string name="connect_hint">「儲存並使用」會為尚未設定的工作啟用第一個可用的模型。服務會收到相關錄音、文字和指令，包括鍵盤聽寫內容。服務商可能收費。</string>
+    <string name="save_use">儲存並使用</string>
+    <string name="test_speech">測試語音 · %1$s</string>
+    <string name="test_writing">測試寫作 · %1$s</string>
+    <string name="writing_required">請選擇寫作服務以進行翻譯、改寫與摘要。</string>
+    <string name="recording_model_required">請選擇語音服務以轉錄錄音。</string>
+    <string name="keyboard_tap">輕點任意位置說話</string>
+    <string name="keyboard_stop">輕點結束</string>
+    <string name="keyboard_recover">還原</string>
+    <string name="keyboard_setup">開啟 Voxt 連接服務</string>
+    <string name="mic_auto">自動</string>
+    <string name="mic_unavailable">無法切換麥克風。請檢查目前的輸入裝置。</string>
+    <string name="keyboard_repolish">重新潤飾</string>
+    <string name="use_raw_now">使用原文</string>
+    <string name="raw_inserted">已插入原文，潤飾失敗</string>
 </resources>

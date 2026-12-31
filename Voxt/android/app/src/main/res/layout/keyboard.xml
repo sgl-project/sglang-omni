@@ -1,24 +1,92 @@
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent" android:layout_height="wrap_content"
-    android:orientation="vertical" android:paddingHorizontal="10dp" android:paddingBottom="6dp">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:gravity="center_vertical" android:orientation="horizontal">
-        <Button android:id="@+id/open" style="@style/TextAction" android:text="@string/app_name"
-            android:contentDescription="@string/open_app" android:layout_width="64dp" />
-        <Space android:layout_width="0dp" android:layout_weight="1" android:layout_height="1dp" />
-        <Button android:id="@+id/transcribe" style="@style/TextAction" android:text="@string/transcribe" android:textSize="14sp" />
-        <Button android:id="@+id/translate" style="@style/TextAction" android:text="@string/translate" android:textSize="14sp" />
-        <Space android:layout_width="0dp" android:layout_weight="1" android:layout_height="1dp" />
-        <ImageButton android:id="@+id/delete" android:layout_width="60dp" android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/backspace"
-            android:contentDescription="@string/delete" android:tint="@color/ink" />
-    </LinearLayout>
-    <include android:id="@+id/controls" layout="@layout/voice_controls" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:gravity="center_vertical" android:orientation="horizontal">
-        <Button android:id="@+id/switchKeyboard" style="@style/TextAction" android:text="@string/switch_keyboard" android:textSize="14sp" />
-        <Button android:id="@+id/space" style="@style/TextAction" android:layout_width="0dp" android:layout_weight="1"
-            android:background="@drawable/keycap" android:layout_marginVertical="3dp" android:text="@string/space" />
-        <Button android:id="@+id/enter" style="@style/TextAction" android:text="@string/enter" />
-    </LinearLayout>
-</LinearLayout>
+<!-- InputMethodService uses a transparent window. Lint infers the main Activity's opaque theme here. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"
+    tools:context=".VoiceKeyboard" tools:ignore="Overdraw"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@color/keyboard_surface">
+    <!-- Only the touch surface scales on press. The root holds the system insets and stays still. -->
+    <FrameLayout android:id="@+id/pad" android:layout_width="match_parent" android:layout_height="248dp"
+        android:layout_gravity="center_horizontal" android:clipChildren="false" android:clipToPadding="false" tools:ignore="UselessParent">
+        <View android:id="@+id/microphone" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:focusable="true" android:clickable="true" android:contentDescription="@string/start"
+            android:background="?android:attr/selectableItemBackground" />
+        <FrameLayout android:id="@+id/toolbar" android:layout_width="match_parent" android:layout_height="48dp"
+            android:layout_marginTop="8dp" android:layout_marginHorizontal="16dp" android:clipChildren="false">
+            <ImageButton android:id="@+id/open" style="@style/KeyboardIcon" android:layout_gravity="start" android:src="@drawable/key_open"
+                android:contentDescription="@string/open_app" />
+            <LinearLayout android:layout_width="wrap_content" android:minWidth="190dp" android:layout_height="48dp"
+                android:layout_gravity="center" android:layout_marginHorizontal="52dp" android:paddingHorizontal="4dp" android:paddingVertical="0dp"
+                android:background="@drawable/keycap" android:elevation="4dp" android:orientation="horizontal">
+                <Button android:id="@+id/transcribe" style="@style/TextAction.Mode" android:text="@string/transcribe" />
+                <Button android:id="@+id/translate" style="@style/TextAction.Mode" android:text="@string/translate" />
+            </LinearLayout>
+            <ImageButton android:id="@+id/delete" style="@style/KeyboardIcon" android:layout_gravity="end" android:src="@drawable/backspace"
+                android:contentDescription="@string/delete" />
+        </FrameLayout>
+        <LinearLayout android:id="@+id/idle" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_gravity="center" android:orientation="vertical" android:gravity="center"
+            android:paddingHorizontal="16dp" android:clipToPadding="false" android:clipChildren="false">
+            <LinearLayout android:id="@+id/recovery" android:layout_width="wrap_content" android:layout_height="48dp"
+                android:layout_marginBottom="4dp" android:background="@drawable/keycap" android:elevation="4dp"
+                android:orientation="horizontal" android:visibility="gone">
+                <Button android:id="@+id/restore" style="@style/TextAction" android:layout_width="0dp" android:layout_weight="1" android:maxWidth="280dp"
+                    android:background="@null" android:elevation="0dp" android:drawableStart="@drawable/key_return" android:drawablePadding="6dp" />
+                <Button android:id="@+id/dismiss" style="@style/TextAction" android:background="@null" android:elevation="0dp"
+                    android:contentDescription="@string/cancel" android:text="@string/key_dismiss" android:textSize="20sp" />
+            </LinearLayout>
+            <TextView android:id="@+id/status" style="@style/Caption" android:fontFamily="sans-serif-medium"
+                android:gravity="center" android:textColor="@color/key_label" android:textSize="15sp"
+                android:maxLines="3" android:ellipsize="end" android:text="@string/keyboard_tap" />
+            <TextView android:id="@+id/target" style="@style/Caption" android:textSize="12sp" android:maxLines="1"
+                android:layout_marginTop="4dp" android:ellipsize="end" android:visibility="gone" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/stage" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:layout_marginBottom="50dp" android:gravity="center" android:orientation="vertical" android:visibility="gone">
+            <ScrollView android:id="@+id/captions" android:layout_width="match_parent" android:layout_height="0dp"
+                android:layout_weight="1" android:scrollbars="none" android:requiresFadingEdge="vertical" android:fillViewport="true"
+                android:fadingEdgeLength="18dp" android:overScrollMode="never" android:visibility="gone">
+                <TextView android:id="@+id/partial" style="@style/Caption" android:layout_width="match_parent"
+                    android:textColor="@color/ink" android:textSize="16sp" android:lineSpacingExtra="5dp"
+                    android:paddingHorizontal="18dp" android:paddingTop="12dp" android:paddingBottom="4dp" />
+            </ScrollView>
+            <org.sglang.voxt.KeyboardWave android:id="@+id/wave" android:layout_width="match_parent"
+                android:layout_height="0dp" android:layout_weight="1" android:importantForAccessibility="no" />
+            <ProgressBar android:id="@+id/progress" android:layout_width="26dp" android:layout_height="26dp"
+                android:indeterminateTint="@color/ink" android:layout_marginVertical="9dp" android:visibility="gone" />
+            <TextView android:id="@+id/hint" style="@style/Caption" android:gravity="center" android:layout_height="28dp"
+                android:paddingHorizontal="12dp" android:textSize="12sp" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+        <FrameLayout android:layout_width="match_parent" android:layout_height="48dp" android:layout_gravity="bottom"
+            android:layout_marginBottom="2dp" android:layout_marginHorizontal="16dp" android:clipChildren="false">
+            <Button android:id="@+id/switchKeyboard" style="@style/TextAction" android:layout_gravity="start"
+                android:contentDescription="@string/switch_keyboard" android:text="@string/key_alphabet" />
+            <Button android:id="@+id/cancel" style="@style/TextAction" android:layout_gravity="start"
+                android:maxWidth="98dp" android:contentDescription="@string/cancel" android:text="@string/key_dismiss" android:textSize="22sp" android:visibility="gone" />
+            <ImageButton android:id="@+id/space" style="@style/KeyboardIcon" android:layout_gravity="center"
+                android:layout_width="76dp" android:background="@null" android:elevation="0dp"
+                android:src="@drawable/key_space" android:contentDescription="@string/space" />
+            <Button android:id="@+id/secondary" style="@style/TextAction" android:layout_gravity="center"
+                android:layout_marginHorizontal="84dp" android:drawablePadding="6dp" android:text="@string/undo" android:visibility="gone" />
+            <Button android:id="@+id/cleanup" style="@style/TextAction" android:layout_gravity="center"
+                android:layout_marginHorizontal="84dp" android:textColor="@color/on_ink" android:backgroundTint="@color/ink" android:visibility="gone" />
+            <LinearLayout android:id="@+id/recording" android:layout_width="wrap_content" android:layout_height="48dp"
+                android:layout_gravity="center" android:layout_marginHorizontal="54dp" android:gravity="center_vertical"
+                android:paddingVertical="0dp" android:background="@drawable/keycap" android:orientation="horizontal"
+                android:elevation="3dp" android:visibility="gone">
+                <Button android:id="@+id/mode" style="@style/TextAction" android:background="@null" android:elevation="0dp"
+                    android:layout_weight="1" android:textColor="@color/key_label" android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="10sp" android:autoSizeMaxTextSize="13sp" android:autoSizeStepGranularity="1sp" />
+                <Button android:id="@+id/input" style="@style/TextAction" android:background="@null" android:elevation="0dp"
+                    android:layout_weight="1" android:paddingStart="2dp" android:paddingEnd="12dp" android:visibility="gone" />
+            </LinearLayout>
+            <Button android:id="@+id/jump" style="@style/TextAction" android:layout_gravity="center"
+                android:text="@string/key_down" android:textSize="20sp" android:contentDescription="@string/jump_to_live" android:visibility="gone" />
+            <TextView android:id="@+id/processing" style="@style/Caption" android:layout_gravity="center"
+                android:layout_marginHorizontal="52dp" android:textColor="@color/key_label" android:maxLines="2"
+                android:textSize="13sp" android:gravity="center" android:ellipsize="end" android:visibility="gone" />
+            <Button android:id="@+id/enter" style="@style/TextAction" android:layout_gravity="end" android:minWidth="68dp"
+                android:maxWidth="92dp" android:foregroundGravity="center" android:paddingHorizontal="8dp" android:contentDescription="@string/enter" />
+            <ImageButton android:id="@+id/pause" style="@style/KeyboardIcon" android:layout_gravity="end"
+                android:src="@android:drawable/ic_media_pause" android:tint="@color/ink" android:visibility="gone"
+                android:contentDescription="@string/pause" />
+        </FrameLayout>
+    </FrameLayout>
+</FrameLayout>

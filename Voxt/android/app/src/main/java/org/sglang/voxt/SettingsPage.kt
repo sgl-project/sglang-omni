@@ -49,7 +49,7 @@ internal enum class Section(val tag: String, val title: Int, val group: Int, var
     VOCABULARY("settings.dictionary", R.string.vocabulary, R.string.general, R.string.dictionary, R.string.snippets, R.string.speech_context, R.string.cleanup_rules),
     DICTIONARY("settings.dictionary", R.string.dictionary, R.string.vocabulary, parent = VOCABULARY),
     SNIPPETS("settings.snippets", R.string.snippets, R.string.vocabulary, parent = VOCABULARY),
-    PROVIDERS("settings.providers", R.string.providers, R.string.models, R.string.api_key, R.string.online, R.string.local_speakers, R.string.reduce_memory, R.string.use_metered),
+    PROVIDERS("settings.providers", R.string.providers, R.string.models, R.string.api_key, R.string.online),
     SPEECH("settings.speechModels", R.string.speech_models, R.string.models),
     LANGUAGE("settings.languageModels", R.string.language_models, R.string.models),
     CONNECTORS("settings.connectedApps", R.string.connected_apps, R.string.data, R.string.add_connector, R.string.feishu, R.string.send, R.string.auto_save_summary),
@@ -66,9 +66,9 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
     val app = workspace.app
     val section = workspace.section
     var search by rememberSaveable { mutableStateOf("") }
-    var picker by remember { mutableStateOf<Download?>(null) }
+    var picker by remember { mutableStateOf<ServiceKind?>(null) }
     val transcription = stringResource(when {
-        !settings.cleanup -> R.string.raw_transcript
+        !settings.cleaning -> R.string.raw_transcript
         settings.paragraphs -> R.string.paragraphs
         else -> R.string.cleanup
     })
@@ -87,12 +87,8 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
             else -> term_count.toString()
         },
         Section.SNIPPETS to settings.snippets.size.takeIf { it > 0 }?.toString().orEmpty(),
-        Section.PROVIDERS to when {
-            settings.accounts.isNotEmpty() -> stringResource(R.string.account_count, settings.accounts.size)
-            settings.speech_model == SpeechModel.SYSTEM -> stringResource(R.string.system_speech)
-            else -> stringResource(R.string.on_device)
-        },
-        Section.SPEECH to settings.speech_label(), Section.LANGUAGE to if (settings.cleanup) settings.language_name() else stringResource(R.string.disabled),
+        Section.PROVIDERS to if (settings.accounts.isNotEmpty()) stringResource(R.string.account_count, settings.accounts.size) else stringResource(R.string.configure),
+        Section.SPEECH to settings.speech_label(), Section.LANGUAGE to (settings.language_choice?.model ?: stringResource(R.string.configure)),
         Section.CONNECTORS to if (settings.connectors.isEmpty()) "" else stringResource(R.string.connected_count, settings.connectors.size),
         Section.PRIVACY to stringResource(if (settings.save_history) R.string.enabled else R.string.disabled),
         Section.ABOUT to BuildConfig.VERSION_NAME,
@@ -122,8 +118,8 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
                                     if (index > 0) Divider()
                                     Line(stringResource(page.title), Modifier.testTag(page.tag), value = values[page].orEmpty()) {
                                         when (page) {
-                                            Section.SPEECH -> picker = Download.SPEECH
-                                            Section.LANGUAGE -> picker = Download.LANGUAGE
+                                            Section.SPEECH -> picker = ServiceKind.SPEECH
+                                            Section.LANGUAGE -> picker = ServiceKind.LANGUAGE
                                             else -> workspace.section = page
                                         }
                                     }
@@ -170,7 +166,8 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
                             }
                         }
                         if (section == Section.WRITING) Group {
-                            Toggle("writing.autoSummary", R.string.auto_summary, settings.auto_summary, R.string.auto_summary_hint) {
+                            Toggle("writing.autoSummary", R.string.auto_summary, settings.auto_summary, R.string.auto_summary_hint,
+                                enabled = settings.for_session(Feature.SUMMARY).language_choice != null) {
                                 app.save(settings.copy(auto_summary = it))
                             }
                         }
@@ -246,11 +243,11 @@ private fun WritingSettings(app: Voxt, settings: Preferences, section: Section) 
     Group {
         when (section) {
             Section.TRANSCRIBE -> {
-                val available = app.models.can_write(settings.language_model)
-                Toggle("writing.cleanup", R.string.cleanup, settings.cleanup, if (available) R.string.cleanup_hint else R.string.writing_required,
+                val available = settings.language_choice != null
+                Toggle("writing.cleanup", R.string.cleanup, settings.cleaning, if (available) R.string.cleanup_hint else R.string.writing_required,
                     enabled = available) { app.save(settings.copy(cleanup = it)) }
                 Divider()
-                Toggle("writing.paragraphs", R.string.paragraphs, settings.paragraphs, enabled = settings.cleanup) { app.save(settings.copy(paragraphs = it)) }
+                Toggle("writing.paragraphs", R.string.paragraphs, settings.paragraphs, enabled = settings.cleaning) { app.save(settings.copy(paragraphs = it)) }
             }
             Section.TRANSLATE -> {
                 LanguagePicker(app, settings)
@@ -325,10 +322,8 @@ private fun PrivacySettings(workspace: Workspace, settings: Preferences, entries
     }
     val archived by app.history.archived.collectAsState()
     var remove by remember { mutableStateOf<Deletion?>(null) }
-    val system = (settings.recording_model ?: settings.speech_model) == SpeechModel.SYSTEM
-    if (system || settings.speech_model == SpeechModel.SYSTEM) Caption(stringResource(R.string.system_limits))
     Group {
-        Toggle("privacy.background", R.string.background_recording, settings.background_recording, R.string.background_recording_hint, enabled = !system) { enabled ->
+        Toggle("privacy.background", R.string.background_recording, settings.background_recording, R.string.background_recording_hint) { enabled ->
             when {
                 !enabled || app.recording_notifications_enabled() -> {
                     notify_blocked = false
@@ -349,7 +344,7 @@ private fun PrivacySettings(workspace: Workspace, settings: Preferences, entries
         }
         Divider()
         Toggle("privacy.saveAudio", R.string.save_audio, settings.save_audio, R.string.save_audio_hint,
-            settings.save_history && (!system || settings.speech_model != SpeechModel.SYSTEM)) { app.save(settings.copy(save_audio = it)) }
+            settings.save_history) { app.save(settings.copy(save_audio = it)) }
         Divider()
         Toggle("privacy.keyboardHistory", R.string.keyboard_history, settings.keyboard_history, R.string.keyboard_history_hint, settings.save_history) { app.save(settings.copy(keyboard_history = it)) }
         Divider()
@@ -386,15 +381,13 @@ private fun About(workspace: Workspace, settings: Preferences) {
     var license by remember { mutableStateOf<String?>(null) }
     val credits = remember { context.assets.open("CREDITS").bufferedReader().use { it.readText() } }
     VersionRow(workspace, settings)
-    Caption(stringResource(R.string.system_notice))
     Text(stringResource(R.string.about_detail))
     Group(R.string.licenses) {
-        val names = remember { context.assets.list("licenses").orEmpty().toList() }
-        for (name in names) Line(name, modifier = Modifier.testTag("license.$name")) { license = name }
+        Line("Apache License 2.0", Modifier.testTag("license.apache")) { license = "LICENSE" }
     }
     SelectionContainer { Caption(credits) }
     license?.let { name ->
-        val text = remember(name) { context.assets.open("licenses/$name").bufferedReader().use { it.readText() } }
+        val text = remember(name) { context.assets.open(name).bufferedReader().use { it.readText() } }
         AlertDialog(onDismissRequest = { license = null }, modifier = Modifier.expose_test_tags(), title = { Text(name) },
             text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton({ license = null }, Modifier.testTag("dialog.close")) { Text(stringResource(R.string.close)) } })

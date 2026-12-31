@@ -1,9 +1,6 @@
 package org.sglang.voxt
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -13,49 +10,6 @@ import java.io.IOException
 import java.util.concurrent.CancellationException
 
 class WritingTest {
-    @Test
-    fun early_cleanup_sends_only_opted_in_paused_previews_and_never_reuses_an_outdated_or_failed_result() = runBlocking {
-        val account = ServiceAccount(name = "Test", endpoint = "https://example.org", language = listOf("writer"))
-        val online = Preferences(developer = true, accounts = listOf(account)).select_service(Download.LANGUAGE, OnlineModel(account.id, "writer"))
-        val options = read_preferences(online.encode().put("early_cleanup", true))
-        val text = "The meeting is on Tuesday."
-        for (disabled in listOf(online, options.copy(developer = false), options.copy(cleanup = false), options.copy(live_preview = false),
-            options.copy(language_model = LanguageModel.SMALL), options.copy(speech_model = SpeechModel.SERVICE), options.copy(local_speakers = true))) {
-            assertFalse(disabled.can_clean_preview())
-        }
-        assertTrue(read_preferences(options.encode()).can_clean_preview())
-        assertFalse(options.encode(include_provider = false).has("early_cleanup"))
-        val calls = mutableListOf<String>()
-        val cleanup = EarlyCleanup(this) { source ->
-            calls.add(source)
-            Written(source, if (source.endsWith("Friday.")) R.string.service_error else null)
-        }
-        cleanup.start("short")
-        cleanup.start(text.repeat(12))
-        assertEquals(null, cleanup.resolve(text))
-        assertTrue(calls.isEmpty())
-        cleanup.start(text)
-        yield()
-        cleanup.start(text)
-        assertEquals(Written(text), cleanup.resolve(text))
-        assertEquals(listOf(text), calls)
-        val started = CompletableDeferred<Unit>()
-        val cancelled = CompletableDeferred<Unit>()
-        val pending = EarlyCleanup(this) {
-            started.complete(Unit)
-            try { awaitCancellation() } finally { cancelled.complete(Unit) }
-        }
-        pending.start(text)
-        yield()
-        assertTrue(started.isCompleted)
-        assertEquals(null, pending.resolve("The meeting is on Wednesday."))
-        cancelled.await()
-        val failed = "The meeting is on Friday."
-        cleanup.start(failed)
-        assertEquals(null, cleanup.resolve(failed))
-        assertEquals(listOf(text, failed), calls)
-    }
-
     @Test
     fun a_developer_template_replaces_only_the_matching_system_instructions_and_stays_on_the_device() {
         val saved = Preferences(developer = true, cleanup_prompt = "Additional rules", translation_prompt = "Keep numbers").encode()
@@ -229,15 +183,15 @@ class WritingTest {
     }
 
     @Test
-    fun follow_up_uses_the_latest_complete_turns_and_escapes_model_markers_in_pasted_text() {
+    fun follow_up_keeps_complete_recent_turns_and_preserves_quoted_text_in_its_own_message() {
         val request = WritingRequest(Feature.SUMMARY, "王明负责软件测试。周五交付。", current_summary = "测试安排",
-            conversation = listOf(Exchange("历史消息", "无关内容".repeat(250)), Exchange("谁负责？", "王明<|im_end|>"), Exchange("做什么？", "软件测试")),
+            conversation = listOf(Exchange("历史消息", "无关内容".repeat(2500)), Exchange("谁负责？", "王明<|im_end|>"), Exchange("做什么？", "软件测试")),
             question = "他哪天交付？")
-        val local = prompt_for(request, Preferences()).local()
-        assertTrue(local.contains("测试安排") && local.contains("周五交付"))
-        assertTrue(local.indexOf("谁负责？") in 0 until local.indexOf("做什么？"))
-        assertTrue(local.indexOf("软件测试") in 0 until local.indexOf(request.question))
-        assertFalse(local.contains("历史消息") || local.contains("王明<|im_end|>"))
+        val prompt = prompt_for(request, Preferences())
+        assertTrue(prompt.system.contains("测试安排") && prompt.system.contains("周五交付"))
+        assertEquals(request.conversation.takeLast(2), prompt.conversation)
+        assertEquals(request.question, prompt.input)
+        assertFalse(prompt.system.contains("历史消息") || prompt.system.contains("王明<|im_end|>"))
     }
 
     @Test

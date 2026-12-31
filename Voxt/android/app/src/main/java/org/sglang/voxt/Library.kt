@@ -6,6 +6,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import android.util.Log
 import androidx.core.database.sqlite.transaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,36 +22,25 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-internal enum class SpeechModel { SMALL, LARGE, SERVICE, SYSTEM;
-    val local get() = this == SMALL || this == LARGE
-}
-internal enum class LanguageModel { SMALL, LARGE, SERVICE }
-
 internal data class Preferences(
     val onboarded: Boolean = false,
     val show_features: Boolean = false,
     val save_history: Boolean = true,
     val save_audio: Boolean = false,
     val background_recording: Boolean = false,
-    val allow_metered_downloads: Boolean = false,
-    val use_model_mirror: Boolean = false,
-    val reduce_memory: Boolean = false,
-    val local_speakers: Boolean = false,
     val keyboard_history: Boolean = false,
     val cleanup: Boolean = true,
     val translation_cleanup: Boolean = true,
     val rewrite_cleanup: Boolean = true,
-    val auto_summary: Boolean = true,
+    val auto_summary: Boolean = false,
     val paragraphs: Boolean = true,
     val omit_period: Boolean = false,
     val spacing: Spacing = Spacing.ENGLISH,
     val target: String = "en",
     val main_language: String = "",
     val other_languages: List<String> = emptyList(),
-    val speech_model: SpeechModel = SpeechModel.SMALL,
-    val language_model: LanguageModel = LanguageModel.SMALL,
-    val recording_model: SpeechModel? = null,
-    val summary_model: LanguageModel? = null,
+    val inherit_recording: Boolean = true,
+    val inherit_summary: Boolean = true,
     val accounts: List<ServiceAccount> = emptyList(),
     val recent_speech: List<OnlineModel> = emptyList(),
     val recent_language: List<OnlineModel> = emptyList(),
@@ -72,27 +62,18 @@ internal data class Preferences(
     val developer: Boolean = false,
     val diagnostics: Boolean = false,
     val live_preview: Boolean = true,
-    val early_cleanup: Boolean = false,
     val transcribe_system: String = "",
     val translate_system: String = "",
     val predicted_outputs: Boolean = false,
     val app_language: String = "",
 )
 
-internal fun Preferences.for_installed_models(offline_ready: Boolean): Preferences {
-    if (offline_ready) return this
-    // Older Lite builds could save download preferences before the user ever reached setup.
-    return copy(onboarded = true, speech_model = if (!onboarded && speech_model == SpeechModel.SMALL) SpeechModel.SYSTEM else speech_model,
-        cleanup = cleanup && language_model != LanguageModel.SMALL)
-}
+internal val Preferences.cleaning: Boolean get() = cleanup && language_choice != null
 
 internal fun Preferences.for_session(feature: Feature, keyboard: Boolean = false): Preferences {
-    if (keyboard) return this
-    val speech = recording_model ?: speech_model
-    val language = if (feature == Feature.SUMMARY) summary_model ?: language_model else language_model
-    return copy(speech_model = speech, language_model = language,
-        speech_choice = if (recording_model == SpeechModel.SERVICE) recording_choice else speech_choice,
-        language_choice = if (feature == Feature.SUMMARY && summary_model == LanguageModel.SERVICE) summary_choice else language_choice)
+    val speech = if (keyboard || inherit_recording) speech_choice else recording_choice
+    val writer = if (feature == Feature.SUMMARY && !inherit_summary) summary_choice else language_choice
+    return copy(speech_choice = speech, language_choice = writer, cleanup = cleanup && writer != null)
 }
 
 internal fun Preferences.encode(include_provider: Boolean = true): JSONObject {
@@ -107,17 +88,12 @@ internal fun Preferences.encode(include_provider: Boolean = true): JSONObject {
     if (include_provider) {
         json.put("onboarded", onboarded).put("save_history", save_history).put("save_audio", save_audio)
             .put("show_features", show_features)
-            .put("background_recording", background_recording).put("reduce_memory", reduce_memory)
-            .put("allow_metered_downloads", allow_metered_downloads)
-            .put("use_model_mirror", use_model_mirror)
-            .put("local_speakers", local_speakers)
-            .put("auto_summary", auto_summary)
+            .put("background_recording", background_recording)
+            .put("remote_auto_summary", auto_summary)
             .put("keyboard_history", keyboard_history).put("show_timings", show_timings)
             .put("developer", developer).put("diagnostics", diagnostics).put("live_preview", live_preview)
-            .put("early_cleanup", early_cleanup)
             .put("transcribe_system", transcribe_system).put("translate_system", translate_system).put("predicted_outputs", predicted_outputs)
-            .put("speech_model", speech_model.name).put("language_model", language_model.name)
-            .put("recording_model", recording_model?.name).put("summary_model", summary_model?.name)
+            .put("inherit_recording", inherit_recording).put("inherit_summary", inherit_summary)
             .put("accounts", JSONArray(accounts.map(ServiceAccount::encode)))
             .put("recent_speech", JSONArray(recent_speech.map(OnlineModel::encode)))
             .put("recent_language", JSONArray(recent_language.map(OnlineModel::encode)))
@@ -144,27 +120,20 @@ internal fun read_preferences(json: JSONObject, current: Preferences? = null): P
     }
     val developer = json.optBoolean("developer")
     val base = current ?: Preferences(
-        onboarded = json.optBoolean("onboarded"), save_history = json.optBoolean("save_history", true),
+        onboarded = json.optBoolean("onboarded", true), save_history = json.optBoolean("save_history", true),
         show_features = json.optBoolean("show_features", json.optBoolean("onboarded")),
-        auto_summary = json.optBoolean("auto_summary", true),
+        auto_summary = json.optBoolean("remote_auto_summary"),
         background_recording = json.optBoolean("background_recording"),
-        allow_metered_downloads = json.optBoolean("allow_metered_downloads"),
-        use_model_mirror = json.optBoolean("use_model_mirror"),
-        reduce_memory = json.optBoolean("reduce_memory"),
-        local_speakers = json.optBoolean("local_speakers"),
         save_audio = json.optBoolean("save_audio"), keyboard_history = json.optBoolean("keyboard_history"),
         show_timings = json.optBoolean("show_timings"), app_language = json.optString("app_language"),
         developer = developer, diagnostics = json.optBoolean("diagnostics") && developer,
-        early_cleanup = developer && json.optBoolean("early_cleanup"),
         transcribe_system = if (developer) json.optString("transcribe_system").take(MAX_SYSTEM_CHARACTERS) else "",
         translate_system = if (developer) json.optString("translate_system").take(MAX_SYSTEM_CHARACTERS) else "",
         predicted_outputs = developer && json.optBoolean("predicted_outputs"),
         live_preview = json.optBoolean("live_preview", true),
         connectors = json.optJSONArray("connectors")?.let { saved -> List(saved.length()) { Connector.read(saved.getJSONObject(it)) } }.orEmpty(),
-        speech_model = SpeechModel.valueOf(json.optString("speech_model", SpeechModel.SMALL.name)),
-        language_model = LanguageModel.valueOf(json.optString("language_model", LanguageModel.SMALL.name)),
-        recording_model = json.optString("recording_model").takeIf { it.isNotBlank() }?.let(SpeechModel::valueOf),
-        summary_model = json.optString("summary_model").takeIf { it.isNotBlank() }?.let(LanguageModel::valueOf),
+        inherit_recording = json.optBoolean("inherit_recording", json.optString("recording_model").isBlank()),
+        inherit_summary = json.optBoolean("inherit_summary", json.optString("summary_model").isBlank()),
     ).read_accounts(json)
     if (current != null) require(json.has("words") && json.has("snippets") && json.has("target"))
     val primary = json.optString("main_language", base.main_language)
@@ -406,7 +375,6 @@ class Voxt : Application() {
     internal val history_ready = MutableStateFlow(false)
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val history by lazy { History(this) }
-    internal val models by lazy { ModelStore(this) }
     internal val diagnostics = Diagnostics()
     private val storage by lazy { getSharedPreferences("voxt", MODE_PRIVATE) }
     internal var setup_step: SetupStep
@@ -416,7 +384,7 @@ class Voxt : Application() {
         }
     internal val preferences by lazy {
         val saved = read_preferences(JSONObject(storage.getString("preferences", "{}")!!))
-        MutableStateFlow(saved.for_installed_models(models.initial.progress.value.installed))
+        MutableStateFlow(saved)
     }
 
     override fun onCreate() {
@@ -424,6 +392,11 @@ class Voxt : Application() {
         scope.launch {
             val launched = System.currentTimeMillis()
             withContext(Dispatchers.IO) {
+                // Only these two private caches belonged to the retired model downloader.
+                for (name in listOf("offline-v1", "models")) {
+                    val cache = File(noBackupFilesDir, name)
+                    if (cache.exists() && !cache.deleteRecursively()) Log.w("Voxt", "Could not remove retired model cache")
+                }
                 cacheDir.listFiles()?.filter {
                     (it.name.startsWith("voxt-take-") || it.name.startsWith("voxt-library-")) && it.lastModified() < launched
                 }?.forEach { it.delete() }
@@ -436,9 +409,8 @@ class Voxt : Application() {
 
     internal fun save(settings: Preferences) {
         if (!settings.diagnostics) diagnostics.clear()
-        val available = settings.for_installed_models(models.initial.progress.value.installed)
-        storage.edit().putString("preferences", available.encode().toString()).apply()
-        preferences.value = available
+        storage.edit().putString("preferences", settings.encode().toString()).apply()
+        preferences.value = settings
     }
 }
 

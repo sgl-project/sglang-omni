@@ -85,8 +85,7 @@ internal fun DeleteEntries(workspace: Workspace, entries: List<Entry>, mode: Del
                 if (reset || clear || workspace.voice.completed?.id in ids || workspace.voice.retry?.id in ids) {
                     if (workspace.voice.phase == Phase.READY) workspace.dictation.cancel()
                 }
-                workspace.draft = workspace.draft.after_deletion(ids, mode) ?: Draft()
-                workspace.cleared = workspace.cleared?.after_deletion(ids, mode)
+                workspace.forget_entries(ids, mode)
                 if (reset || clear) workspace.detail = null
                 else if (!audio_only && workspace.detail in ids) workspace.back_from_detail()
                 done()
@@ -95,7 +94,7 @@ internal fun DeleteEntries(workspace: Workspace, entries: List<Entry>, mode: Del
     }
 }
 
-private fun Draft.after_deletion(ids: Set<String>, mode: Deletion): Draft? = when {
+internal fun Draft.after_deletion(ids: Set<String>, mode: Deletion): Draft? = when {
     mode == Deletion.RESET -> null
     mode == Deletion.AUDIO -> if (result != null && result.id in ids) copy(result = result.copy(audio = "")) else this
     mode == Deletion.HISTORY && (result != null || request.feature == Feature.SUMMARY) -> null

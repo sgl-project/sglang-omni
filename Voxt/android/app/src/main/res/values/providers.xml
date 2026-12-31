@@ -3,7 +3,6 @@
         <item>OpenAI|https://api.openai.com/v1|gpt-4.1-mini|whisper-1</item>
         <item>MOSS|https://api.mosi.cn/v1||moss-transcribe-diarize-pro</item>
         <item>OpenRouter|https://openrouter.ai/api/v1|openai/gpt-4.1-mini|</item>
-        <item>Gemini|https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash|</item>
         <item>DeepSeek|https://api.deepseek.com/v1|deepseek-chat|</item>
         <item>Groq|https://api.groq.com/openai/v1|llama-3.3-70b-versatile|whisper-large-v3</item>
         <item>Mistral|https://api.mistral.ai/v1|mistral-small-latest|voxtral-mini-latest</item>

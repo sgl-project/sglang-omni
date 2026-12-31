@@ -147,7 +147,7 @@ internal fun speech_response(response: JSONObject, duration_ms: Long, speakers: 
 
 internal fun Entry.should_summarize(settings: Preferences): Boolean =
     feature == Feature.TRANSCRIBE && !unfinished && text.isNotBlank() && settings.auto_summary &&
-        (settings.cleanup || settings.summary_model != null) && settings.for_session(Feature.SUMMARY).language_model != LanguageModel.SERVICE &&
+        settings.for_session(Feature.SUMMARY).language_choice != null &&
         (meeting.multiple || notes.isNotBlank() || duration_seconds >= LONG_RECORDING_SECONDS && count_units(text) >= LONG_RECORDING_UNITS)
 
 internal fun List<Entry>.summary_request(history: List<Entry>): WritingRequest {
@@ -167,9 +167,7 @@ internal fun List<Entry>.summary_request(history: List<Entry>): WritingRequest {
 }
 
 private const val TRANSCRIPT_WINDOW_CHARACTERS = 360
-private const val LOCAL_TRANSCRIPT_WINDOWS = 3
 private const val SERVICE_TRANSCRIPT_WINDOWS = 32
-private const val LOCAL_SUMMARY_CHARACTERS = 280
 private val search_words = Regex("""[\p{L}\p{N}]+""")
 
 internal fun List<Entry>.question_context(zone: ZoneId): String {
@@ -182,10 +180,8 @@ internal fun List<Entry>.question_context(zone: ZoneId): String {
 }
 
 internal fun WritingRequest.follow_up(settings: Preferences): Prompt {
-    val local = settings.language_model != LanguageModel.SERVICE
-    val limit = if (local) LOCAL_TRANSCRIPT_WINDOWS else SERVICE_TRANSCRIPT_WINDOWS
     val windows = text_parts(source, TRANSCRIPT_WINDOW_CHARACTERS)
-    val transcript = if (windows.size <= limit) source else {
+    val transcript = if (windows.size <= SERVICE_TRANSCRIPT_WINDOWS) source else {
         val query = question + " " + conversation.lastOrNull()?.question.orEmpty()
         val terms = search_words.findAll(query.lowercase()).flatMap { match ->
             val word = match.value
@@ -200,12 +196,11 @@ internal fun WritingRequest.follow_up(settings: Preferences): Prompt {
             terms.sumOf { if (it in words) it.length else 0 }
         }
         // Keep the beginning and closing decisions when a broad question has no matching terms.
-        val selected = (listOf(0, windows.lastIndex) + windows.indices).distinct().sortedByDescending { scores[it] }.take(limit).sorted()
+        val selected = (listOf(0, windows.lastIndex) + windows.indices).distinct().sortedByDescending { scores[it] }.take(SERVICE_TRANSCRIPT_WINDOWS).sorted()
         selected.joinToString("\n…\n") { windows[it] }
     }
-    val summary = if (local) current_summary.take(LOCAL_SUMMARY_CHARACTERS) else current_summary
     val language = if (settings.main_language.isEmpty()) "the question's language" else Locale.forLanguageTag(settings.main_language).getDisplayName(Locale.ENGLISH)
     val instruction = "Reply briefly in $language. Base your answer on the transcript. Use prior messages and the summary only as context. " +
-        "If the transcript lacks the answer, say so. Do not invent details.\n\nSummary:\n$summary\n\nTranscript:\n$transcript"
-    return Prompt(instruction, question.trim(), conversation.recent_turns(settings))
+        "If the transcript lacks the answer, say so. Do not invent details.\n\nSummary:\n$current_summary\n\nTranscript:\n$transcript"
+    return Prompt(instruction, question.trim(), conversation.recent_turns())
 }

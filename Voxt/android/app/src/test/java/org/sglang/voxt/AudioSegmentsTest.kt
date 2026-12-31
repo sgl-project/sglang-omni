@@ -1,6 +1,7 @@
 package org.sglang.voxt
 
 import android.text.InputType
+import android.view.inputmethod.EditorInfo
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,28 +48,19 @@ class AudioSegmentsTest {
     }
 
     @Test
-    fun meeting_previews_and_long_turns_preserve_audio_and_order_at_the_two_minute_boundary() {
+    fun meeting_windows_preserve_audio_and_order_at_the_two_minute_boundary() {
         val recording = AudioSegments(meeting = true)
         val samples = ShortArray(123 * SAMPLE_RATE_HZ) { (it * 13).toShort() }
         val emitted = mutableListOf<FloatArray>()
         for (start in samples.indices step BLOCK_SAMPLES) {
             recording.append(samples.copyOfRange(start, start + BLOCK_SAMPLES))?.let(emitted::add)
-            if (start + BLOCK_SAMPLES == 100 * SAMPLE_RATE_HZ) {
-                val preview = recording.finish(MAX_SEGMENT_SAMPLES)
-                assertEquals(20 * SAMPLE_RATE_HZ, preview.size)
-                assertEquals(samples[80 * SAMPLE_RATE_HZ] / 32768f, preview.first(), 0f)
-            } else Unit
         }
         assertEquals(1, emitted.size)
         assertTrue(emitted.first().size in 112 * SAMPLE_RATE_HZ..120 * SAMPLE_RATE_HZ)
         emitted.add(recording.finish())
         var output = 0
         for (window in emitted) {
-            val split = 3 * SAMPLE_RATE_HZ
-            for (part in window.speech_parts(0, split) + window.speech_parts(split, window.size)) {
-                assertTrue(part.size in 1..20 * SAMPLE_RATE_HZ)
-                for (value in part) assertEquals(samples[output++] / 32768f, value, 0f)
-            }
+            for (value in window) assertEquals(samples[output++] / 32768f, value, 0f)
         }
         assertEquals(samples.size, output)
     }
@@ -79,6 +71,26 @@ class AudioSegmentsTest {
         assertEquals("早上好。", join_transcript("早上", "好。"))
         assertEquals("hello", join_transcript("hello", ""))
         assertEquals("hello", join_transcript("", "hello"))
+    }
+
+    @Test
+    fun keyboard_respects_multiline_fields_even_when_the_editor_also_advertises_send() {
+        val send = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        assertEquals(EditorInfo.IME_ACTION_SEND, keyboard_action(send))
+        assertEquals(EditorInfo.IME_ACTION_NONE, keyboard_action(send or EditorInfo.IME_FLAG_NO_ENTER_ACTION))
+        assertEquals(EditorInfo.IME_ACTION_NONE, keyboard_action(EditorInfo.IME_ACTION_UNSPECIFIED))
+        assertEquals(EditorInfo.IME_ACTION_SEARCH, keyboard_action(EditorInfo.IME_ACTION_SEARCH))
+        assertEquals(EditorInfo.IME_ACTION_NEXT, keyboard_action(EditorInfo.IME_ACTION_NEXT))
+    }
+
+    @Test
+    fun repeated_dictation_separates_latin_words_without_adding_spaces_around_chinese_or_punctuation() {
+        assertEquals("Thursday", keyboard_text("Thursday", null))
+        assertEquals(" Thursday", keyboard_text("Thursday", 'y'))
+        assertEquals(" Thursday", keyboard_text("Thursday", '.'))
+        assertEquals("Thursday", keyboard_text("Thursday", ' '))
+        assertEquals("早上好", keyboard_text("早上好", '。'))
+        assertEquals("!", keyboard_text("!", 's'))
     }
 
     @Test

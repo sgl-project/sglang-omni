@@ -218,10 +218,6 @@ internal fun DeveloperSettings(workspace: Workspace, settings: Preferences) {
             app.save(settings.copy(live_preview = it))
         }
         Divider()
-        Toggle("developer.earlyCleanup", R.string.early_cleanup, settings.early_cleanup, R.string.early_cleanup_hint) {
-            app.save(settings.copy(early_cleanup = it))
-        }
-        Divider()
         Toggle("developer.predictions", R.string.predicted_outputs, settings.predicted_outputs, R.string.predicted_outputs_hint) {
             app.save(settings.copy(predicted_outputs = it))
         }
@@ -243,7 +239,7 @@ internal fun DeveloperSettings(workspace: Workspace, settings: Preferences) {
     Group {
         Line(stringResource(R.string.reset_developer), Modifier.testTag("developer.reset")) {
             app.save(settings.copy(developer = false, diagnostics = false, live_preview = true, show_timings = false,
-                early_cleanup = false, predicted_outputs = false, transcribe_system = "", translate_system = ""))
+                predicted_outputs = false, transcribe_system = "", translate_system = ""))
             workspace.section = null
         }
     }

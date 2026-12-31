@@ -3,27 +3,34 @@ package org.sglang.voxt
 import android.content.Context
 import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -46,7 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -176,8 +185,11 @@ internal fun HistoryPage(workspace: Workspace, entries: List<Entry>, settings: P
                                 else -> day.toString()
                             }, Modifier.padding(start = 8.dp, top = 10.dp, bottom = 8.dp))
                         }
-                        items(records, key = { it.id }) { entry ->
-                            Group {
+                        itemsIndexed(records, key = { _, entry -> entry.id }) { index, entry ->
+                            val top = if (index == 0) 18.dp else 0.dp
+                            val bottom = if (index == records.lastIndex) 18.dp else 0.dp
+                            Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(MaterialTheme.colorScheme.surface)) {
+                                if (index > 0) Divider()
                                 Row(Modifier.testTag("history.row.${entry.id}").fillMaxWidth().clickable {
                                     val ids = selected
                                     when {
@@ -188,10 +200,16 @@ internal fun HistoryPage(workspace: Workspace, entries: List<Entry>, settings: P
                                 }.padding(start = 16.dp, top = 12.dp, bottom = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (selected != null) Checkbox(entry.id in selected.orEmpty(), null, Modifier.padding(end = 10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Caption(listOfNotNull(stringResource(entry.feature.title),
-                                            summary_count(linked[entry.id] ?: 0), recording_time(entry.created),
-                                            if (entry.duration_seconds > 0) stringResource(R.string.seconds, entry.duration_seconds) else null,
-                                            if (entry.audio.isNotEmpty()) stringResource(R.string.recording) else null).joinToString(" · "))
+                                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(stringResource(entry.feature.title), Modifier.background(MaterialTheme.colorScheme.surfaceVariant,
+                                                RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
+                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Spacer(Modifier.weight(1f))
+                                            Text(listOfNotNull(summary_count(linked[entry.id] ?: 0), recording_time(entry.created),
+                                                if (entry.duration_seconds > 0) stringResource(R.string.seconds, entry.duration_seconds) else null,
+                                                if (entry.audio.isNotEmpty()) stringResource(R.string.recording) else null).joinToString(" · "),
+                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                         if (entry.title.isNotBlank()) Text(entry.title, fontWeight = FontWeight.SemiBold)
                                         Text(if (entry.unfinished) stringResource(entry.reason) else entry.text, Modifier.padding(top = 5.dp), maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 24.sp)
                                     }
@@ -235,6 +253,17 @@ internal fun HistoryPage(workspace: Workspace, entries: List<Entry>, settings: P
 }
 
 @Composable
+private fun ResultAction(tag: String, title: Int, icon: ImageVector, enabled: Boolean = true, action: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    TextButton(action, Modifier.testTag(tag), enabled = enabled,
+        colors = ButtonDefaults.textButtonColors(containerColor = colors.surfaceVariant, contentColor = colors.onSurface),
+        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp)) {
+        Icon(icon, null, Modifier.size(15.dp))
+        Text(stringResource(title), Modifier.padding(start = 5.dp), fontSize = 13.sp)
+    }
+}
+
+@Composable
 internal fun EntryPanel(workspace: Workspace, entry: Entry, settings: Preferences, from_history: Boolean) {
     if (entry.feature == Feature.SUMMARY) {
         SummaryPanel(workspace, entry, settings.for_session(Feature.SUMMARY), from_history)
@@ -249,15 +278,16 @@ internal fun EntryPanel(workspace: Workspace, entry: Entry, settings: Preference
     var original by rememberSaveable(entry.id) { mutableStateOf(false) }
     var remove_audio by remember { mutableStateOf<Boolean?>(null) }
     var processing by remember { mutableStateOf<Reprocess?>(null) }
-    var learn by remember { mutableStateOf<Term?>(null) }
+    var learn by remember(entry.id) { mutableStateOf<Term?>(null) }
+    var reviewing_term by remember(entry.id) { mutableStateOf(false) }
     var sending by remember(entry.id) { mutableStateOf(false) }
     val export = remember_export(listOf(entry))
     val panel = if (from_history) "history.detail" else "voice.result"
     Group {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Caption(if (from_history) {
-                DateFormat.getDateTimeInstance(DateFormat.DEFAULT, DateFormat.DEFAULT, LocalConfiguration.current.locales[0]).format(Date(entry.created))
-            } else stringResource(entry.feature.title))
+            if (from_history) {
+                Caption(DateFormat.getDateTimeInstance(DateFormat.DEFAULT, DateFormat.DEFAULT, LocalConfiguration.current.locales[0]).format(Date(entry.created)))
+            }
             if (entry.instruction.isNotBlank()) Caption("${stringResource(R.string.instruction)} · ${entry.instruction}")
             if (entry.title.isNotBlank()) Text(entry.title, Modifier.testTag("$panel.title"), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             if (entry.unfinished) {
@@ -281,22 +311,37 @@ internal fun EntryPanel(workspace: Workspace, entry: Entry, settings: Preference
                     TextButton({ text = entry.text; editing = false }, Modifier.testTag("$panel.cancel")) { Text(stringResource(R.string.cancel)) }
                 }
             } else {
-                SelectionContainer { Text(entry.text, Modifier.testTag(panel), fontSize = 19.sp, lineHeight = 30.sp) }
+                SelectionContainer { Text(entry.text, Modifier.testTag(panel), fontSize = 17.sp, lineHeight = 24.sp) }
+                learn?.let { term ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${term.spoken} → ${term.written}", Modifier.weight(1f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TextButton({ reviewing_term = true }, Modifier.testTag("$panel.learnTerm")) { Text(stringResource(R.string.add_word)) }
+                        IconButton({ learn = null }, Modifier.testTag("$panel.dismissTerm")) {
+                            Icon(Icons.Outlined.Close, stringResource(R.string.close), Modifier.size(17.dp))
+                        }
+                    }
+                }
                 SentReceipts(entry)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    Button({ context.copy_text(entry.copy_text) }, Modifier.testTag("$panel.copy")) { Text(stringResource(R.string.copy)) }
-                    TextButton({ sending = true }, Modifier.testTag("$panel.send")) { Text(stringResource(R.string.send)) }
-                    TextButton({ editing = true }, Modifier.testTag("$panel.edit")) { Text(stringResource(R.string.edit)) }
-                    TextButton({ workspace.summarize(listOf(entry)) }, enabled = workspace.summarizing != entry.id,
-                        modifier = Modifier.testTag(if (from_history) "history.detail.generateSummary" else "voice.result.summarize")) { Text(stringResource(R.string.summarize)) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ResultAction("$panel.copy", R.string.copy, Icons.Outlined.ContentCopy) { context.copy_text(entry.copy_text) }
+                        if (from_history || entry.feature == Feature.TRANSCRIBE) {
+                            val tag = if (from_history) "history.detail.generateSummary" else "voice.result.summarize"
+                            ResultAction(tag, R.string.summarize, Icons.Outlined.Description, workspace.summarizing != entry.id) {
+                                workspace.summarize(listOf(entry))
+                            }
+                        }
+                        ResultAction("$panel.edit", R.string.edit, Icons.Outlined.Edit) { editing = true }
+                        ResultAction("$panel.send", R.string.send, Icons.AutoMirrored.Outlined.Send) { sending = true }
+                    }
                     Options("$panel.more", listOf(
                         R.string.share to "$panel.share", R.string.translate to "$panel.translate", R.string.rewrite to "$panel.rewrite",
                         R.string.export_text to "$panel.export.text", R.string.export_json to "$panel.export.json",
                     ) + if (from_history) listOf(R.string.reprocess to "history.detail.reprocess", R.string.remove to "history.detail.delete") else emptyList()) { choice ->
                         when (choice) {
                             R.string.share -> context.share_text(entry.copy_text)
-                            R.string.translate -> workspace.open(Feature.TRANSLATE, entry.text)
-                            R.string.rewrite -> workspace.open(Feature.REWRITE, entry.text)
+                            R.string.translate -> workspace.switch_mode(Feature.TRANSLATE, entry.text)
+                            R.string.rewrite -> workspace.switch_mode(Feature.REWRITE, entry.text)
                             R.string.export_text -> export(Export.TEXT)
                             R.string.export_json -> export(Export.JSON)
                             R.string.reprocess -> processing = Reprocess.TEXT
@@ -307,7 +352,7 @@ internal fun EntryPanel(workspace: Workspace, entry: Entry, settings: Preference
                 if (entry.feature == Feature.REWRITE) TextButton({
                     if (from_history) workspace.open(Feature.REWRITE, entry.text) else workspace.refine()
                 }, Modifier.testTag("$panel.refine")) { Text(stringResource(R.string.refine)) }
-                if (entry.original.isNotBlank()) {
+                if (entry.original.isNotBlank() && entry.original != entry.text) {
                     Divider()
                     TextButton({ original = !original }, Modifier.testTag("$panel.showOriginal")) {
                         Text(stringResource(if (entry.feature == Feature.TRANSCRIBE) R.string.original else R.string.source_text) + if (original) "  −" else "  +")
@@ -348,7 +393,9 @@ internal fun EntryPanel(workspace: Workspace, entry: Entry, settings: Preference
     remove_audio?.let { only ->
         DeleteEntries(workspace, listOf(entry), if (only) Deletion.AUDIO else Deletion.SELECTED, { remove_audio = null })
     }
-    learn?.let { term -> TermDialog(workspace.app, settings, false, term, null) { learn = null } }
+    if (reviewing_term) learn?.let { term ->
+        TermDialog(workspace.app, settings, false, term, null) { reviewing_term = false; learn = null }
+    }
     if (sending) SendNote(workspace, settings, entry, ContentScope.TRANSCRIPT) { sending = false }
 }
 

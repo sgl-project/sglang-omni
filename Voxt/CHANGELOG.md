@@ -6,7 +6,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 ### Added
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
-- **Voxt for Android** (#4872) adds dictation, a voice keyboard, translation, rewriting and searchable history. Lite starts with the phone’s speech service, which may use the internet. Offline Qwen models are optional in Lite and included in the full APK.
+- **Voxt for Android** (#4872) adds dictation, a voice keyboard, translation, rewriting and searchable history. Speech and writing use Google Gemini or a configured OpenAI-compatible API. No model download is required.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
 - **Personal dictionary from the command line**: `Voxt dictionary notes` prints the personal dictionary's Markdown and `Voxt dictionary notes set FILE` replaces it while Voxt runs, so a script or an agent can update it without a restart. The next dictation uses the new text. An unsaved edit in the Dictionary page is never overwritten.
 - Customize the task shortcut, drag task cards and open changed files from a result. Review browser and Mac actions before they run.
@@ -112,7 +112,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 
 #### 新增
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
-- **Voxt 安卓版**（#4872）支持听写、语音键盘、翻译、改写和历史搜索。Lite 版首次打开即可使用手机的语音识别服务，该服务可能联网。离线 Qwen 模型可按需下载，完整版已内置。
+- **Voxt 安卓版**（#4872）支持听写、语音键盘、翻译、改写和历史搜索。语音识别和写作使用 Google Gemini 或用户配置的 OpenAI 兼容 API，无需下载模型。
 - **录音中切换功能**（#5577）：按另一个功能的快捷键或 Tab，录音继续，改按翻译、改写或转录处理，不用重说。开始录音的快捷键、当前功能的快捷键和转录的快捷键都能结束录音。打开“快捷键严格模式”后，其他快捷键照旧不起作用。
 - **从命令行读写个人词典**：`Voxt dictionary notes` 输出个人词典的 Markdown，`Voxt dictionary notes set FILE` 在 Voxt 运行时替换它，脚本或 Agent 更新后不用重启，下一次听写就会用上。词典页里还没保存的编辑不会被覆盖。
 - 可自定义任务快捷键、拖动任务卡片、从结果打开改动过的文件，并在执行浏览器和 Mac 操作前核对具体内容。

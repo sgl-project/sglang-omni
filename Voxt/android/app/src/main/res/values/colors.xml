@@ -5,8 +5,11 @@
     <color name="muted">#6E6E6E</color>
     <color name="rule">#EBEBEB</color>
     <color name="accent">#111111</color>
-    <color name="active">#353535</color>
-    <color name="on_action">#FFFFFF</color>
     <color name="quiet">#EBEBEB</color>
+    <color name="keyboard_surface">#E4E5E9</color>
+    <color name="key_fill">#FAFAFC</color>
+    <color name="key_edge">#14FFFFFF</color>
+    <color name="key_label">#53555B</color>
+    <color name="on_ink">#FFFFFF</color>
     <bool name="light_bars">true</bool>
 </resources>

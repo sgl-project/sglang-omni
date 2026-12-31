@@ -74,7 +74,6 @@ trap finish_test EXIT
 trap 'exit 130' INT TERM
 
 ui_timeout_seconds=12
-model_timeout_seconds=90
 wait_for_control() {
     local tag=$1 condition=${2:-.enabled} deadline=$((SECONDS + ${3:-ui_timeout_seconds}))
     while kill -0 "$launcher" 2>/dev/null && (( SECONDS < deadline )); do
@@ -115,43 +114,44 @@ enter_text() {
     wait_for_control "$1" matches_text "$ui_timeout_seconds" "$2"
 }
 
-check_transcript() {
-    wait_for_control "$1" '.enabled' "$model_timeout_seconds"
-    jq -e --arg sample '卷心菜汁的颜色将根据化学物质的酸碱性发生变化' \
-        '.text | gsub("[^\\p{L}\\p{N}]"; "") == $sample' "$report/control.json" >/dev/null
-}
+wait_for_control voice.google '.enabled' 90
+apksim screenshot "$instance" "$report/voice.png"
+tap voice.google
+wait_for_control provider.apiKey
+tap provider.save
+wait_for_control provider.status
+tap dialog.cancel
+tap voice.custom
+wait_for_control provider.endpoint
+tap dialog.cancel
+echo 'Both API setup paths opened. Saving Gemini without a key was blocked.'
 
-wait_for_control onboarding.skip '.enabled' 90
-apksim screenshot "$instance" "$report/welcome.png"
-tap onboarding.next
-wait_for_control onboarding.keyboard
-tap onboarding.skip
-wait_for_control onboarding.allowMic
-tap onboarding.next
-wait_for_control onboarding.models
-tap onboarding.next
-wait_for_control onboarding.tryItField
-tap onboarding.demo
-check_transcript voice.result
-transcript=$(jq -r .text "$report/control.json")
-tap voice.result.showOriginal
-check_transcript voice.result.original
-apksim screenshot "$instance" "$report/transcript.png"
-echo "Transcribed without microphone access — $transcript"
-
-tap voice.result.edit
-enter_text voice.result.editor 'Edited sample'
-tap voice.result.cancel
-wait_for_control voice.result matches_text "$ui_timeout_seconds" "$transcript"
+tap voice.feature.translate
+enter_text voice.source 'Meet at the library tomorrow.'
+wait_for_control voice.translate '.enabled == false'
+apksim screenshot "$instance" "$report/translation.png"
+tap voice.feature.rewrite
+enter_text voice.source 'Please send the agenda.'
+enter_text voice.instruction 'Make it shorter'
+wait_for_control voice.rewrite '.enabled == false'
+apksim screenshot "$instance" "$report/rewrite.png"
+tap voice.feature.translate
+wait_for_control voice.source matches_text "$ui_timeout_seconds" 'Meet at the library tomorrow.'
 tap voice.clear
 tap voice.undo
-wait_for_control voice.result matches_text "$ui_timeout_seconds" "$transcript"
+wait_for_control voice.source matches_text "$ui_timeout_seconds" 'Meet at the library tomorrow.'
+tap voice.feature.rewrite
+wait_for_control voice.source matches_text "$ui_timeout_seconds" 'Please send the agenda.'
+wait_for_control voice.instruction matches_text "$ui_timeout_seconds" 'Make it shorter'
+tap voice.feature.transcribe
 tap tab.history
 wait_for_control history.search
 jq -e 'all(.. | objects; ((.id // "") | startswith("history.row.")) | not)' "$report/views.json" >/dev/null
-echo 'Edit, cancel and undo passed. The demo stayed out of history.'
+echo 'Drafts survived mode switches and undo. No service was used or history created.'
 
 tap tab.settings
+wait_for_control settings.languages
+apksim screenshot "$instance" "$report/settings.png"
 tap settings.languages
 tap language.app.zh-Hans
 wait_for_control tab.voice 'any(.children[]; .text == "语音")'
@@ -176,31 +176,9 @@ tap dictionary.addTerm
 wait_for_control dictionary.sheet.save '.enabled == false'
 tap dialog.cancel
 tap tab.voice
-tap voice.clear
 for model in speech language; do
     tap "voice.pipeline.$model"
-    wait_for_control "picker.$model.small" '.clickable and .enabled'
+    wait_for_control "picker.$model.configure" '.clickable and .enabled'
     tap picker.done
 done
 echo 'Language switch, settings and both model pickers passed.'
-
-tap voice.more
-tap voice.feature.translate
-wait_for_control voice.translate '.enabled == false'
-source_text='明天下午四点在图书馆见。'
-enter_text voice.source "$source_text"
-tap voice.translate
-wait_for_control voice.result '.enabled' "$model_timeout_seconds"
-jq -e '.text | test("library"; "i") and test("\\b(4|four|16)\\b"; "i") and test("tomorrow"; "i")' "$report/control.json" >/dev/null
-translation=$(jq -r .text "$report/control.json")
-tap voice.result.showOriginal
-wait_for_control voice.result.original matches_text "$ui_timeout_seconds" "$source_text"
-apksim screenshot "$instance" "$report/translation.png"
-echo "Translated offline — $translation"
-tap tab.history
-wait_for_control history.more
-jq -e --arg translation "$translation" '
-    [.. | objects | select(.shown and ((.id // "") | startswith("history.row.")))]
-    | length == 1 and any(.[0].children[]; .text == $translation)
-' "$report/views.json" >/dev/null
-echo 'History contains only the translation.'

@@ -1,17 +1,12 @@
 package org.sglang.voxt
 
-import android.app.Activity
-import android.content.Intent
 import android.graphics.Rect
 import android.os.Build
 import androidx.lifecycle.ViewModelProvider
-import androidx.test.core.app.ActivityScenario
-import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Condition
 import androidx.test.uiautomator.Direction
 import androidx.test.uiautomator.UiDevice
-import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -29,80 +24,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private const val UI_TIMEOUT_MILLISECONDS = 10_000L
-private const val RECOGNITION_TIMEOUT_MILLISECONDS = 90_000L
-
-class VoxtUiTest {
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val device = UiDevice.getInstance(instrumentation)
-    private val app = instrumentation.targetContext.voxt
-
-    private fun control(tag: String, timeout_milliseconds: Long = UI_TIMEOUT_MILLISECONDS): UiObject2 =
-        checkNotNull(device.wait(Until.findObject(By.res(tag)), timeout_milliseconds)) { "Missing Android resource ID $tag" }
-
-    private fun enter_text(tag: String, text: String) {
-        val field = control(tag)
-        field.text = text
-        assertTrue("$tag did not accept text", field.wait(Until.textEquals(text), UI_TIMEOUT_MILLISECONDS))
-    }
-
-    private fun launch(settings: Preferences, test: (ActivityScenario<VoxtActivity>) -> Unit) {
-        // Keep test settings in memory so a stopped run cannot replace a user's saved preferences.
-        val previous = app.preferences.value
-        val original_step = app.setup_step
-        if (!settings.onboarded) app.setup_step = SetupStep.WELCOME
-        app.preferences.value = settings
-        try {
-            ActivityScenario.launch(VoxtActivity::class.java).use(test)
-        } finally {
-            app.preferences.value = previous
-            if (!settings.onboarded) app.setup_step = original_step
-        }
-    }
-
-    @Test
-    fun system_dictation_opens_without_a_model_and_offline_setup_can_be_dismissed() {
-        val initial = app.models.initial.progress
-        val installed = initial.value
-        try {
-            initial.value = ModelProgress()
-            val settings = read_preferences(JSONObject()).for_installed_models(initial.value.installed)
-            launch(settings) { scenario ->
-                assertEquals(app.getString(R.string.system_speech), control("voice.pipeline.speech").text)
-                assertEquals(app.getString(R.string.raw_transcript), control("voice.pipeline.language").text)
-                assertTrue(control("voice.systemNotice").isEnabled)
-                assertTrue(control("voice.record").isClickable)
-                assertFalse(device.hasObject(By.res("setup.download")))
-                control("voice.offline").click()
-                assertTrue(control("setup.download").isClickable)
-                control("setup.close").click()
-                control("voice.pipeline.speech").click()
-                assertTrue(control("picker.speech.system").isClickable)
-                assertTrue(control("picker.speech.setup").isClickable)
-                assertFalse(device.hasObject(By.res("picker.speech.small")))
-                control("picker.done").click()
-                control("voice.more").click()
-                control("voice.feature.translate").click()
-                assertTrue(control("voice.writerRequired").isEnabled)
-                assertFalse(device.hasObject(By.res("voice.record")))
-                control("voice.chooseWriter").click()
-                control("picker.language.setup").click()
-                assertTrue(control("setup.download").isEnabled)
-                control("setup.close").click()
-                control("voice.clear").click()
-                scenario.recreate()
-                assertTrue(control("voice.record").isEnabled)
-                assertFalse(app.models.initial.downloading)
-            }
-        } finally {
-            initial.value = installed
-        }
-    }
-
+class VoxtUiTest : VoxtUiFixture() {
     @Test
     fun navigation_menus_and_dialogs_use_the_same_ids_in_both_languages() {
         for (language in listOf("en", "zh-Hans")) {
-            val settings = Preferences(app_language = language, save_history = false)
+            val settings = Preferences(app_language = language, save_history = false).connect(google_account())
             launch(settings) {
                 assertEquals(app.localized().getString(R.string.welcome), control("onboarding.title").text)
                 assertTrue(control("onboarding.next").isClickable)
@@ -163,18 +89,16 @@ class VoxtUiTest {
                 control("tab.voice").click()
                 for (kind in listOf("speech", "language")) {
                     control("voice.pipeline.$kind").click()
-                    assertTrue(control("picker.$kind.small").isClickable)
+                    assertTrue(control("picker.$kind.service.${settings.accounts.single().id}.$GOOGLE_MODEL").isClickable)
                     if (kind == "language") assertTrue(control("picker.language.off").isClickable)
                     control("picker.done").click()
                 }
-                control("voice.more").click()
                 control("voice.feature.translate").click()
                 val translate = control("voice.translate")
                 assertFalse(translate.isEnabled)
                 enter_text("voice.source", "Hello")
                 assertTrue("Translation unavailable after entering text in $language", translate.wait(Until.enabled(true), UI_TIMEOUT_MILLISECONDS))
                 control("voice.clear").click()
-                control("voice.more").click()
                 control("voice.feature.rewrite").click()
                 assertTrue(control("voice.instruction").isEnabled)
             }
@@ -270,7 +194,7 @@ class VoxtUiTest {
         val languages = mapOf("en" to "Start recording", "zh-Hans" to "开始录音", "zh-Hant" to "開始錄音", "fr" to "Démarrer l’enregistrement",
             "ja" to "録音を開始", "ko" to "녹음 시작", "de" to "Aufnahme starten", "es" to "Iniciar grabación", "ru" to "Начать запись", "hi" to "रिकॉर्डिंग शुरू करें")
         for ((language, record) in languages) {
-            launch(Preferences(onboarded = true, app_language = language, save_history = false)) {
+            launch(Preferences(onboarded = true, app_language = language, save_history = false).connect(google_account())) {
                 val button = control("voice.record")
                 assertTrue("Wrong record label for $language", button.hasObject(By.text(record)))
                 assertTrue(control("tab.history").isClickable)
@@ -280,7 +204,7 @@ class VoxtUiTest {
 
     @Test
     fun long_live_captions_can_be_reviewed_and_return_to_the_latest_timed_turn() {
-        launch(Preferences(onboarded = true, app_language = "en", save_history = false, local_speakers = true)) { scenario ->
+        launch(Preferences(onboarded = true, app_language = "en", save_history = false)) { scenario ->
             val turns = List(10) { index ->
                 val start_ms = 56_000L + index * 2_000L
                 SpeakerTurn(start_ms, start_ms + 2_000, if (index % 2 == 0) "S01" else "S02", "Remark $index")
@@ -347,7 +271,7 @@ class VoxtUiTest {
         val active = accounts.first().id
         val other = accounts[1].id
         val settings = Preferences(onboarded = true, app_language = "en", accounts = accounts,
-            language_model = LanguageModel.SERVICE, language_choice = OnlineModel(active, "atlas"))
+            language_choice = OnlineModel(active, "atlas"))
         launch(settings) {
             control("voice.pipeline.language").click()
             val service = "picker.language.service"
@@ -376,7 +300,7 @@ class VoxtUiTest {
         val personal = ServiceAccount(name = "Personal", endpoint = "https://one.example/v1", language = listOf("atlas"))
         val work = ServiceAccount(name = "Work", endpoint = "https://two.example/v1", language = listOf("atlas", "scribe"), disabled_models = setOf("atlas"))
         val options = Preferences(onboarded = true, app_language = "en", accounts = listOf(personal, work))
-            .select_service(Download.LANGUAGE, OnlineModel(personal.id, "atlas"))
+            .select_service(ServiceKind.LANGUAGE, OnlineModel(personal.id, "atlas"))
         launch(options) {
             control("voice.pipeline.language").click()
             assertTrue(control("picker.language.recent.${personal.id}.atlas").isClickable)
@@ -410,7 +334,7 @@ class VoxtUiTest {
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val account = ServiceAccount(name = "Writer", endpoint = "http://127.0.0.1:${server.port}", language = listOf("writer"))
             val settings = Preferences(onboarded = true, app_language = "en", save_history = false, accounts = listOf(account),
-                language_model = LanguageModel.SERVICE, language_choice = OnlineModel(account.id, "writer"))
+                language_choice = OnlineModel(account.id, "writer"))
             launch(settings) {
                 fun submit(instruction: String, answer: String, title: String = ""): String {
                     val reply = if (title.isEmpty()) answer else JSONObject().put("title", title).put("content", answer).toString()
@@ -420,7 +344,6 @@ class VoxtUiTest {
                     assertEquals(answer, control("voice.result").text)
                     return checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
                 }
-                control("voice.more").click()
                 control("voice.feature.rewrite").click()
                 enter_text("voice.source", "Meeting at four")
                 submit("Make it polite", "Please join at four.")
@@ -449,7 +372,7 @@ class VoxtUiTest {
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val account = ServiceAccount(name = "Lab", endpoint = "http://127.0.0.1:${server.port}", language = listOf("writer"))
             val settings = Preferences(onboarded = true, app_language = "en", save_history = false, accounts = listOf(account),
-                summary_model = LanguageModel.SERVICE, summary_choice = OnlineModel(account.id, "writer"))
+                inherit_summary = false, summary_choice = OnlineModel(account.id, "writer"))
             val draft = "data: {\"choices\":[{\"delta\":{\"content\":\"Alice presents\"}}]}\n\n"
             val end = "data: {\"choices\":[{\"delta\":{\"content\":\" on Friday.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(draft)
@@ -490,7 +413,7 @@ class VoxtUiTest {
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val account = ServiceAccount(name = "Lab", endpoint = "http://127.0.0.1:${server.port}", language = listOf("writer"))
             val settings = Preferences(onboarded = true, app_language = "en", save_history = false, accounts = listOf(account),
-                summary_model = LanguageModel.SERVICE, summary_choice = OnlineModel(account.id, "writer"))
+                inherit_summary = false, summary_choice = OnlineModel(account.id, "writer"))
             for (reply in listOf(
                 """{"type":"object","properties":{"transcript_summary":{"type":"object"}}}""",
                 """{"transcript_summary":{"title":"Briefing","summary":"Alice presents.","takeaways":["Friday"]},"todo_list":["Present"]}""",
@@ -656,7 +579,7 @@ class VoxtUiTest {
         val typed = recent.copy(id = "typed", feature = Feature.REWRITE, text = "Private draft")
         val summary = recent.copy(id = "summary", feature = Feature.SUMMARY, text = "Recent summary")
         try {
-            launch(Preferences(onboarded = true, app_language = "en")) {
+            launch(Preferences(onboarded = true, app_language = "en").connect(google_account())) {
                 app.history.entries.value = listOf(recent, older, typed, summary)
                 control("voice.more").click()
                 control("voice.feature.ask").click()
@@ -702,7 +625,7 @@ class VoxtUiTest {
             val endpoint = "http://127.0.0.1:${server.port}"
             val account = ServiceAccount(name = "Lab", endpoint = endpoint, language = listOf("assistant"))
             val settings = Preferences(onboarded = true, app_language = "en", accounts = listOf(account), words = listOf(Term("Alice", "private replacement")),
-                summary_model = LanguageModel.SERVICE, summary_choice = OnlineModel(account.id, "assistant"))
+                inherit_summary = false, summary_choice = OnlineModel(account.id, "assistant"))
             try {
                 launch(settings) {
                     app.history.entries.value = entries
@@ -749,61 +672,6 @@ class VoxtUiTest {
                 runBlocking { app.history.refresh() }
             }
             assertEquals(previous, app.history.entries.value)
-        }
-    }
-
-    @Test
-    fun selected_text_returns_only_the_confirmed_answer_to_an_editable_field() {
-        val previous = app.preferences.value
-        app.preferences.value = Preferences(onboarded = true)
-        runBlocking { app.history.refresh() }
-        val original_history = app.history.entries.value.map { it.id }
-        try {
-            for (read_only in listOf(true, false)) {
-                val intent = Intent(app, SelectionActivity::class.java).setAction(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
-                    .putExtra(Intent.EXTRA_PROCESS_TEXT, "明天下午四点在图书馆见。")
-                    .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, read_only)
-                ActivityScenario.launchActivityForResult<SelectionActivity>(intent).use { scenario ->
-                    assertEquals("明天下午四点在图书馆见。", control("selection.source").text)
-                    assertFalse(control("selection.run").isEnabled)
-                    control("selection.translate").click()
-                    control("selection.run").click()
-                    val result = control("selection.result", RECOGNITION_TIMEOUT_MILLISECONDS).text
-                    assertTrue(result, result.contains("library", true))
-                    if (read_only) {
-                        assertFalse(device.hasObject(By.res("selection.replace")))
-                        control("navigation.back").click()
-                        assertEquals(Activity.RESULT_CANCELED, scenario.result.resultCode)
-                    } else {
-                        control("selection.replace").click()
-                        assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
-                        assertEquals(result, scenario.result.resultData.getStringExtra(Intent.EXTRA_PROCESS_TEXT))
-                    }
-                }
-            }
-            assertEquals(original_history, app.history.entries.value.map { it.id })
-        } finally {
-            app.preferences.value = previous
-        }
-    }
-
-    @Test
-    fun sample_can_be_transcribed_edited_and_restored_without_microphone_access() {
-        launch(Preferences(onboarded = true, save_history = false)) {
-            control("voice.more").click()
-            control("voice.feature.demo").click()
-            val result = control("voice.result", RECOGNITION_TIMEOUT_MILLISECONDS).text
-            assertEquals(MANDARIN_SAMPLE, result.filter { it.isLetterOrDigit() })
-            control("voice.result.showOriginal").click()
-            assertEquals(MANDARIN_SAMPLE, control("voice.result.original").text.filter { it.isLetterOrDigit() })
-            control("voice.result.edit").click()
-            enter_text("voice.result.editor", "Edited sample")
-            control("voice.result.cancel").click()
-            assertEquals(result, control("voice.result").text)
-            control("voice.clear").click()
-            assertTrue(control("voice.record").isEnabled)
-            control("voice.undo").click()
-            assertEquals(result, control("voice.result").text)
         }
     }
 }

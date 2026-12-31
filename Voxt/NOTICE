@@ -275,12 +275,9 @@ The weights are downloaded separately, not included in the app bundle.
 Voxt for Android
 ----------------
 
-The Android client uses sherpa-onnx, Qwen3-ASR, Qwen3.5, Qwen3, 3D-Speaker
-CAM++, Gradle, Kotlin, AndroidX, Jetpack Compose, Material Icons, OkHttp
-and Okio under Apache-2.0 (LICENSES/Apache-2.0.txt). It also uses llama.cpp,
-ONNX Runtime and pyannote segmentation under MIT (LICENSES/android/llama.txt,
-ONNXRuntime.txt and pyannote.txt). The APK contains the runtime's third-party
-notices and the source and conversion credits in android/app/src/main/assets/CREDITS.
+The Android client uses Gradle, Kotlin, kotlinx.coroutines, AndroidX,
+Jetpack Compose, Material Icons, OkHttp and Okio under Apache-2.0
+(LICENSES/Apache-2.0.txt). See android/app/src/main/assets/CREDITS.
 
 The bundled Mandarin sample is Google's FLEURS recording 11027229860710500775.wav,
 converted to 16 kHz mono PCM16 under CC BY 4.0 (LICENSES/android/CC-BY-4.0.txt).

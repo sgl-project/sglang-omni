@@ -1,0 +1,11 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <inset android:insetTop="8dp" android:insetBottom="8dp">
+            <shape>
+                <corners android:radius="20dp" />
+                <solid android:color="@color/ink" />
+            </shape>
+        </inset>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

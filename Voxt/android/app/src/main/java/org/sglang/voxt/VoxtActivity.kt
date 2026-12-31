@@ -39,14 +39,14 @@ internal fun Context.localized(): Context {
     return createConfigurationContext(Configuration(resources.configuration).apply { setLocale(Locale.forLanguageTag(language)) })
 }
 
+internal const val PROVIDERS_ACTION = "org.sglang.voxt.PROVIDERS"
+
 internal data class RewriteDestination(val choice: OnlineModel, val endpoint: String)
 
 internal data class Draft(val request: WritingRequest = WritingRequest(), val result: Entry? = null, val writer: RewriteDestination? = null) {
     fun for_writer(settings: Preferences): Draft {
         if (request.feature != Feature.REWRITE) return this
-        val destination = if (settings.language_model == LanguageModel.SERVICE) {
-            RewriteDestination(requireNotNull(settings.language_choice), settings.service(Download.LANGUAGE).endpoint)
-        } else null
+        val destination = settings.language_choice?.let { RewriteDestination(it, settings.service(ServiceKind.LANGUAGE).endpoint) }
         return if (writer == destination) this else copy(request = request.copy(conversation = emptyList()), writer = destination)
     }
 }
@@ -61,6 +61,27 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
         set(value) { detail_path = listOfNotNull(value) }
     var draft by mutableStateOf(Draft())
     var cleared by mutableStateOf<Draft?>(null)
+    private val other_drafts = mutableMapOf<Feature, Draft>()
+
+    fun switch_mode(feature: Feature, source: String? = null) {
+        if (voice.phase != Phase.READY || draft.request.feature == feature && source == null) return
+        val previous = draft
+        val saved = other_drafts[feature]
+        open(feature, source.orEmpty())
+        if (previous.request.feature != feature && previous.request.feature != Feature.SUMMARY) {
+            other_drafts[previous.request.feature] = previous
+        }
+        if (source == null && saved != null) draft = saved.for_writer(app.preferences.value)
+    }
+
+    fun forget_entries(ids: Set<String>, mode: Deletion) {
+        draft = draft.after_deletion(ids, mode) ?: Draft()
+        cleared = cleared?.after_deletion(ids, mode)
+        for ((feature, saved) in other_drafts.toMap()) {
+            val updated = saved.after_deletion(ids, mode)
+            if (updated == null) other_drafts.remove(feature) else other_drafts[feature] = updated
+        }
+    }
     var voice by mutableStateOf(VoiceState())
     var permitted by mutableStateOf(false)
     var keyboard_status by mutableIntStateOf(R.string.disabled_keyboard)
@@ -126,7 +147,7 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
                 val options = settings.for_session(Feature.SUMMARY)
                 val started = SystemClock.elapsedRealtime()
                 val request = WritingRequest(Feature.SUMMARY, entry.summary_source(), sources = listOf(entry.id))
-                val answer = compose_text(app, request, options) { draft ->
+                val answer = compose_text(request, options) { draft ->
                     if (summarizing == entry.id) summary_draft = draft
                 }
                 ensureActive()
@@ -156,6 +177,7 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
 
     fun open(feature: Feature, source: String = "") {
         if (voice.phase != Phase.READY) return
+        other_drafts.remove(feature)
         recording_shortcut = false
         recording_review = null
         dictation.cancel()
@@ -204,6 +226,7 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
     fun replace_draft(entry: Entry) {
         if (draft.result?.id == entry.id) draft = draft.copy(result = entry)
         if (cleared?.result?.id == entry.id) cleared = cleared?.copy(result = entry)
+        other_drafts.replaceAll { _, saved -> if (saved.result?.id == entry.id) saved.copy(result = entry) else saved }
     }
 
     fun handle(intent: Intent) {
@@ -232,6 +255,7 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
             "org.sglang.voxt.TRANSLATE" -> open(Feature.TRANSLATE)
             "org.sglang.voxt.REWRITE" -> open(Feature.REWRITE)
             "org.sglang.voxt.HISTORY" -> { tab = Tab.HISTORY; detail = null }
+            PROVIDERS_ACTION -> { tab = Tab.SETTINGS; section = Section.PROVIDERS }
             "org.sglang.voxt.KEYBOARD" -> { tab = Tab.SETTINGS; section = Section.KEYBOARD }
         }
     }
@@ -241,7 +265,6 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
 
 class VoxtActivity : ComponentActivity() {
     private val workspace by viewModels<Workspace>()
-    private var record_from_tile = false
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         workspace.permitted = granted
         if (workspace.record_on_grant && granted && !isFinishing && !isDestroyed) workspace.run()
@@ -253,19 +276,12 @@ class VoxtActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) open_intent(intent)
+        if (savedInstanceState == null) workspace.handle(intent)
         setContent { VoxtTheme { MainPage(workspace, ::request_access) } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        open_intent(intent)
-    }
-
-    private fun open_intent(intent: Intent) {
-        // Only the non-exported tile alias may start a local recording after the activity becomes visible.
-        record_from_tile = intent.component?.className == TILE_ACTIVITY && intent.action == RECORD_ACTION &&
-            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 && workspace.voice.phase == Phase.READY
         workspace.handle(intent)
     }
 
@@ -293,15 +309,6 @@ class VoxtActivity : ComponentActivity() {
             active == enabled.id -> R.string.active_keyboard
             else -> R.string.enabled_keyboard
         }
-    }
-
-    override fun onPostResume() {
-        super.onPostResume()
-        if (!record_from_tile) return
-        record_from_tile = false
-        val settings = workspace.app.preferences.value.for_session(Feature.TRANSCRIBE)
-        if (workspace.recording_shortcut && workspace.permitted && settings.onboarded && !workspace.replaying_setup &&
-            settings.speech_model.local && settings.language_model != LanguageModel.SERVICE) workspace.run()
     }
 
     override fun onStop() {

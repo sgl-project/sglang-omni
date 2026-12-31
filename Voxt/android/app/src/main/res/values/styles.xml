@@ -16,7 +16,7 @@
         <item name="android:textColorPrimary">@color/ink</item>
         <item name="android:textColorSecondary">@color/muted</item>
         <item name="android:windowLightNavigationBar">@bool/light_bars</item>
-        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/keyboard_surface</item>
         <item name="android:fontFamily">sans</item>
     </style>
     <style name="TextAction" parent="android:style/Widget.Material.Button.Borderless">
@@ -24,11 +24,37 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:minWidth">48dp</item>
-        <item name="android:paddingHorizontal">10dp</item>
+        <item name="android:paddingHorizontal">12dp</item>
+        <item name="android:paddingVertical">0dp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:background">@drawable/keycap</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:elevation">3dp</item>
         <item name="android:textAllCaps">false</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textColor">@color/accent</item>
-        <item name="android:textSize">15sp</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+    <style name="KeyboardIcon" parent="android:style/Widget.Material.ImageButton">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:padding">0dp</item>
+        <item name="android:scaleType">centerInside</item>
+        <item name="android:background">@drawable/keycap</item>
+        <item name="android:elevation">3dp</item>
+    </style>
+    <style name="TextAction.Mode">
+        <item name="android:layout_weight">1</item>
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">@drawable/key_selected</item>
+        <item name="android:paddingHorizontal">7dp</item>
+        <item name="android:elevation">0dp</item>
+        <item name="android:autoSizeTextType">uniform</item>
+        <item name="android:autoSizeMinTextSize">10sp</item>
+        <item name="android:autoSizeMaxTextSize">13sp</item>
+        <item name="android:autoSizeStepGranularity">1sp</item>
     </style>
     <style name="Caption">
         <item name="android:layout_width">wrap_content</item>
@@ -36,10 +62,5 @@
         <item name="android:textColor">@color/muted</item>
         <item name="android:textSize">14sp</item>
         <item name="android:lineSpacingExtra">3dp</item>
-    </style>
-    <style name="Heading" parent="Caption">
-        <item name="android:textColor">@color/ink</item>
-        <item name="android:textSize">18sp</item>
-        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 </resources>

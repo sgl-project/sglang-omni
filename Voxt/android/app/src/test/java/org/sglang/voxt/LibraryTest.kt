@@ -1,6 +1,5 @@
 package org.sglang.voxt
 
-import android.speech.SpeechRecognizer
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -28,36 +27,39 @@ class LibraryTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
-    fun lite_without_models_opens_in_system_dictation_and_never_overwrites_an_installed_choice() {
-        for (saved in listOf(JSONObject(), Preferences(use_model_mirror = true).encode())) {
-            val fresh = read_preferences(saved).for_installed_models(false)
-            assertTrue(fresh.onboarded)
-            assertFalse(fresh.cleanup)
-            assertEquals(saved.optBoolean("use_model_mirror"), fresh.use_model_mirror)
-            for (keyboard in listOf(false, true)) {
-                val session = fresh.for_session(Feature.TRANSCRIBE, keyboard)
-                assertEquals(SpeechModel.SYSTEM, session.speech_model)
-                assertFalse(session.speech_model.local)
-            }
-            assertEquals(fresh, read_preferences(fresh.encode()).for_installed_models(true))
-        }
-        val existing = Preferences(onboarded = true, speech_model = SpeechModel.LARGE, recording_model = SpeechModel.SMALL, save_audio = true)
-        assertEquals(existing, read_preferences(existing.encode()).for_installed_models(true))
-        assertEquals(Preferences(), read_preferences(JSONObject()).for_installed_models(true))
-        val account = ServiceAccount(name = "Service", endpoint = "https://example.org/v1", speech = listOf("voice"), language = listOf("writer"))
-        val configured = Preferences(onboarded = true, accounts = listOf(account))
-            .select_service(Download.SPEECH, OnlineModel(account.id, "voice"))
-            .select_service(Download.LANGUAGE, OnlineModel(account.id, "writer"))
-        assertEquals(configured, read_preferences(configured.encode()).for_installed_models(false))
+    fun upgrade_never_activates_an_old_remote_choice_or_sends_an_automatic_summary() {
+        val account = ServiceAccount(name = "Saved", endpoint = "https://example.org/v1", speech = listOf("voice"), language = listOf("writer"))
+        val legacy = Preferences(accounts = listOf(account), speech_choice = OnlineModel(account.id, "voice"),
+            language_choice = OnlineModel(account.id, "writer")).encode()
+            .put("speech_model", "SYSTEM").put("language_model", "SMALL").put("auto_summary", true)
+        val updated = read_preferences(legacy)
+        assertEquals(listOf(account), updated.accounts)
+        assertEquals(null, updated.speech_choice)
+        assertEquals(null, updated.language_choice)
+        assertFalse(updated.auto_summary)
     }
 
     @Test
-    fun system_speech_distinguishes_missing_network_from_a_language_the_provider_does_not_support() {
-        assertEquals(R.string.system_network, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, connected = false))
-        assertEquals(R.string.system_language, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE, connected = true))
-        assertEquals(R.string.system_language, system_speech_error(SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, connected = false))
-        assertEquals(R.string.no_speech, system_speech_error(SpeechRecognizer.ERROR_NO_MATCH, connected = true))
-        assertEquals(R.string.need_permission, system_speech_error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS, connected = true))
+    fun first_launch_needs_no_setup_and_explicit_connection_only_fills_missing_roles() {
+        val fresh = read_preferences(JSONObject())
+        assertTrue(fresh.onboarded)
+        assertFalse(fresh.cleaning)
+        assertEquals(null, fresh.speech_choice)
+        assertEquals(null, fresh.language_choice)
+        val speech = ServiceAccount(name = "Speech", endpoint = "https://example.org/v1", speech = listOf("voice"))
+        val voice_only = fresh.connect(speech)
+        assertFalse(voice_only.for_session(Feature.TRANSCRIBE).cleanup)
+        val google = google_account()
+        val combined = voice_only.connect(google)
+        val updated = read_preferences(combined.encode())
+        assertEquals(combined, updated)
+        assertEquals("https://example.org/v1/audio/transcriptions", updated.service(ServiceKind.SPEECH).endpoint)
+        assertEquals("$GOOGLE_API/chat/completions", updated.service(ServiceKind.LANGUAGE).endpoint)
+        assertFalse(updated.auto_summary)
+        assertEquals(null, updated.with_accounts(listOf(google)).speech_choice)
+        val migrated = fresh.copy(inherit_recording = false, inherit_summary = false).connect(google)
+        assertEquals(google.id, migrated.for_session(Feature.SUMMARY).language_choice?.account)
+        assertEquals(google.id, migrated.for_session(Feature.TRANSCRIBE).speech_choice?.account)
     }
 
     @Test
@@ -78,26 +80,26 @@ class LibraryTest {
         val work = home.copy(id = "work", name = "Work", endpoint = "https://example.com/v1")
         val personal = OnlineModel(home.id, "atlas")
         val office = OnlineModel(work.id, "atlas")
-        val options = Preferences(accounts = listOf(home, work), summary_model = LanguageModel.SERVICE, summary_choice = office)
-            .select_service(Download.SPEECH, OnlineModel(home.id, "asr"))
-            .select_service(Download.LANGUAGE, office).select_service(Download.LANGUAGE, personal).select_service(Download.LANGUAGE, office)
+        val options = Preferences(accounts = listOf(home, work), inherit_summary = false, summary_choice = office)
+            .select_service(ServiceKind.SPEECH, OnlineModel(home.id, "asr"))
+            .select_service(ServiceKind.LANGUAGE, office).select_service(ServiceKind.LANGUAGE, personal).select_service(ServiceKind.LANGUAGE, office)
         val restored = read_preferences(options.encode())
         assertEquals(listOf(office, personal), restored.recent_language)
         assertEquals(listOf(OnlineModel(home.id, "asr")), restored.recent_speech)
         val hidden = work.copy(disabled_models = setOf("atlas"))
         val updated = read_preferences(restored.with_accounts(listOf(home, hidden)).encode())
-        assertEquals(listOf("scribe"), updated.accounts.last().models(Download.LANGUAGE))
+        assertEquals(listOf("scribe"), updated.accounts.last().models(ServiceKind.LANGUAGE))
         assertEquals(listOf(personal), updated.recent_language)
-        assertEquals(LanguageModel.SMALL, updated.language_model)
-        assertEquals(LanguageModel.SMALL, updated.summary_model)
-        assertEquals(SpeechModel.SERVICE, updated.speech_model)
-        assertThrows(IllegalArgumentException::class.java) { updated.select_service(Download.LANGUAGE, office) }
-        val enabled = read_preferences(updated.select_service(Download.LANGUAGE, office, enable = true).encode())
+        assertEquals(null, updated.language_choice)
+        assertEquals(null, updated.summary_choice)
+        assertEquals(OnlineModel(home.id, "asr"), updated.speech_choice)
+        assertThrows(IllegalArgumentException::class.java) { updated.select_service(ServiceKind.LANGUAGE, office) }
+        val enabled = read_preferences(updated.select_service(ServiceKind.LANGUAGE, office, enable = true).encode())
         assertEquals(listOf(office, personal), enabled.recent_language)
-        assertEquals("https://example.com/v1/chat/completions", enabled.service(Download.LANGUAGE).endpoint)
-        assertEquals("https://example.org/v1/audio/transcriptions", enabled.service(Download.SPEECH).endpoint)
-        assertEquals(LanguageModel.SMALL, enabled.summary_model)
-        assertThrows(IllegalArgumentException::class.java) { enabled.select_service(Download.SPEECH, office, enable = true) }
+        assertEquals("https://example.com/v1/chat/completions", enabled.service(ServiceKind.LANGUAGE).endpoint)
+        assertEquals("https://example.org/v1/audio/transcriptions", enabled.service(ServiceKind.SPEECH).endpoint)
+        assertEquals(null, enabled.for_session(Feature.SUMMARY).language_choice)
+        assertThrows(IllegalArgumentException::class.java) { enabled.select_service(ServiceKind.SPEECH, office, enable = true) }
         assertTrue(updated.with_accounts(listOf(work)).recent_language.isEmpty())
         assertTrue(updated.with_accounts(listOf(work)).recent_speech.isEmpty())
         assertFalse(updated.encode(include_provider = false).toString().contains("atlas"))
@@ -349,16 +351,18 @@ class LibraryTest {
 
     @Test
     fun scenario_models_survive_restart_without_changing_the_keyboard_or_export() {
-        val preferences = Preferences(recording_model = SpeechModel.LARGE, summary_model = LanguageModel.LARGE)
+        val service = ServiceAccount(name = "Work", endpoint = "https://example.org/v1", speech = listOf("notes"), language = listOf("brief"))
+        val preferences = Preferences(accounts = listOf(service), inherit_recording = false, inherit_summary = false,
+            recording_choice = OnlineModel(service.id, "notes"), summary_choice = OnlineModel(service.id, "brief"))
         val restored = read_preferences(preferences.encode())
         assertEquals(preferences, restored)
-        assertEquals(SpeechModel.LARGE, restored.for_session(Feature.TRANSCRIBE).speech_model)
-        assertEquals(LanguageModel.LARGE, restored.for_session(Feature.SUMMARY).language_model)
-        assertEquals(LanguageModel.SMALL, restored.for_session(Feature.TRANSLATE).language_model)
-        assertEquals(SpeechModel.SMALL, restored.for_session(Feature.TRANSCRIBE, keyboard = true).speech_model)
+        assertEquals("notes", restored.for_session(Feature.TRANSCRIBE).speech_name())
+        assertEquals("brief", restored.for_session(Feature.SUMMARY).language_name())
+        assertEquals(null, restored.for_session(Feature.TRANSLATE).language_choice)
+        assertEquals(null, restored.for_session(Feature.TRANSCRIBE, keyboard = true).speech_choice)
         val exported = preferences.encode(include_provider = false)
-        assertFalse(exported.has("recording_model"))
-        assertFalse(exported.has("summary_model"))
+        assertFalse(exported.has("recording_choice"))
+        assertFalse(exported.has("summary_choice"))
         assertEquals(preferences, read_preferences(Preferences().encode(include_provider = false), restored))
     }
 
@@ -366,17 +370,17 @@ class LibraryTest {
     fun a_rewrite_does_not_send_previous_instructions_to_another_account_on_the_same_service() {
         val personal = ServiceAccount(name = "Personal", endpoint = "https://example.org/v1", language = listOf("write"))
         val work = personal.copy(id = "work", name = "Work")
-        val settings = Preferences(accounts = listOf(personal, work), language_model = LanguageModel.SERVICE,
+        val settings = Preferences(accounts = listOf(personal, work),
             language_choice = OnlineModel(personal.id, "write"))
         val first = Draft(WritingRequest(Feature.REWRITE, "Please join.")).for_writer(settings)
         val turn = Exchange("Mention the private meeting", "Please join.")
         val second = first.copy(request = first.request.copy(conversation = listOf(turn), instruction = "Make it shorter"))
-        assertTrue(prompt_for(second.for_writer(settings).request, settings).local().contains(turn.question))
+        assertEquals(listOf(turn), prompt_for(second.for_writer(settings).request, settings).conversation)
         for (changed in listOf(settings.copy(language_choice = OnlineModel(work.id, "write")),
             settings.copy(accounts = listOf(personal.copy(endpoint = "https://example.com/v1"))), Preferences())) {
-            val prompt = prompt_for(second.for_writer(changed).request, changed).local()
-            assertFalse(prompt.contains(turn.question))
-            assertTrue(prompt.contains("Please join.") && prompt.contains("Make it shorter"))
+            val prompt = prompt_for(second.for_writer(changed).request, changed)
+            assertTrue(prompt.conversation.isEmpty())
+            assertTrue(prompt.input.contains("Please join.") && prompt.input.contains("Make it shorter"))
         }
     }
 
@@ -392,17 +396,19 @@ class LibraryTest {
         assertEquals(source.original, export_history(listOf(source), Export.TEXT, cleaned = false, raw = true))
         assertThrows(IllegalArgumentException::class.java) { meeting.renamed("S03", "Another") }
         assertThrows(IllegalArgumentException::class.java) { meeting.renamed("S01", "  ") }
-        assertTrue(source.should_summarize(Preferences()))
-        assertFalse(source.should_summarize(Preferences(auto_summary = false)))
-        assertFalse(source.should_summarize(Preferences(language_model = LanguageModel.SERVICE)))
-        assertFalse(source.should_summarize(Preferences(summary_model = LanguageModel.SERVICE)))
-        assertFalse(source.should_summarize(Preferences(cleanup = false)))
+        val settings = Preferences().connect(google_account())
+        val enabled = settings.copy(auto_summary = true)
+        assertTrue(source.should_summarize(enabled))
+        assertFalse(source.should_summarize(settings))
+        assertFalse(source.should_summarize(Preferences(auto_summary = true)))
+        assertFalse(source.should_summarize(enabled.with_accounts(emptyList())))
+        assertTrue(source.should_summarize(enabled.copy(cleanup = false)))
         val solo = source.copy(meeting = Meeting(), duration_seconds = 90, text = "声".repeat(120))
-        assertTrue(solo.should_summarize(Preferences()))
-        assertFalse(solo.copy(duration_seconds = 89).should_summarize(Preferences()))
-        assertFalse(solo.copy(text = "声".repeat(119)).should_summarize(Preferences()))
-        assertTrue(solo.copy(text = "下周", notes = "01:02").should_summarize(Preferences()))
-        assertFalse(solo.copy(feature = Feature.TRANSLATE).should_summarize(Preferences()))
+        assertTrue(solo.should_summarize(enabled))
+        assertFalse(solo.copy(duration_seconds = 89).should_summarize(enabled))
+        assertFalse(solo.copy(text = "声".repeat(119)).should_summarize(enabled))
+        assertTrue(solo.copy(text = "下周", notes = "01:02").should_summarize(enabled))
+        assertFalse(solo.copy(feature = Feature.TRANSLATE).should_summarize(enabled))
     }
 
     @Test
@@ -456,11 +462,10 @@ class LibraryTest {
             language = listOf("language"), encrypted_key = "private")
         val local = Preferences(onboarded = true, save_history = false, cleanup = false,
             accounts = listOf(ServiceAccount(name = "Work", endpoint = "https://example.org/v1", speech = listOf("asr"), encrypted_key = "protected")))
-        val source = Preferences(save_audio = true, background_recording = true, reduce_memory = true, local_speakers = true, keyboard_history = true, app_language = "en", target = "fr",
-            rewrite_cleanup = false, allow_metered_downloads = true,
+        val source = Preferences(save_audio = true, background_recording = true, keyboard_history = true, app_language = "en", target = "fr",
+            rewrite_cleanup = false,
             connectors = listOf(Connector(name = "Private notes", endpoint = "https://example.org/mcp", encrypted_key = "private",
                 action = NoteAction("create_note", "text", parameters = listOf("folder")), destination = mapOf("folder" to "Work"))),
-            speech_model = SpeechModel.SERVICE, language_model = LanguageModel.SERVICE,
             accounts = listOf(account), speech_choice = OnlineModel(account.id, "speech"), language_choice = OnlineModel(account.id, "language"),
             words = listOf(Term("沃克斯", "Voxt")), snippets = listOf(Term("地址", "北京\n上海")))
         assertEquals(source, read_preferences(source.encode()))
@@ -471,12 +476,11 @@ class LibraryTest {
         assertFalse(json.has("connectors"))
         assertFalse(json.has("save_audio"))
         assertFalse(json.has("background_recording"))
-        assertFalse(json.has("allow_metered_downloads"))
-        assertFalse(json.has("reduce_memory"))
-        assertFalse(json.has("local_speakers"))
-        assertFalse(json.has("language_model"))
+        assertFalse(json.has("remote_auto_summary"))
+        assertFalse(json.has("speech_choice"))
+        assertFalse(json.has("language_choice"))
         val imported = read_preferences(json.put("save_history", true).put("speech_model", "SERVICE")
-            .put("background_recording", true).put("allow_metered_downloads", true)
+            .put("background_recording", true).put("remote_auto_summary", true)
             .put("connectors", source.encode().getJSONArray("connectors"))
             .put("accounts", source.encode().getJSONArray("accounts")).put("speech_choice", source.speech_choice!!.encode())
             .put("speech_service", JSONObject().put("model", "remote").put("endpoint", "https://example.com/audio")), local)
@@ -493,28 +497,31 @@ class LibraryTest {
         val migrated = read_preferences(legacy)
         val restored = read_preferences(migrated.encode())
         assertEquals(migrated, restored)
-        assertEquals(Provider("https://example.org/recognize", "speech", "sealed", "https://example.org/recognize"), restored.service(Download.SPEECH))
-        assertEquals("https://example.org/write", restored.for_session(Feature.SUMMARY).service(Download.LANGUAGE).endpoint)
+        assertEquals(Provider("https://example.org/recognize", "speech", "sealed", "https://example.org/recognize"), restored.service(ServiceKind.SPEECH))
+        assertEquals("https://example.org/write", restored.for_session(Feature.SUMMARY).service(ServiceKind.LANGUAGE).endpoint)
     }
 
     @Test
     fun separate_accounts_route_identical_model_names_and_disconnect_without_redirecting_data() {
         val home = ServiceAccount(name = "Home", endpoint = "https://example.org/v1/", speech = listOf("asr"), language = listOf("write", "brief"))
         val work = home.copy(id = "work", name = "Work", endpoint = "https://example.com/v1")
-        val settings = Preferences(accounts = listOf(home, work), speech_model = SpeechModel.SERVICE, language_model = LanguageModel.SERVICE,
+        val settings = Preferences(onboarded = true, accounts = listOf(home, work),
             speech_choice = OnlineModel(home.id, "asr"), language_choice = OnlineModel(home.id, "write"),
-            recording_model = SpeechModel.SERVICE, recording_choice = OnlineModel(work.id, "asr"),
-            summary_model = LanguageModel.SERVICE, summary_choice = OnlineModel(work.id, "brief"))
+            inherit_recording = false, recording_choice = OnlineModel(work.id, "asr"),
+            inherit_summary = false, summary_choice = OnlineModel(work.id, "brief"))
         val restored = read_preferences(settings.encode())
-        assertEquals("https://example.org/v1/audio/transcriptions", restored.for_session(Feature.TRANSCRIBE, keyboard = true).service(Download.SPEECH).endpoint)
-        assertEquals("https://example.com/v1/audio/transcriptions", restored.for_session(Feature.TRANSCRIBE).service(Download.SPEECH).endpoint)
-        assertEquals("https://example.org/v1/chat/completions", restored.for_session(Feature.REWRITE).service(Download.LANGUAGE).endpoint)
-        assertEquals("brief", restored.for_session(Feature.SUMMARY).service(Download.LANGUAGE).model)
-        val disconnected = restored.with_accounts(listOf(home))
-        assertEquals(SpeechModel.SMALL, disconnected.for_session(Feature.TRANSCRIBE).speech_model)
-        assertEquals(LanguageModel.SMALL, disconnected.for_session(Feature.SUMMARY).language_model)
-        assertEquals(LanguageModel.SERVICE, disconnected.for_session(Feature.REWRITE).language_model)
-        assertEquals(LanguageModel.SMALL, settings.with_accounts(listOf(home.copy(endpoint = work.endpoint), work)).language_model)
+        assertEquals("https://example.org/v1/audio/transcriptions", restored.for_session(Feature.TRANSCRIBE, keyboard = true).service(ServiceKind.SPEECH).endpoint)
+        assertEquals("https://example.com/v1/audio/transcriptions", restored.for_session(Feature.TRANSCRIBE).service(ServiceKind.SPEECH).endpoint)
+        assertEquals("https://example.org/v1/chat/completions", restored.for_session(Feature.REWRITE).service(ServiceKind.LANGUAGE).endpoint)
+        assertEquals("brief", restored.for_session(Feature.SUMMARY).service(ServiceKind.LANGUAGE).model)
+        for (remaining in listOf(listOf(home), listOf(home, work.copy(disabled_models = setOf("asr", "brief"))))) {
+            val disconnected = read_preferences(restored.with_accounts(remaining).encode())
+            assertEquals(null, disconnected.for_session(Feature.TRANSCRIBE).speech_choice)
+            assertEquals(OnlineModel(home.id, "asr"), disconnected.for_session(Feature.TRANSCRIBE, keyboard = true).speech_choice)
+            assertEquals(null, disconnected.for_session(Feature.SUMMARY).language_choice)
+            assertEquals(OnlineModel(home.id, "write"), disconnected.for_session(Feature.REWRITE).language_choice)
+        }
+        assertEquals(null, settings.with_accounts(listOf(home.copy(endpoint = work.endpoint), work)).language_choice)
     }
 
     @Test

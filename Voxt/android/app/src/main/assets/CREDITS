@@ -1,33 +1,6 @@
 Voxt for Android
 Voxt and the microphone artwork are covered by the Apache License 2.0 in LICENSE.
 
-Qwen3-ASR 0.6B by the Qwen team, Apache License 2.0
-https://huggingface.co/Qwen/Qwen3-ASR-0.6B
-INT8 ONNX export by Wasser1462, packaged by csukuangfj2
-https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25
-
-Optional Qwen3-ASR 1.7B by Qwen, Apache License 2.0. INT8 export by thieunv-asilla
-https://huggingface.co/thieunv-asilla/sherpa-onnx-qwen3-asr-1.7B-int8
-
-pyannote segmentation 3.0, copyright 2022 CNRS, MIT License, see licenses/pyannote. INT8 ONNX conversion from sherpa-onnx.
-https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0
-
-3D-Speaker CAM++ Chinese and English speaker embeddings by the 3D-Speaker team, Apache License 2.0. ONNX conversion from sherpa-onnx.
-https://www.modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced
-
-Qwen3.5 0.8B and optional Qwen3 4B by Qwen, Apache License 2.0
-https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF (Q4_K_M by Unsloth)
-https://huggingface.co/Qwen/Qwen3-4B-GGUF (Q4_K_M by Qwen)
-
-llama.cpp by the ggml authors, MIT License, see licenses/llama.
-https://github.com/ggml-org/llama.cpp
-
-sherpa-onnx 2.0.4, Apache License 2.0
-https://github.com/k2-fsa/sherpa-onnx
-
-ONNX Runtime, copyright Microsoft Corporation, MIT License
-See licenses/ONNXRuntime and licenses/ThirdPartyNotices.txt.
-
 The Kotlin standard library, kotlinx.coroutines, AndroidX, Jetpack Compose, Material Icons, OkHttp and Okio are distributed under the Apache License 2.0.
 
 The Mandarin sample is Google FLEURS, Mandarin Chinese test split, recording 11027229860710500775.wav, converted from WAV to 16 kHz signed 16-bit mono PCM.

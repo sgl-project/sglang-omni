@@ -1,6 +1,4 @@
 <resources>
-    <string name="early_cleanup">In Sprechpausen bearbeiten</string>
-    <string name="early_cleanup_hint">Bei kurzen Aufnahmen mit lokaler Vorschau ohne Sprechererkennung sendet die App Entwürfe schon vor dem Stopp an den gewählten Onlinedienst. Auch bei Abbruch können Kosten entstehen.</string>
     <string name="system_prompts">Systemanweisungen</string>
     <string name="system_prompts_hint">Ersetzt die Standardanweisungen und Zusatzregeln dieser Aufgabe in App und Tastatur. Zum Zurücksetzen leer lassen.</string>
     <string name="target_placeholder">{language} steht für die aktuelle Zielsprache.</string>
@@ -22,7 +20,7 @@
     <string name="wired_headset">Kabelgebundenes Headset</string>
     <string name="debug_logging">Debug-Protokoll aktivieren</string>
     <string name="diagnostic_hint">Nur Aufgabe, Status, Dauer und Zeichenzahl der letzten 50 Vorgänge bleiben im Arbeitsspeicher. Keine Texte, Aufnahmen oder Tastatureingaben. Beim Ausschalten wird das Protokoll gelöscht.</string>
-    <string name="recording_preview">Lokale Transkription während der Aufnahme anzeigen</string>
+    <string name="recording_preview">Transkript während der Aufnahme anzeigen</string>
     <string name="reset_developer">Entwickleroptionen zurücksetzen und ausblenden</string>
     <string name="untranslated">Auch beim zweiten Versuch wurde der Text nicht übersetzt. Prüfe die Zielsprache oder wähle ein anderes Modell.</string>
     <string name="reverse_translation">Text in der Zielsprache kann in deine Hauptsprache zurückübersetzt werden.</string>
@@ -41,7 +39,6 @@
     <string name="audio_error">Mikrofon nicht verfügbar. Prüfen Sie den Zugriff und versuchen Sie erneut.</string>
     <string name="need_permission">Mikrofonzugriff in Voxt erlauben, um zu sprechen.</string>
     <string name="sample_error">Der Probesample konnte nicht gelesen werden.</string>
-    <string name="model_error">Offline-Modell konnte nicht gestartet werden. Andere Apps schließen und erneut versuchen.</string>
     <string name="editor_changed">Der Eingabefeld ist geändert. Nicht eingefügt.</string>
     <string name="copy">Kopieren</string>
     <string name="copied">Kopiert</string>
@@ -50,7 +47,7 @@
     <string name="cleared">Transkription geleert</string>
     <string name="keyboard_help">Die Voxt Sprache im Systemeinstellungen aktivieren und sie als Tastatur auswählen.</string>
     <string name="keyboard_available">Die Voxt Sprache auswählen und auf ein beliebiges Textfeld tippen, um zu dictieren.</string>
-    <string name="keyboard_active">Drücken, um zu starten und erneut drücken, um zu stoppen, oder halten, um zu sprechen und loslassen, um zu beenden. Drücken Sie Umschalten, um zur Eingabe zu retourieren.</string>
+    <string name="keyboard_active">Zum Starten und Beenden auf die Fläche tippen oder zum Sprechen gedrückt halten und zum Beenden loslassen. Modus und Mikrofon lassen sich während der Aufnahme wechseln.</string>
     <string name="hold_release">Zum Beenden loslassen</string>
     <string name="enable_keyboard">Tastatur aktivieren</string>
     <string name="select_keyboard">Tastatur wählen</string>
@@ -59,9 +56,9 @@
     <string name="open_app">Voxt öffnen</string>
     <string name="password">Sprechen in Passwörter-Felder ist ausgeschaltet.</string>
     <string name="delete">Zurückspulen</string>
-    <string name="privacy">Integrierte Modelle funktionieren offline. Downloads, online Modelle, Diensttests und verbundene Apps nutzen das Netzwerk. Die vorhandene Geschichte bleibt bis du sie löscht.</string>
+    <string name="privacy">Die gewählten Dienste erhalten Audio, Text und Anweisungen für die jeweilige Aufgabe. Teile langer Aufnahmen können bereits vor dem Stopp übertragen werden. Ein Abbruch ruft sie nicht zurück. Der Verlauf bleibt bis zum Löschen auf diesem Gerät.</string>
     <string name="about">Über</string>
-    <string name="about_detail">Sprechen nutzt Qwen3-ASR mit sherpa-onnx auf CPU. Schreiben nutzt Qwen mit llama.cpp. Ein kleineres Modell kann Fehler machen. Prüfe Namen, Datums und Zahlen.</string>
+    <string name="about_detail">Voxt verarbeitet Sprache und Text über Google Gemini oder deinen OpenAI-kompatiblen Dienst. Prüfe wichtige Namen, Daten und Zahlen.</string>
     <string name="voice">Stimme</string>
     <string name="history">Verlauf</string>
     <string name="settings">Einstellungen</string>
@@ -72,7 +69,7 @@
     <string name="transcript">Transkript</string>
     <string name="regenerate">Neu erstellen</string>
     <string name="auto_summary">Besprechungen automatisch zusammenfassen</string>
-    <string name="auto_summary_hint">Für gespeicherte in-App-Aufnahmen mit Notizen, mehreren Sprechern oder eine lange Transkription. Nutzt ausschließlich ein lokales Modell, mit Reinigung oder ein separates Zusammenfassungsmodell aktiviert. Befließt das Tastatur-Sprechen nicht.</string>
+    <string name="auto_summary_hint">Bei langen Aufnahmen, mehreren Sprechern oder Notizen die gespeicherten Transkripte und Notizen automatisch an deinen Schreibdienst senden. Tastaturdiktate sind ausgenommen.</string>
     <string name="auto_summary_failed">Das Transkript ist gespeichert. Klick auf Zusammenfassen, um erneut zu versuchen.</string>
     <string name="preview_speakers">Zuletzt gehört · %1$d Personen</string>
     <string name="jump_to_live">Zum neuesten Beitrag springen</string>
@@ -109,8 +106,6 @@
     <string name="original_spacing">Original beibehalten</string>
     <string name="space_english">Chinesisch und Englisch</string>
     <string name="space_numbers">Chinesisch, Englisch und Zahlen</string>
-    <string name="storage_error">Prüfen Sie den freien Speicherplatz auf diesem Smartphone und versuchen Sie erneut.</string>
-    <string name="download_error">Download unterbrochen oder Verifikation gescheitert. Tippen, um erneut zu versuchen.</string>
     <string name="pause">Pausieren</string>
     <string name="resume">Fortsetzen</string>
     <string name="paused">Pausiert · %1$d:%2$02d</string>
@@ -126,7 +121,6 @@
     <string name="rewriting">Überschreiben…</string>
     <string name="summarizing">Zusammenfassen…</string>
     <string name="done">Fertig</string>
-    <string name="failed_writing">Der Schreibmodell konnte nicht fertig werden. Ihr ursprünglicher Text ist unten verfügbar.</string>
     <string name="kept_original">KI-Änderungen, die den Sinn verfälschen könnten, wurden übersprungen. Prüfe das Originaltranskript.</string>
     <string name="history_error">Das Ergebnis konnte nicht in die Geschichte gespeichert werden.</string>
     <string name="service_error">Kann nicht auf die konfigurierte Dienst herstellen. Prüfen Sie seine URL, Modell und Schlüssel.</string>
@@ -206,7 +200,7 @@
     <string name="configure">Einstellungen</string>
     <string name="service_removed">Diesen Dienst und seine gespeicherten Schlüssel entfernen?</string>
     <string name="remove_term">Diesen Eintrag löschen?</string>
-    <string name="service_saved">Dienst gespeichert. Wählen Sie ihn unter Modellen aus, um ihn zu verwenden.</string>
+    <string name="service_saved">Dienst gespeichert</string>
     <string name="exported">Datei gespeichert</string>
     <string name="file_error">Dieser Datei konnte nicht gelesen oder gespeichert werden.</string>
     <string name="delete_confirm">Auswahl und zugehöriges Audio löschen? Dies kann nicht rückgängig gemacht werden. Ausgewählt: %1$d</string>
@@ -234,7 +228,7 @@
     <string name="add_keyboard">Voxt-Tastatur hinzufügen</string>
     <string name="open_settings">Einstellungen öffnen</string>
     <string name="microphone_help">Nur die Aufnahme erfordert den Mikrofonzugriff. Sie können dies später erlauben und einen Test versuchen oder jetzt eingeben.</string>
-    <string name="setup_models">Sprechen und Schreibmodellen auswählen</string>
+    <string name="setup_models">Sprach- und Schreibdienste verbinden</string>
     <string name="try_keyboard">Ausprobieren</string>
     <string name="skip">Vorerst überspringen</string>
     <string name="progress_step">Schritt %1$d von %2$d</string>
@@ -259,12 +253,12 @@
     <string name="longest_recording">Längste Aufnahme</string>
     <string name="counts_retained">Löschen der Geschichte bewahrt die kumulativen Zahlen und Dauer. Die Zähler enthalten keine Texte oder Audiodateien.</string>
     <string name="reset_counts">Geschichte, Aufnahmen und Sprachstatistiken löschen</string>
-    <string name="reset_counts_confirm">Alle Transkripte, Zusammenfassungen, Aufnahmen, Diagnoseprotokolle und Sprachstatistiken löschen? Modelle, Einstellungen, Wörterbuch und API-Schlüssel bleiben erhalten.</string>
+    <string name="reset_counts_confirm">Alle Transkripte, Zusammenfassungen, Aufnahmen, Diagnoseprotokolle und Sprachstatistiken löschen? Dienste, Einstellungen, Wörterbuch und API-Schlüssel bleiben erhalten.</string>
     <string name="reset_final">Alle Sprachdaten und Diagnoseprotokolle endgültig löschen? Dies kann nicht rückgängig gemacht werden.</string>
     <string name="reset_complete">Sprachdaten und Protokolle gelöscht</string>
     <string name="continue_action">Weiter</string>
     <string name="feature_guide">Voxt entdecken</string>
-    <string name="guide_record">Füge Voxt den Schnelleinstellungen hinzu, um Aufnahmen zu starten.</string>
+    <string name="guide_record">Aufnahme über die Schnelleinstellungen öffnen.</string>
     <string name="guide_save">Verbinde eine Notiz-App und wähle, wo neue Zusammenfassungen gespeichert werden.</string>
     <string name="guide_combine">Wähle im Verlauf mehrere Aufnahmen für eine gemeinsame Zusammenfassung aus.</string>
     <string name="raw_mode_hint">Cleanup für Dictation deaktivieren. Translation, Rewriting und Zusammenfassungen bleiben verfügbar.</string>
@@ -275,7 +269,7 @@
     <string name="recovered_take">Aufnahme gespeichert. Wiederhole sie in der Geschichte.</string>
     <string name="recording_now">Aufnahme</string>
     <string name="transcribe_after_stop">Transkription beendet, sobald du stoppst</string>
-    <string name="live_preview">Nach wenigen Sekunden siehst du eine Vorschau. Stoppe die Aufnahme für das vollständige Transkript.</string>
+    <string name="live_preview">Fertige Abschnitte erscheinen, sobald der Sprachdienst sie liefert. Kurze Aufnahmen werden nach dem Stopp angezeigt.</string>
     <string name="bookmark">Markierung</string>
     <string name="bookmark_saved">Hervorhebung</string>
     <string name="add_note">Notiz</string>
@@ -292,7 +286,7 @@
     <string name="time_saved">Schätzungsweise gesparter Typing-Zeit</string>
     <string name="minutes">%1$d min</string>
     <string name="insights_hint">Jeder chinesische Zeichen oder englischer Wort zählt einmal. Die Schätzung annimmt 38 Wörter oder Zeichen pro Minute und subtrahiert die Sprechzeit.</string>
-    <string name="intro">Transkribiere, übersetze und rewrite auf deinem Smartphone. Beide Modelle sind enthalten und funktionieren offline.</string>
+    <string name="intro">Mit einem Google Gemini-Schlüssel oder deiner eigenen API kannst du transkribieren, übersetzen und umformulieren. Dein Dienst erhält das jeweilige Audio oder den Text.</string>
     <string name="intro_privacy">Text-Geschichte ist eingeschaltet. Die Aufnahme und Tastatur-Geschichte sind ausgeschaltet. Du kannst diese Einstellungen in den Einstellungen ändern.</string>
     <string name="get_started">Loslegen</string>
     <string name="try_without_mic">Mandarin-Beispiel testen</string>
@@ -301,7 +295,7 @@
     <string name="shortcuts">Shortcuts und Teilen</string>
     <string name="tile_name">Voxt-Aufnahme</string>
     <string name="add_tile">Voxt zu den Schnelleinstellungen hinzufügen</string>
-    <string name="tile_help">Fügen Sie die Voxt-Aufnahme über die Schnelleinstellungen hinzu. Bei lokalen Modellen und Mikrofonzugriff öffnet ein Tippen Voxt und startet die Aufnahme. Andernfalls bestätigen Sie in der App.</string>
+    <string name="tile_help">Füge die Voxt-Aufnahme zu den Schnelleinstellungen hinzu. Tippe auf die Kachel und bestätige den Start in Voxt.</string>
     <string name="shortcuts_help">Halte das Voxt-Symbol gedrückt, um Kurzbefehle anzuzeigen. Markiere Text in einer anderen App und wähle „In Voxt bearbeiten“ oder teile ihn mit Voxt. Prüfe das Ergebnis, bevor du die Auswahl ersetzt.</string>
     <string name="writing">Schreiben</string>
     <string name="languages">Sprachen</string>
@@ -326,7 +320,7 @@
     <string name="disabled_keyboard">Einstellungen</string>
     <string name="microphone">Mikrofon</string>
     <string name="permission_given">Microphone-Zugriff erlaubt</string>
-    <string name="keyboard_privacy">Wechsel der Felder oder Verbergen des Tastaturen beendet die Dictation. Voice Input ist in Passwörter-Felder deaktiviert.</string>
+    <string name="keyboard_privacy">Beim Diktieren erhält dein Sprachdienst die Aufnahme. Ein Feldwechsel oder das Ausblenden der Tastatur bricht das Diktat ab. In Passwortfeldern ist es gesperrt.</string>
     <string name="space">Leertaste</string>
     <string name="enter">Eingabe</string>
     <string name="cleanup">AI-Cleanup</string>
@@ -340,9 +334,7 @@
     <string name="system">Systemsprache</string>
     <string name="speech_language">Hauptsprache</string>
     <string name="other_languages">Weitere Sprachen, die ich spreche</string>
-    <string name="multilingual_hint">Wähle für mehrsprachige Aufnahmen weitere Sprachen aus. Gesprochene Anweisungen zum Umschreiben verwenden die Hauptsprache. Die Zielsprache wird getrennt gewählt. Lokale Modelle unterstützen 30 Sprachen. Für weitere Sprachen brauchst du einen passenden Dienst.</string>
-    <string name="online_language">Erfordert einen kompatiblen Spracherkennungsdienst</string>
-    <string name="language_unavailable">Für diese Sprache ist ein Onlinedienst erforderlich. Wähle einen Dienst für die Spracherkennung oder ändere die Hauptsprache.</string>
+    <string name="multilingual_hint">Wähle weitere Sprachen für gemischte Eingaben. Gesprochene Anweisungen verwenden die Hauptsprache. Die Zielsprache ist separat einstellbar. Die verfügbaren Sprachen hängen vom Sprachdienst ab.</string>
     <string name="recent_recordings">Heutige Aufnahmen</string>
     <string name="summarize_today">Heutige Aufnahmen zusammenfassen</string>
     <string name="no_recordings_today">Heute wurden keine Transkripte gespeichert.</string>
@@ -364,10 +356,10 @@
     <string name="advanced_dictionary">Erweiterte Einstellungen anzeigen</string>
     <string name="advanced_hint">Ausgeblendete Felder bleiben aktiv. Leere ein Feld, um es zu deaktivieren.</string>
     <string name="speech_context">Sprachkontext</string>
-    <string name="speech_context_hint">Beschreibe das Thema oder die Sprachen. Das Erkennungsmodell erhält diesen Kontext zusammen mit dem Ton, auch bei deaktiviertem Wörterbuch. Lokale Modelle berücksichtigen das aktivierte Wörterbuch.</string>
+    <string name="speech_context_hint">Beschreibe Thema oder Sprachen. Dein Sprachdienst erhält diesen Kontext zusammen mit der Aufnahme, auch bei ausgeschaltetem Wörterbuch.</string>
     <string name="cleanup_rules">Bereinigungsregeln</string>
     <string name="cleanup_rules_hint">Formatierungshinweise für das Schreibmodell. Sie gelten bei aktiviertem Wörterbuch und aktivierter KI-Überarbeitung und werden nicht an die Spracherkennung gesendet.</string>
-    <string name="import_rules">Enthält Hinweise zur Erkennung oder Überarbeitung. Bei Onlinediensten erhält das jeweilige Modell diese Anweisungen.</string>
+    <string name="import_rules">Die Datei enthält Sprachkontext oder Korrekturregeln. Deine Dienste erhalten die jeweiligen Anweisungen.</string>
     <string name="written">Richtige Schreibweise</string>
     <string name="trigger">Gesprochenes Stichwort</string>
     <string name="expansion">Einzufügender Text</string>
@@ -393,23 +385,9 @@
     <string name="rewrite_preferences">Zusätzliche Schreibanweisungen</string>
     <string name="import_confirm">Schreibvorlieben mit dieser Datei ersetzen? Begriffe %1$d · Snippets %2$d</string>
     <string name="imported">Einstellungen importiert</string>
-    <string name="built_in">Inklusive · Arbeitet offline</string>
-    <string name="download">Herunterladen</string>
-    <string name="resume_download">Herunterladung fortsetzen</string>
-    <string name="downloaded">Heruntergeladen · Auf diesem Smartphone</string>
-    <string name="download_progress">Laden %1$d%%</string>
-    <string name="remove_model">Herunterladung entfernen</string>
-    <string name="remove_model_confirm">Diesen Download löschen? Der eingebaute Modell bleibt verfügbar.</string>
-    <string name="speech_size">2.40 GB · Mehr Speicher benötigt</string>
-    <string name="language_size">2.50 GB · Mehr Speicher benötigt</string>
-    <string name="download_note">Große Modelle werden standardmäßig nur über ungetaktete Netzwerke geladen. Lassen Sie Voxt geöffnet. Sie können den Download pausieren und fortsetzen.</string>
-    <string name="use_metered">Modelle über Mobilfunk oder getaktete Netzwerke laden</string>
-    <string name="waiting_wifi">Warten auf ungetaktetes WLAN. Beim Aktivieren können Datenkosten anfallen.</string>
-    <string name="waiting_network">Warten auf eine Internetverbindung</string>
     <string name="online">Online-Dienst</string>
-    <string name="on_device">Auf dem Gerät</string>
-    <string name="service_description">Add OpenAI-kompatible Konten und wählen Sie welche Modelle Sie in Speech-Modellen oder Sprachmodellen verwenden. Das Speichern eines Kontos deaktiviert onlineverarbeitung, bis es ausgewählt wird.</string>
-    <string name="account_count">Auf dem Gerät + %1$d</string>
+    <string name="service_description">Verbinde Google Gemini oder eine OpenAI-kompatible API. Für Sprache und Text kannst du verschiedene Dienste wählen.</string>
+    <string name="account_count">Verbunden · %1$d</string>
     <string name="account_name">Kontoname</string>
     <string name="search_accounts">Suchen Sie Konten oder Modelle</string>
     <string name="add_provider">Cloud-Anbieter hinzufügen</string>
@@ -420,7 +398,6 @@
     <string name="recent_models">Zuletzt verwendet</string>
     <string name="enable_and_choose">Aktivieren und verwenden</string>
     <string name="test_service_hint">Der Test sendet das chinesische Sprachbeispiel oder „Hello“ an das auf der Schaltfläche genannte Modell. Es können Gebühren anfallen.</string>
-    <string name="test_service">Verbindungstest · %1$s</string>
     <string name="service_connected">%1$s ist in %2$d ms\n%3$s connected</string>
     <string name="recording_service_warning">Dieser Dienst erhält Ihre in-app Aufnahmen und kann Sprachkontext oder aktivierte Wörter im Wörterbuch erhalten. Die Tastatur behält ihr Standard-Speech-Modell.</string>
     <string name="summary_service_warning">Dieser Dienst erhält den Transkript und Ihre Zusammenfassung von Anweisungen oder Folgefragen.</string>
@@ -436,8 +413,25 @@
     <string name="choose">Dieses Modell verwenden</string>
     <string name="confirm">Bestätigen</string>
     <string name="ask_history">Diese Einträge befragen</string>
-    <string name="reduce_memory">Weniger Arbeitsspeicher nutzen</string>
-    <string name="local_speakers">Stimmen auf dem Gerät unterscheiden</string>
-    <string name="local_speakers_hint">Für lokale Aufnahmen ab 5 Sekunden in der App. Die Verarbeitung kann länger dauern. Die Nummerierung beginnt etwa alle zwei Minuten neu. Das Diktieren mit der Tastatur bleibt unverändert.</string>
-    <string name="reduce_memory_hint">Vor der lokalen Textverarbeitung wird das Sprachmodell für die Erkennung entladen. Die nächste Aufnahme kann dadurch länger dauern.</string>
+    <string name="connect_title">Dienst verbinden</string>
+    <string name="connect_google">Google Gemini verbinden</string>
+    <string name="connect_custom">Eigene API verwenden</string>
+    <string name="google_key">Gemini-API-Schlüssel</string>
+    <string name="get_google_key">Schlüssel in Google AI Studio abrufen ↗</string>
+    <string name="google_key_required">Gib deinen Gemini-API-Schlüssel ein.</string>
+    <string name="connect_hint">„Speichern und nutzen“ aktiviert das erste verfügbare Modell für jede noch nicht konfigurierte Aufgabe. Der Dienst erhält die benötigten Aufnahmen, Texte und Anweisungen, auch bei Tastaturdiktaten. Kosten können anfallen.</string>
+    <string name="save_use">Speichern und nutzen</string>
+    <string name="test_speech">Sprache testen · %1$s</string>
+    <string name="test_writing">Text testen · %1$s</string>
+    <string name="writing_required">Wähle einen Schreibdienst für Übersetzungen, Überarbeitungen und Zusammenfassungen.</string>
+    <string name="recording_model_required">Wähle einen Sprachdienst zum Transkribieren von Aufnahmen.</string>
+    <string name="keyboard_tap">Zum Sprechen hier tippen</string>
+    <string name="keyboard_stop">Zum Beenden tippen</string>
+    <string name="keyboard_recover">Wiederherstellen</string>
+    <string name="keyboard_setup">Voxt öffnen und Dienst verbinden</string>
+    <string name="mic_auto">Automatisch</string>
+    <string name="mic_unavailable">Mikrofonwechsel fehlgeschlagen. Prüfe den aktiven Eingang.</string>
+    <string name="keyboard_repolish">Erneut glätten</string>
+    <string name="use_raw_now">Rohtext nutzen</string>
+    <string name="raw_inserted">Rohtext eingefügt. Korrektur fehlgeschlagen.</string>
 </resources>

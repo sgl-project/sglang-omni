@@ -1,13 +1,6 @@
 package org.sglang.voxt
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -16,22 +9,59 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
-import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 
 class ServicesTest {
-    @get:Rule val temporary = TemporaryFolder()
+    @Test
+    fun google_speech_and_writing_share_chat_completions_without_rerouting_other_accounts() {
+        val address = "https://generativelanguage.googleapis.com/v1beta/openai"
+        val account = ServiceAccount(name = "Google", endpoint = address, speech = listOf("voice"), language = listOf("writer"))
+        assertEquals("$address/chat/completions", account.service(ServiceKind.SPEECH, "voice").endpoint)
+        assertEquals("$address/chat/completions", account.service(ServiceKind.LANGUAGE, "writer").endpoint)
+        val custom = account.copy(endpoint = "https://example.org/v1")
+        assertEquals("https://example.org/v1/audio/transcriptions", custom.service(ServiceKind.SPEECH, "voice").endpoint)
+    }
+
+    @Test
+    fun gemini_uploads_pcm_as_wav_with_language_hints_and_never_inserts_the_silence_marker() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val google = google_account()
+            val service = google.service(ServiceKind.SPEECH, google.speech.single())
+                .copy(endpoint = "http://127.0.0.1:${server.port}/v1beta/openai/chat/completions")
+            for (answer in listOf("Good morning", "[NO_SPEECH]")) {
+                server.enqueue(MockResponse().setBody("""{"choices":[{"finish_reason":"stop","message":{"content":"$answer"}}]}"""))
+                val result = Services.transcribe(service, floatArrayOf(0.5f, -1f), "Project Voxt", "en")
+                assertEquals(if (answer == "[NO_SPEECH]") "" else answer, result.text)
+                val request = server.takeRequest()
+                assertEquals("/v1beta/openai/chat/completions", request.path)
+                val body = JSONObject(request.body.readUtf8())
+                assertEquals(google.speech.single(), body.getString("model"))
+                val content = body.getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+                val prompt = content.getJSONObject(0).getString("text")
+                assertTrue(prompt.contains("Language hint: en") && prompt.contains("Project Voxt"))
+                assertEquals("input_audio", content.getJSONObject(1).getString("type"))
+                val audio = content.getJSONObject(1).getJSONObject("input_audio")
+                assertEquals("wav", audio.getString("format"))
+                val bytes = java.util.Base64.getDecoder().decode(audio.getString("data"))
+                assertEquals("RIFF", String(bytes, 0, 4))
+                assertEquals("WAVE", String(bytes, 8, 4))
+                assertEquals(listOf(0, 64, 0, -128), bytes.drop(44).map { it.toInt() })
+            }
+            server.enqueue(MockResponse().setBody("""{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}"""))
+            assertThrows(IOException::class.java) { runBlocking { Services.transcribe(service, floatArrayOf(0f), "") } }
+            Unit
+        }
+    }
 
     @Test
     fun predictions_are_opt_in_for_plain_dictation_on_supported_models_at_the_official_endpoint() {
         val endpoint = "https://api.openai.com/v1/chat/completions"
         val provider = Provider(endpoint, "gpt-4.1-mini", "", endpoint)
         val request = WritingRequest(source = "Please move the budget meeting to Wednesday.")
-        val settings = Preferences(developer = true, language_model = LanguageModel.SERVICE, predicted_outputs = true)
+        val settings = Preferences(developer = true, predicted_outputs = true)
         fun payload(destination: Provider = provider, options: Preferences = settings, input: WritingRequest = request) =
             Services.writing_payload(destination, prompt_for(input, options), false)
         assertEquals(request.source, payload().getJSONObject("prediction").getString("content"))
@@ -75,13 +105,13 @@ class ServicesTest {
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)
             val account = ServiceAccount(name = "Lab", endpoint = "http://127.0.0.1:${server.port}", language = listOf("assistant"))
-            val options = Preferences(language_model = LanguageModel.SERVICE, language_choice = OnlineModel(account.id, "assistant"),
+            val options = Preferences(language_choice = OnlineModel(account.id, "assistant"),
                 accounts = listOf(account), words = listOf(Term("Ana", "private replacement")))
             val request = WritingRequest(Feature.SUMMARY, "Ana presents on Wednesday. Joe is in charge of testing.",
                 current_summary = "Two assignments", question = "When does the first person present?",
                 conversation = listOf(Exchange("Who presents?", "Ana"), Exchange("Who tests?", "Joe")))
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"Wednesday"}}]}"""))
-            val result = write_text(request, options) { Services.write(options.service(Download.LANGUAGE), it) }
+            val result = write_text(request, options) { Services.write(options.service(ServiceKind.LANGUAGE), it) }
             assertEquals("Wednesday", result.text)
             val messages = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages")
             val context = messages.getJSONObject(0).getString("content")
@@ -172,14 +202,12 @@ class ServicesTest {
             val account = ServiceAccount(name = "Speech", endpoint = "http://127.0.0.1:${server.port}", speech = listOf("test"))
             val settings = Preferences(vocabulary = false, speech_context = "chemistry", cleanup_rules = "writing-only", words = listOf(Term("alias", "Voxt")))
             server.enqueue(MockResponse().setBody("""{"text":"sample"}"""))
-            assertEquals("sample", Services.transcribe(account.service(Download.SPEECH, "test"), floatArrayOf(0f), settings.speech_context).text)
+            assertEquals("sample", Services.transcribe(account.service(ServiceKind.SPEECH, "test"), floatArrayOf(0f), settings.speech_context).text)
             val payload = server.takeRequest().body.readUtf8()
             assertTrue(payload.contains("name=\"prompt\"") && payload.contains("chemistry"))
             assertFalse(payload.contains("writing-only") || payload.contains("Voxt"))
             assertFalse(payload.contains("diarized_json") || payload.contains("keyterms"))
-            assertEquals("chemistry", settings.local_hotwords())
             val enabled = settings.copy(vocabulary = true)
-            assertEquals("chemistry,Voxt", enabled.local_hotwords())
             assertFalse(prompt_for(WritingRequest(), settings).system.contains("writing-only"))
             assertTrue(prompt_for(WritingRequest(), enabled).system.contains("writing-only"))
             assertFalse(prompt_for(WritingRequest(Feature.TRANSLATE), enabled).system.contains("writing-only"))
@@ -209,78 +237,6 @@ class ServicesTest {
             server.enqueue(MockResponse().setBody("{}"))
             assertThrows(IOException::class.java) { runBlocking { Services.send(url, "body".toRequestBody(), "") } }
             assertEquals(2, server.requestCount)
-        }
-    }
-
-    @Test
-    fun model_download_waits_for_permission_and_stops_when_the_network_changes() = runBlocking {
-        val network = MutableStateFlow(DownloadNetwork.OFFLINE)
-        val allowed = MutableStateFlow(false)
-        val waiting = Channel<Int>(Channel.UNLIMITED)
-        val started = Channel<Unit>(Channel.UNLIMITED)
-        val interrupted = CompletableDeferred<Unit>()
-        withTimeout(5000) {
-            val result = async {
-                download_when_allowed(network, allowed, { waiting.trySend(it) }) {
-                    started.trySend(Unit)
-                    if (!interrupted.isCompleted) {
-                        try {
-                            awaitCancellation()
-                        } finally {
-                            interrupted.complete(Unit)
-                        }
-                    }
-                }
-            }
-            assertEquals(R.string.waiting_network, waiting.receive())
-            network.value = DownloadNetwork.METERED
-            assertEquals(R.string.waiting_wifi, waiting.receive())
-            assertTrue(started.tryReceive().isFailure)
-            network.value = DownloadNetwork.UNMETERED
-            started.receive()
-            network.value = DownloadNetwork.METERED
-            assertEquals(R.string.waiting_wifi, waiting.receive())
-            assertTrue(interrupted.isCompleted)
-            allowed.value = true
-            started.receive()
-            result.await()
-        }
-    }
-
-    @Test
-    fun switching_to_the_mirror_preserves_the_pinned_revision_and_backing_file() {
-        val original = Download.SPEECH.files.first()
-        val direct = original.url(false)
-        val mirrored = original.url(true)
-        assertEquals("huggingface.co", direct.host)
-        assertEquals("hf-mirror.com", mirrored.host)
-        assertEquals(direct, mirrored.newBuilder().host(direct.host).build())
-        val other = original.copy(base = "https://example.org/files/")
-        assertEquals(other.url(false), other.url(true))
-        assertTrue(read_preferences(Preferences(use_model_mirror = true).encode()).use_model_mirror)
-    }
-
-    @Test
-    fun a_partial_model_resumes_at_the_next_byte_and_is_installed_only_after_verification() = runBlocking {
-        MockWebServer().use { server ->
-            val url = server.url("/models/").toString()
-            val model = ModelFile("test.gguf", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", url)
-            val partial = File(temporary.root, "test.gguf.part")
-            val final = File(temporary.root, model.name)
-            val client = OkHttpClient()
-            partial.writeText("a")
-            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 1-2/3").setBody("bc"))
-            download_file(client, model, temporary.root, mirror = false) {}
-            val request = server.takeRequest()
-            assertEquals("/models/test.gguf", request.path)
-            assertEquals("bytes=1-2", request.getHeader("Range"))
-            assertEquals("abc", final.readText())
-            assertFalse(partial.exists())
-            assertTrue(final.delete())
-            server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-2/3").setBody("bad"))
-            assertThrows(IOException::class.java) { runBlocking { download_file(client, model, temporary.root, mirror = true) {} } }
-            assertFalse(final.exists())
-            assertFalse(partial.exists())
         }
     }
 }
