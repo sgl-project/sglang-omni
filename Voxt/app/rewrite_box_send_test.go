@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -23,6 +24,8 @@ func TestRewriteOnlyTheUserSends(t *testing.T) {
 	for _, tc := range []struct{ when, stop, send string }{
 		{"first", "shortcut", "Send"},
 		{"first", "hold", "Return"},
+		{"first", "shortcut", "Command+Return"},
+		{"follow-up", "shortcut", "Control+Return"},
 		{"first", "microphone", "Send while speaking"},
 		{"follow-up", "shortcut", "Send while speaking"},
 		{"follow-up", "microphone", "Return while speaking"},
@@ -112,8 +115,10 @@ func TestRewriteOnlyTheUserSends(t *testing.T) {
 				if err := tt.ClickControl("Send"); err != nil {
 					t.Fatal(err)
 				}
-			case tc.send == "Return":
-				a.boxSendNow()
+			case strings.HasSuffix(tc.send, "Return"):
+				a.box.focusText = true
+				frames(tt)
+				tt.Key(map[string]ui.Modifiers{"Command+Return": ui.Cmd, "Control+Return": ui.Ctrl}[tc.send], ui.KeyEnter)
 			default:
 				tap(a, "finish", self)
 			}
