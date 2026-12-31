@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
+      run_native_bar: ${{ steps.bar_scope.outputs.run_native_bar }}
       run_browser_guards: ${{ steps.browser_scope.outputs.run_browser_guards }}
     steps:
       - name: Checkout code
@@ -45,6 +46,17 @@ jobs:
             echo "run_browser_guards=false" >> "${GITHUB_OUTPUT}"
           else
             echo "run_browser_guards=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Check whether the macOS bar changed
+        id: bar_scope
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]] &&
+             git diff --quiet HEAD^1 HEAD -- examples/sglive/gateway/bar/ \
+               'examples/sglive/tests/test_native_confirmation_*.py' .github/workflows/playground-test.yaml; then
+            echo "run_native_bar=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_native_bar=true" >> "${GITHUB_OUTPUT}"
           fi
 
       - name: Setup Node.js
@@ -136,3 +148,19 @@ jobs:
             echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."
             exit 1
           fi
+
+  sglive-native-bar:
+    needs: [playback-test]
+    if: needs.playback-test.outputs.run_native_bar == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest pyobjc-framework-Cocoa pyobjc-framework-Quartz
+      - name: Exercise the native bar with simulated events
+        working-directory: examples/sglive
+        run: |
+          python -m pytest -q tests/test_native_confirmation_position.py tests/test_native_confirmation_layout.py
