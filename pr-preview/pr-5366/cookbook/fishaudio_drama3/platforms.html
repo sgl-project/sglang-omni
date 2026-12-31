@@ -62,7 +62,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 28, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 31, 2026"/>
   
     
     <script src="../../_static/searchtools.js"></script>
@@ -70,7 +70,7 @@
     <script src="../../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5366 at commit dac45e1b12da. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #5366 at commit 72e083e4cd53. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -298,6 +298,7 @@
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/inclusionai.html">InclusionAI</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
 <li class="toctree-l2"><a class="reference internal" href="../llada2_uni.html">LLaDA2.0-Uni</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../llada3_live.html">LLaDA3.0-Live</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../ming3_asr.html">Ming-3.0-asr-tiny</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../ming3_audio.html">Ming-3.0-audio-flash</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../ming3_tts.html">Ming-3.0-TTS</a></li>
@@ -335,7 +336,8 @@
 </ul>
 </details></li>
 <li class="toctree-l1 has-children"><a class="reference internal" href="../companies/openbmb.html">OpenBMB</a><details open="open"><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
-<li class="toctree-l2"><a class="reference internal" href="../minicpm_o.html">MiniCPM-o</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../minicpm_o_4_5.html">MiniCPM-o 4.5</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../minicpm_o_5_5.html">MiniCPM-o 5.5</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../voxcpm.html">VoxCPM speech synthesis</a></li>
 </ul>
 </details></li>
@@ -420,6 +422,7 @@
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/asr_bench.html">ASR benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/tts_bench.html">TTS benchmark runbook</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/omni_offline_bench.html">MiniCPM-o offline benchmark runbook</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../developer_reference/full_duplex_bench_v3.html">Full-Duplex-Bench v3 (Omni Agent FC)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/qwen3_asr_concurrency_profile.html">Qwen3-ASR High-Concurrency Benchmark and Bottleneck Profile</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/qwen3_asr_dflash_benchmarks.html">Qwen3-ASR DFlash Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="../../developer_reference/omni_reference_results.html">Omni Understanding Reference Results, May 2026</a></li>
@@ -664,6 +667,7 @@
             </div>
             <nav aria-label="Page">
                 <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon-native-mlx">Apple Silicon: native MLX</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#optional-native-expert-offload">Optional native expert offload</a></li>
 </ul>
@@ -682,7 +686,58 @@
   <section class="tex2jax_ignore mathjax_ignore" id="fish-audio-drama-3-platform-deployment">
 <h1>Fish Audio Drama 3 Platform Deployment<a class="headerlink" href="#fish-audio-drama-3-platform-deployment" title="Link to this heading">#</a></h1>
 <p><a class="reference internal" href="../fishaudio_drama3.html"><span class="std std-doc">Back to the Fish Audio Drama 3 quick start</span></a>.</p>
-<p>The CUDA server on the <a class="reference internal" href="../fishaudio_drama3.html"><span class="std std-doc">Fish Audio Drama 3</span></a> page is the primary path. This page covers the native Apple Silicon runtime.</p>
+<p>The CUDA server on the <a class="reference internal" href="../fishaudio_drama3.html"><span class="std std-doc">Fish Audio Drama 3</span></a> page is the primary path. This page covers native Intel CPU and the native Apple Silicon runtime.</p>
+<section id="intel-cpu">
+<h2>Intel CPU<a class="headerlink" href="#intel-cpu" title="Link to this heading">#</a></h2>
+<p>Both checkpoints, <code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code> and <code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code>, run on an Intel Xeon CPU with AMX. Follow <a class="reference internal" href="../../other_platforms/installation_cpu.html"><span class="std std-doc">Intel CPU installation</span></a>, including its <a class="reference internal" href="../../other_platforms/installation_cpu.html#preload"><span class="std std-ref">preload</span></a>, then add the codec dependencies. The override keeps the installed <code class="docutils literal notranslate"><span class="pre">protobuf</span></code>, which <code class="docutils literal notranslate"><span class="pre">descript-audiotools</span></code> would otherwise replace with 3.19.6:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nb">echo</span><span class="w"> </span><span class="s2">"protobuf"</span><span class="w"> </span>&gt;<span class="w"> </span>/tmp/dac-overrides.txt
+uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>--overrides<span class="w"> </span>/tmp/dac-overrides.txt<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s2">"descript-audiotools==0.7.2"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="s2">"descript-audio-codec==1.0.0"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>hydra-core
+</pre></div>
+</div>
+<p>Start the server with the CPU engine:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="nv">SGLANG_USE_CPU_ENGINE</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>sgl-omni<span class="w"> </span>serve<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-path<span class="w"> </span>fishaudio/drama-3<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--port<span class="w"> </span><span class="m">8000</span>
+</pre></div>
+</div>
+<p>For the int4 weights, change the model path to <code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3-int4</span></code>. The requests on the <a class="reference internal" href="../fishaudio_drama3.html#synthesizing-speech"><span class="std std-ref">main page</span></a> work unchanged. Plain synthesis, voice cloning, point tags and PCM streaming were checked with speech in English; the output is a mono 44.1 kHz WAV or raw PCM, as on CUDA.</p>
+<p>The backbone decodes eagerly in bf16 on the <code class="docutils literal notranslate"><span class="pre">intel_amx</span></code> attention backend. FP8 experts run on SGLang’s AMX FP8 kernel. Int4 weights run on its AMX int4 kernels, which also quantize the activations to 8 bits, where GPTQ-Marlin keeps them in bf16. The codec runs in fp32. CUDA graphs, Triton sampling, fused tower layers and incremental streaming decode do not apply.</p>
+<p><strong>Scenes with several characters.</strong> The server accepts only speaker 0 in one request on every platform (<a class="reference external" href="https://github.com/sgl-project/sglang-omni/issues/3379">#3379</a>). Send one request per turn with that character’s reference and join the clips. In a six-turn scene with two voices, every turn on both checkpoints was closer to its own reference voice than to the other one.</p>
+<p><strong>Memory.</strong> The KV pool is capped at <code class="docutils literal notranslate"><span class="pre">max_running_requests</span></code> × <code class="docutils literal notranslate"><span class="pre">context_length</span></code>, 262,144 tokens by default, instead of being sized from free host RAM. <code class="docutils literal notranslate"><span class="pre">--tts_engine.engine.max_total_tokens</span></code> replaces the cap.</p>
+<p><strong>Threads.</strong> The engine process runs three OpenMP teams. With libgomp, a process whose teams total more threads than its NUMA node has cores generates about ten times slower, so the server sets <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> to a third of the node’s cores, at most 32. Keep to that limit when you set <code class="docutils literal notranslate"><span class="pre">OMP_NUM_THREADS</span></code> or <code class="docutils literal notranslate"><span class="pre">SGLANG_CPU_OMP_THREADS_BIND</span></code> yourself.</p>
+<p>Measured on an Intel Xeon 6980P (128 cores per NUMA node) with PyTorch 2.14.0+cpu and SGLang 1.0.0, one request at a time on a host shared with other jobs:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Metric</p></th>
+<th class="head text-right"><p><code class="docutils literal notranslate"><span class="pre">drama-3</span></code> (FP8)</p></th>
+<th class="head text-right"><p><code class="docutils literal notranslate"><span class="pre">drama-3-int4</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Server ready, weights in the page cache</p></td>
+<td class="text-right"><p>44-48 s</p></td>
+<td class="text-right"><p>108-119 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>RTF, non-streaming</p></td>
+<td class="text-right"><p>1.8-1.9</p></td>
+<td class="text-right"><p>1.8-2.1</p></td>
+</tr>
+<tr class="row-even"><td><p>Time to first audio, streaming</p></td>
+<td class="text-right"><p>0.6 s</p></td>
+<td class="text-right"><p>0.6 s</p></td>
+</tr>
+<tr class="row-odd"><td><p>Peak resident memory of the engine process</p></td>
+<td class="text-right"><p>55 GiB</p></td>
+<td class="text-right"><p>38 GiB</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Generation runs at about half of real-time speed. Four concurrent requests on FP8 finished 14 s of audio in 12 s.</p>
+</section>
 <section id="apple-silicon-native-mlx">
 <h2>Apple Silicon: native MLX<a class="headerlink" href="#apple-silicon-native-mlx" title="Link to this heading">#</a></h2>
 <p>The standalone <code class="docutils literal notranslate"><span class="pre">fishaudio_drama3_server</span></code> runs entirely in C++ on MLX under <code class="docutils literal notranslate"><span class="pre">sglang_omni_mlx/native/</span></code> and serves <code class="docutils literal notranslate"><span class="pre">/v1/audio/speech</span></code> with the CUDA server’s request fields; reference audio is sent as base64 WAV (see the table below). It serves two community MLX conversions of <code class="docutils literal notranslate"><span class="pre">fishaudio/drama-3</span></code>, made by mlx-audio’s <code class="docutils literal notranslate"><span class="pre">fish_drama3/convert.py</span></code> from the official FP8 checkpoint:</p>
@@ -811,6 +866,7 @@ sglang_omni_mlx/native/scripts/build_runtime.sh<span class="w"> </span><span cla
   </div>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#intel-cpu">Intel CPU</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#apple-silicon-native-mlx">Apple Silicon: native MLX</a><ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#optional-native-expert-offload">Optional native expert offload</a></li>
 </ul>
@@ -848,7 +904,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 28, 2026.
+  Last updated on Dec 31, 2026.
   <br/>
 </p>
   </div>
