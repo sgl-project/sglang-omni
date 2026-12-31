@@ -42,6 +42,7 @@ from gateway.desktop.macos_input import (
     modifier_flags,
     scroll,
     type_characters,
+    type_keys,
     window_frames,
 )
 from gateway.desktop.macos_volume import set_muted, set_volume
@@ -90,6 +91,7 @@ APP_IDS = {
     "preview": "com.apple.Preview",
     "chrome": "com.google.Chrome",
 }
+IPHONE_MIRRORING = "com.apple.ScreenContinuity"
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
 APP_OPEN_TIMEOUT_S = 8
@@ -618,6 +620,14 @@ def screenshot(
 def bundle_id(pid: int) -> str | None:
     app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
     return app.bundleIdentifier() if app else None
+
+
+def takes_keys_only(pid: int) -> bool:
+    """Whether text must be typed key by key.
+
+    iPhone Mirroring sends the phone the place of each key. A Unicode key event has the place of A, whatever its text, and the Command+V of a paste arrives as a V.
+    """
+    return bundle_id(pid) == IPHONE_MIRRORING
 
 
 def is_chromium(pid: int) -> bool:
@@ -1489,6 +1499,11 @@ class DesktopPage:
                     )
                 await asyncio.sleep(0.01)
 
+        def check_keys() -> None:
+            check_input()
+            self.check(target)
+            check_typing_target()
+
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -1505,6 +1520,9 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
+        elif takes_keys_only(target.pid):
+            await type_keys(text, check_keys)
+            return element != approved_focus
         elif not chromium and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
@@ -1609,6 +1627,14 @@ class DesktopPage:
             self.check(target)
             ax.check_input(None, for_typing=True)
 
+        if takes_keys_only(target.pid):
+            if not self.accepts_unseen_paste(target):
+                raise PlaywrightError("Text focus changed before typing")
+            else:
+                await type_keys(text, check_typing)
+            raise Unanswered("The app does not say whether the text was entered")
+        else:
+            pass
         with ax.Paste(text) as paste:
             check_typing()
             if not self.accepts_unseen_paste(target):
