@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared fused SnakeBeta for the Qwen3-TTS and Qwen3-Omni vocoders.
+"""Shared Snake and SnakeBeta activations for the MiniCPM-o and Qwen vocoders.
 
 The qwen-tts SnakeBeta.forward evaluates, on a [B, C, T] bf16 tensor::
 
@@ -81,30 +81,32 @@ if HAS_TRITON:
         BLOCK: tl.constexpr,
         USE_TRITON_DIV_RN: tl.constexpr,
     ):
-        # One program handles BLOCK elements of one (b, c) row. Every
-        # intermediate is rounded fp32 -> bf16 (RNE) exactly where the eager
-        # chain materializes a bf16 tensor.
+        precision: tl.constexpr = x_ptr.dtype.element_ty
         row = tl.program_id(0).to(tl.int64)
         c = row % C
         a_raw = tl.load(alpha_ptr + c).to(tl.float32)
-        b_raw = tl.load(beta_ptr + c).to(tl.float32)
-        a = libdevice.exp(a_raw).to(tl.bfloat16).to(tl.float32)
-        b = libdevice.exp(b_raw).to(tl.bfloat16).to(tl.float32)
-        t = (b + eps).to(tl.bfloat16).to(tl.float32)
-        if USE_TRITON_DIV_RN:
-            r = tl.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+        if beta_ptr is None:
+            a = a_raw
+            b = a_raw
         else:
-            r = libdevice.div_rn(1.0, t).to(tl.bfloat16).to(tl.float32)
+            b_raw = tl.load(beta_ptr + c).to(tl.float32)
+            a = libdevice.exp(a_raw).to(precision).to(tl.float32)
+            b = libdevice.exp(b_raw).to(precision).to(tl.float32)
+        t = (b + eps).to(precision).to(tl.float32)
+        if USE_TRITON_DIV_RN:
+            r = tl.div_rn(1.0, t).to(precision).to(tl.float32)
+        else:
+            r = libdevice.div_rn(1.0, t).to(precision).to(tl.float32)
 
         offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = offs < T
         ptrs = row * T + offs
         xv = tl.load(x_ptr + ptrs, mask=mask, other=0).to(tl.float32)
-        s = (xv * a).to(tl.bfloat16).to(tl.float32)
-        sn = libdevice.sin(s).to(tl.bfloat16).to(tl.float32)
-        p = (sn * sn).to(tl.bfloat16).to(tl.float32)
-        m = (r * p).to(tl.bfloat16).to(tl.float32)
-        y = (xv + m).to(tl.bfloat16)
+        s = (xv * a).to(precision).to(tl.float32)
+        sn = libdevice.sin(s).to(precision).to(tl.float32)
+        p = (sn * sn).to(precision).to(tl.float32)
+        m = (r * p).to(precision).to(tl.float32)
+        y = (xv + m).to(precision)
         tl.store(y_ptr + ptrs, y, mask=mask)
 
     @triton.jit(do_not_specialize=["C", "positions"])
@@ -163,7 +165,7 @@ def block_for(t: int) -> int:
 
 
 def launch_snake_beta_kernel(
-    x: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor, eps: float
+    x: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor | None, eps: float
 ) -> torch.Tensor:
     batch, channels, t = x.shape
     out = torch.empty_like(x)
@@ -218,6 +220,22 @@ launch = register_custom_op(
     mutates_args=[],
     out_shape=0,
 )
+
+
+def fused_snake(
+    x: torch.Tensor, alpha: torch.Tensor, eps: float
+) -> torch.Tensor | None:
+    """Snake with unscaled alpha on contiguous CUDA float32 audio."""
+    if not HAS_TRITON or not x.is_cuda or torch.version.hip is not None:
+        return None
+    elif x.dtype != torch.float32 or alpha.dtype != x.dtype or alpha.device != x.device:
+        return None
+    elif x.dim() != 3 or not x.is_contiguous() or x.numel() == 0:
+        return None
+    elif x.shape[2] > MAX_T or alpha.shape != (x.shape[1],):
+        return None
+    else:
+        return launch(x, alpha.contiguous(), None, eps)
 
 
 def fused_snake_beta(
@@ -351,4 +369,4 @@ def fuse_vocoder_decoder(decoder: torch.nn.Module) -> int:
     return len(replacements)
 
 
-__all__ = ["fused_snake_beta", "fuse_vocoder_decoder", "FusedSnakeBeta"]
+__all__ = ["fused_snake", "fused_snake_beta", "fuse_vocoder_decoder", "FusedSnakeBeta"]
