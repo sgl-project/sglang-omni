@@ -871,7 +871,7 @@
 </tr>
 <tr class="row-odd"><td><p>NPU CI</p></td>
 <td><p>Ascend A2 (<code class="docutils literal notranslate"><span class="pre">linux-aarch64-a2-sglang-omni-fed-2</span></code>)</p></td>
-<td><p>Qwen3-TTS CustomVoice and Qwen3-ASR serving tests</p></td>
+<td><p>Qwen3-TTS 1.7B Base and Qwen3-ASR serving tests</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">run-npu-ci</span></code></p></td>
 </tr>
 <tr class="row-even"><td><p>Mac CI</p></td>
@@ -1226,7 +1226,7 @@
 </section>
 <section id="npu-ci">
 <h3>NPU CI<a class="headerlink" href="#npu-ci" title="Link to this heading">#</a></h3>
-<p>On Ascend A2, Qwen3-TTS CustomVoice generates the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.</p>
+<p>On Ascend A2, <code class="docutils literal notranslate"><span class="pre">Qwen/Qwen3-TTS-12Hz-1.7B-Base</span></code> uses each sample’s reference audio and transcript to generate the full English SeedTTS split in both streaming and non-streaming modes. Qwen3-ASR transcribes the full English and Chinese splits and checks the error rates.</p>
 <p>The stage label is <code class="docutils literal notranslate"><span class="pre">run-npu-ci</span></code>. It selects both jobs for PRs that touch NPU CI paths. Both jobs also run nightly.</p>
 </section>
 <section id="mac-ci">
