@@ -295,17 +295,20 @@ export class DuplexSession {
   // since the recognizer rewrites its tail; the part both share is the stable one. A partial is shown without the punctuation
   // at its end, which only the final transcript settles. An utterance without words has no line.
   setUserText(itemId, transcript, final) {
+    const index = this.lines.findIndex((line) => line.role === "user" && line.id === itemId);
+    // A final line outlives the bounded cache of live hypotheses.
+    if (index >= 0 && this.lines[index].final) return;
     const item = this.userItem(itemId);
     if (item.final) return;
     const text = final ? transcript : transcript.replace(HYPOTHESIS_END, "");
     item.stableEnd = final ? text.length : sharedPrefixEnd(item.text, text);
     item.text = text;
     item.final = final;
-    const index = this.lines.findIndex((line) => line.role === "user" && line.id === itemId);
     if (!text.trim()) {
       if (index >= 0) this.lines.splice(index, 1);
     } else if (index >= 0) {
       this.lines[index].text = text;
+      this.lines[index].final = final;
     } else {
       if (item.speechSentMs !== null && item.firstTextMs === null) {
         // The wait for the first words, on the trace row of the event that carried them.
@@ -313,7 +316,7 @@ export class DuplexSession {
         this.lastFirstTextMs = item.firstTextMs;
         this.trace[this.trace.length - 1].first_text_ms = item.firstTextMs;
       }
-      this.lines.push({ role: "user", id: itemId, text });
+      this.lines.push({ role: "user", id: itemId, text, final });
     }
     this.emit("userText", itemId);
   }

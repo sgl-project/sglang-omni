@@ -302,7 +302,7 @@ function renderTranscript() {
     paragraph.dataset.role = line.role;
     if (line.role === "user") {
       // An utterance still being recognized reads as provisional until its final transcript replaces it.
-      paragraph.dataset.final = String(Boolean(session.userItems.get(line.id)?.final));
+      paragraph.dataset.final = String(line.final);
       paragraph.textContent = line.text;
     } else {
       // The transcript keeps the text of screen blocks, without the tags around them, when the reply audio skips them.

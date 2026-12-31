@@ -450,6 +450,18 @@ test("a partial transcript replaces the one before it and the final one replaces
   assert.deepEqual(heard, ["item_user_0", "item_user_0", "item_user_0", "item_user_0"]);
 });
 
+test("final lines survive eviction from the live caption cache", () => {
+  const { session, partial, final, lines } = openConversation();
+  partial("first", "draft");
+  final("first", "First.");
+  for (let turn = 1; turn <= 20; turn++) final(String(turn), "Next.");
+  assert.equal(session.userItems.has("first"), false);
+  partial("first", "late");
+  assert.equal(lines()[0], "user: First.");
+  assert.equal(session.lines[0].final, true);
+  assert.equal(session.userItems.has("first"), false);
+});
+
 test("a partial is shown without the punctuation its hypothesis ends with", () => {
   const { session, partial, final, lines } = openConversation();
   partial("item_user_0", "帮我把名。");
