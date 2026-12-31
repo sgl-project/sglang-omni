@@ -131,7 +131,7 @@ class ScreenStream:
             self.condition.notify_all()
 
     def evidence_at(
-        self, target_key: tuple, at: float
+        self, target_key: tuple | None, at: float
     ) -> tuple[StreamEvidence | None, bool]:
         """Snapshot existing metadata without waiting for capture or callbacks.
 
@@ -147,8 +147,8 @@ class ScreenStream:
                 output, key = self.output, self.key
                 if output is None or self.stream_generation != generation:
                     return None, True
-                if key is None or key[:3] != target_key:
-                    return None, True
+                if target_key is None or key is None or key[:3] != target_key:
+                    return None, False
                 frame = output.latest
                 idle = output.latest_idle_at
                 if frame is None:

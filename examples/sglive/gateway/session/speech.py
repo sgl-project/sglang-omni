@@ -1296,9 +1296,16 @@ class Speech:
             if starting:
                 onset = time.monotonic()
                 onset_status = (None, None)
+                onset_target = None
                 if MACOS and self.listen_prefill_requested() and not before:
                     page = self.tabs.page if self.tabs and self.tabs.pages else None
                     onset_status = self.listen_status(page, onset)
+                    if (
+                        page is not None
+                        and hasattr(type(page), "listen_evidence")
+                        and page.last_look
+                    ):
+                        onset_target = page.last_look[0]
                 potential = None
                 native_idle = self.native_listen_idle() if MACOS else False
                 start_turn(self.broadcast, None)
@@ -1322,6 +1329,10 @@ class Speech:
                         source=None if self.hooks.hears_user else "speech",
                         preserve_listen=potential,
                     )
+                # note_input has now obtained the normal input target. Never use its
+                # later frames to replace the snapshot taken before the hold.
+                if onset_status[0] is True and onset_target != self.input_target:
+                    onset_status = (None, None)
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.speech_question_id != question_id:
@@ -1397,7 +1408,11 @@ class Speech:
                 else:
                     self.open_screen()
                     self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
-                if MACOS and not continued and self.listen_prefill_requested():
+                if (
+                    MACOS
+                    and not continued
+                    and (self.listen_prefill_requested() or settings.session_log_dir)
+                ):
                     part = self.hearing
                     part.listen_started_at = onset
                     lease_page = part.listen_lease[0] if part.listen_lease else None
@@ -1601,14 +1616,24 @@ class Speech:
                     await self.broadcast(part.transcript)
                 else:
                     pass
-                await self.broadcast(
-                    {
-                        "type": "speech_stopped",
-                        "speech_end_monotonic_ns": time.monotonic_ns()
-                        - int(self.silence_s * 1e9),
-                        "vad_endpoint_ns": time.monotonic_ns(),
-                    }
+                turn = TURN.get()
+                token = (
+                    TURN.set(replace(turn, listen_id=int(part.listen_started_at * 1e9)))
+                    if turn is not None and part.listen_started_at is not None
+                    else None
                 )
+                try:
+                    await self.broadcast(
+                        {
+                            "type": "speech_stopped",
+                            "speech_end_monotonic_ns": time.monotonic_ns()
+                            - int(self.silence_s * 1e9),
+                            "vad_endpoint_ns": time.monotonic_ns(),
+                        }
+                    )
+                finally:
+                    if token is not None:
+                        TURN.reset(token)
             self.notify_speech_change()
 
         front = self.front

@@ -61,6 +61,25 @@ def test_listen_evidence_uses_only_confirmed_metadata():
     stream.generation = 2
     assert Speech.listen_status(None, Page(), 10.6) == (False, False)
 
+    from gateway.desktop.macos import DesktopPage
+
+    page = DesktopPage.__new__(DesktopPage)
+    page.screen_stream = stream
+    page.monitor = SimpleNamespace(generation=3)
+    target = SimpleNamespace(
+        generation=3, display_id=key[0], display=key[1], image_size=key[2]
+    )
+    page.last_look = target, []
+    stream.generation = 1
+    assert Speech.listen_status(None, page, 10.6) == (True, False)
+    page.monitor.generation += 1
+    assert Speech.listen_status(None, page, 10.6) == (None, None)
+    page.monitor.generation = 3
+    stream.key = (2, *key[1:], ())
+    assert Speech.listen_status(None, page, 10.6) == (None, None)
+    stream.output = None
+    assert Speech.listen_status(None, page, 10.6) == (False, False)
+
 
 @native_only
 def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
@@ -1273,6 +1292,63 @@ def test_listen_capability_recovers_once_after_vision_answers(monkeypatch):
         finally:
             discovery.cancel()
             await asyncio.gather(discovery, return_exceptions=True)
+            await session.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_listen_qualification_links_speech_end_and_action(monkeypatch, tmp_path):
+    import json
+    from dataclasses import replace
+
+    from gateway.executor.requests import TURN, model_call
+    from gateway.session import gateway, speech
+
+    log = tmp_path / "session.jsonl"
+    monkeypatch.setattr(gateway, "SESSION_LOG", log)
+    monkeypatch.setattr(gateway, "DESKTOP", True)
+    monkeypatch.setattr(gateway, "DUMP_DIR", None)
+    settings = gateway.settings.model_copy(update={"session_log_dir": str(tmp_path)})
+    monkeypatch.setattr(gateway, "settings", settings)
+    monkeypatch.setattr(speech, "settings", settings)
+    monkeypatch.setattr(speech, "MACOS", True)
+    monkeypatch.setattr(speech, "DESKTOP", False)
+
+    async def run():
+        session = gateway.Gateway()
+        session.hooks = Mock(hears_user=False)
+        session.start_connecting = Mock()
+        session.handle_utterance = AsyncMock()
+        try:
+            await session.on_mic(bytes([208, 7]) * 2048)
+            part = session.hearing
+            listen_id = int(part.listen_started_at * 1e9)
+            turn = TURN.get()
+            # A different ambient turn must not steal the endpoint's ownership.
+            TURN.set(replace(turn, listen_id=listen_id + 1))
+            for _ in range(8):
+                await session.on_mic(bytes(4096))
+            TURN.set(replace(turn, listen_id=listen_id))
+            async with model_call("step"):
+                pass
+            action = {
+                "type": "action",
+                "status": "completed",
+                "native_dispatch": {"os_dispatch_ns": time.monotonic_ns()},
+                "dispatch_completed_ns": time.monotonic_ns(),
+            }
+            await session.broadcast(action)
+            assert "listen_id" not in action
+            await asyncio.sleep(0)
+            records = [
+                json.loads(line.split(" ", 1)[1])
+                for line in log.read_text().splitlines()
+            ]
+            for kind in ("speech_stopped", "model_call", "action"):
+                assert any(
+                    e["type"] == kind and e["listen_id"] == listen_id for e in records
+                )
+        finally:
             await session.http.aclose()
 
     asyncio.run(run())

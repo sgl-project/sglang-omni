@@ -571,24 +571,26 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
             pass
         text = json.dumps(event, ensure_ascii=False, default=str)
         turn = TURN.get()
-        listen_action = (
-            event["type"] == "action"
-            and turn is not None
-            and turn.listen_id is not None
-        )
-        listen_diagnostic = (
+        linked = turn is not None and turn.listen_id is not None
+        qualification_event = (
             event.get("origin") == "listen_prefill"
             or (event["type"] == "model_call" and event.get("listen_id") is not None)
-            or listen_action
+            or (
+                linked
+                and event["type"]
+                in ("speech_stopped", "action", "draft_timing", "observation_timing")
+            )
         )
         if event["type"] not in ("frame", "tts_audio") and (
-            DUMP_DIR or not DESKTOP or (settings.session_log_dir and listen_diagnostic)
+            DUMP_DIR
+            or not DESKTOP
+            or (settings.session_log_dir and qualification_event)
         ):
-            # Explicit desktop session logging records Listen diagnostics without screen dumps.
+            # Add correlation only to the explicitly enabled log, never the client event.
             log_text = text
-            if listen_action:
+            if linked and qualification_event:
                 log_text = json.dumps(
-                    {**event, "listen_id": turn.listen_id, "turn": turn.id},
+                    {"listen_id": turn.listen_id, "turn": turn.id, **event},
                     ensure_ascii=False,
                     default=str,
                 )
