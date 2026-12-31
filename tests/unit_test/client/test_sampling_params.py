@@ -12,8 +12,9 @@ from sglang_omni.client.client import Client
 from sglang_omni.client.types import GenerateRequest, SamplingParams
 from sglang_omni.models.moss_tts.request_builders import build_generation_kwargs
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
-from sglang_omni.proto.messages import SubmitMessage
+from sglang_omni.proto.messages import CompleteMessage, SubmitMessage
 from sglang_omni.proto.request import OmniRequest, StagePayload
+from sglang_omni.serve.openai_errors import generation_error_status_code
 
 # The order as of the release that introduced presence_penalty. A field added anywhere but the
 # end shifts every slot after it, so a caller's stop list would silently land on another field.
@@ -145,18 +146,14 @@ def test_direct_submissions_preserve_64bit_seeds_and_reject_wire_overflow() -> N
             params={"stage_sampling": {"thinker": {"seed": [2**64]}}},
         ),
     ):
-        with pytest.raises(
-            ValueError, match="seed must be within 64-bit integer range"
-        ):
+        with pytest.raises(ValueError, match="MessagePack range") as error:
             serialize_message(
                 SubmitMessage("sample", StagePayload("sample", bad_request, {}))
             )
+        assert generation_error_status_code(error.value) == 400
 
 
-def test_validate_wire_seeds_handles_cyclic_list_promptly() -> None:
-    cyclic: list[object] = []
-    cyclic.append(cyclic)
-    OmniRequest(
-        inputs="sample",
-        params={"stage_sampling": {"thinker": {"seed": cyclic}}},
-    ).validate_wire_seeds()
+def test_result_integer_overflow_is_not_a_bad_request() -> None:
+    with pytest.raises(OverflowError) as error:
+        serialize_message(CompleteMessage("sample", "thinker", True, {"count": 2**64}))
+    assert generation_error_status_code(error.value) == 500

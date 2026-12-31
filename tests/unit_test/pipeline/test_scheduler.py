@@ -3690,7 +3690,6 @@ def dflash_scheduler(
     worker.get_confidence_budget_prepare = Mock(return_value=None)
     scheduler = speculative_forward
     scheduler.draft_worker = worker
-    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
     scheduler.model_runner = object.__new__(ModelRunner)
     scheduler.model_runner.sampling_seed_batch_key = ()
     scheduler.model_runner.sampling_seed_batch_tensor = None
@@ -7264,6 +7263,7 @@ def speculative_forward(monkeypatch: pytest.MonkeyPatch) -> OmniScheduler:
         sglang_scheduler_module.Scheduler, "_relay_forward_payload", Mock()
     )
     scheduler = object.__new__(OmniScheduler)
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
     scheduler.enable_overlap = True
     scheduler.enable_async_d2h_copy = False
     scheduler._confidence_budget_prepare = (

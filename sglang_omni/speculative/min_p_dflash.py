@@ -16,6 +16,7 @@ from sglang.srt.runtime_context import get_spec
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.speculative.base_spec_worker import BaseSpecWorker
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
+from sglang.srt.speculative.dflash_utils import build_speculative_verify_target_probs
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2, _commit_accept
 from sglang.srt.speculative.spec_tp_sync import SpecTpSyncSite
 from sglang.srt.speculative.spec_utils import SIMULATE_ACC_LEN
@@ -271,12 +272,29 @@ class MinPDFlashWorker(DFlashWorkerV2):
         accepted_count = torch.empty(bs, dtype=torch.long, device=candidates.device)
         bonus = torch.empty_like(accepted_count)
         with borrow_graph_pool(user="DFLASH verify probabilities"):
-            target_probabilities = build_verify_target_probabilities(
-                next_token_logits,
-                sampling_info,
-                self.block_size,
-                self.target_worker.verify_requests,
-            )
+            # note (goldenfox2025): FlashInfer 0.7.4 sorts deterministic top-k in the kernel up to 2048. Larger k can exceed the rehearsed workspace.
+            k = draft_input.max_top_k
+            if sampling_info.sampling_seed is None and k is not None and 0 < k <= 2048:
+                target_probabilities = build_speculative_verify_target_probs(
+                    next_token_logits=next_token_logits,
+                    sampling_info=sampling_info,
+                    draft_token_num=self.block_size,
+                    bs=bs,
+                    max_top_k=k,
+                    uniform_top_k_value=draft_input.uniform_top_k_value,
+                )
+                floor = sampling_info.min_ps[
+                    :bs, None, None
+                ] * target_probabilities.amax(-1, keepdim=True)
+                target_probabilities.masked_fill_(target_probabilities < floor, 0)
+                target_probabilities.div_(target_probabilities.sum(-1, keepdim=True))
+            else:
+                target_probabilities = build_verify_target_probabilities(
+                    next_token_logits,
+                    sampling_info,
+                    self.block_size,
+                    self.target_worker.verify_requests,
+                )
             if sampling_info.sampling_seed is None:
                 noise = None
             else:

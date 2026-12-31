@@ -822,14 +822,12 @@ class Client:
             metadata["output_modalities"] = request.output_modalities
         else:
             pass
-        omni_request = OmniRequest(
+        return OmniRequest(
             inputs=inputs,
             params=params,
             metadata=metadata,
             replica_bindings=request.replica_bindings,
         )
-        omni_request.validate_wire_seeds()
-        return omni_request
 
     @staticmethod
     def default_result_builder(request_id: str, result: object) -> GenerateChunk:

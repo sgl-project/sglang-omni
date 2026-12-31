@@ -676,6 +676,11 @@ def test_verify_fits_rehearsed_graph_pool(
     cases = {
         "seeded": [seeded] * batch_size,
         "seeded_wide": [seeded_wide] * batch_size,
+        "sparse_min_p": [SamplingParams(top_k=50, min_p=0.05)] * batch_size,
+        "sparse_nucleus": [SamplingParams(top_k=50, top_p=0.95, min_p=0.05)]
+        * batch_size,
+        "sparse_limit": [SamplingParams(top_k=2048, top_p=0.95, min_p=0.05)]
+        * batch_size,
         "wide_min_p": [SamplingParams(top_k=vocab_size - 1, min_p=0.1)] * batch_size,
     }
     if batch_size > 1:

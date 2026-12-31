@@ -3099,8 +3099,7 @@ class OmniScheduler(Generic[RequestDataT]):
     def supports_dflash_request_seed(self) -> bool:
         if (
             self.draft_worker is None
-            or getattr(self, "draft_algorithm", SpeculativeAlgorithm.DFLASH)
-            != SpeculativeAlgorithm.DFLASH
+            or self.draft_algorithm != SpeculativeAlgorithm.DFLASH
         ):
             return False
         else:

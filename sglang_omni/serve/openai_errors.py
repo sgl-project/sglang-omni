@@ -109,7 +109,7 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),
     REQUEST_ID_CONFLICT,
     re.compile(r"^seed must be an integer, got \w+$"),
-    re.compile(r"^seed must be within 64-bit integer range, got -?\d+$"),
+    re.compile(r"^Request integer exceeds the MessagePack range$"),
     re.compile(r"^sampling_seed must be in \[-2\*\*63, 2\*\*63 - 1\], got -?\d+\.$"),
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
