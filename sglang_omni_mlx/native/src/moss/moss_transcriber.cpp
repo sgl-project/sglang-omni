@@ -201,22 +201,6 @@ bool IsTagsOnly(std::string_view text) {
                               std::string_view::npos;
 }
 
-std::string FinalizeChunkText(
-    const std::vector<int> &output_ids, bool stopped_on_token_loop,
-    bool stopped_on_tag_loop,
-    const std::function<std::string(const std::vector<int> &)> &decode) {
-  // Note (leodonx): match Qwen3-ASR and Cohere2 on token loops, and drop
-  // looped output that holds only tags or timestamp digits.
-  const std::vector<int> kept_ids =
-      stopped_on_token_loop ? CollapseTokenLoop(output_ids) : output_ids;
-  const std::string raw_text = StripUnicodeWhitespace(decode(kept_ids));
-  if ((stopped_on_token_loop || stopped_on_tag_loop) && IsTagsOnly(raw_text)) {
-    return {};
-  } else {
-    return raw_text;
-  }
-}
-
 std::string OffsetTimestampTags(const std::string &text,
                                 double offset_seconds) {
   if (offset_seconds == 0.0) {
@@ -258,7 +242,7 @@ std::vector<SpeakerSegment> ParseSegments(const std::string &text,
     segment.text = segment_text;
     segments.push_back(std::move(segment));
   }
-  if (segments.empty()) {
+  if (segments.empty() && !text.empty()) {
     SpeakerSegment segment;
     segment.start_seconds = offset_seconds;
     segment.end_seconds = offset_seconds + std::max(duration_seconds, 0.0);
@@ -641,13 +625,11 @@ bool MossTranscriber::Commit(ChunkOutput &output, int token_id,
   } else {
   }
   output.output_ids.push_back(token_id);
-  if (options.stop_on_token_loop && IsTokenLoop(output.output_ids)) {
+  output.stopped_on_token_loop =
+      options.stop_on_token_loop && IsTokenLoop(output.output_ids);
+  if (output.stopped_on_token_loop ||
+      (options.stop_on_token_loop && IsTagLoop(output.output_ids))) {
     output.finish_reason = FinishReason::kStop;
-    output.stopped_on_token_loop = true;
-    return true;
-  } else if (options.stop_on_token_loop && IsTagLoop(output.output_ids)) {
-    output.finish_reason = FinishReason::kStop;
-    output.stopped_on_tag_loop = true;
     return true;
   } else {
     return static_cast<int>(output.output_ids.size()) >= max_new_tokens;
@@ -658,19 +640,21 @@ TranscriptionResult
 MossTranscriber::ChunkResult(const ChunkOutput &output, int sample_count,
                              double offset_seconds,
                              const DraftStatistics &draft_statistics) const {
-  const std::string raw_text = FinalizeChunkText(
-      output.output_ids, output.stopped_on_token_loop,
-      output.stopped_on_tag_loop, [&](const std::vector<int> &ids) {
-        return tokenizer_.Decode(ids, true);
-      });
+  std::string raw_text = StripUnicodeWhitespace(tokenizer_.Decode(
+      output.stopped_on_token_loop ? CollapseTokenLoop(output.output_ids)
+                                   : output.output_ids,
+      true));
+  // Note (XXXXRT666): one copy of a digit loop, the 2.0.0.1 of 2.0.0.1.1.1.1,
+  // would read as a dictated version number.
+  if (output.stopped_on_token_loop && IsTagsOnly(raw_text)) {
+    raw_text.clear();
+  } else {
+  }
   TranscriptionResult result;
   result.text = OffsetTimestampTags(raw_text, offset_seconds);
   result.segments =
-      raw_text.empty()
-          ? std::vector<SpeakerSegment>()
-          : ParseSegments(raw_text,
-                          static_cast<double>(sample_count) / kSampleRate,
-                          offset_seconds);
+      ParseSegments(raw_text, static_cast<double>(sample_count) / kSampleRate,
+                    offset_seconds);
   result.generated_token_count = static_cast<int>(output.output_ids.size());
   result.finish_reason = output.finish_reason;
   result.draft_statistics = draft_statistics;
