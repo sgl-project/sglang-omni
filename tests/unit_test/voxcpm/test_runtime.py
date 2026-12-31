@@ -106,13 +106,16 @@ def test_v1_decoder_history_precision(
 
 
 @pytest.mark.parametrize(
-    ("variant", "streaming", "low_memory", "prefix_samples", "patches"),
+    ("variant", "streaming", "low_memory", "reference_patches", "generated_patches"),
     [
-        ("voxcpm2", True, False, 0, 2),
-        ("voxcpm2", False, True, 0, 2),
-        ("voxcpm2", False, False, 4, 2),
-        ("voxcpm", False, False, 8, 2),
-        ("voxcpm", False, False, 4, 1),
+        ("voxcpm2", True, False, 1, 2),
+        ("voxcpm2", False, True, 1, 2),
+        ("voxcpm2", False, False, 1, 2),
+        ("voxcpm", True, False, 1, 2),
+        ("voxcpm", False, True, 1, 2),
+        ("voxcpm", False, False, 1, 2),
+        ("voxcpm", False, False, 1, 1),
+        ("voxcpm", False, False, 2, 2),
     ],
 )
 def test_whole_utterance_preserves_stream_and_trims_history(
@@ -121,10 +124,10 @@ def test_whole_utterance_preserves_stream_and_trims_history(
     variant: str,
     streaming: bool,
     low_memory: bool,
-    prefix_samples: int,
-    patches: int,
+    reference_patches: int,
+    generated_patches: int,
 ) -> None:
-    """Offline output reused streamed samples rather than decoding the complete latent sequence."""
+    """Whole-utterance decoding trims the reference and retains all generated patches."""
     model = nn.Linear(1, 1)
     model.get_input_embeddings = Mock(
         return_value=nn.Embedding(2, 1, dtype=torch.bfloat16)
@@ -132,7 +135,7 @@ def test_whole_utterance_preserves_stream_and_trims_history(
     vae = nn.Linear(1, 1)
     vae.out_sample_rate = 48000
     vae.decoder_chunk_size = 2
-    decoded_samples = 4 * (patches + 1)
+    decoded_samples = 4 * (reference_patches + generated_patches)
     vae.decode = Mock(return_value=torch.arange(decoded_samples, dtype=torch.float32))
     reset = Mock()
     model.model = SimpleNamespace(patch_size=2, feat_dim=1)
@@ -145,7 +148,8 @@ def test_whole_utterance_preserves_stream_and_trims_history(
     builder.vae = vae
     builder.runner = SimpleNamespace(reset_request=reset, flush_audio_queue=Mock())
     build, finish = builder.make_adapters(model)
-    history = torch.tensor([[0.1], [0.2]])
+    history = torch.arange(1, 2 * reference_patches + 1, dtype=torch.float32)[:, None]
+    history = history / 10
     request = build(
         StagePayload(
             request_id="offline",
@@ -158,10 +162,8 @@ def test_whole_utterance_preserves_stream_and_trims_history(
         )
     )
     request.initial_decode_context = history
-    request.generated_latents = [
-        torch.tensor([[1.0], [2.0]]),
-        torch.tensor([[3.0], [4.0]]),
-    ][:patches]
+    generated = torch.arange(1, 2 * generated_patches + 1, dtype=torch.float32)[:, None]
+    request.generated_latents = list(generated.split(2))
     request.generated_audio = [torch.zeros(8)]
     result = finish(request)
     audio = np.frombuffer(result.data["audio_waveform_bytes"], dtype=np.float32)
@@ -169,10 +171,9 @@ def test_whole_utterance_preserves_stream_and_trims_history(
         vae.decode.assert_not_called()
         np.testing.assert_array_equal(audio, np.zeros(8))
     else:
-        expected = torch.tensor([0.1, 0.2, 1, 2, 3, 4]).bfloat16().float()
-        assert torch.equal(
-            vae.decode.call_args.args[0], expected[: 2 * (patches + 1)].view(1, 1, -1)
-        )
+        expected = torch.cat((history.bfloat16().float(), generated)).view(1, 1, -1)
+        assert torch.equal(vae.decode.call_args.args[0], expected)
+        prefix_samples = 4 * reference_patches
         np.testing.assert_array_equal(audio, np.arange(prefix_samples, decoded_samples))
     reset.assert_called_once_with("offline")
 

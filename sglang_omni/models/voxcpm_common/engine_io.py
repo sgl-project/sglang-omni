@@ -575,20 +575,7 @@ def make_voxcpm_scheduler_adapters(
                     prompt_dtype = model.get_input_embeddings().weight.dtype
                     history = context.to(dtype=prompt_dtype).to(latents)
                     latents = torch.cat((history, latents), dim=0)
-                    prefix_frames = history.size(0)
-                    if variant == "voxcpm":
-                        # V1 trims the configured window unless that would erase the entire preview.
-                        history_patches = (
-                            int(state.generation_kwargs["streaming_prefix_len"]) - 1
-                        )
-                        window_frames = history_patches * int(model.model.patch_size)
-                        if window_frames < latents.size(0):
-                            prefix_frames = window_frames
-                        else:
-                            pass
-                    else:
-                        pass
-                    prefix_samples = prefix_frames * vae.decoder_chunk_size
+                    prefix_samples = history.size(0) * vae.decoder_chunk_size
                 else:
                     prefix_samples = 0
                 device = next(vae.parameters()).device
