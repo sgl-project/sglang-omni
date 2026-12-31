@@ -63,15 +63,7 @@ func Export(data Data, src Source) (Document, error) {
 		if !has(f.section) || l.version < f.min {
 			continue
 		}
-		v := normalized(get(l.root, k))
-		// Voxt omits false for these switches. Treating an omitted false
-		// as unknown makes it impossible to turn a setting off on a peer.
-		if len(v) == 0 && omittedFalse(k) {
-			parent, _, _ := strings.Cut(k, ".")
-			if len(l.root[parent]) != 0 {
-				v = marshal(false)
-			}
-		}
+		v := normalized(l.optionValue(k))
 		if len(v) == 0 || string(v) == "null" {
 			continue
 		}
@@ -139,6 +131,19 @@ func Export(data Data, src Source) (Document, error) {
 	}
 	slices.SortStableFunc(doc.Items, func(a, b Item) int { return cmp.Compare(orderKey(a), orderKey(b)) })
 	return doc, doc.validate()
+}
+
+// Voxt omits false for these switches when it saves any setting.
+// Export and undo must read the same value before and after that save.
+func (l *local) optionValue(k string) json.RawMessage {
+	v := get(l.root, k)
+	if len(v) == 0 && omittedFalse(k) {
+		parent, _, _ := strings.Cut(k, ".")
+		if len(l.root[parent]) != 0 {
+			return marshal(false)
+		}
+	}
+	return v
 }
 
 func omittedFalse(k string) bool {

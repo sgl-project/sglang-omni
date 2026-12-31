@@ -24,6 +24,7 @@ func TestSettingsTransferReview(t *testing.T) {
 	chooseSettingsFile = func(_ *app, then func(string)) { then(file) }
 	t.Cleanup(func() { chooseExportFile, chooseSettingsFile = oldSave, oldOpen })
 	a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.Prompt = "Keep technical terms." })
+	a.setFeatureStructure(false)
 	a.navigate("/settings/storage")
 	a.manageTransfer(settingsTransferIntent{Op: "open"})
 	if s := a.transferViewState(); s == nil || !s.Expanded || len(s.Sections) == 0 {
@@ -48,6 +49,8 @@ func TestSettingsTransferReview(t *testing.T) {
 		t.Fatal("missing shortcuts in encrypted export", err)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.Features.Rewrite.Prompt = "Local text." })
+	a.setFeatureStructure(true)
+	a.setTheme("light")
 	a.manageTransfer(settingsTransferIntent{Op: "import", Password: testPass})
 	if !a.transferViewState().Review || a.transferUI.draft == nil || a.transferUI.draft.valid {
 		t.Fatal("missing conflict review", a.transferUI.status)
@@ -64,6 +67,10 @@ func TestSettingsTransferReview(t *testing.T) {
 	if a.prefs.Features.Rewrite.Prompt != "Keep technical terms." || a.lib.settings.Get().Features.Rewrite.Prompt != a.prefs.Features.Rewrite.Prompt {
 		t.Fatalf("stale preference %q %q", a.prefs.Features.Rewrite.Prompt, a.transferUI.status)
 	}
+	if a.prefs.Features.Transcribe.Structure {
+		t.Fatal("import did not turn off Paragraphs and lists")
+	}
+	a.setTheme("dark") // Saving another setting omits the switch that is off.
 
 	a.manageTransfer(settingsTransferIntent{Op: "history"})
 	if len(a.transferUI.history) != 1 {
@@ -82,6 +89,9 @@ func TestSettingsTransferReview(t *testing.T) {
 	a.manageTransfer(settingsTransferIntent{Op: "confirm"})
 	if a.prefs.Features.Rewrite.Prompt != "Local text." {
 		t.Fatal("undo failed", a.transferUI.status, a.transferUI.draft != nil, a.transferUI.busy, a.settingsOpen)
+	}
+	if !a.prefs.Features.Transcribe.Structure || a.prefs.Appearance.Theme != "dark" {
+		t.Fatalf("after undo: structure=%v, theme=%q, want true and dark", a.prefs.Features.Transcribe.Structure, a.prefs.Appearance.Theme)
 	}
 	a.updateSettings(func(s *settings.Settings) { s.General.Language = "zh-Hans" })
 	a.applyLocale()

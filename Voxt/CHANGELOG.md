@@ -97,6 +97,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
+- **Undo a settings import**: if an import turned off a switch such as Paragraphs and lists, changing another setting before undoing the import could leave that switch off. Undo now turns it back on and keeps your later edit.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
 - **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Dictionary settings has it under the same name. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
@@ -238,6 +239,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
 - **卡片开关回来了**：“设置 › 转录、翻译、改写”的预览上方有「在卡片里显示结果」，预览跟着变。从 2.2.0 或更早版本升级，保留原来的选择。
+- **撤销设置导入**：如果导入时关闭了“分段与列表”等开关，之后又改了其他设置，撤销导入时这些开关可能仍然关着。现在撤销会重新打开这些开关，并保留你后来做的修改。
 - **「应用到功能」会写出还不能用的模型叫什么、缺什么**：例如「OpenAI Transcribe，需要 API Key」，以前只显示内部编号。
 - **词典给语音识别用的开关写清了发送什么**：哪些功能共用，以及个人词典不会发送。“词典设置”里的同一个开关也改用这个名字。Meta Muse 现在只收最近改过的词条，约 100 个英文单词或汉字，以前会收到全部。
 - **Voxt 自带的整理规则有了开关**：在“设置 › 转录”里关闭后，只发送你自己的规则。以前只能在设置文件里改。
