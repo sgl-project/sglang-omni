@@ -745,6 +745,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             skipped_step, skips = None, 0
             lost_replies = 0
             terminal_eligible = False
+            retried_speech_step = -1
             steps_left = list(range(MAX_STEPS, -1, -1))
             while steps_left:
                 await self.drop_drawing()
@@ -1680,6 +1681,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 refresh = False
+                retry_without_speech = False
                 more_words_at_reply = False
                 prior_click = None
                 async with aclosing(self.until_lost(response)) as stream:
@@ -1711,8 +1713,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 not calls
                                 and speech.shown
                                 and action["action"] != "unreadable"
+                                and speech.remember(self.last_reply)
+                                and DESKTOP
+                                and not plan
+                                and action["action"] in ("click", "done")
+                                and step != retried_speech_step
                             ):
-                                speech.remember(self.last_reply)
+                                # Note (Zihao Wang): a dismissed remark can still make the next click skip an item.
+                                retried_speech_step = step
+                                retry_without_speech = True
+                                break
                             else:
                                 pass
                             if speech.wrong_count(action):
@@ -3248,7 +3258,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     continue
                 else:
                     pass
-                if self.bad_replies and not self.stopped.is_set():
+                if (
+                    self.bad_replies or retry_without_speech
+                ) and not self.stopped.is_set():
                     # Note (Jiaxin Deng): what was typed may show only now, and a model told of no effect types it again.
                     # So the last action is judged anew, which counts neither a step nor an idle action.
                     (

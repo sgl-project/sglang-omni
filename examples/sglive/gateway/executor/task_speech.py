@@ -31,13 +31,10 @@ SPEECH_RULE = (
 )
 SELECTION = (
     'First line: retain ["short verbatim quote"] with one quote per NEW correction. '
+    "A request to skip an item or change the order is a correction. Retain it even when it affects only one step. "
+    'For example, for 跳过下一条。 write retain ["跳过下一条。"] without a total. '
     "Write retain none if there are no new corrections. This keeps earlier corrections in force. "
     "Give one action on the next line."
-)
-ORDER_CHANGE = re.compile(
-    r"[跳略绕繞][过過]|不用[点赞點讚]|(?:只|直接)?(?:点|點|选|選|赞|讚|看)(?:下一|最[后後]|第[一二三四五六七八九十0-9])|"
-    r"\b(?:skip|omit|jump|pass over|leave out|(?:take|choose|click|like|select|pick) (?:the )?(?:next|last|first|second|third|\d+(?:st|nd|rd|th)?))\b",
-    re.IGNORECASE,
 )
 QUOTE = re.compile(r'["“”‘「」『』]|(?<!\w)’|’(?!\w)')
 
@@ -274,7 +271,8 @@ class TaskSpeech:
             # Note (Zihao Wang): the action history can contain many more clicks on the original value than on the new one.
             task += (
                 "\nTake one action. Use the latest requested value for every remaining step, even when the original "
-                "request or previous clicks say otherwise. Locate the target on this screenshot."
+                "request or previous clicks say otherwise. Apply each skip once and never go back to a skipped item. "
+                "Locate the target on this screenshot."
             )
         else:
             pass
@@ -288,27 +286,17 @@ class TaskSpeech:
     ) -> list[PlannedClick]:
         """A dismissed observation about a past action does not change the order of a checked plan."""
         action, _ = proposal
-        revised = any(ORDER_CHANGE.search(words) for words in self.shown)
         dismissed = action["action"] != "unreadable" and self.remember(reply)
-        match = next(
-            (
-                item
-                for item, _ in plan
-                if same_action(action, item)
-                and button_label(action) == button_label(item)
-            ),
-            None,
+        follows_plan = action["action"] == "done" or any(
+            same_action(action, item) and button_label(action) == button_label(item)
+            for item, _ in plan
         )
-        done = action["action"] == "done"
-        if dismissed and done:
+        if dismissed and follows_plan:
             return plan
-        elif dismissed and match is not None:
-            # Note (Zihao Wang): after a jump, look again before taking another action from either reply.
-            return [proposal] if revised and match != plan[0][0] else plan
         elif (
             self.total is not None
             and self.clicks < self.total <= self.clicks + len(plan)
-            and (match is not None or done)
+            and follows_plan
         ):
             return plan[:1]
         else:

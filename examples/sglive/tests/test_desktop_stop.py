@@ -217,8 +217,8 @@ def test_spoken_update_during_a_click(
                 else:
                     yield "retain none\ndone Selected\n"
             else:
-                assert len(prompts) == 3 and correction
-                assert words in text and "Do not submit" in text
+                assert len(prompts) == 3 and "Do not submit" in text
+                assert (words in text) == correction
                 yield "done Selected\n"
 
         monkeypatch.setattr(agent, "deltas", reply)
@@ -525,8 +525,11 @@ def test_a_spoken_refusal_blocks_a_later_payment(
             client: httpx.AsyncClient, image: str, text: str
         ) -> AsyncIterator[str]:
             prompts.append(text)
-            if len(prompts) > 1:
+            if len(prompts) == 3:
                 yield "click 300 200 Pay now\n"
+            elif len(prompts) == 2:
+                assert not desktop.injected and words not in text
+                yield "click 200 300 Cart\n"
             elif cannot:
                 yield 'retain ["不要提交"]\ncannot 用户不想提交。\n'
             else:
@@ -540,7 +543,7 @@ def test_a_spoken_refusal_blocks_a_later_payment(
             await session.pending
             assert await agent.run(session.task_words[0]) is None
         router.assert_not_awaited()
-        assert len(prompts) == (1 if cannot else 2)
+        assert len(prompts) == (1 if cannot else 3)
         assert desktop.injected == ([] if cannot else [(1, "click")])
         assert confirm.await_count == int(not refused)
 
@@ -578,15 +581,18 @@ def test_retain_none_cannot_authorize_a_send_after_an_objection(
                 assert session.pending is not None
                 await session.pending
                 yield "click 300 200 Send\n"
-            else:
-                assert len(prompts) == 2 and words in text
-                assert desktop.injected == []
+            elif len(prompts) == 2:
+                assert words in text and not desktop.injected
                 yield "retain none\nclick 300 200 Send\n"
+            else:
+                assert len(prompts) == 3 and words not in text
+                assert not desktop.injected
+                yield "click 300 200 Send\n"
 
         monkeypatch.setattr(agent, "deltas", reply)
         async with session.http:
             assert await agent.run(session.task_words[0]) is None
-        assert len(prompts) == 2 and not desktop.injected
+        assert len(prompts) == 3 and not desktop.injected
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
@@ -1263,6 +1269,13 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
                 assert agent.may_act.understood.is_set() != in_flight
                 assert desktop.injected == [(1, "click")]
                 yield "retain none\nclick 400 400 Friday\n"
+            elif len(prompts) == 4 and not in_flight and ending == "ignore":
+                assert "Lunch is ready" not in text and len(desktop.injected) == 1
+                yield "click 400 400 Friday\n"
+            elif len(prompts) == 6:
+                assert in_flight and "Lunch is ready" not in text
+                assert len(desktop.injected) == 2
+                yield "done Selected\n"
             else:
                 assert len(prompts) <= 5
                 assert len(desktop.injected) == 2
@@ -1295,25 +1308,42 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
         ),
         ("它怎么又把第一条点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
         ("小周，下一条你来", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        ("小王，跳过下一条。", "retain none\nclick 500 800 Like", [200, 500, 800]),
         (
             "It missed the first one.",
             "retain none\nclick 500 800 Like",
             [200, 500, 800],
         ),
-        ("它又点错了，跳过下一条。", "retain none\nclick 500 800 Like", [200, 800]),
+        (
+            "它又点错了，跳过下一条。",
+            'retain ["跳过下一条"]\nclick 500 800 Like',
+            [200, 800],
+        ),
         (
             "It missed again, skip the next one.",
-            "retain none\nclick 500 800 Like",
+            'retain ["skip the next one"]\nclick 500 800 Like',
             [200, 800],
         ),
         ("午饭准备好了。", "retain none\nclick 500 800 Like", [200, 500, 800]),
-        ("它又点错了跳过第二条", "retain none\nclick 500 800 Like", [200, 800]),
-        ("Take the last one.", "retain none\nclick 500 800 Like", [200, 800]),
-        ("跳过下一条。", "retain none\nclick 500 800 Like", [200, 800]),
-        ("Skip the next item.", "retain none\nclick 500 800 Like", [200, 800]),
+        (
+            "它又点错了跳过第二条",
+            'retain ["跳过第二条"]\nclick 500 800 Like',
+            [200, 800],
+        ),
+        (
+            "Take the last one.",
+            'retain ["Take the last one"]\nclick 500 800 Like',
+            [200, 800],
+        ),
+        ("跳过下一条。", 'retain ["跳过下一条。"]\nclick 500 800 Like', [200, 800]),
+        (
+            "Skip the next item.",
+            'retain ["Skip the next item"]\nclick 500 800 Like',
+            [200, 800],
+        ),
         (
             "Take the last one instead.",
-            "retain none\nclick 500 802 Like\nclick 500 500 Like",
+            'retain ["Take the last one instead"]\nclick 500 802 Like\nclick 500 500 Like',
             [200, 802],
         ),
         (
@@ -1324,7 +1354,11 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
         ("Lunch is ready.", "retain none\ndone Checked", [200, 500, 800]),
         ("Lunch is ready.", "done Checked", [200]),
         ("等等，不对。", "retain none\ndone Checked", [200]),
-        ("Skip the next item instead.", "retain none\nclick 500 800 Like", [200, 800]),
+        (
+            "Skip the next item instead.",
+            'retain ["Skip the next item instead"]\nclick 500 800 Like',
+            [200, 800],
+        ),
         (
             "等下，点两条就够了。",
             'retain ["点两条就够了"] total 2\ndone Liked both',
@@ -1409,6 +1443,57 @@ def test_speech_after_first_click_in_a_plan(
         async with session.http:
             assert await agent.run("Like all three posts in order.") == "Checked"
         assert clicks == expected
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("proposal", ["click 500 800 Like", "done All liked"])
+def test_dismissed_speech_cannot_skip_a_post_or_spend_an_action_step(
+    monkeypatch: pytest.MonkeyPatch, proposal: str
+) -> None:
+    """Each reply plans just one click, and a remark follows every click."""
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 5)
+
+    async def scenario() -> None:
+        desktop = Desktop()
+        router = AsyncMock()
+        words = "Lunch is ready."
+        session = listening_task(monkeypatch, desktop, words, router)
+        agent = session.executor
+        assert agent is not None
+        clicks: list[int] = []
+        remarks = 0
+
+        async def act(
+            target: Target, action: dict[str, int], *args: object, **kwargs: object
+        ) -> None:
+            clicks.append(action["y"])
+            await speak(session)
+            assert session.pending is not None
+            await session.pending
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            nonlocal remarks
+            if "New speech:" in text:
+                assert words in text
+                remarks += 1
+                yield f"retain none\n{proposal}\n"
+            elif len(clicks) < 3:
+                assert words not in text
+                yield f"click 500 {200 + 300 * len(clicks)} Like\n"
+            else:
+                assert words not in text
+                yield "done Checked\n"
+
+        monkeypatch.setattr(desktop, "act", act)
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            assert await agent.run("Like all three posts in order.") == "Checked"
+        assert clicks == [200, 500, 800]
+        assert remarks == 3
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
@@ -1567,6 +1652,9 @@ def test_interrupt_between_two_streamed_clicks(
                     await asyncio.Event().wait()
                 else:
                     yield "retain none\nclick 500 500 Like\n"
+            elif change in ("button", "window") and presses == [200]:
+                assert "Lunch is ready" not in text
+                yield "click 500 500 Like\n"
             else:
                 yield "done Checked\n"
 
@@ -1638,8 +1726,11 @@ def test_done_with_a_new_limit_checks_the_actions_already_taken(
                     yield "retain none\ndone Checked\n"
                 else:
                     yield f'retain ["{words}"]\ndone Liked two posts\n'
+            elif not correction:
+                assert len(prompts) == 4 and words not in text
+                yield "done Checked\n"
             else:
-                assert correction and len(prompts) <= 5
+                assert len(prompts) <= 5
                 assert words in text and "New speech:" not in text
                 assert f"Successful inputs so far: {len(desktop.injected)}." in text
                 if total == 2 and "Successful inputs so far: 1." in text:
@@ -1651,7 +1742,7 @@ def test_done_with_a_new_limit_checks_the_actions_already_taken(
         async with session.http:
             assert await agent.run(session.task_words[0]) == "Checked"
         assert desktop.injected == [(1, "click")] * total
-        assert len(prompts) == (3 + total if correction else 3)
+        assert len(prompts) == 3 + total
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
