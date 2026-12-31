@@ -915,7 +915,11 @@ class Routing:
                         failure_sentence(exc, False, self.speaks_chinese())
                     )
                 else:
-                    message = failure_sentence(exc, is_recognizing, self.chinese)
+                    # Words that fail beside a task pause it, and that note is in the language of its request.
+                    chinese = (
+                        self.speaks_chinese() if self.locked_task() else self.chinese
+                    )
+                    message = failure_sentence(exc, is_recognizing, chinese)
             else:
                 message = f"{type(exc).__name__}: {exc}"
             if self.task is asyncio.current_task() and self.executor:
@@ -955,7 +959,7 @@ class Routing:
                 # Note (Jiaxin Deng): the task used to go on after a failed request, also when the lost words were a stop.
                 self.paused_change = True
                 self.executor.may_act.clear()
-                message = paused_sentence(message, self.chinese)
+                message = paused_sentence(message, self.speaks_chinese())
             elif self.task is asyncio.current_task():
                 message = self.with_offer(message)
             else:
@@ -2893,6 +2897,7 @@ class Routing:
                     if not DESKTOP:
                         target = key_target or executor.tabs.typing_target
                         limits = []
+                        generation = executor.may_act.generation
                         # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
                         try:
                             async with asyncio.timeout(0.6):
@@ -2907,11 +2912,14 @@ class Routing:
                                         await asyncio.sleep(0.02)
                         except TimeoutError:
                             pass
-                        while not executor.may_act.is_set():
+                        while executor.typing_paused_since(generation):
                             await executor.may_act.wait()
                             if executor.stopped.is_set():
                                 break
+                            elif not executor.may_act.is_set():
+                                continue
                             else:
+                                generation = executor.may_act.generation
                                 limits = await executor.answered(
                                     executor.focused_field_limits()
                                 )
@@ -2931,7 +2939,6 @@ class Routing:
                         if executor.stopped.is_set():
                             return
                         pending = executor.untyped_dictation
-                        executor.untyped_dictation = None
                         if executor.tabs.typing_target != target or (
                             pending and pending[0] != target
                         ):
@@ -2988,6 +2995,11 @@ class Routing:
                     else:
                         await executor.enter_text(action["text"])
                 finally:
+                    # note (0oSigma): A rejected phrase can outlive its field check. Only paused words may continue.
+                    if executor.may_act.is_set():
+                        executor.untyped_dictation = None
+                    else:
+                        pass
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
                     if executor.handles:
                         await asyncio.shield(executor.release())

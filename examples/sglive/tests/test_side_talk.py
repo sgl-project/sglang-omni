@@ -186,12 +186,24 @@ def asked_to_resume(client) -> list[dict]:
 
 
 @pytest.mark.parametrize("is_over", [False, True])
+@pytest.mark.parametrize(
+    ("request_words", "asks"),
+    [
+        (
+            "send it",
+            "could not tell whether it was meant for me, so this step has not been done yet. The original task is paused.",
+        ),
+        ("把它发出去", "所以这一步还没有执行。原任务已暂停。"),
+    ],
+)
 def test_a_send_is_held_when_the_router_never_answers(
-    monkeypatch: pytest.MonkeyPatch, is_over: bool
+    monkeypatch: pytest.MonkeyPatch, is_over: bool, request_words: str, asks: str
 ) -> None:
     """Words before a send that get no verdict, also when asked again, keep it back until the user says to go on.
 
     is_over: the words had ended and got no verdict before the send came. They were asked about twice more then.
+    request_words: the question is in the language of the request. A page never sets the language of the bar, so a
+    request in Chinese was asked about in English.
     """
 
     async def run() -> None:
@@ -223,13 +235,13 @@ def test_a_send_is_held_when_the_router_never_answers(
                 first_words, "judge_for_task", AsyncMock(return_value="ignore")
             )
             patch_all(monkeypatch, "session", "HEARD_LIMIT_S", 1.0)
-            gateway.start_text("send it", 0)
+            gateway.start_text(request_words, 0)
             await until(lambda: hasattr(reply, "talk"))
             await reply.talk
             await finish_talking(gateway)
             await until(lambda: asked_to_resume(client))
             (question,) = asked_to_resume(client)
-            assert "could not tell whether it was meant for me" in question["text"]
+            assert asks in question["text"]
             assert asked.count(SIDE_TALK) == 2
             assert await page.evaluate("presses") == []
             assert not client.of("stopped") and not client.of("error")
