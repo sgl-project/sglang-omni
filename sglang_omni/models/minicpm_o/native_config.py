@@ -12,8 +12,7 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
-from sglang_omni.config.schema import stage_process_name
-from sglang_omni.utils.cpu import compute_thread_defaults
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 
 PKG = "sglang_omni.models.minicpm_o.native_stages"
 DEFAULT_MAX_SESSIONS = 2
@@ -38,15 +37,9 @@ def resolve_thread_defaults(config: PipelineConfig, stage_name: str) -> dict[str
         current_platform,
     )
 
-    process_name = stage_process_name(config.stage_named(stage_name))
-    if any(
-        "OMP_NUM_THREADS" in stage.env
-        for stage in config.stages
-        if stage_process_name(stage) == process_name
-    ):
-        return {}
-    else:
-        return compute_thread_defaults(stage_name, MODEL_STAGES, current_platform)
+    return compute_process_thread_defaults(
+        config, stage_name, MODEL_STAGES, current_platform
+    )
 
 
 def stages() -> list[StageConfig]:
