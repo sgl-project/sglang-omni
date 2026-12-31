@@ -6,7 +6,6 @@ from __future__ import annotations
 import os
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Protocol
 from unittest.mock import MagicMock
 
@@ -17,7 +16,10 @@ from sglang_omni.config.schema import PipelineConfig
 from sglang_omni.models.minicpm_o import native_stages, stages
 from sglang_omni.models.minicpm_o.components import code2wav as code2wav_module
 from sglang_omni.models.minicpm_o.components.code2wav import MiniCPMOCode2Wav
-from sglang_omni.models.minicpm_o.components.token2wav.vocoder import Token2Wav
+from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
+    SpeakerPrompt,
+    StreamChunk,
+)
 from sglang_omni.models.minicpm_o.config import (
     MiniCPMOPipelineConfig,
     MiniCPMOSpeechPipelineConfig,
@@ -29,6 +31,14 @@ from sglang_omni.scheduling.stage_kv_budget import (
     stage_kv_cache_budget,
 )
 from sglang_omni.utils import cpu as cpu_utils
+from tests.unit_test.fixtures.minicpm_o_flow import (
+    PROMPT_TOKENS,
+    WINDOW_TOKENS,
+    prompt_mel,
+    random_token_ids,
+    speaker_embedding,
+    tiny_token2wav,
+)
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -271,26 +281,23 @@ def test_code2wav_takes_the_cpu_only_under_the_cpu_engine(
         )
 
 
-def test_a_streamed_chunk_is_decoded_in_the_vocoder_dtype() -> None:
-    seen: list[torch.dtype] = []
-
-    def decode(**kwargs: object) -> None:
-        seen.append(torch.mm(torch.ones(2, 2), torch.ones(2, 2)).dtype)
-        raise Built
-
-    chunk = SimpleNamespace(
-        token_ids=[1],
-        prompt=SimpleNamespace(speaker_embedding=torch.ones(1, 2)),
-        caches=({}, {}),
+def test_a_stream_opens_and_decodes_in_the_vocoder_dtype() -> None:
+    vocoder = tiny_token2wav().to(torch.bfloat16)
+    vocoder.dtype = torch.bfloat16
+    prompt = SpeakerPrompt(
+        prompt_tokens=random_token_ids(PROMPT_TOKENS, 1),
+        prompt_token_lengths=torch.tensor([PROMPT_TOKENS]),
+        speaker_embedding=speaker_embedding(1),
+        prompt_mel=prompt_mel(1),
+    )
+    caches = vocoder.open_stream(prompt)
+    assert caches[0]["estimator_attention_cache"].dtype == torch.bfloat16
+    chunk = StreamChunk(
+        token_ids=random_token_ids(WINDOW_TOKENS, 2)[0].tolist(),
+        prompt=prompt,
+        caches=caches,
         is_last_chunk=False,
     )
-    vocoder = SimpleNamespace(
-        device=torch.device("cpu"),
-        dtype=torch.bfloat16,
-        n_timesteps=5,
-        flow=SimpleNamespace(inference_chunks=decode),
-    )
-    with pytest.raises(Built):
-        Token2Wav.stream_batch(vocoder, [chunk])
+    ((audio, _),) = vocoder.stream_batch([chunk])
 
-    assert seen == [torch.bfloat16]
+    assert audio
