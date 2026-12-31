@@ -64,3 +64,6 @@
 "Connection dropped. Tap Retry." = "연결이 중간에 끊어졌습니다. 다시 시도하세요";
 "Couldn't reach server. Tap Retry." = "서버에 연결할 수 없습니다. 다시 시도하세요";
 "Request timed out. Tap Retry." = "요청 시간이 초과되었습니다. 다시 시도하세요";
+"No speech was heard." = "음성이 감지되지 않았습니다.";
+"Transcription failed." = "받아쓰기에 실패했습니다.";
+"Add the API key in Settings → Language models." = "설정 → 언어 모델에서 API 키를 추가하세요.";

@@ -339,6 +339,7 @@ public final class KeyboardModel: ObservableObject {
         } else {
             lastTyped = 0
         }
+        syncLanguageIfNeeded(now: now, force: true)
         if recoveryText == nil, let pending = channel?.peekPendingInKeyboardResult(now: now) {
             recoveryText = pending.text
             if let pendingNote = pending.note, !pendingNote.isEmpty {
@@ -415,13 +416,14 @@ public final class KeyboardModel: ObservableObject {
         if isVisualAuditLocked { return }
         #endif
         onScreen = true
+        let now = Date()
+        syncLanguageIfNeeded(now: now, force: true)
         if let channel {
             let nextLab = channel.uiLabConfig()
             if uiLab != nextLab { uiLab = nextLab }
             updateRealtimeCapability(channel: channel)
         }
         syncAudioInputSelection(state: channel?.state())
-        let now = Date()
         if now.timeIntervalSince(lastAppearedWriteAt) >= 0.25 {
             lastAppearedWriteAt = now
             try? channel?.keyboardAppeared(at: now)
@@ -857,8 +859,9 @@ public final class KeyboardModel: ObservableObject {
                     if trimmed.isEmpty {
                         self.channel?.clearPendingInKeyboardResult()
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.empty")
-                        self.inKeyboardError = "No speech was heard."
-                        self.show(.failed("No speech was heard."))
+                        let emptyMessage = Self.friendlyFailureMessage(for: "No speech was heard.", language: self.language)
+                        self.inKeyboardError = emptyMessage
+                        self.show(.failed(emptyMessage))
                     } else if wasPolishDegraded {
                         // Never auto-insert unpolished raw text; stash it so the user can retry Re-polish repeatedly or tap Insert Raw.
                         self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.polish_degraded", detail: "chars=\(trimmed.count)")
@@ -1020,8 +1023,9 @@ public final class KeyboardModel: ObservableObject {
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
                         self.channel?.clearPendingInKeyboardResult()
-                        self.inKeyboardError = "No speech was heard."
-                        self.show(.failed("No speech was heard."))
+                        let emptyMessage = Self.friendlyFailureMessage(for: "No speech was heard.", language: self.language)
+                        self.inKeyboardError = emptyMessage
+                        self.show(.failed(emptyMessage))
                     } else if wasPolishDegraded {
                         self.inKeyboardError = nil
                         self.persistRecovery(trimmed, documentID: nil, note: nil, polishFailed: true)
@@ -1415,8 +1419,8 @@ public final class KeyboardModel: ObservableObject {
         }
     }
 
-    /// Maps raw transport/proxy exceptions into concise localized copy for the
-    /// keyboard surface while diagnostics keep the verbatim upstream string.
+    /// Maps raw transport/proxy exceptions and pipeline error strings into concise
+    /// localized copy for the keyboard surface while diagnostics keep the verbatim string.
     public static func friendlyFailureMessage(for raw: String, language: String) -> String {
         let lower = raw.lowercased()
         let droppedMarkers = [
@@ -1442,6 +1446,7 @@ public final class KeyboardModel: ObservableObject {
         let timeoutMarkers = [
             "the request timed out",
             "request timed out",
+            "timed out",
             "etimedout",
             "socket timeout",
             "gateway timeout",
@@ -1450,7 +1455,66 @@ public final class KeyboardModel: ObservableObject {
         if timeoutMarkers.contains(where: { lower.contains($0) }) {
             return K("Request timed out. Tap Retry.", language: language)
         }
+        let noSpeechMarkers = [
+            "no speech was heard",
+            "no speech detected",
+            "no voice detected",
+            "speech not detected",
+            "no valid audio",
+            "no valid fragment",
+            "empty audio",
+            "empty transcript",
+        ]
+        if noSpeechMarkers.contains(where: { lower.contains($0) }) {
+            return K("No speech was heard.", language: language)
+        }
+        let noisyMarkers = [
+            "too noisy here",
+            "open voxt for noise cancel",
+        ]
+        if noisyMarkers.contains(where: { lower.contains($0) }) {
+            return K("Too noisy — open Voxt for noise cancel", language: language)
+        }
+        let missingKeyMarkers = [
+            "missing language model api key",
+            "missing api key",
+            "api key is missing",
+        ]
+        if missingKeyMarkers.contains(where: { lower.contains($0) }) {
+            return K("Add the API key in Settings → Language models.", language: language)
+        }
+        let genericFailureMarkers = [
+            "transcription failed",
+            "in-keyboard capture is not configured",
+            "invalid speech service endpoint",
+            "speech service error",
+        ]
+        if genericFailureMarkers.contains(where: { lower.contains($0) }) {
+            return K("Transcription failed.", language: language)
+        }
         return raw
+    }
+
+    /// Formats a failure alert with an optional localized "Your recording is saved." suffix
+    /// using one single language source and natural CJK/Latin punctuation spacing.
+    public static func formattedSavedAlert(_ alert: String, saved: Bool, language: String) -> String {
+        let localized = friendlyFailureMessage(for: alert, language: language)
+        guard saved else { return localized }
+        let suffix = K("Your recording is saved.", language: language)
+        if let last = localized.last, "。！？".contains(last) {
+            return localized + suffix
+        }
+        return localized + " " + suffix
+    }
+
+    private func syncLanguageIfNeeded(now: Date, force: Bool) {
+        guard let channel else { return }
+        guard force || now.timeIntervalSince(lastLanguageCheck) >= Self.languageRefreshInterval else { return }
+        lastLanguageCheck = now
+        guard let synced = channel.resolvedLanguage() else { return }
+        if language != synced {
+            language = synced
+        }
     }
 
     /// Opens the Voxt app when no session is alive; otherwise refreshes state
@@ -1697,8 +1761,9 @@ public final class KeyboardModel: ObservableObject {
                 let stoppedNote = Self.dismissStoppedNote(language: self.language)
                 if trimmed.isEmpty {
                     self.channel?.appendKeyboardDiagnostic(event: "kb.webkit.interrupted_empty")
-                    self.inKeyboardError = "No speech was heard."
-                    self.show(.failed("No speech was heard."))
+                    let emptyMessage = Self.friendlyFailureMessage(for: "No speech was heard.", language: self.language)
+                    self.inKeyboardError = emptyMessage
+                    self.show(.failed(emptyMessage))
                 } else if self.onScreen && self.input.isReadyForInput {
                     let sameField = originalDocumentID == nil
                         || self.input.documentIdentifier?.uuidString == originalDocumentID
@@ -2248,11 +2313,12 @@ public final class KeyboardModel: ObservableObject {
             return
         }
         let now = Date()
+        syncLanguageIfNeeded(now: now, force: checkLanguage)
         if usingInKeyboardBackend {
             return
         }
         if let err = inKeyboardError {
-            show(.failed(err))
+            show(.failed(Self.friendlyFailureMessage(for: err, language: language)))
             return
         }
         if let backend = inKeyboardBackend, !backend.isAvailable {
@@ -2285,12 +2351,8 @@ public final class KeyboardModel: ObservableObject {
         let phase = state?.phase
         let phaseChanged = phase != lastPhase
         lastPhase = phase
-        if checkLanguage || phaseChanged || now.timeIntervalSince(lastLanguageCheck) >= Self.languageRefreshInterval {
-            lastLanguageCheck = now
-            let preferredLanguage = channel.language()
-            if language != preferredLanguage {
-                language = preferredLanguage
-            }
+        if phaseChanged {
+            syncLanguageIfNeeded(now: now, force: true)
         }
         let waiting = state.map { $0.phase == .processing && $0.isAlive(at: now) ? $0.message : "" } ?? ""
         if waitingMessage != waiting { waitingMessage = waiting }

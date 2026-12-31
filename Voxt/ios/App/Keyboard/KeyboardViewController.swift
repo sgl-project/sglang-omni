@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 import VoxtBridge
@@ -20,6 +21,7 @@ final class KeyboardViewController: UIInputViewController {
     private var lastReturnKeyProminent = false
     private var deferredPrewarmTask: Task<Void, Never>?
     private var hostLifecycleObservers: [NSObjectProtocol] = []
+    private var languageObserver: AnyCancellable?
     fileprivate private(set) var isKeyboardVisible = false
 
     override func loadView() {
@@ -41,6 +43,7 @@ final class KeyboardViewController: UIInputViewController {
             inKeyboardBackend: backend
         )
         self.model = model
+        observeLanguage(on: model)
 
         let returnKey = resolvedReturnKey()
         lastReturnKeyTitle = returnKey.title
@@ -167,6 +170,9 @@ final class KeyboardViewController: UIInputViewController {
                 openApp: { [weak self] in self?.openApp($0) },
                 inKeyboardBackend: backend
             )
+            if let model {
+                observeLanguage(on: model)
+            }
             modelReplaced = true
         }
         guard let model else { return }
@@ -196,6 +202,15 @@ final class KeyboardViewController: UIInputViewController {
                 return button
             }
         )
+    }
+
+    private func observeLanguage(on model: KeyboardModel) {
+        languageObserver = model.$language
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] _ in
+                self?.refreshHostView(force: false)
+            }
     }
 
     private func resolvedReturnKey() -> (title: String?, prominent: Bool) {
