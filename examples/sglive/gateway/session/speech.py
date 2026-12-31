@@ -11,7 +11,7 @@ import time
 import wave
 from array import array
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -25,7 +25,7 @@ from gateway.executor.executor import (
     ScreenPrefill,
 )
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import is_own_server, model_call, start_turn
+from gateway.executor.requests import TURN, is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
 from gateway.router import is_dictating
 from gateway.session.failures import unheard_sentence
@@ -792,7 +792,7 @@ class Speech:
             camera=camera,
             native_listen=True,
         )
-        screen.listen_id = int(part.begun * 1e9)
+        screen.listen_id = int((part.listen_started_at or part.begun) * 1e9)
         part.listen_mode = "prefill"
         part.listen_screen = screen
         part.listen_lease = (camera.page, camera.page.screen_stream.generation)
@@ -831,6 +831,23 @@ class Speech:
         if self.screen:
             self.screen.close()
             self.screen = None
+
+    def listen_status(self, page, at: float) -> tuple[bool | None, bool | None]:
+        """Report only evidence already confirmed at the requested instant."""
+        if page is None or not hasattr(type(page), "listen_evidence"):
+            return None, None
+        evidence, known = page.listen_evidence(at)
+        if not known:
+            return None, None
+        if evidence is None:
+            return False, False
+        valid = 0 <= at - evidence.confirmed_at <= LISTEN_STREAM_FRESHNESS_S
+        stable = (
+            valid
+            and evidence.acquired_at is not None
+            and evidence.confirmed_at - evidence.acquired_at >= LISTEN_STABLE_DWELL_S
+        )
+        return valid, stable
 
     async def prefill_native(self, part: Heard, screen: ScreenPrefill) -> None:
         previous = None
@@ -1277,6 +1294,11 @@ class Speech:
                 pass
             starting = not self.speech
             if starting:
+                onset = time.monotonic()
+                onset_status = (None, None)
+                if MACOS and self.listen_prefill_requested() and not before:
+                    page = self.tabs.page if self.tabs and self.tabs.pages else None
+                    onset_status = self.listen_status(page, onset)
                 potential = None
                 native_idle = self.native_listen_idle() if MACOS else False
                 start_turn(self.broadcast, None)
@@ -1359,6 +1381,7 @@ class Speech:
                         elif lead and not before:
                             continued.release_listen()
                     elif native_idle:
+                        self.hearing.listen_started_at = onset
                         if self.listen_ahead:
                             self.listen_ahead.reset()
                         if self.partials:
@@ -1376,50 +1399,38 @@ class Speech:
                     self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
                 if MACOS and not continued and self.listen_prefill_requested():
                     part = self.hearing
-                    part.listen_started_at = part.begun
-                    stream = (
-                        part.listen_lease[0].screen_stream
-                        if part.listen_lease
-                        else None
+                    part.listen_started_at = onset
+                    lease_page = part.listen_lease[0] if part.listen_lease else None
+                    lease_status = (
+                        self.listen_status(lease_page, time.monotonic())
+                        if lease_page is not None
+                        else (False, False)
                     )
-                    output = getattr(stream, "output", None)
-                    frame = getattr(output, "latest", None)
-                    acquired = getattr(frame, "acquired_at", None)
-                    idle = getattr(output, "latest_idle_at", None)
-                    confirmed = (
-                        max(acquired, idle)
-                        if isinstance(acquired, (int, float))
-                        and isinstance(idle, (int, float))
-                        else acquired
-                    )
-                    valid = (
-                        (
-                            isinstance(acquired, (int, float))
-                            and isinstance(confirmed, (int, float))
-                            and getattr(stream, "stream_generation", None)
-                            == part.listen_lease[1]
-                            and 0 <= part.begun - confirmed <= LISTEN_STREAM_FRESHNESS_S
-                        )
-                        if stream is not None
-                        else False
-                    )
-                    stable = valid and part.begun - acquired >= LISTEN_STABLE_DWELL_S
                     await self.broadcast(
                         {
                             "type": "draft_timing",
                             "origin": "listen_prefill",
                             "state": "listen_started",
-                            "listen_id": int(part.begun * 1e9),
-                            "eligible": bool(self.listen_prefill and native_idle),
+                            "listen_id": int(onset * 1e9),
+                            "onset_monotonic_ns": int(onset * 1e9),
+                            "turn": TURN.get().id if TURN.get() else None,
+                            "eligible": part.listen_mode == "prefill",
                             "mode": part.listen_mode,
-                            "valid_stream_at_onset": (
-                                valid if stream is not None else None
-                            ),
-                            "stable_screen_at_onset": (
-                                stable if stream is not None else None
-                            ),
+                            "valid_stream_at_onset": onset_status[0],
+                            "stable_screen_at_onset": onset_status[1],
+                            "valid_stream_at_lease": lease_status[0],
+                            "stable_screen_at_lease": lease_status[1],
                         }
                     )
+                if MACOS and self.hearing.listen_started_at is not None:
+                    turn = TURN.get()
+                    if turn is not None:
+                        TURN.set(
+                            replace(
+                                turn,
+                                listen_id=int(self.hearing.listen_started_at * 1e9),
+                            )
+                        )
                 # Note (Jiaxin Deng): a word starts quieter than its loudest part; without the chunks just before it,
                 # "停" lost its t and was heard as "赢".
                 leading_audio = self.held_audio or list(self.preroll)

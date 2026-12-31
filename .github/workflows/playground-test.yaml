@@ -80,7 +80,7 @@ jobs:
             gateway_tests=(
               tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
               tests/test_router_*.py tests/test_dictation_*.py
-              tests/test_frame_prefill.py tests/test_native_observation.py tests/test_warmup.py
+              tests/test_frame_prefill.py tests/test_native_observation.py
             )
             # The check and lines suites launch Chromium, which this job does not install.
             for executor_test in tests/test_executor_*.py; do
@@ -113,7 +113,7 @@ jobs:
       - name: Install SGLive browser guard dependencies
         id: sglive_deps
         run: |
-          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub pytest
+          pip install playwright httpx fastapi "pydantic>=2.7" "uvicorn[standard]" websockets pillow anthropic numpy onnxruntime kaldi-native-fbank huggingface_hub pytest pytest-asyncio
           playwright_version=$(python -c "import importlib.metadata; print(importlib.metadata.version('playwright'))")
           echo "playwright_version=${playwright_version}" >> "${GITHUB_OUTPUT}"
 

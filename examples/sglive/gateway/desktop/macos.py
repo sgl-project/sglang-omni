@@ -812,6 +812,15 @@ class DesktopPage:
                 )
             )
 
+    def listen_evidence(self, at: float) -> tuple[StreamEvidence | None, bool]:
+        """Use the last known target without querying the foreground or accessibility."""
+        if self.last_look is None:
+            return None, False
+        target = self.last_look[0]
+        return self.screen_stream.evidence_at(
+            (target.display_id, target.display, target.image_size), at
+        )
+
     def foreground(self) -> Target:
         generation = self.monitor.generation
         app = front_app()

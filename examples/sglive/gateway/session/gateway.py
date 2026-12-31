@@ -712,11 +712,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         )
         await self.broadcast(self.models_event())
 
-    async def model_answered(
-        self, name: str, is_warm: bool = False, *, successful: bool = False
-    ) -> None:
+    async def model_answered(self, name: str, is_warm: bool = False) -> None:
         """A model that was loading replied to a request or, with is_warm, to warm-up, or warm-up could not reach it."""
-        if name == "executor" and (is_warm or successful):
+        if name == "executor" and is_warm:
             self.vision_answered.set()
         if is_warm:
             self.ready_models = tuple(

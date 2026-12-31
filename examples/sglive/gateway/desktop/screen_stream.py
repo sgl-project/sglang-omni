@@ -130,6 +130,47 @@ class ScreenStream:
         with self.condition:
             self.condition.notify_all()
 
+    def evidence_at(
+        self, target_key: tuple, at: float
+    ) -> tuple[StreamEvidence | None, bool]:
+        """Snapshot existing metadata without waiting for capture or callbacks.
+
+        The boolean distinguishes a known absence from an unavailable snapshot.
+        """
+        if not self.lock.acquire(blocking=False):
+            return None, False
+        try:
+            if not self.condition.acquire(blocking=False):
+                return None, False
+            try:
+                generation = self.generation
+                output, key = self.output, self.key
+                if output is None or self.stream_generation != generation:
+                    return None, True
+                if key is None or key[:3] != target_key:
+                    return None, True
+                frame = output.latest
+                idle = output.latest_idle_at
+                if frame is None:
+                    return None, True
+                acquired = frame.acquired_at
+                confirmed = max(acquired, idle) if idle is not None else acquired
+                # A callback after the requested instant cannot establish its earlier state.
+                if acquired > at or confirmed > at or generation != self.generation:
+                    return None, False
+                return (
+                    StreamEvidence(
+                        (generation, key, self.starts, output.discontinuities),
+                        confirmed,
+                        acquired,
+                    ),
+                    True,
+                )
+            finally:
+                self.condition.release()
+        finally:
+            self.lock.release()
+
     def configuration_for(self, key: tuple, generation: int, deadline: float):
         if not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
             raise TimeoutError("Capture busy")
@@ -271,7 +312,9 @@ class ScreenStream:
                     confirmed_at = max(confirmed_at, output.latest_idle_at)
                 evidence = (
                     StreamEvidence(
-                        (generation, key, self.starts, discontinuities), confirmed_at
+                        (generation, key, self.starts, discontinuities),
+                        confirmed_at,
+                        frame.acquired_at,
                     )
                     if output.latest is frame
                     else None

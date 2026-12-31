@@ -371,6 +371,7 @@ class FramePrefill:
                             "origin": origin,
                             "state": "listen_submitted",
                             "listen_id": self.listen_id,
+                            "model_call_id": call_id,
                             "submitted_monotonic_ns": time.monotonic_ns(),
                         }
                     )

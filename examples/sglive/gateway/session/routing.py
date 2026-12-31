@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import anthropic
 import httpx
@@ -25,6 +25,7 @@ from gateway.executor.checks import SpeechChanged, SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, Ignored
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import (
+    TURN,
     executor_headers,
     model_call,
     request_options_kwargs,
@@ -569,7 +570,8 @@ class Routing:
         async def owned_emit(event: dict) -> None:
             # A reply can end the task, be declined or only say something, without an action.
             if vision and event["type"] in REPLY_EVENTS:
-                await self.model_answered("executor", successful=True)
+                self.vision_answered.set()
+                await self.model_answered("executor")
             else:
                 pass
             if event["type"] == "assistant_message":
@@ -604,7 +606,8 @@ class Routing:
 
         async def ask(question: str) -> str:
             if vision:
-                await self.model_answered("executor", successful=True)
+                self.vision_answered.set()
+                await self.model_answered("executor")
             else:
                 pass
             return await self.ask_user(question, executor)
@@ -832,6 +835,9 @@ class Routing:
             start_turn(self.broadcast, request_id)
         else:
             pass
+        turn = TURN.get()
+        if turn is not None and heard and heard.listen_started_at is not None:
+            TURN.set(replace(turn, listen_id=int(heard.listen_started_at * 1e9)))
         VOICE.set([])
         is_recognizing = isinstance(utterance, bytes)
         # Beside the recognizer, which takes longer. A sound that leads with an earlier one can hold two voices.
@@ -1903,6 +1909,9 @@ class Routing:
                 )
 
                 async def speculate(heard: str = text) -> object:
+                    turn = TURN.get()
+                    if turn is not None and turn.listen_id is not None:
+                        TURN.set(replace(turn, role="speculative"))
                     if polishing:
                         words = await polishing
                         return await executor.run(
@@ -2625,6 +2634,19 @@ class Routing:
                         executor.stopped.set()
                         run.cancel()
                     await asyncio.gather(run, return_exceptions=True)
+                if speculation is not None:
+                    turn = TURN.get()
+                    if turn is not None and turn.listen_id is not None:
+                        await self.broadcast(
+                            {
+                                "type": "draft_timing",
+                                "origin": "listen_prefill",
+                                "state": "speculative_decision",
+                                "listen_id": turn.listen_id,
+                                "turn": turn.id,
+                                "decision": speculation.outcome,
+                            }
+                        )
 
     def may_stand_alone(self, listen_mode: str | None = None) -> bool:
         """Whether the router's word counts on whether the next request needs the earlier ones; otherwise it is given them."""

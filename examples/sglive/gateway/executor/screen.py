@@ -28,6 +28,7 @@ NormalizedRegion = tuple[float, float, float, float]
 class StreamEvidence:
     identity: tuple
     confirmed_at: float
+    acquired_at: float | None = None
 
 
 class VisualChange(Enum):

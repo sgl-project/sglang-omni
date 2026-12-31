@@ -3,6 +3,7 @@
 import asyncio
 import io
 import sys
+import threading
 import time
 import weakref
 from types import SimpleNamespace
@@ -20,6 +21,45 @@ from PIL import Image
 native_only = pytest.mark.skipif(
     sys.platform != "darwin", reason="PyObjC capture adapter"
 )
+
+
+@native_only
+def test_listen_evidence_uses_only_confirmed_metadata():
+    from gateway.desktop.screen_stream import ScreenStream
+    from gateway.session.speech import Speech
+
+    stream = ScreenStream.__new__(ScreenStream)
+    stream.lock = threading.Lock()
+    stream.condition = threading.Condition()
+    stream.generation = stream.stream_generation = 1
+    stream.starts = 1
+    key = (1, (0, 0, 100, 100), (100, 100))
+    stream.key = (*key, ())
+    output = SimpleNamespace(
+        latest=SimpleNamespace(acquired_at=10.0),
+        latest_idle_at=10.5,
+        discontinuities=0,
+    )
+    stream.output = output
+
+    class Page:
+        def listen_evidence(self, at):
+            return stream.evidence_at(key, at)
+
+    assert Speech.listen_status(None, Page(), 10.5) == (True, True)
+    # A later idle callback cannot prove stability at an earlier onset.
+    assert Speech.listen_status(None, Page(), 10.1) == (None, None)
+    output.latest = SimpleNamespace(acquired_at=10.6)
+    output.latest_idle_at = None
+    assert Speech.listen_status(None, Page(), 10.5) == (None, None)
+    assert Speech.listen_status(None, Page(), 10.6) == (True, False)
+    stream.lock.acquire()
+    try:
+        assert Speech.listen_status(None, Page(), 10.6) == (None, None)
+    finally:
+        stream.lock.release()
+    stream.generation = 2
+    assert Speech.listen_status(None, Page(), 10.6) == (False, False)
 
 
 @native_only
@@ -769,6 +809,14 @@ def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode, continua
                     session.pending_text = None
                     await session.on_mic(bytes([208, 7]) * 2048)
                 assert session.hearing is not previous
+                assert session.hearing.listen_started_at == previous.listen_started_at
+                starts = [
+                    call.args[0]
+                    for call in session.broadcast.await_args_list
+                    if call.args[0].get("state") == "listen_started"
+                ]
+                assert len(starts) == 1
+                assert starts[0]["listen_id"] == int(previous.listen_started_at * 1e9)
                 assert session.hearing.listen_mode == "ahead"
                 start_utterance.assert_called_once()
                 assert session.partials.heard_s == 0.0
@@ -1217,10 +1265,10 @@ def test_listen_capability_recovers_once_after_vision_answers(monkeypatch):
             await session.model_answered("executor")
             await asyncio.sleep(0)
             assert probe.await_count == 1
-            await session.model_answered("executor", successful=True)
+            await session.model_answered("executor", is_warm=True)
             await asyncio.wait_for(discovery, 1)
             assert session.listen_prefill and probe.await_count == 2
-            await session.model_answered("executor", successful=True)
+            await session.model_answered("executor", is_warm=True)
             assert probe.await_count == 2
         finally:
             discovery.cancel()
