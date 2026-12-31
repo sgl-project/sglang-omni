@@ -34,7 +34,7 @@ async def browsing(
 ):
     """run(turn, ...) runs one request; a turn is the model's line, or a coroutine function that returns it."""
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, system: str = ""):
         turn = next(self.lines, "done ok")
         yield (turn if isinstance(turn, str) else await turn()) + "\n"
 
@@ -77,6 +77,43 @@ def test_the_model_can_use_a_window_that_a_click_opened(
             await run("click 750 688 OK")
             assert await tabs.titles() == ["answered", "second"]
             assert await tabs.page.title() == "answered"
+
+    asyncio.run(scenario())
+
+
+def test_a_window_ready_during_the_last_wait_is_in_the_partial_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step limit left the model looking at the opener after the result window loaded."""
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 2)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            opener = tabs.page
+            await opener.evaluate(
+                """() => {
+                    document.querySelector("button").onclick = async () => {
+                        await new Promise(resolve => window.ready = resolve);
+                        show();
+                    };
+                }"""
+            )
+            seen = []
+
+            async def wait() -> str:
+                async with opener.context.expect_page():
+                    await opener.evaluate("ready()")
+                while not tabs.opened:
+                    await asyncio.sleep(0.01)
+                return "wait"
+
+            async def summarize() -> str:
+                seen.append(await tabs.page.title())
+                return "The result window opened."
+
+            await run("click 250 125 Open", wait, summarize)
+            assert seen == ["popup"]
 
     asyncio.run(scenario())
 
@@ -255,6 +292,42 @@ def test_the_client_sees_the_opener_once_the_window_closed(
     asyncio.run(scenario())
 
 
+def test_router_tracks_popups_followed_while_reading_titles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The router marked a closed popup active when the executor renumbered the remaining tabs."""
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, _):
+            opener = tabs.page
+            await tabs.pages.pop().close()
+            gateway = Gateway()
+            gateway.tabs = tabs
+            try:
+                for title, expected in (
+                    ("details", "Tabs: [1] opener  [2] details (active)"),
+                    ("report", "Tabs: [1] opener  [2] details  [3] report (active)"),
+                ):
+                    async with opener.expect_popup() as opening:
+                        await opener.evaluate("show()")
+                    popup = await opening.value
+                    await popup.evaluate("title => document.title = title", title)
+                    async with asyncio.timeout(5):
+                        while popup not in tabs.opened:
+                            await asyncio.sleep(0)
+                    asyncio.get_running_loop().call_soon(tabs.follow)
+                    assert await gateway.screen_for_router() == expected
+                await tabs.pages[1].close()
+                asyncio.get_running_loop().call_soon(tabs.follow)
+                assert await gateway.screen_for_router() == (
+                    "Tabs: [1] opener  [2] report (active)"
+                )
+            finally:
+                await gateway.http.aclose()
+
+    asyncio.run(scenario())
+
+
 def test_a_new_tab_can_replace_the_last_closed_tab(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -297,7 +370,7 @@ def test_closing_a_startup_tab_renumbers_the_remaining_pages(
             await second.set_content(
                 """<button style="position:absolute;inset:0" onclick="document.title='read'">Read</button>"""
             )
-            await run("tab 2", "click 500 500 Read")
+            await run("note Read is on tab 2\ntab 2", "click 500 500 Read")
             assert await second.title() == "read"
 
     asyncio.run(scenario())

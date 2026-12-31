@@ -29,6 +29,8 @@ from gateway.desktop.macos_app_lookup import (
     find_app_by_display_name,
 )
 from gateway.desktop.macos_input import (
+    FAST_HOLD_S,
+    FAST_HOVER_S,
     NATIVE_DISPATCH,
     InputMonitor,
     click,
@@ -67,7 +69,7 @@ from gateway.executor.actions import (
     shortcut_tokens,
 )
 from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
-from gateway.executor.checks import Unanswered
+from gateway.executor.checks import Unanswered, is_bar_field
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
@@ -1090,6 +1092,9 @@ class DesktopPage:
     def is_text_field(self, element: AX.AXUIElementRef | None) -> bool:
         return ax.is_text_field(element)
 
+    def is_bar_field(self, element: AX.AXUIElementRef | None) -> bool:
+        return is_bar_field(element, ax.attribute)
+
     @staticmethod
     def pointer_location() -> tuple[float, float] | None:
         event = Q.CGEventCreate(None)
@@ -1681,15 +1686,25 @@ class DesktopPage:
             bar.unlock_pointer(pointer_id)
 
     async def settled_hits(
-        self, target: Target, entries: tuple[dict, ...]
+        self,
+        target: Target,
+        entries: tuple[dict, ...],
+        expected: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
-        """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
-        answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
+        """Chromium first guesses what is at a point of a page, often the button around a text, one behind it or the
+        whole page, and answers with the text itself 5-35 ms later. So wait until the answer changes or is the expected
+        one, and longer while it is the whole page, which says nothing about the target.
         """
-        hits = tuple(self.hit(target, entry) for entry in entries)
+        first = hits = tuple(self.hit(target, entry) for entry in entries)
         if has_chromium_pages(target.pid):
-            for _ in range(5):
-                if not any(hit and self.is_page(hit) for hit in hits):
+            for asked in range(5):
+                # Note (Jiaxin Deng): Chrome's own answer came after 8-20 ms, so the same one after 20 ms is not a guess.
+                if not any(hit and self.is_page(hit) for hit in hits) and (
+                    "x" not in entries[0]
+                    or asked == 2
+                    or hits != first
+                    or (expected is not None and self.same_hits(target, expected, hits))
+                ):
                     break
                 await asyncio.sleep(0.01)
                 hits = tuple(self.hit(target, entry) for entry in entries)
@@ -1732,7 +1747,10 @@ class DesktopPage:
         )
 
     async def settled_action_hits(
-        self, target: Target, action: dict
+        self,
+        target: Target,
+        action: dict,
+        expected: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
         if action["action"] == "scroll":
             # Note (Jiaxin Deng): it presses nothing, and a point off the grid fails in act, where the model sees the error.
@@ -1746,7 +1764,13 @@ class DesktopPage:
             if action["action"] == "drag"
             else (action,)
         )
-        return await self.settled_hits(target, hit_actions)
+        # Note (Jiaxin Deng): each end waits by itself, as Chromium can still be guessing at one when the other has settled.
+        hits = []
+        for i, entry in enumerate(hit_actions):
+            hits += await self.settled_hits(
+                target, (entry,), expected and expected[i : i + 1]
+            )
+        return tuple(hits)
 
     async def action_hits(
         self, target: Target, action: dict
@@ -1815,7 +1839,8 @@ class DesktopPage:
                     if kind in ("click", "double_click")
                     else "Action interrupted by user input"
                 )
-            self.check(target)
+            # An app opens over any window.
+            self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
             if (
@@ -1828,7 +1853,7 @@ class DesktopPage:
         async def still_ours() -> None:
             check_target()
             if expected_hits is not None:
-                hits = await self.settled_action_hits(target, action)
+                hits = await self.settled_action_hits(target, action, expected_hits)
                 if not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             if expected_text_focus is not None and not is_typing:
@@ -1893,7 +1918,7 @@ class DesktopPage:
         async def page_is_ours() -> None:
             """Check the browser after the hover, before dispatching the press."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -1941,7 +1966,7 @@ class DesktopPage:
         async def drag_is_ours() -> None:
             """A page can answer after recovering but put a different control under the pointer."""
             page = None
-            if is_chromium(target.pid):
+            if has_chromium_pages(target.pid):
                 page = self.clicked.setdefault(
                     (target.pid, target.window), ClickedPage()
                 )
@@ -2001,7 +2026,7 @@ class DesktopPage:
 
         async def key_page_is_ours(record_press: bool, verb: str) -> ClickedPage | None:
             """Wait until a recently clicked Chromium web page with a known control has reacted."""
-            if not is_chromium(target.pid):
+            if not has_chromium_pages(target.pid):
                 return None
             else:
                 pass
@@ -2276,11 +2301,27 @@ class DesktopPage:
                         # press_listed checked the old place and found the same control here.
                         expected_hits = await self.settled_action_hits(target, action)
                     await still_ours()
+                    fast = (
+                        kind == "click"
+                        and not held
+                        and control is not None
+                        and expected_hits is not None
+                        and bool(expected_hits)
+                        and expected_hits[0] is not None
+                        and control["role"] in ax.SAME_ANYWHERE
+                        and bool(control["name"])
+                        and expected_hits[0][0] == control["element"]
+                    )
                     await click(
                         *target.point(action["x"], action["y"]),
                         double,
                         page_is_ours,
                         modifier_flags(held),
+                        **(
+                            {"hover_s": FAST_HOVER_S, "hold_s": FAST_HOLD_S}
+                            if fast
+                            else {}
+                        ),
                     )
                     execution_method = "pointer"
                     # A click on a listed control or one that adds to a selection does not choose a place to type.
@@ -2299,7 +2340,7 @@ class DesktopPage:
                 end_x, end_y = target.point(action["to_x"], action["to_y"])
                 drag_origin = (
                     drag_control(ax.hit(start_x, start_y))
-                    if is_chromium(target.pid)
+                    if has_chromium_pages(target.pid)
                     else None
                 )
                 check_input()

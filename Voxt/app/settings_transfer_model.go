@@ -174,6 +174,7 @@ func (a *app) transferViewState() *settingsTransferViewState {
 		return nil
 	}
 	s := &settingsTransferViewState{Expanded: x.expanded, Busy: x.busy, Warning: x.warning, Enabled: x.config.Enabled, Status: x.status,
+		LegacyImport: x.legacyPath != "", NeedsPassword: x.needsPassword,
 		RetryStop: x.stopPending, Last: x.last, Folder: x.config.Folder, Mode: transferModeLabel(x.config.Mode), Selected: len(x.config.Sections) > 0}
 	if s.Status == "" {
 		if s.Enabled {

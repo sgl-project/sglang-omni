@@ -128,8 +128,10 @@ void RequireBatchMatchesSerial(const omni_common::Qwen3Decoder &decoder,
     const auto hidden = decoder.Forward(decoder.EmbedTokens(ids), caches);
     auto first_token = mx::argmax(decoder.LastLogits(hidden));
     sequences.push_back({caches, length, first_token});
+    omni_common::RepetitionPenalty repetition_penalty(
+        1.0f, decoder.config().vocab_size);
     decoder.DecodePlain(
-        first_token, caches, 1.0f,
+        first_token, caches, repetition_penalty,
         [&](int token_id) {
           serial_tokens[i].push_back(token_id);
           return serial_tokens[i].size() == rows[i].stop_after_tokens;

@@ -69,7 +69,7 @@ func put(list []settings.Provider, p settings.Provider) []settings.Provider {
 // features that use it (they go back to automatic).
 func Remove(s *settings.Settings, id string) {
 	s.Providers.LLM = slices.DeleteFunc(slices.Clone(s.Providers.LLM), func(p settings.Provider) bool { return p.ID == id })
-	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature} {
+	for _, f := range []*settings.Feature{&s.Features.Transcribe.Feature, &s.Features.Translate.Feature, &s.Features.Rewrite.Feature, &s.Features.Meeting.Feature} {
 		if f.LLM == id {
 			f.LLM = ""
 		}

@@ -155,7 +155,8 @@ class LMInputs(TypedDict, total=False):
     """The model runner's state for one request, or for every unit of one session.
 
     timeline through pending_frames are set when the request is built, and
-    num_samples for an offline request; the runner adds the rest.
+    num_samples for an offline request; silences_agent for each session unit; the
+    runner adds the rest.
     """
 
     timeline: Timeline
@@ -164,6 +165,7 @@ class LMInputs(TypedDict, total=False):
     frames: list[torch.Tensor]
     pending_frames: list[torch.Tensor]
     num_samples: int
+    silences_agent: bool
     decode_feedback: DecodeFeedback
     prefill_forced: torch.Tensor
     audio_generator: torch.Generator

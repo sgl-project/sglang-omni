@@ -19,6 +19,7 @@
 
 namespace ming3_audio {
 namespace {
+using omni_server::FieldOr;
 using omni_server::Json;
 
 constexpr size_t kMaxRequestBodyBytes = 4 * 1024 * 1024;
@@ -33,31 +34,30 @@ Json ErrorBody(int status, const std::string &message) {
             {"code", nullptr}}}};
 }
 
-ChatRequest ParseRequest(const nlohmann::json &request,
-                         const std::string &model_name) {
-  if (request.value("stream", false) ||
-      request.value("temperature", 0.0) != 0.0 ||
-      request.value("modalities", std::vector<std::string>{"text"}) !=
-          std::vector<std::string>{"text"}) {
+ChatRequest ParseRequest(const Json &request, const std::string &model_name) {
+  const std::vector<std::string> text_only{"text"};
+  if (FieldOr(request, "stream", false).get<bool>() ||
+      FieldOr(request, "temperature", 0.0).get<double>() != 0.0 ||
+      FieldOr(request, "modalities", text_only)
+              .get<std::vector<std::string>>() != text_only) {
     throw std::invalid_argument(
         "only non-streaming text output with temperature=0 is supported");
-  } else if (request.contains("model") && request.at("model") != model_name) {
+  } else if (FieldOr(request, "model", model_name) != model_name) {
     throw std::invalid_argument("model does not match the served model");
   } else {
   }
   for (const auto *field :
        {"tools", "tool_choice", "stop", "audio", "audios", "top_p", "top_k",
         "presence_penalty", "frequency_penalty", "response_format"}) {
-    if (request.contains(field)) {
+    if (request.contains(field) && !request.at(field).is_null()) {
       throw std::invalid_argument(std::string(field) + " is not supported");
     } else {
     }
   }
   ChatRequest result;
-  const auto &limit =
-      request.contains("max_completion_tokens")
-          ? request.at("max_completion_tokens")
-          : request.value("max_tokens", nlohmann::json(result.max_new_tokens));
+  const Json limit =
+      FieldOr(request, "max_completion_tokens",
+              FieldOr(request, "max_tokens", result.max_new_tokens));
   if (!limit.is_number_integer() || limit < 1) {
     throw std::invalid_argument("max_tokens must be a positive integer");
   } else if (limit > std::numeric_limits<int>::max()) {
@@ -169,7 +169,7 @@ int Ming3AudioService::Handle(mg_connection *connection) {
   };
   try {
     const auto request =
-        prepare_(ParseRequest(nlohmann::json::parse(*body), model_name_));
+        prepare_(ParseRequest(Json::parse(*body), model_name_));
     std::unique_lock lock(inference_, std::try_to_lock);
     if (!lock.owns_lock()) {
       return fail(429, "model busy");
@@ -219,7 +219,7 @@ int Ming3AudioService::Handle(mg_connection *connection) {
             result.prompt_tokens + result.completion_tokens}}}});
   } catch (const Cancelled &) {
     return fail(503, "generation cancelled");
-  } catch (const nlohmann::json::exception &) {
+  } catch (const Json::exception &) {
     return fail(400, "invalid JSON, missing field or incorrect field type");
   } catch (const std::invalid_argument &error) {
     return fail(400, error.what());

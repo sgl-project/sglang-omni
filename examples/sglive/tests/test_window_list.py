@@ -138,3 +138,32 @@ def test_the_list_needs_no_read_of_its_own(monkeypatch: pytest.MonkeyPatch) -> N
     assert "TextEdit: 100 100 600 900 (active)\nNotes:" in text
     assert text.endswith("no window on screen: Mail")
     read.assert_called_once_with()
+
+
+SAVE = {"role": "button", "name": "Save"}
+NO_CONTROLS = "Controls:\nnone here; write click X Y NAME\n"
+
+
+@pytest.mark.parametrize(
+    "model, desktop, client, controls, expected",
+    [
+        ("deepseek-test", True, False, [], NO_CONTROLS),
+        ("deepseek-test", True, False, [SAVE], "#1 button Save\n"),
+        ("deepseek-test", True, True, [], ""),
+        ("deepseek-test", False, False, [], ""),
+        ("anthropic/claude-sonnet-5-5", True, False, [], ""),
+    ],
+)
+def test_a_kept_screen_without_controls_says_so(
+    model: str, desktop: bool, client: bool, controls: list[dict], expected: str
+) -> None:
+    agent = Executor("", model, Tabs([ScriptedMac("Notes")]), AsyncMock(), AsyncMock())
+    with (
+        patched_all("executor", DESKTOP=desktop, CLIENT=client, MACOS=False),
+        patch.object(agent, "offers", AsyncMock(return_value=("", "", ""))),
+        patch.object(agent, "page_controls", AsyncMock(return_value="")),
+        patch.object(Tabs, "describe_for_executor", AsyncMock(return_value="")),
+    ):
+        text = asyncio.run(agent.step_text("Save it", [], controls=controls))
+    assert expected in text
+    assert ("none here" in text) == expected.startswith("Controls:")
