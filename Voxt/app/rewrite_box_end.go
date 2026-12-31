@@ -31,7 +31,7 @@ func (a *app) boxEnded(s session.Snapshot) (quiet bool) {
 	a.box.sayMore = false
 	switch {
 	case s.Held:
-		a.box.held, a.box.shown = s.Raw, true
+		a.box.held, a.box.shown, a.box.quiet = s.Raw, true, s.Raw == ""
 		if s.Selection != "" {
 			a.box.selection = s.Selection
 		}

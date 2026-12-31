@@ -100,7 +100,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		req.SpeechWait = n.text
 	}
 	focused := a.askFocused(req.Target)
-	inAsk := focused && req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
+	inAsk := req.Composer || focused && req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
 	if req.Try && (a.sess.State.Live() || a.bgID != "") {
 		return "", nil
 	}

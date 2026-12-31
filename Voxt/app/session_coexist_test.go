@@ -196,9 +196,14 @@ func TestSinglePanelSeveralDetachedAnswers(t *testing.T) {
 	}, keys)
 	a.pump("first request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	first := a.sess.ID
+	// While its card shows, Rewrite asks in it: a dictation puts it away.
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	tap(a, "transcribe/0", textEditApp)
+	a.pump("the dictation ends", func() bool { return a.sess.State.Ended() })
+	dictation := a.sess.ID
 	tr.setText("second question")
 	tap(a, "rewrite/0", textEditApp)
-	a.pump("second recording", func() bool { return a.sess.ID != first && a.sess.State == session.Recording })
+	a.pump("second recording", func() bool { return a.sess.ID != dictation && a.sess.State == session.Recording })
 	a.pump("second recording audio", func() bool { return len(a.sess.Levels) >= 5 })
 	a.boxSend()
 	a.pump("second request", func() bool { return a.sess.State == session.Composing && a.sess.Card })
@@ -210,7 +215,7 @@ func TestSinglePanelSeveralDetachedAnswers(t *testing.T) {
 		t.Fatalf("two detached answers: %v, mode %s, box %v", a.detachedAnswers, a.ov.mode, a.box.open)
 	}
 	a.pump("both answers finished", func() bool { return len(a.detachedAnswers) == 0 })
-	if a.ov.mode != ovRecording || a.answer.open || a.box.open || len(a.history()) != 2 {
+	if a.ov.mode != ovRecording || a.answer.open || a.box.open || len(a.history()) != 3 {
 		t.Fatalf("background completion replaced the recording: %s, history %d", a.ov.mode, len(a.history()))
 	}
 }

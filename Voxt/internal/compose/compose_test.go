@@ -364,6 +364,12 @@ func TestBuildErrors(t *testing.T) {
 	if _, err := Build(Input{Task: Translate, Text: "x"}); !errors.Is(err, ErrInput) {
 		t.Errorf("target: %v", err)
 	}
+	if _, err := Build(Input{Task: Rewrite, Text: "x"}); !errors.Is(err, ErrInput) {
+		t.Errorf("instruction: %v", err)
+	}
+	if out, err := Build(Input{Task: Rewrite, Pictures: true}); err != nil || out.User != "<instruction>\n\n</instruction>" {
+		t.Errorf("pictures alone: %q, %v", out.User, err)
+	}
 }
 
 func TestLayersOfTheTasks(t *testing.T) {

@@ -61,11 +61,11 @@ func (a *app) boxMicOff() {
 	}
 }
 
-// boxCanInterrupt says whether text for the next turn waits while the
+// boxCanInterrupt says whether text or a picture for the next turn waits while the
 // answer to the last one is written.
 func (a *app) boxCanInterrupt() bool {
-	return a.boxSent() && a.box.typedFollowUp && !a.box.interrupting &&
-		a.boxNextInstruction() != ""
+	return a.boxSent() && !a.box.interrupting &&
+		(a.box.typedFollowUp && a.boxNextInstruction() != "" || len(a.box.next.images) > 0)
 }
 
 // boxInterrupt sends the text typed while an answer is written: the answer
@@ -79,15 +79,18 @@ func (a *app) boxInterrupt() bool {
 	return true
 }
 
-// boxAskNext is the Rewrite shortcut in the card while an answer is written:
-// it records the next instruction and the answer goes on. Pressed again,
+// boxAskNext is the Rewrite shortcut, in any app, while the card's answer is
+// written: it records the next instruction and the answer goes on. Pressed again,
 // the recording ends (boxAskHeard).
 func (a *app) boxAskNext(target proto.App, hold string) bool {
-	if !a.boxSent() || a.sess.ID == a.boxDictationID || !a.askFocused(target) {
+	if !a.boxSent() || a.sess.ID == a.boxDictationID {
 		return false
 	}
-	id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Target: target, HoldBinding: hold})
-	a.boxDictationAsk = id != "" && id == a.boxDictationID
+	id, _ := a.startSessionID(session.StartRequest{Kind: store.KindTranscribe, Target: target, HoldBinding: hold, Composer: true})
+	if a.boxDictationAsk = id != "" && id == a.boxDictationID; a.boxDictationAsk {
+		a.box.raise = true
+		a.boxSync()
+	}
 	return true
 }
 

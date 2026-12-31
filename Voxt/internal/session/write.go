@@ -53,7 +53,7 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 			source, typed = typed, ""
 		}
 		in.Task, in.TaskPrompt, in.Cleanup, in.Instruction, in.Text = compose.Rewrite, f.Prompt, f.Cleanup, raw, source
-		in.Typed = typed
+		in.Typed, in.Pictures = typed, len(r.req.Images) > 0
 		in.Previous = r.req.Previous
 		// Written from an instruction: an answer with a title; a follow-up
 		// answers in plain text, as a conversation does (Voxt's).

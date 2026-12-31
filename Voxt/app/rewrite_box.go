@@ -458,20 +458,21 @@ func (a *app) boxSend() {
 		}
 		return
 	}
-	if a.box.held != "" && !a.sess.State.Live() {
+	pictures := a.boxPicturesOnly()
+	if (a.box.held != "" || pictures) && !a.sess.State.Live() {
 		a.box.instruction, a.box.held = a.box.held, ""
 		if a.boxAnswered() {
 			a.followUp, a.answer.conversation, a.answer.msg = a.answer.id, true, ""
 		}
 	}
-	if a.box.instruction == "" && !a.sess.State.Live() && a.boxAnswered() {
+	if a.box.instruction == "" && !pictures && !a.sess.State.Live() && a.boxAnswered() {
 		// The card holds an answer: what is typed is the follow-up.
 		if typed := strings.TrimSpace(a.boxTextContent()); typed != "" {
 			a.followUpTyped(typed)
 		}
 		return
 	}
-	if a.box.instruction == "" || a.sess.State.Live() {
+	if a.box.instruction == "" && !pictures || a.sess.State.Live() {
 		return
 	}
 	a.boxShare.clearReview()
@@ -486,6 +487,11 @@ func (a *app) boxSend() {
 		a.box.sending, a.box.err, a.box.failed = id, "", false
 		a.boxSync()
 	}
+}
+
+// boxPicturesOnly says whether the box holds pictures and no words to send.
+func (a *app) boxPicturesOnly() bool {
+	return len(a.box.images) > 0 && a.box.instruction == "" && a.boxNextInstruction() == ""
 }
 
 // boxReserve takes a dropped or pasted picture's number: the send

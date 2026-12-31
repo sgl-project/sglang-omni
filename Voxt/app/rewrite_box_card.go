@@ -141,7 +141,7 @@ func boxQuoteView(c *ui.Context, key string, segment boxTextSegment, font string
 // its main control).
 func boxWordButton(c *ui.Context, key, label string) bool {
 	k := tok(c.Theme())
-	button := ui.ButtonBase(c.Key(key)).Height(18).Label(label)
+	button := ui.ButtonBase(c.Key(key)).KeepFocus().Height(18).Label(label)
 	color := k.Text70
 	if button.Hovered() {
 		color = k.Ink(1)
@@ -268,7 +268,7 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 			boxTextEditor(c, -1, &local.text, state, actions, local)
 		})
 		boxHeard(c, state, actions, local)
-		ui.Row(c.Key("box-footer")).Height(layout.CardFootH).Shrink(0).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("box-footer")).KeepFocus().Height(layout.CardFootH).Shrink(0).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
 			writing := boxWriting(state)
 			if !writing {
 				boxAdd(c, actions, local)
@@ -320,7 +320,7 @@ func boxHeard(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAction
 			}
 			if !state.Recording {
 				icon()
-			} else if ui.ButtonBase(c.Key("box-mic-off")).Shrink(0).Label(i18n.T("Turn off the microphone")).Tooltip(i18n.T("Turn off the microphone")).Children(icon).Clicked() {
+			} else if ui.ButtonBase(c.Key("box-mic-off")).KeepFocus().Shrink(0).Label(i18n.T("Turn off the microphone")).Tooltip(i18n.T("Turn off the microphone")).Children(icon).Clicked() {
 				actions.micOff()
 			}
 			words, color := state.VoiceLine, k.Text
@@ -331,8 +331,7 @@ func boxHeard(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAction
 				local.heardScroll.Y = math.MaxFloat32
 			}
 			_, line := c.MeasureText(0, ui.Span{Text: "Ag", Font: state.ReadingFont, Size: layout.CardTextSize})
-			view := ui.Scroll(c.Key("box-heard-scroll")).Grow(1).MinWidth(0).MaxHeight(boxHeardMax*line).Padding(0, boxBarRoom, 0, 0).TrackScroll(&local.heardScroll)
-			boxScrollBar(view, k, &local.heardScroll).Children(func() {
+			ui.Scroll(c.Key("box-heard-scroll")).Grow(1).MinWidth(0).MaxHeight(boxHeardMax*line).Padding(0, boxBarRoom, 0, 0).TrackScroll(&local.heardScroll).ScrollbarShown(k.scrollbar()).Children(func() {
 				readingFont(ui.Text(c, words).FontSize(layout.CardTextSize).TextColor(color).Selectable(), state.ReadingFont)
 			})
 		})
@@ -351,23 +350,6 @@ func boxHeard(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAction
 
 // boxBarRoom is the room a scroll bar takes beside the text.
 const boxBarRoom = 14
-
-// boxScrollBar draws the vertical scroll bar of e, scrolled by s, as the
-// toolkit draws Voxt's others: the same colour, width and place, where it is
-// dragged and clicked. The toolkit shows them under the pointer only, and in
-// this card not at all, while this one shows whenever there is more to read.
-func boxScrollBar(e ui.Element, k *tokens, s *ui.ScrollState) ui.Element {
-	return e.DrawOver(func(p *ui.Painter, r ui.Rect) {
-		if s.MaxY <= .5 {
-			return
-		}
-		const width, edge = 6, 3
-		track := r.H - 4
-		thumb := min(max(track*r.H/(r.H+s.MaxY), 24), track)
-		y := r.Y + 2 + (track-thumb)*min(max(s.Y/s.MaxY, 0), 1)
-		p.Fill(ui.Rect{X: r.X + r.W - width - edge, Y: y, W: width, H: thumb}, k.scrollbar(), width/2)
-	})
-}
 
 // boxAdd is the composer's +: a menu to add pictures, a file or the
 // clipboard.

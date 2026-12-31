@@ -122,7 +122,7 @@ func (a *app) boxViewState() rewriteBoxViewState {
 			state.Text, state.TextSegments = "", nil
 		}
 	}
-	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && strings.TrimSpace(a.boxTextContent()) != "" {
+	if (a.boxAnswered() && box.instruction == "" || a.boxIdle()) && !a.sess.State.Live() && (strings.TrimSpace(a.boxTextContent()) != "" || len(box.images) > 0) {
 		state.CanSend = true // a typed follow-up, or a new session's first instruction
 	}
 	// The microphone asks for the next instruction by voice as the first
@@ -468,7 +468,7 @@ func (a *app) boxSendNow() {
 		return
 	}
 	if typed := strings.TrimSpace(a.boxTextContent()); a.boxIdle() && a.box.held == "" && typed != "" {
-		a.box.instruction, a.box.text, a.box.textSegments = typed, "", nil
+		a.box.instruction, a.box.text, a.box.textSegments, a.box.textSegmentsDirty = typed, "", nil, true
 	}
 	a.boxSend()
 }
