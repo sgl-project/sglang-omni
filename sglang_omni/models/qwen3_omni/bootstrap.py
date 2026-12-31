@@ -66,6 +66,7 @@ def create_thinker_scheduler(
     )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from sglang_omni.scheduling.sglang_backend import SGLangOutputProcessor
+    from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
     from sglang_omni.utils import cuda_graph_batch_validator
     from sglang_omni.vendor.sglang.server_args import override_server_args
 
@@ -108,6 +109,7 @@ def create_thinker_scheduler(
             enable_prefill_input_embeds=enable_prefill_input_embeds,
             defer_cuda_graph_capture=defer_cuda_graph_capture,
             supports_speculative_decoding=True,
+            speculative_worker_class=MinPDFlashWorker if is_cuda_dflash else None,
             enable_async_decode=enable_async_decode,
         )
         if capture_prompt_hidden_states:

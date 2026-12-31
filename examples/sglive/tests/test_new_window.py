@@ -34,7 +34,7 @@ async def browsing(
 ):
     """run(turn, ...) runs one request; a turn is the model's line, or a coroutine function that returns it."""
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, system: str = ""):
         turn = next(self.lines, "done ok")
         yield (turn if isinstance(turn, str) else await turn()) + "\n"
 
@@ -77,6 +77,43 @@ def test_the_model_can_use_a_window_that_a_click_opened(
             await run("click 750 688 OK")
             assert await tabs.titles() == ["answered", "second"]
             assert await tabs.page.title() == "answered"
+
+    asyncio.run(scenario())
+
+
+def test_a_window_ready_during_the_last_wait_is_in_the_partial_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step limit left the model looking at the opener after the result window loaded."""
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 2)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (tabs, run):
+            opener = tabs.page
+            await opener.evaluate(
+                """() => {
+                    document.querySelector("button").onclick = async () => {
+                        await new Promise(resolve => window.ready = resolve);
+                        show();
+                    };
+                }"""
+            )
+            seen = []
+
+            async def wait() -> str:
+                async with opener.context.expect_page():
+                    await opener.evaluate("ready()")
+                while not tabs.opened:
+                    await asyncio.sleep(0.01)
+                return "wait"
+
+            async def summarize() -> str:
+                seen.append(await tabs.page.title())
+                return "The result window opened."
+
+            await run("click 250 125 Open", wait, summarize)
+            assert seen == ["popup"]
 
     asyncio.run(scenario())
 

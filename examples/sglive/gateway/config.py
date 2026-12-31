@@ -81,6 +81,15 @@ class Settings(BaseModel):
     executor_reasoning: str | None = option(
         None, "models", "reasoning_effort of the router, for example none"
     )
+    decision_base_url: str = option(
+        "", "models", "semantic decision endpoint; defaults to the router endpoint"
+    )
+    decision_model: str = option(
+        "", "models", "semantic decision model; defaults to the router model"
+    )
+    decision_reasoning: str | None = option(
+        None, "models", "reasoning effort for semantic decisions"
+    )
     vision_base_url: str = option(
         "", "models", "screenshot executor endpoint (default: --executor-base-url)"
     )
@@ -179,6 +188,12 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    executor_screens: int | None = option(
+        None,
+        "executor",
+        "earlier screenshots a desktop request keeps, in line style; 0 for none (default: by model)",
+        ge=0,
+    )
     executor_notes: bool = option(
         True, "executor", "keep notes across pages or windows, in line style"
     )
@@ -258,6 +273,7 @@ class Settings(BaseModel):
 
     @field_validator(
         "executor_base_url",
+        "decision_base_url",
         "vision_base_url",
         "tick_base_url",
         "asr_base_url",
@@ -493,3 +509,4 @@ def read_file(path: str) -> dict[str, object]:
 settings = Settings()
 # None leaves the requests as they are, with the fields of an SGLang server.
 request_shape: RequestShape | None = None
+decision_request_shape: RequestShape | None = None

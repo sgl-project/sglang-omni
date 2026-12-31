@@ -26,6 +26,7 @@ from sglang.srt.multimodal.modality import Modality
 from sglang_omni.models.nemotron_transcribe.checkpoint_contract import (
     classify_checkpoint_name,
 )
+from sglang_omni.models.nemotron_transcribe.cpu_moe import use_cpu_experts
 from sglang_omni.models.nemotron_transcribe.decoder_weights import (
     checkpoint_to_language_model_weights,
 )
@@ -35,6 +36,7 @@ from sglang_omni.models.nemotron_transcribe.perception import (
     build_audio_perception,
     load_perception_weights,
 )
+from sglang_omni.platforms import current_platform
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +74,11 @@ class NemotronTranscribeForConditionalGeneration(nn.Module):
             quant_config=quant_config,
             prefix=add_prefix("language_model", prefix),
         )
+        if current_platform.is_cpu():
+            # SGLang 1.0.0 cannot route or run this decoder's experts on CPU.
+            use_cpu_experts(self.language_model)
+        else:
+            pass
         self.pattern = MultiModalityDataPaddingPatternMultimodalTokens()
         self.encoder_max_batch_size: int | None = None
 

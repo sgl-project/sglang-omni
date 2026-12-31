@@ -301,10 +301,24 @@ def create_audio_encoder_executor(
     max_batch_size: int,
     max_batch_wait_ms: int,
     max_batch_mel_frames: int,
+    enable_encoder_cuda_graph: bool | None = None,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     encoder = MiniCPMOAudioEncoder(
         model_path, device=str(resolve_concrete_device(device, gpu_id)), dtype=dtype
     )
+    if enable_encoder_cuda_graph is None:
+        # note (Jiaxuan Huang): encoder graphs are measured on CUDA only, so other accelerators opt in.
+        enable_encoder_cuda_graph = (
+            current_platform.is_cuda() and encoder.device.type == "cuda"
+        )
+    else:
+        pass
+    if enable_encoder_cuda_graph:
+        encoder.enable_cuda_graphs(
+            max_batch_size=max_batch_size, max_batch_mel_frames=max_batch_mel_frames
+        )
+    else:
+        pass
     return create_encoder_executor(
         encoder,
         stage_name="audio_encoder",
@@ -794,6 +808,9 @@ def create_sglang_thinker_executor_from_config(
         enable_async_decode=enable_async_decode,
         async_decode_min_batch_size=async_decode_min_batch_size,
         speech_enabled=speech_enabled,
+        operator_selected_prefill_backend=operator_selected_prefill_backend(
+            server_args_overrides
+        ),
     )
     if speculative_algorithm.is_none():
         pass

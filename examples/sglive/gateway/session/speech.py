@@ -30,7 +30,7 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop, norm, only_vocabulary
+from gateway.session.phrases import in_simplified, is_stop, norm, only_vocabulary
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
@@ -146,6 +146,8 @@ class Heard:
     ahead_check: asyncio.Task[None] | None = None
     # An order read in its words before all of it was judged, and those words, see Routing.route_during_task.
     early: tuple[str, str] | None = None
+    # Every transcript of its beginning, also the ones that partial and early do not keep.
+    readings: set[str] = field(default_factory=set)
     # All of its words so far were judged to be talk.
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
@@ -430,6 +432,7 @@ class Speech:
         )
 
     def read_early(self, part: Heard, verdict: str | None, words: str) -> None:
+        part.readings.add(words)
         # Note (Jiaxin Deng): a later ignore of the growing words clears no order and nothing replaces a stop.
         # Stop, then ignore, then an ignore of all of it sent a form without asking.
         if verdict in ("stop", "change") and not part.has_early_stop:
@@ -454,6 +457,25 @@ class Speech:
             *(doubted for doubted in self.doubted if doubted[0] is not part),
             (part, time.monotonic()),
         ]
+
+    def trust_answer(self, answer: str) -> None:
+        """All of the part is a plain yes, so what the router made of its first words no longer keeps the step back."""
+        part = self.routed
+        answer = norm(in_simplified(answer))
+        if (
+            part is not None
+            and part.job is asyncio.current_task()
+            and part.has_early_stop
+            # note (Buffett Liu): "先别" or "No" that became a yes later may be what was said, so the user is still asked.
+            and all(
+                answer.startswith(norm(in_simplified(words))) for words in part.readings
+            )
+        ):
+            self.doubted = [
+                doubted for doubted in self.doubted if doubted[0] is not part
+            ]
+        else:
+            pass
 
     def in_doubt(self, due: float) -> list[Heard]:
         """The parts that keep back a step due at a time. Words that nobody read do so without a limit."""

@@ -156,6 +156,18 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md) for request examples and other checkpoints.
 
+### Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)
+
+Ming-Omni-TTS-16.8B-A3B has been validated on an AMX-capable Intel Xeon CPU. The server needs about 54 GiB of memory.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path inclusionAI/Ming-omni-tts-16.8B-A3B \
+  --port 8000
+```
+
+See [Intel CPU in the Ming-Omni-TTS cookbook](../cookbook/ming_tts.md#intel-cpu) for request examples, tuning and measurements.
+
 ### Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)
 
 Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The `audar-tts` extra exists only in the CUDA `pyproject.toml`, so `pip install -e '.[audar-tts]'` can replace your CPU torch build. Install the same pins into the CPU environment instead:

@@ -27,6 +27,10 @@ from sglang_omni.models.personaplex.request_builders import (
     request_sampling,
     timeline_from_state,
 )
+from sglang_omni.models.personaplex.session_hooks import (
+    CALLER_FRAMES,
+    is_empty_end_of_input,
+)
 from sglang_omni.models.personaplex.timeline import Timeline, no_codes
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SessionIdentity, TimedChunk
@@ -95,7 +99,15 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
             payload.data = chunk.payload
         else:
             pass
-        return super().prepare_unit(session_identity, chunk, payload)
+        return ARSessionPreparation(bypass_generation=is_empty_end_of_input(chunk))
+
+    def complete_without_generation(
+        self,
+        session_identity: SessionIdentity,
+        chunk: TimedChunk,
+        payload: StagePayload,
+    ) -> StagePayload:
+        return self.finish_input(session_identity, payload)
 
     def flush(
         self, session_identity: SessionIdentity, request_data: SGLangARRequestData
@@ -151,7 +163,9 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
         payload: StagePayload,
     ) -> SGLangARRequestData:
         session = self.states[session_identity]
-        state = PersonaPlexState.from_dict(payload.data)
+        state = PersonaPlexState.from_dict(
+            chunk.payload if chunk.format == CALLER_FRAMES else payload.data
+        )
         if session.history is None:
             session.history = self.start_history(session, state)
         else:
@@ -192,6 +206,7 @@ class PersonaPlexSessionAdapter(ARSessionAdapter):
             max_new_tokens=max_new_tokens,
             temperature=session.sampling.text_temperature,
         )
+        history.model_inputs["silences_agent"] = state.silences_agent
         data.talker_model_inputs = history.model_inputs
         return data
 

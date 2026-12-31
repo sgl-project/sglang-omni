@@ -54,7 +54,7 @@ def test_talker_overlap_mode_reaches_worker_construction(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
     )
     monkeypatch.setattr(
-        "sglang_omni.scheduling.generation_batch_policy.get_prefill_cuda_graph_backend",
+        "sglang_omni.models.minicpm_o.bootstrap.get_prefill_cuda_graph_backend",
         lambda value: CudaGraphBackend.DISABLED,
     )
     monkeypatch.setattr(

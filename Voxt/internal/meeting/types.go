@@ -214,7 +214,8 @@ type Config struct {
 	// of replacing its identities with an untimed or four-speaker pass.
 	preserveLiveSpeakers bool
 	// keepLive: the meeting that just ended keeps its live transcript
-	// (LiveOnly): the final pass recognises nothing, only files it.
+	// (LiveOnly, or every recorded track's ASR is stream-only and live lines
+	// exist): the final pass recognises nothing, only files it.
 	keepLive bool
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the meeting's spoken language, else the transcript's.

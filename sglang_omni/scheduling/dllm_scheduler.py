@@ -182,10 +182,13 @@ class DllmScheduler:
                 forward_batch,
                 batch=batch,
             )
+            del forward_batch
 
             self.apply_results(batch, batch_result)
+            # note (shichangs): Serial offload clears the device cache and releases residency in post_step.
+            del batch_result
             self.post_step(batch)
-            del batch, forward_batch, batch_result
+            del batch
 
     def drain_and_purge(self) -> bool:
         with self.abort_lock:
