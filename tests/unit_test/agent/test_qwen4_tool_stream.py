@@ -378,3 +378,24 @@ def test_tool_name_fuzzy_prefix_and_obs_id_autofill_and_feedback():
     assert "<function=element_action>\n<parameter=observation_id>" in fb
     assert "do not wrap" not in fb.lower()
     assert "omitted required parameter" in fb.lower()
+
+
+def test_lenient_tool_parser_handles_missing_newlines():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import parse_tool_body_lenient
+
+    r1 = parse_tool_body_lenient(
+        "<function=observe></function>",
+        "<tool_call><function=observe></function></tool_call>",
+    )
+    assert r1[0].name == "observe" and r1[0].arguments == {}
+
+    r2 = parse_tool_body_lenient(
+        "<function=element_action><parameter=observation_id>obs_1</parameter><parameter=element_id>7</parameter><parameter=action>press</parameter></function>",
+        "",
+    )
+    assert r2[0].name == "element_action"
+    assert r2[0].arguments == {
+        "observation_id": "obs_1",
+        "element_id": 7,
+        "action": "press",
+    }

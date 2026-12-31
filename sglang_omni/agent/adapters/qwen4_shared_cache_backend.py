@@ -34,6 +34,7 @@ from sglang_omni.agent.adapters.qwen4_tool_stream import (
     build_retry_feedback,
     extract_latest_observation_id,
     normalize_chat_tools,
+    parse_tool_body_lenient,
     resolve_tool_name,
     sentence_chunks,
     validate_parsed_tool_calls,
@@ -230,7 +231,12 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             *token_ids,
             self.control_ids.tool_close,
         ]
-        parsed = self.official_parse(wrapped, self.qwen_tokenizer)
+        try:
+            parsed = self.official_parse(wrapped, self.qwen_tokenizer)
+        except ValueError:
+            inner_text = self.decode_ids(token_ids)
+            full_text = self.decode_ids(wrapped)
+            return parse_tool_body_lenient(inner_text, full_text)
         out: list[ToolParseResult] = []
         raw_calls = parsed.get("tool_calls")
         if isinstance(raw_calls, list):

@@ -577,3 +577,41 @@ class Qwen4StreamParser:
             return []
         else:
             return self.flush_text()
+
+
+LENIENT_TOOLCALL_RE = re.compile(
+    r"<tool_call>\s*<function=(?P<name>[A-Za-z0-9_.-]+)\s*>\s*"
+    r"(?P<body>.*?)\s*</function>\s*</tool_call>",
+    re.DOTALL,
+)
+LENIENT_PARAM_RE = re.compile(
+    r"<parameter=(?P<key>[A-Za-z0-9_.-]+)\s*>\s*(?P<value>.*?)\s*</parameter>",
+    re.DOTALL,
+)
+
+
+def parse_tool_body_lenient(
+    inner_text: str, wrapper_text: str
+) -> list[ToolParseResult]:
+    """Fallback tool-call parser tolerant of omitted newlines around tags."""
+    raw = "<tool_call>" + inner_text + "</tool_call>"
+    m = LENIENT_TOOLCALL_RE.fullmatch(raw) or LENIENT_TOOLCALL_RE.search(wrapper_text)
+    if m is None:
+        raise ValueError("lenient tool-call markup mismatch")
+    else:
+        pass
+    body = m.group("body")
+    args: dict[str, object] = {}
+    for pm in LENIENT_PARAM_RE.finditer(body):
+        key = pm.group("key")
+        val = pm.group("value").strip()
+        try:
+            args[key] = json.loads(val)
+        except (json.JSONDecodeError, ValueError):
+            args[key] = val
+    name = m.group("name").strip()
+    if not name:
+        raise ValueError("empty function name")
+    else:
+        pass
+    return [ToolParseResult(name=name, arguments=args)]
