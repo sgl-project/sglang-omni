@@ -50,12 +50,16 @@ from gateway.bar.state import (
     Phase,
     Rectangle,
     ReplyTimer,
+    ReplyTyping,
     beside_pointer,
     box_content,
     box_edges,
+    box_height_limit,
     button_command,
     clear_height,
     clear_of,
+    grown_box,
+    height_for_next_reply,
     held_view,
     inside_screen,
     is_at_caption,
@@ -326,14 +330,23 @@ class TextBox:
     """A text that the user scrolls, resizes and closes: over the capsule, or free beside the pointer."""
 
     def __init__(
-        self, scale: float, fonts: BarFonts, width: float, is_free: bool = False
+        self,
+        scale: float,
+        fonts: BarFonts,
+        width: float,
+        screen_height: float,
+        is_free: bool = False,
     ) -> None:
         self.scale = scale
         self.fonts = fonts
         self.minimum_width = min(width, BOX_MIN_WIDTH) if is_free else width
         self.is_free = is_free
-        self.size: tuple[float, float] = width, BOX_HEIGHT
-        self.room: tuple[float, float] = self.size
+        # The height is infinite until the user chooses one.
+        self.size: tuple[float, float] = width, math.inf
+        # The height before a drag of the text that shows now.
+        self.height_before = 0.0
+        self.room: tuple[float, float] = width, BOX_HEIGHT
+        self.screen_height = screen_height
         self.layout: BoxLayout | None = None
         self.first_line = 0
         self.shown_revision, self.closed_revision = 0, -1
@@ -345,6 +358,14 @@ class TextBox:
         """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
         layout = self.layout
         was_at_end = layout is None or self.first_line >= layout.last_first_line
+        if view.assistant_revision != self.shown_revision and self.drag is None:
+            height = height_for_next_reply(
+                self.size[1], self.height_before, self.screen_height
+            )
+            self.size = self.size[0], height
+            self.height_before = 0.0
+        else:
+            pass
         if view.assistant_revision == self.closed_revision and view.question_id is None:
             view = replace(view, rows=(), assistant_text="", notice="")
         else:
@@ -372,7 +393,8 @@ class TextBox:
 
     def shown_size(self) -> tuple[float, float]:
         width = max(self.size[0], self.minimum_width)
-        return min(width, self.room[0]), min(self.size[1], self.room[1])
+        height = box_height_limit(self.size[1], self.screen_height)
+        return min(width, self.room[0]), min(height, self.room[1])
 
     def scroll(self, delta: int) -> bool:
         previous = self.first_line
@@ -403,6 +425,7 @@ class TextBox:
     ) -> None:
         """Begins a drag, with all lengths in points."""
         self.kept_character = sum(map(len, self.layout.lines[: self.first_line]))
+        self.height_before = max(self.height_before, self.size[1])
         size = self.layout.width / self.scale, self.layout.height / self.scale
         self.drag = BoxDrag(
             size=self.shown_size(),
@@ -716,8 +739,8 @@ def main() -> None:
     )
     pressed_at: tuple[int, int] | None = None
     drag_from: tuple[int, int] | None = None
-    box = TextBox(scale, fonts, WIDTH)
-    reply = TextBox(scale, fonts, BOX_WIDTH, is_free=True)
+    box = TextBox(scale, fonts, WIDTH, screen[3])
+    reply = TextBox(scale, fonts, BOX_WIDTH, screen[3], is_free=True)
     reply_left = reply_top = 0
     reply_picture: Image.Image | None = None
     # The task of the caption, the point it is beside, and whether the user has put it somewhere else.
@@ -733,6 +756,7 @@ def main() -> None:
     pressed_cross: int | None = None
     drawn_capsule = 0.0
     reply_timer = ReplyTimer(sys.argv)
+    typing = ReplyTyping()
 
     def fit_capsule() -> None:
         """Gives the capsule the room of the request, or of what the user types."""
@@ -838,6 +862,13 @@ def main() -> None:
     def show_caption(view: BarView) -> None:
         nonlocal reply_left, reply_top, caption_id, caption_point, is_caption_held
         follows = can_follow()
+        # More of the same text in the same place.
+        grows = (
+            reply_panel.is_shown
+            and caption_id == view.box_id
+            and caption_point == current.reply_point
+            and reply.shown_revision == view.assistant_revision
+        )
         if caption_id != view.box_id:
             # Another task takes nothing out of the hand of the user.
             caption_id, is_caption_held = view.box_id, reply.drag is not None
@@ -853,7 +884,9 @@ def main() -> None:
             pass
         reply.lay_out(view)
         size = points(reply.layout.width, round(reply.layout.height))
-        if follows:
+        if follows and grows:
+            place = grown_box(reply_frame(), size, points(*caption_point), screen)
+        elif follows:
             place = beside_pointer(
                 points(*caption_point),
                 size,
@@ -1155,7 +1188,7 @@ def main() -> None:
 
     def close_old_reply() -> None:
         if box.closed_revision != current.assistant_revision and reply_timer.is_over(
-            current, time.monotonic(), is_reading
+            current, time.monotonic(), lambda: typing.is_typing or is_reading()
         ):
             close_caption()
         else:
@@ -1244,12 +1277,19 @@ def main() -> None:
             pass
         is_new = latest is not None
         if received is not None:
+            typed = (
+                typing.shown(received, time.monotonic()) if has_controls else received
+            )
             view = held_view(
-                received,
+                typed,
                 pressed_at is not None and box.layout is not None,
                 caption_point if reply.drag is not None else None,
             )
-            is_new = is_new or view.reply_point != current.reply_point
+            is_new = (
+                is_new
+                or view.reply_point != current.reply_point
+                or view.assistant_text != current.assistant_text
+            )
             current = view if is_new else current
         else:
             pass

@@ -10,10 +10,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from gateway.bar import state
 from gateway.bar.image import BarFonts, draw_step
 from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
+    LINE_HEIGHT,
     STEP_WIDTH,
     Bar,
     BarView,
@@ -523,6 +525,8 @@ def test_the_windows_reply_stays_where_it_opened(
 ) -> None:
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
+    # A low box leaves room to move it.
+    monkeypatch.setattr(state, "BOX_MOST_HEIGHT", BOX_HEIGHT)
     session = Session()
     reply, step = windows.reply, windows.step
     through = windows.module.CLICK_THROUGH
@@ -612,6 +616,8 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
 ) -> None:
     pytest.importorskip("tkinter")
     windows = FakeWindows(monkeypatch)
+    # A low box leaves room to move it.
+    monkeypatch.setattr(state, "BOX_MOST_HEIGHT", BOX_HEIGHT)
     session = Session()
     reply = windows.reply
 
@@ -666,6 +672,36 @@ def test_the_windows_reply_is_moved_resized_and_closed_by_hand(
         assert not reply.is_shown
 
     windows.run(script)
+
+
+@pytest.mark.parametrize("y", [60, 420, 640])
+def test_a_reply_is_typed_out_beside_the_pointer_without_a_jump(
+    monkeypatch: pytest.MonkeyPatch, y: float
+) -> None:
+    """The summary of 12 mails showed all at once, in a box of the height of an old error."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch, types_replies=True)
+    clock = Mock(monotonic=Mock(return_value=100.0))
+    monkeypatch.setattr(windows.module, "time", clock)
+    session = Session()
+    frames = []
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(600, y), done(LONG)))
+        for _ in range(170):
+            frames.append(windows.reply.frame)
+            clock.monotonic.return_value += 0.1
+            windows.polls.pop()()
+
+    windows.run(script)
+    heights = [frame[3] for frame in frames]
+    assert heights[0] < 100 and heights[-1] == pytest.approx(480, abs=LINE_HEIGHT)
+    # One line at a time, and the box moves only as far as it has grown.
+    for (left, top, _, height), (next_left, next_top, _, next_height) in zip(
+        frames, frames[1:]
+    ):
+        assert 0 <= next_height - height <= LINE_HEIGHT and next_left == left
+        assert abs(next_top - top) <= LINE_HEIGHT
 
 
 @pytest.mark.parametrize("edge_offset", [-2, -60])
@@ -735,7 +771,7 @@ def test_a_capsule_in_the_middle_makes_only_the_first_reply_lower(
         # 800 points high are left for no reply here, and 370 are.
         windows.show(session.follow(TASK, click(300, 200), done(LONG * 4)))
         left, top, width, height = windows.reply.frame
-        windows.reply.pull((left + 100, top + height - 1), (left + 100, 799))
+        windows.reply.pull((left + 100, top + height - 1), (left + 100, 700))
         tall = windows.reply.frame[3]
         assert tall > 500
         x, y = windows.places[-1]

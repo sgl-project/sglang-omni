@@ -39,6 +39,7 @@ from gateway.bar.state import (
     Phase,
     Rectangle,
     ReplyTimer,
+    ReplyTyping,
     box_content,
     held_view,
     is_inside,
@@ -774,6 +775,7 @@ def main() -> None:
     destination = width
     dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
+    typing = ReplyTyping()
     command_text = ""
     bar_offset_points = command_offset = 0.0
     # What the typed text adds to the height of the capsule.
@@ -1546,7 +1548,10 @@ def main() -> None:
                 frame.size.width - CLOSE_OVERHANG,
                 bar_offset_points + BAR_HEIGHT + growth_points,
             )
-            if reply_timer.is_over(current_view, now, is_reading):
+            typed_view = typing.shown(current_view, now)
+            if reply_timer.is_over(
+                current_view, now, lambda: typing.is_typing or is_reading()
+            ):
                 dismiss_box()
             else:
                 pass
@@ -1556,7 +1561,7 @@ def main() -> None:
             )
             # Note (Jiaxin Deng): hiding the window under the pointer would end the drag.
             view = held_view(
-                current_view,
+                typed_view,
                 task_box.is_in_hand(),
                 reply_box.placed[0] if reply_box.is_in_hand() else None,
             )

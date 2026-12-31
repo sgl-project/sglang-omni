@@ -126,7 +126,10 @@ class FakeWindows:
     """The bar's program on a Tk without a window: the test sends views and mouse events, and reads what the bar writes."""
 
     def __init__(
-        self, monkeypatch: pytest.MonkeyPatch, has_field: bool = False
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        has_field: bool = False,
+        types_replies: bool = False,
     ) -> None:
         self.user = MagicMock()
         gdi, shcore = MagicMock(), MagicMock()
@@ -183,6 +186,10 @@ class FakeWindows:
             pass
         monkeypatch.setattr(self.module, "load_font", lambda names, size: FONTS.body)
         monkeypatch.setattr(self.module, "start_reading", lambda: self.views)
+        if not types_replies:
+            monkeypatch.setattr(self.module.ReplyTyping, "shown", lambda _, view, now: view)  # fmt: skip
+        else:
+            pass
         monkeypatch.setattr(sys, "argv", ["windows", "--controls"])
         monkeypatch.setattr(sys, "stdout", self.output)
 

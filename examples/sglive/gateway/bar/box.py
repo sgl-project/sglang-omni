@@ -22,8 +22,11 @@ from gateway.bar.state import (
     Rectangle,
     beside_pointer,
     box_edges,
+    box_height_limit,
     clear_height,
     clear_of,
+    grown_box,
+    height_for_next_reply,
     inside_screen,
     is_at_caption,
 )
@@ -161,8 +164,11 @@ class TaskBox:
         self.is_shown = False
         self.revision = -1
         self.placed: tuple[tuple[float, float], tuple[float, float]] | None = None
-        self.size: tuple[float, float] = BOX_WIDTH, BOX_HEIGHT
-        self.room: tuple[float, float] = self.size
+        # The height is infinite until the user chooses one.
+        self.size: tuple[float, float] = BOX_WIDTH, math.inf
+        # The height before a drag of the text that shows now.
+        self.height_before = 0.0
+        self.room: tuple[float, float] = BOX_WIDTH, BOX_HEIGHT
         self.is_under = False
         self.capsule: Rectangle = 0, 0, 0, 0
         self.screen: Rectangle = 0, 0, 0, 0
@@ -227,6 +233,12 @@ class TaskBox:
         pointer = AppKit.NSEvent.mouseLocation()
         if kind == AppKit.NSEventTypeLeftMouseDown:
             edges = self.edges()
+            if edges is not None:
+                self.height_before = max(self.height_before, self.size[1])
+                limit = box_height_limit(self.size[1], self.screen[3])
+                self.size = self.size[0], limit
+            else:
+                pass
             if edges is not None and self.is_free:
                 # What the capsule left no room for ends with the first drag of an edge.
                 self.size = (
@@ -339,13 +351,16 @@ class TaskBox:
         width = min(self.size[0], self.room[0])
         if is_new and self.drag is None:
             self.kept_character = None
+            height = height_for_next_reply(self.size[1], self.height_before, screen[3])
+            self.size = self.size[0], height
+            self.height_before = 0.0
         else:
             pass
         button = self.close_button.frame().size
         height = self.content.layout(
             content.text,
             width,
-            min(self.size[1], self.room[1]),
+            min(box_height_limit(self.size[1], screen[3]), self.room[1]),
             content.title,
             footer=content.needs,
             # A new reply starts at its first line; more lines of the task leave the reader where they are.
@@ -370,12 +385,15 @@ class TaskBox:
         if not self.is_free:
             frame = box_origin(size, capsule, screen, self.is_under), size
             self.is_under = frame[0][1] < capsule[1]
-        elif goes or (point is not None and size != self.placed[1]):
+        elif goes:
             self.point = point
             frame = (
                 beside_pointer(point, size, screen, capsule, others, gap=CAPTION_GAP),
                 size,
             )
+        elif point is not None and size != self.placed[1]:
+            shown = *self.placed[0], *self.placed[1]
+            frame = grown_box(shown, size, point, screen), size
         elif self.moved is not None:
             drag, pointer = self.moved
             frame = inside_screen(drag.origin_at(pointer, size), size, screen), size

@@ -15,6 +15,7 @@ from gateway.bar.state import (
     BOX_HEIGHT,
     BOX_WIDTH,
     CROSS_ROOM,
+    LINE_HEIGHT,
     MAX_TEXT_CHARACTERS,
     PADDING,
     Bar,
@@ -662,6 +663,9 @@ def test_the_native_box_stays_until_it_is_closed_and_the_next_reply_reopens_it(
         session.box.hide.assert_called()
         session.box.show.assert_not_called()
         session.event({"type": "done", "answer": "报告好了。"})
+        # The reply is typed out.
+        assert session.box.show.call_args.args[0].text == "甲：检查中\n\n报"
+        session.tick()
         assert session.box.show.call_args.args[0].text == "甲：检查中\n\n报告好了。"
 
     session.run(scenario)
@@ -708,6 +712,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         session.event({"type": "question_answered", "id": 1})
         session.event({"type": "done", "answer": "报告好了。"})
         assert session.step.show.call_args.args[0] == ""
+        session.tick()
         assert session.reply.show.call_args.args[0].text == "甲：好了\n\n报告好了。"
         assert session.reply.show.call_args.args[7] == box_id
         # The user has moved it to the other display, where it stays.
@@ -746,6 +751,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         session.event({"type": "task", "text": "查天气", "route": "look"})
         session.event(act(5000))
         session.event({"type": "done", "answer": "今天晴。"})
+        session.tick()
         session.reply.show.assert_not_called()
         assert session.box.show.call_args.args[0].text == "今天晴。"
 
@@ -1372,6 +1378,22 @@ def test_dragging_an_edge_of_the_native_box_resizes_it_for_the_session(
     box.box.hide()
     assert not box.mouse(AppKit.NSEventTypeLeftMouseDown, 502, 200)
     assert box.show(long_text, 4) == (500, 64, 440, 340)
+    # Lower only for the text it was made lower on.
+    box.pull((720, 402), (720, 202))
+    assert box.show(long_text, 4) == (500, 64, 440, 140)
+    assert box.show(long_text, 5) == (500, 64, 440, 340)
+
+
+def test_the_native_box_is_as_high_as_its_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    box.box.size = BOX_WIDTH, math.inf
+    error, summary = "模型服务出错", "一封邮件的一行总结\n" * 18
+    assert box.show(error)[3] < 100
+    assert box.show(summary, 2)[3] > 18 * LINE_HEIGHT
+    assert not box.content.scroll_view.hasVerticalScroller()
+    # The rest of an even longer one scrolls.
+    assert box.show(summary * 5, 3)[3] == 540
+    assert box.content.scroll_view.hasVerticalScroller()
 
 
 def test_a_drag_of_the_native_box_over_the_capsule_moves_both(

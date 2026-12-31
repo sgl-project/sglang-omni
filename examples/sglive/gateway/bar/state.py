@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import queue
 import re
 import signal
@@ -33,8 +34,12 @@ READY = "Ready"
 VOICE_TITLE = "LIVE VOICE"
 # The look both windows draw, in points: a card for the voice above a capsule for the agent.
 WIDTH, CARD_HEIGHT, GAP, BAR_HEIGHT = 560, 54, 8, 48
-# The box over the capsule scrolls instead of growing past this height until the user drags its edge, and the screen shows through both.
+# The screen shows through the boxes and the capsule.
 BOX_HEIGHT, GLASS_OPACITY = 256, 0.8
+# A box is as high as its text, up to this height and this part of the screen, and then scrolls.
+BOX_MOST_HEIGHT, BOX_SCREEN_SHARE = 640, 0.6
+# A reply comes whole and is typed out at this pace.
+TYPED_CHARACTERS_PER_SECOND = 100
 BOX_MIN_HEIGHT = 120
 # As wide and with the letters of the live text of Voxt, and the lines as far apart as in its long answers (Voxt/internal/overlay/layout).
 BOX_WIDTH, BOX_MIN_WIDTH = 508, 330
@@ -251,6 +256,19 @@ def clear_height(screen: Rectangle, capsule: Rectangle) -> float:
     return min(screen[3], max(under, over)) - 2 * SCREEN_MARGIN
 
 
+def grown_box(
+    placed: Rectangle,
+    size: tuple[float, float],
+    point: tuple[float, float],
+    screen: Rectangle,
+) -> tuple[float, float]:
+    """Where a box that is open beside a point starts when its text gets longer: it grows away from the point and then moves, but never changes sides under the reader."""
+    x, start, _, height = placed
+    is_before = start + height / 2 < point[1]
+    wanted = start + height - size[1] if is_before else start
+    return inside_screen((x, wanted), size, screen)
+
+
 def beside_pointer(
     point: tuple[float, float],
     size: tuple[float, float],
@@ -385,6 +403,50 @@ class BoxDrag:
             keeps_start = far > 0 or (not far and is_y_down)
             start += 0 if keeps_start else height - size[1]
         return left, start
+
+
+def box_height_limit(chosen: float, screen_height: float) -> float:
+    """How high a box gets for a long text: what the user chose, or without a choice (infinity) a share of the screen."""
+    if math.isfinite(chosen):
+        return chosen
+    else:
+        return min(BOX_MOST_HEIGHT, BOX_SCREEN_SHARE * screen_height)
+
+
+def height_for_next_reply(chosen: float, before: float, screen_height: float) -> float:
+    """A box that was made lower stays so for its text only. One that was made higher keeps its height."""
+    return before if chosen <= box_height_limit(before, screen_height) else chosen
+
+
+class ReplyTyping:
+    """Types a reply out at a steady pace. What the user has to answer or repair shows at once."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self.characters = 0.0
+        self.at_seconds = 0.0
+
+    @property
+    def is_typing(self) -> bool:
+        return self.characters < len(self.text)
+
+    def shown(self, view: BarView, now_seconds: float) -> BarView:
+        text = view.assistant_text
+        if text != self.text:
+            # An answer before the reply, or more of the same reply, leaves the text that is there.
+            kept = len(os.path.commonprefix((text, self.text)))
+            self.characters = min(self.characters, kept)
+            self.text, self.at_seconds = text, now_seconds
+        else:
+            pass
+        elapsed = now_seconds - self.at_seconds
+        self.at_seconds = now_seconds
+        self.characters += elapsed * TYPED_CHARACTERS_PER_SECOND
+        if view.question_id is not None or view.notice:
+            self.characters = len(text)
+        else:
+            self.characters = min(len(text), max(1, self.characters))
+        return replace(view, assistant_text=text[: int(self.characters)])
 
 
 class ReplyTimer:

@@ -30,6 +30,7 @@ from gateway.bar.state import (
     BoxDrag,
     Phase,
     ReplyTimer,
+    ReplyTyping,
     box_content,
     box_edges,
     cut_short,
@@ -37,6 +38,8 @@ from gateway.bar.state import (
 from PIL import ImageDraw, ImageFont
 from test_windows_bar import HEIGHT, LINE, FakeWindows
 
+# How high a long reply is on the screen of FakeWindows, which is 800 points high.
+LIMIT = 480
 FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
 CONNECTED = {"type": "session_state", "connected": True}
 TASK = {"type": "task", "text": "整理三份报告", "route": "look"}
@@ -619,6 +622,24 @@ def test_the_reply_goes_only_after_the_seconds_the_user_chose() -> None:
         assert not is_over(1000) and not is_over(2000), event
 
 
+def test_a_reply_is_typed_out_at_a_steady_pace() -> None:
+    bar, view = follow(TASK, {"type": "done", "answer": "字" * 300})
+    typing = ReplyTyping()
+
+    def shown(seconds: float) -> int:
+        return len(typing.shown(view, seconds).assistant_text)
+
+    assert [shown(seconds) for seconds in (10, 10.5, 11, 12.9)] == [1, 51, 101, 291]
+    assert typing.is_typing and shown(20) == 300 and not typing.is_typing
+    # An error or a question must not wait for its letters.
+    for event in (
+        {"type": "error", "message": "模型服务出错", "terminal": True},
+        {"type": "assistant_message", "kind": "question", "id": 1, "text": "哪份？"},
+    ):
+        view = bar.apply(event)
+        assert typing.shown(view, 21) == view
+
+
 def long_reply() -> BarView:
     return follow(TASK, {"type": "done", "answer": "第一行\n" + "很长的回复 " * 400})[1]
 
@@ -686,7 +707,7 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     def script() -> None:
         view = long_reply()
         windows.show(view)
-        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
+        assert height() == LIMIT + GAP + BAR_HEIGHT
         top = picture()
         windows.mouse_wheel(-120)
         assert picture() != top
@@ -699,7 +720,7 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         windows.show(replace(view, rows=("甲：好了",)))
         assert height() == HEIGHT
         windows.show(replace(view, assistant_revision=view.assistant_revision + 1))
-        assert height() == BOX_HEIGHT + GAP + BAR_HEIGHT
+        assert height() == LIMIT + GAP + BAR_HEIGHT
         # The capsule kept its place at the bottom, so its button is still where it was.
         windows.mouse("<ButtonPress-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
         windows.mouse("<ButtonRelease-1>", BUTTON_LEFT + 5, height() - HEIGHT + LINE)
@@ -896,13 +917,13 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         pointer("<Motion>", left + 300, middle)
         assert windows.root.configure.call_args.kwargs == {"cursor": ""}
         pull((left + 2, middle), (left - 40, middle), (left - 98, middle))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + around)
+        assert size() == (WIDTH + 200, LIMIT + around)
         # The box grew to both sides of a capsule that did not move.
         assert windows.places[-1] == (left - 100, top)
         # The corner over the cross resizes too, and closes nothing.
         right = left + WIDTH + 100
         pull((right - 5, top + 5), (right - 5, top - 95))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
+        assert size() == (WIDTH + 200, LIMIT + 100 + around)
         assert windows.places[-1] == (left - 100, top - 100)
         assert not windows.field.close.called and windows.sent() == []
         before = windows.buffers[-1].raw
@@ -914,7 +935,7 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         windows.show(replace(view, assistant_text="", rows=()))
         assert size() == (WIDTH, HEIGHT) and windows.places[-1][0] == left
         windows.show(replace(view, assistant_revision=51))
-        assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
+        assert size() == (WIDTH + 200, LIMIT + 100 + around)
         # The capsule is still clicked where it is drawn.
         windows.mouse("<ButtonPress-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
         windows.mouse("<ButtonRelease-1>", 100 + BUTTON_LEFT + 5, size()[1] - 24)
