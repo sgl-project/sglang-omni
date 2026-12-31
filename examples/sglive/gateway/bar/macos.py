@@ -811,7 +811,7 @@ def main() -> None:
             1,
             width
             - STATUS_INSET_POINTS
-            - (bar_points(31) if words or not voice_button.isHidden() else 0),
+            - (bar_points(31) if not voice_button.isHidden() else 0),
         )
         if panel.editing:
             input_height = text_input.fit(
@@ -821,14 +821,16 @@ def main() -> None:
             text_input.move(16, (BAR_HEIGHT - LINE_POINTS) / 2)
             growth_points = input_height - LINE_POINTS
         elif words:
-            height = preview.fit(room, half_screen)
-            preview.move(inset, (BAR_HEIGHT - LINE_POINTS) / 2)
-            growth_points = height - LINE_POINTS
-            # Keep the scrollbar reachable through the transparent click-to-type button.
-            room = preview.scroll_view.contentSize().width
+            padding = bar_points(12)
+            lines = max(
+                1, int((screen_frame[3] / 2 - BAR_HEIGHT - padding) / LINE_POINTS)
+            )
+            growth_points = preview.fit(max(1, width - 2 * inset), lines) + padding
+            preview.move(inset, padding)
         else:
             growth_points = 0.0
-        status_button.setFrame_(((inset, 0), (room, BAR_HEIGHT + growth_points)))
+        row_bottom = growth_points if words else 0
+        status_button.setFrame_(((inset, row_bottom), (room, BAR_HEIGHT)))
         pin = (
             current_view.confirming
             and bool(current_view.command)
@@ -881,6 +883,7 @@ def main() -> None:
         # State updates must leave a manually parked capsule where the user put it.
         if layout == last_layout:
             return
+        same_display = last_layout is not None and last_layout[-1] == layout[-1]
         last_layout = layout
         if pin:
             size = (
@@ -898,7 +901,14 @@ def main() -> None:
         if dock is not None and not pin:
             room = max(0, screen_frame[2] - size[0])
             inset = min(MARGIN, room / 2)
-            placed = screen_frame[0] + inset + dock * (room - 2 * inset), placed[1]
+            left = screen_frame[0] + inset + dock * (room - 2 * inset)
+            vertical_room = max(0, screen_frame[3] - size[1])
+            margin = min(MARGIN, vertical_room / 2)
+            bottom = margin if anchor[1] < 0.5 else vertical_room - margin
+            placed = left, screen_frame[1] + bottom
+        elif same_display and not card_height:
+            # A vertical resize must not undo a deliberate drag past the side of the display.
+            placed = actual_origin.x, placed[1]
         else:
             pass
         frame = panel.frame()
@@ -921,10 +931,12 @@ def main() -> None:
         for part in (bar, bar_outline, tint):
             part.layer().setCornerRadius_(height / 2)
         right = width - side - ACTION_RIGHT_INSET
-        action_button.setFrame_(((right, (height - side) / 2), (side, side)))
+        action_button.setFrame_(
+            ((right, row_bottom + (height - side) / 2), (side, side))
+        )
         action_button.layer().setCornerRadius_(side / 2)
         voice_button.setFrameOrigin_(
-            (right - bar_points(31), (height - bar_points(26)) / 2)
+            (right - bar_points(31), row_bottom + (height - bar_points(26)) / 2)
         )
         end_button.setFrameOrigin_(
             (
@@ -1042,11 +1054,14 @@ def main() -> None:
             return
         else:
             pass
-        brief = current_view.brief
-        showing_preview = not preview.scroll_view.isHidden()
+        brief = (
+            current_view.brief
+            if preview.scroll_view.isHidden()
+            else current_view.preview_status
+        )
         style_button(
             status_button,
-            "" if showing_preview else brief,
+            brief,
             None,
             brief_font,
             brief_color,
@@ -1060,8 +1075,7 @@ def main() -> None:
             f"{current_view.confirmation_action or current_view.notice or current_view.assistant_text or brief} · {usage}"
         )
         status_button.setAccessibilityLabel_(
-            (current_view.preview if showing_preview else brief)
-            + ("，点击输入指令" if chinese else ", click to type a command")
+            brief + ("，点击输入指令" if chinese else ", click to type a command")
         )
 
     def end_editing(submit: bool) -> None:

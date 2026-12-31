@@ -99,6 +99,7 @@ class BarView:
     # The state in a few fixed words, for the capsule.
     brief: str = ""
     preview: str = ""
+    preview_status: str = ""
     confirming: bool = False
     confirmation_action: str = ""
     assistant_text: str = ""
@@ -863,6 +864,7 @@ class Bar:
                     pass
         elif kind == "question_answered":
             if type(event.get("id")) is int and event["id"] == self.question_id:
+                self.pending_command = ""
                 self.assistant_text, self.assistant_kind, self.question_id = (
                     "",
                     None,
@@ -920,11 +922,7 @@ class Bar:
         elif kind == "user_text":
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
-            if (
-                not self.is_dictating
-                and self.question_id is None
-                and self.phase is not Phase.CONFIRMING
-            ):
+            if not self.is_dictating and self.phase is not Phase.CONFIRMING:
                 self.pending_command = (
                     self.heard.encode("utf-8", "ignore").decode().strip()
                 )
@@ -1357,6 +1355,7 @@ class Bar:
             phase=phase,
             brief=self.brief(interruption),
             preview=self.pending_command,
+            preview_status=self.brief(""),
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
             assistant_text="\n\n".join(

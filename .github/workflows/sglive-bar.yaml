@@ -1,0 +1,27 @@
+name: SGLive macOS bar
+
+on:
+  pull_request:
+    paths:
+      - "examples/sglive/gateway/bar/**"
+      - "examples/sglive/tests/test_native_confirmation_*.py"
+      - ".github/workflows/sglive-bar.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-bar:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pytest pyobjc-framework-Cocoa pyobjc-framework-Quartz
+      - name: Exercise the native bar with simulated events
+        working-directory: examples/sglive
+        run: |
+          python -m pytest -q tests/test_native_confirmation_position.py tests/test_native_confirmation_layout.py

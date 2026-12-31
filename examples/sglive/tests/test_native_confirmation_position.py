@@ -704,7 +704,15 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         session.event(question)
         content, _, can_close = session.reply.show.call_args.args[:3]
         assert content.text == "甲：好了\n\n哪份？" and content.needs and not can_close
+        preview = preview_of(session.content.subviews()[1])
+        session.event({"type": "speech_started"})
+        for words, partial in (("第二", True), ("第二份", False)):
+            session.event({"type": "user_text", "text": words, "partial": partial})
+            assert not preview.isHidden() and preview.documentView().string() == words
+        session.event({"type": "question_answered", "id": 2})
+        assert not preview.isHidden()
         session.event({"type": "question_answered", "id": 1})
+        assert preview.isHidden()
         session.event({"type": "done", "answer": "报告好了。"})
         assert session.step.show.call_args.args[0] == ""
         assert session.reply.show.call_args.args[0].text == "甲：好了\n\n报告好了。"
@@ -881,7 +889,7 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
             if words == text:
                 assert capsule.frame().size.height > 68
             else:
-                assert capsule.frame().size.height == (68 if "\n" in words else 48)
+                assert capsule.frame().size.height == (100 if "\n" in words else 80)
         session.event({"type": "pointer_lock", "id": 1})
         session.panel.orderOut_.assert_called()
         session.event({"type": "pointer_unlock", "id": 1})
@@ -903,7 +911,7 @@ def test_long_mac_command_wraps_and_keeps_the_controls_on_screen(
 
 
 @pytest.mark.parametrize("text", ["打开列表", "核对每一项的日期和编号，" * 48])
-def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
+def test_words_during_a_task_appear_below_the_status_line(monkeypatch, text):
     session = NativePanelSession(monkeypatch, (-1440, 0, 1440, 900), 2)
 
     def scenario() -> None:
@@ -935,10 +943,10 @@ def test_words_during_a_task_stay_in_the_status_line(monkeypatch, text):
         session.event({"type": "speech_started"})
         for words, partial in [("进度", True), ("进度怎么样", False)]:
             session.event({"type": "user_text", "text": words, "partial": partial})
-            assert layout() == before
+            assert layout() == (before[0], before[1] + 32, before[2])
             assert card.isHidden()
             assert preview_of(capsule).documentView().string() == words
-            assert status.attributedTitle().string() == ""
+            assert status.attributedTitle().string() not in ("", words)
             if partial:
                 session.event({"type": "speech_stopped"})
             else:
@@ -1054,6 +1062,11 @@ def test_mac_transcription_survives_the_line_limit_and_display_change(
         )
         assert AppKit.NSContainsRect(session.content.bounds(), close.frame())
         assert scroll.hasVerticalScroller()
+        center = AppKit.NSMidX(scroll.frame()), AppKit.NSMidY(scroll.frame())
+        hit = capsule.hitTest_(
+            capsule.convertPoint_toView_(center, capsule.superview())
+        )
+        assert hit == scroll or hit.isDescendantOf_(scroll)
         visible = scroll.contentView().bounds()
         assert AppKit.NSMaxY(visible) >= scroll.documentView().frame().size.height - 1
         session.controls.begin_editing()
@@ -1698,7 +1711,12 @@ def test_drag_to_top_keeps_the_docked_edge_while_speaking(
         session.panel.drag_start = session.origin()
         session.move((left, 830))
         session.tick()
-        for event in ({"type": "speech_started"}, {"type": "stopped", "reason": "bar"}):
+        for event in (
+            {"type": "speech_started"},
+            {"type": "user_text", "text": "first", "partial": True},
+            {"type": "user_text", "text": "many lines\n" * 80},
+            {"type": "stopped", "reason": "bar"},
+        ):
             session.event(event)
             assert AppKit.NSMaxY(session.frame) == 900 - bar_macos.MARGIN
             if left == 0:
