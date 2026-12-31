@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -109,16 +110,74 @@ func TestTabToAPickedSize(t *testing.T) {
 	check(640, 820)
 }
 
-// TestHeightDragKeepsTheBarsWidthOpen: dragging only the height of the bar
-// saves no width.
-func TestHeightDragKeepsTheBarsWidthOpen(t *testing.T) {
-	a, _, _ := newTestApp(t)
-	a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = true })
-	snap(a, session.Snapshot{ID: "one", Kind: store.KindTranscribe, State: session.Recording, Partial: "Meet at three"})
-	a.resizeCard(cardEdgeBottom, 0, 60)
-	a.endCardResize()
-	if got := a.prefs.Features.CardFrames[recordingSizeKey]; got.W != 0 || got.H == 0 {
-		t.Errorf("saved %+v, want a height only", got)
+// TestBarHeightDrag: a drag of the bar's height saves no width, and the live
+// preview keeps that height. With a size picked in Settings, and in the bar
+// without lines, the preview stays as it was.
+func TestBarHeightDrag(t *testing.T) {
+	for _, test := range []struct {
+		name                       string
+		lines, picked              bool
+		width, before, held, after int
+	}{
+		{"lines", true, false, 508, 216, 156, 156},
+		{"lines, picked size", true, true, 760, 216, 216, 216},
+		{"one line", false, false, 303, 76, 76, 76},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) {
+				s.Overlay.LiveLines = test.lines
+				if test.picked {
+					s.Features.CardSizes = map[string]int{string(store.KindTranscribe): 2}
+				}
+			})
+			text := "Hi"
+			if test.lines {
+				text = strings.Repeat("Meet at three and bring the slides. ", 40)
+			}
+			s := session.Snapshot{ID: "one", Kind: store.KindTranscribe, State: session.Recording, Switchable: true, Partial: text}
+			check := func(when string, h int) {
+				t.Helper()
+				if a.ov.w != test.width || a.ov.h != h {
+					t.Errorf("%s: %dx%d, want %dx%d", when, a.ov.w, a.ov.h, test.width, h)
+				}
+			}
+			snap(a, s)
+			check("before", test.before)
+			a.resizeCard(cardEdgeBottom, 0, -60)
+			check("held", test.held)
+			a.endCardResize()
+			check("let go", test.after)
+			s.ID = "two"
+			snap(a, s)
+			check("the next recording", test.after)
+			if got := a.prefs.Features.CardFrames[recordingSizeKey]; got.W != 0 || got.H == 0 {
+				t.Errorf("saved %+v, want a height only", got)
+			}
+		})
+	}
+}
+
+// TestClickOnAnEdgeResizesNothing: pressing an edge without moving neither
+// changes the bar nor saves a size.
+func TestClickOnAnEdgeResizesNothing(t *testing.T) {
+	for _, lines := range []bool{true, false} {
+		for _, edge := range []uint8{cardEdgeLeft, cardEdgeRight, cardEdgeTop, cardEdgeBottom} {
+			a, _, _ := newTestApp(t)
+			a.updateSettings(func(s *settings.Settings) { s.Overlay.LiveLines = lines })
+			snap(a, session.Snapshot{ID: "one", Kind: store.KindTranscribe, State: session.Recording, Switchable: true, Partial: "Hi"})
+			w, h := a.ov.w, a.ov.h
+			for range 3 {
+				a.resizeCard(edge, 0, 0)
+			}
+			if a.ov.w != w || a.ov.h != h {
+				t.Errorf("held: %dx%d, want %dx%d", a.ov.w, a.ov.h, w, h)
+			}
+			a.endCardResize()
+			if frames := a.prefs.Features.CardFrames; a.ov.w != w || a.ov.h != h || len(frames) != 0 {
+				t.Errorf("let go: %dx%d, saved %v, want %dx%d and nothing", a.ov.w, a.ov.h, frames, w, h)
+			}
+		}
 	}
 }
 

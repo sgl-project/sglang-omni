@@ -26,10 +26,14 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 	if (state.Mode == ovRecording || state.Mode == ovWorking) && state.Pill.Kind != "" {
 		kind := state.Pill.Kind
 		frame := a.cardFrame(recordingSizeKey)
-		if a.ov.resize.edges == 0 {
+		if !a.ov.resize.wide {
 			frame.W = voiceWidth(a.prefs.Features, kind)
 		}
-		if _, picked := a.prefs.Features.CardSizes[kind]; picked || frame.W > 0 {
+		picked := ownSize(a.prefs.Features, kind)
+		if picked {
+			frame.H = 0 // a picked size keeps the preview as high as its text
+		}
+		if picked || frame.W > 0 {
 			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
 		}
 	}
@@ -47,7 +51,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
-		Resizing:       a.ov.resize.edges != 0 && a.ov.resize.key == recordingSizeKey,
+		Resizing:       (a.ov.resize.wide || a.ov.resize.high) && a.ov.resize.key == recordingSizeKey,
 		StablePreview:  usesRecordingPreview(a.sess),
 		PreviewCard:    previewCard,
 	})

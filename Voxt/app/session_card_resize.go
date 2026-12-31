@@ -69,7 +69,7 @@ func (c answerCardWindow) sync() { c.overlaySync() }
 // cardFrame is the size the user gave kind's card: the one being dragged
 // to, or the saved one.
 func (a *app) cardFrame(kind string) settings.CardFrame {
-	if a.ov.resize.edges != 0 && a.ov.resize.key == kind {
+	if r := a.ov.resize; (r.wide || r.high) && r.key == kind {
 		return a.ov.resize.frame
 	}
 	frame := a.prefs.Features.CardFrames[kind]

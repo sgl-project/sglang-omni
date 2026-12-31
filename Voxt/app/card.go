@@ -46,6 +46,8 @@ type cardResize struct {
 	start  mygo.Point     // the pointer on the screen then
 	dx, dy float32        // the pointer's travel, where there is no screen (tests)
 	frame  settings.CardFrame
+
+	wide, high bool // the pointer changed the width, the height: a click on an edge changes neither
 }
 
 // overlayCursor is the pointer on the screen. The window moves under the
@@ -85,8 +87,15 @@ func (a *app) resizeCardBy(c floatingCard, edges uint8, dx, dy float32) {
 	case r.edges&cardEdgeBottom != 0:
 		h += moveY
 	}
+	r.wide, r.high = w != r.w, h != r.h
 	minW, minH := c.minFace()
-	r.frame = settings.CardFrame{W: max(w, minW), H: max(h, minH)}
+	r.frame = settings.CardFrame{W: r.w, H: r.h}
+	if r.wide {
+		r.frame.W = max(w, minW)
+	}
+	if r.high {
+		r.frame.H = max(h, minH)
+	}
 	c.sync()
 }
 
@@ -97,15 +106,14 @@ func (a *app) endCardResizeOf(c floatingCard) {
 		return
 	}
 	window, w, h := c.face()
-	key := r.key
-	changedWidth := r.edges&(cardEdgeLeft|cardEdgeRight) != 0
-	if r.edges&(cardEdgeTop|cardEdgeBottom) == 0 { // the height of its content now, not one the user chose
+	key, wide, high := r.key, r.wide, r.high
+	if !high { // the height of its content now, not one the user chose
 		h = a.prefs.Features.CardFrames[key].H
 	}
 	*r = cardResize{}
-	if key == c.sizeKey() {
+	if key == c.sizeKey() && (wide || high) {
 		if key != "" {
-			a.saveCardFrame(key, settings.CardFrame{W: w, H: h}, changedWidth)
+			a.saveCardFrame(key, settings.CardFrame{W: w, H: h}, wide)
 		}
 		c.placed(window)
 	}

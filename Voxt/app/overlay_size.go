@@ -57,8 +57,8 @@ func linesWrap(w int) float32 { return float32(w - 2*layout.LivePadX) }
 // to.
 func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionOverlayLayoutInput) (int, int, bool) {
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
-	if pill.Frame.W > 0 {
-		w, most = layout.FitFace(pill.Frame.W, cmp.Or(pill.Frame.H, most), max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
+	if pill.Frame.W > 0 || pill.Frame.H > 0 {
+		w, most = layout.FitFace(cmp.Or(pill.Frame.W, w), cmp.Or(pill.Frame.H, most), max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
 		if input.Resizing {
 			return w, most, true
 		}
@@ -278,7 +278,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			if input.Overlay.LiveLines {
 				// Measure the wrapped preview at the answer card's width.
 				configuredPill := *pill
-				configuredPill.Frame.W = configuredWidth
+				configuredPill.Frame.W, configuredPill.Frame.H = configuredWidth, input.PreviewCard.Frame.H
 				pill = &configuredPill
 			}
 		}
