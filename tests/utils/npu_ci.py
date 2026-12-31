@@ -12,10 +12,22 @@ from typing import Literal
 
 import requests
 import torch
+from huggingface_hub import snapshot_download
 
 from benchmarks.benchmarker.utils import managed_omni_server
+from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID, SEEDTTS_DATASET_REVISION
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
 from sglang_omni.utils.connection import find_available_port
+
+
+def seedtts_snapshot() -> str:
+    """Resolve the pinned Hub snapshot supplied by the runner's shared cache."""
+    return snapshot_download(
+        SEEDTTS_DATASET_ID,
+        repo_type="dataset",
+        revision=SEEDTTS_DATASET_REVISION,
+        local_files_only=True,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,7 +47,8 @@ def managed_npu_server(
 ) -> Iterator[NpuServer]:
     device_module = torch.get_device_module("npu")
     assert device_module.is_available() and device_module.device_count() >= 1
-    model_path = Path(os.environ[f"OMNI_NPU_{model_type}_MODEL"]).resolve()
+    # note (cocoa): SeedTTS matches the checkpoint name before ModelScope symlinks turn 1.7B into 1___7B.
+    model_path = Path(os.environ[f"OMNI_NPU_{model_type}_MODEL"]).absolute()
     server_config = Path(os.environ[f"OMNI_NPU_{model_type}_CONFIG"]).resolve()
     assert (model_path / "config.json").is_file()
     assert server_config.is_file()

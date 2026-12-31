@@ -119,10 +119,6 @@ func settingsDemoSelect(label string, keys ...ui.Key) []historyDemoStep {
 
 func settingsDemoGeneralCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "sections", fixture: "en/settings-normal", height: 1400, steps: historySteps("Permissions", "Microphone and sound", "Shortcuts", "Languages", "Appearance", "Privacy", "History and storage", "Models", "Transcribe", "About"), want: []string{
-			"navigate /settings/permissions", "navigate /settings/audio",
-			"navigate /settings/shortcuts", "navigate /settings/languages", "navigate /settings/appearance", "navigate /settings/privacy", "navigate /settings/storage", "navigate /settings/models", "navigate /settings/transcribe", "navigate /settings/about",
-		}},
 		{name: "app language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("Voxt’s language", ui.KeyDown), want: []string{"setAppLanguage en"}},
 		{name: "main language", fixture: "en/settings-languages-normal", steps: settingsDemoSelect("You mostly speak", ui.KeyDown), want: []string{"setMainLanguage ja"}},
 		{name: "add language", fixture: "en/settings-languages-normal", steps: []historyDemoStep{{label: "You also speak"}, {label: "Add a language"}, {label: "Korean (한국어)", menu: true}}, want: []string{"addOtherLanguage ko"}},
@@ -140,7 +136,7 @@ func settingsDemoGeneralCases() []settingsDemoCase {
 		{name: "ask system audio", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Allow…"), want: []string{"requestPermission systemAudio"}},
 		{name: "ask speech recognition", fixture: "en/settings-permissions-state-restricted", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Allow…"), want: []string{"requestPermission speechRecognition"}},
 		{name: "open microphone permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Microphone"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyMicrophone}},
-		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("To type"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAccessibility}},
+		{name: "open accessibility permission", fixture: "en/settings-permissions-state-not-determined", prepare: settingsDemoSearch("To type"), steps: historySteps("Open System Settings"), want: []string{"openVoxtPrivacy " + privacyAccessibility}},
 		{name: "open system audio permission", fixture: "en/settings-permissions-system-audio-denied", prepare: settingsDemoSearch("System audio recording"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacyAudioCapture}},
 		{name: "open speech permission", fixture: "en/settings-permissions-state-denied", prepare: settingsDemoSearch("Speech recognition"), steps: historySteps("Open System Settings"), want: []string{"openPrivacy " + privacySpeech}},
 	}

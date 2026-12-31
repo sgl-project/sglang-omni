@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Qwen3-TTS CustomVoice serving and full English SeedTTS generation on Ascend."""
+"""Qwen3-TTS Base serving and full English SeedTTS generation on Ascend."""
 
 from __future__ import annotations
 
@@ -10,15 +10,19 @@ from pathlib import Path
 
 import pytest
 import requests
+from pydantic import JsonValue
 
-from benchmarks.dataset.prepare import SEEDTTS_DATASET_ID
+from benchmarks.dataset.seedtts import load_seedtts_samples
+from benchmarks.metrics.performance import print_speed_summary
+from benchmarks.tasks.tts import preload_reference_audio
 from benchmarks.tasks.tts_seedtts import (
     TtsSeedttsBenchmarkConfig,
     run_tts_seedtts_benchmark,
 )
 from sglang_omni.models.qwen3_tts.config import Qwen3TTSPipelineConfig
+from tests import utils
 from tests.test_model.tts_ci_config import select_tts_ci_preset
-from tests.utils.npu_ci import NpuServer, managed_npu_server
+from tests.utils.npu_ci import NpuServer, managed_npu_server, seedtts_snapshot
 
 pytestmark = [
     pytest.mark.benchmark,
@@ -29,7 +33,8 @@ pytestmark = [
     ),
 ]
 
-CUSTOM_VOICE = select_tts_ci_preset("qwen3-tts-custom-voice")[1].model
+PRESET = select_tts_ci_preset("qwen3-tts")[1].model
+TTS_REQUESTS: dict[bool, list[dict[str, JsonValue]]] = {}
 
 
 @pytest.fixture(scope="module")
@@ -41,12 +46,15 @@ def tts_output(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def tts_server(tts_output: Path) -> Iterator[NpuServer]:
+    TTS_REQUESTS.clear()
     with managed_npu_server("TTS", tts_output) as server:
         yield server
 
 
 @pytest.mark.parametrize("text", ["Hello from Ascend.", "你好，欢迎测试语音合成。"])
 def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
+    sample = load_seedtts_samples(seedtts_snapshot(), max_samples=1)[0]
+    audio = preload_reference_audio([sample])[sample.ref_audio]
     with requests.Session() as session:
         session.trust_env = False
         url = f"{tts_server.base_url}/v1/audio/speech"
@@ -56,8 +64,7 @@ def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
             json={
                 "model": tts_server.model_path,
                 "input": text,
-                "task_type": "CustomVoice",
-                "voice": CUSTOM_VOICE.voice,
+                "references": [{"audio_path": audio, "text": sample.ref_text}],
                 "stream": True,
                 "response_format": "pcm",
             },
@@ -75,14 +82,14 @@ def test_streaming_after_rejection(tts_server: NpuServer, text: str) -> None:
 @pytest.mark.parametrize("stream", [False, True], ids=["nonstream", "stream"])
 def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> None:
     config = TtsSeedttsBenchmarkConfig(
-        meta=SEEDTTS_DATASET_ID,
+        meta=seedtts_snapshot(),
         model=tts_server.model_path,
         base_url=tts_server.base_url,
         server_config=os.environ["OMNI_NPU_TTS_CONFIG"],
-        task_type="CustomVoice",
-        voice=CUSTOM_VOICE.voice,
-        voice_clone=False,
-        token_count=CUSTOM_VOICE.token_count,
+        ref_format=PRESET.ref_format,
+        voice_clone=PRESET.voice_clone,
+        inline_ref_audio=True,
+        token_count=PRESET.token_count,
         device="npu:0",
         stream=stream,
         output_dir=str(tts_output / ("en-stream" if stream else "en")),
@@ -90,10 +97,15 @@ def test_full_seedtts(tts_server: NpuServer, tts_output: Path, stream: bool) -> 
         **Qwen3TTSPipelineConfig.generation_admission_defaults(),
     )
     results = asyncio.run(run_tts_seedtts_benchmark(config, save_audio=False))
-    assert (
-        results["summary"]["completed_requests"] == len(results["per_request"]) == 1088
-    )
-    for request in results["per_request"]:
-        assert request["is_success"], request["error"]
-        assert request["audio_duration_s"] > 0, request["id"]
-        assert request["finish_reason"] != "length", request["id"]
+    summary, rows = results["summary"], results["per_request"]
+    print_speed_summary(summary, config.model, config.concurrency)
+    assert summary["completed_requests"] == len(rows) == 1088
+    utils.assert_summary_metrics(summary, check_tokens=not stream)
+    utils.assert_per_request_fields(rows, check_tokens=not stream)
+    TTS_REQUESTS[stream] = rows
+    if len(TTS_REQUESTS) == 2:
+        utils.assert_streaming_consistency(
+            TTS_REQUESTS[False], TTS_REQUESTS[True], expected_stream_count=len(rows)
+        )
+    else:
+        pass
