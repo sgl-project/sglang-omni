@@ -1,0 +1,30 @@
+{
+  "changed": [
+    {
+      "page": "cookbook/ming3_audio.html",
+      "title": "Ming-3.0-audio-flash",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/moss_transcribe_diarize.html",
+      "title": "MOSS-Transcribe-Diarize",
+      "added": 1,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/nemotron_transcribe.html",
+      "title": "Nemotron Transcribe",
+      "added": 35,
+      "removed": 1
+    },
+    {
+      "page": "cookbook/sophon_realtime_v2.html",
+      "title": "Sophon-Realtime v2",
+      "added": 9,
+      "removed": 6
+    }
+  ],
+  "added": [],
+  "removed": []
+}
