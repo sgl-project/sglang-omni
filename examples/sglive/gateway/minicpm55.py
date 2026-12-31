@@ -149,12 +149,12 @@ def clear_no(words: str) -> bool:
 GREETING = r"(?:hi|hello|hey|good (?:morning|afternoon|evening)|你好|您好|嗨|喂|哈喽|(?:早上|下午|晚上)好)"
 
 
+def plain(text: str) -> str:
+    return " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
+
+
 def is_greeting(words: str, spoken: str) -> bool:
     """Only a greeting, or the model's own one: it says "Hi, what can I do for you?" and can hand the same words over as the request."""
-
-    def plain(text: str) -> str:
-        return " ".join(re.sub(r"[^\w']+", " ", text.lower()).split())
-
     text, own = plain(words), plain(spoken)
     greeting = re.match(rf"(?:{GREETING}(?: there| again)?\b ?)+", text)
     if greeting is None:
@@ -356,6 +356,8 @@ class MiniCPMFront(SophonFront):
         self.reminded_of: float | None = None
         # perf_counter times of the last request taken and the last question asked
         self.taken_at = self.asked_at = 0.0
+        # The user's last words were a yes to SGLive's question.
+        self.has_said_yes = False
         # The utterances of the talk that goes on, and the question whom all of it is for
         self.talk: list[bytes] = []
         self.whom: asyncio.Task[str] | None = None
@@ -449,7 +451,7 @@ class MiniCPMFront(SophonFront):
         longest = SAME_TALK_ASKED_S if self.is_asking() else SAME_TALK_S
         if time.perf_counter() - ended > longest:
             self.forget_talk()
-        self.is_new_utterance = True
+        self.is_new_utterance, self.has_said_yes = True, False
         # A sound too short to be asked about must not stand for the words before it.
         self.last_words = b""
         self.show_again()
@@ -785,7 +787,10 @@ class MiniCPMFront(SophonFront):
                 and time.perf_counter() - self.taken_at < SAME_TURN_S
                 and sophon.novelty(words, self.request) >= 0.5
             )
-            if (
+            # Beside a yes the model can send its earlier calls again, which would replace the step just approved.
+            # Only the very same words are one: novelty can miss a "don't"
+            is_repeat = self.has_said_yes and plain(words) in plain(self.request)
+            if not is_repeat and (
                 self.heard_since(max(self.taken_at, self.asked_at))
                 or not self.taken_at
                 or is_second_part
@@ -811,6 +816,8 @@ class MiniCPMFront(SophonFront):
             elif not clear_yes(words) and not clear_no(words):
                 self.asked_at = time.perf_counter()
                 refusal = "Not done: that is neither yes nor no, and SGLive still waits. Answer the user, or ask again: yes or no?"
+            else:
+                self.has_said_yes = clear_yes(words)
             name, arguments = "answer_confirmation", {"approve": clear_yes(words)}
         elif name == "stop":
             name = "stop_task"
