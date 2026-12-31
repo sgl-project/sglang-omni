@@ -2,22 +2,34 @@
 """Exercise native Session hooks without loading model weights."""
 
 import json
+from array import array
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event
 from typing import Protocol
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 import torch
+from sglang.srt.managers.io_struct import SessionParams, TokenizedGenerateReqInput
+from sglang.srt.session.session_controller import Session
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
 
 from benchmarks.duplex.profiles import PROFILES
+from sglang_omni.models.llada3_live.adapter import Call as ThinkerCall
+from sglang_omni.models.llada3_live.adapter import LiveAdapter
 from sglang_omni.models.llada3_live.config import (
     DECISION_FORMAT,
     LLaDA3LivePipelineConfig,
     component_path,
+)
+from sglang_omni.models.llada3_live.protocol import (
+    STATES,
+    DelegationStream,
+    DuplexProtocol,
 )
 from sglang_omni.models.llada3_live.realtime import LiveSession, create_deployment
 from sglang_omni.models.llada3_live.speech import SpeechHooks
@@ -383,3 +395,157 @@ def test_compact_kv_preserves_prefix_and_rotates_only_shifted_keys(
     torch.testing.assert_close(key, expected)
     torch.testing.assert_close(value, values[:, :, [0, 1, 4, 5]])
     assert torch.all(keys[..., 0] == 1)
+
+
+@pytest.fixture
+def thinker() -> LiveAdapter:
+    """The Thinker adapter over a byte tokenizer, without weights or an audio encoder."""
+    vocabulary = {
+        c: i for i, c in enumerate(sorted(pre_tokenizers.ByteLevel.alphabet()))
+    }
+    backend = Tokenizer(models.BPE(vocabulary, []))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        eos_token="<|im_end|>",
+        additional_special_tokens=[
+            "<|im_start|>",
+            "<delegation>",
+            "</delegation>",
+            *(f"<{state}>" for state in STATES),
+            "<|turn_eos|>",
+            "<|audio_pad|>",
+            "<|audio_start|>",
+            "<|audio_end|>",
+        ],
+    )
+    tokenizer.additional_stop_token_ids = None
+    names = {state: f"<{state}>" for state in STATES}
+    names.update(turn_eos="<|turn_eos|>", im_end="<|im_end|>")
+    adapter = object.__new__(LiveAdapter)
+    adapter.tokenizer = tokenizer
+    adapter.vocabulary_size = len(tokenizer)
+    adapter.protocol = DuplexProtocol(
+        tokenizer,
+        dict(
+            format="chatml_duplex_imend_400ms5_strict_v2",
+            ids={
+                name: tokenizer.convert_tokens_to_ids(token)
+                for name, token in names.items()
+            },
+            chunk_ms=400,
+            max_text_tokens=5,
+        ),
+    )
+    adapter.audio = Mock()
+    adapter.audio.encode.return_value = torch.zeros(5, 1)
+    adapter.calls = {}
+    return adapter
+
+
+SPOKEN_BLOCK = "<response>hi<|turn_eos|><|im_end|>"
+OPENED_DELEGATION = "<response><delegation>find<|im_end|>"
+CLOSED_DELEGATION = "<response> it</delegation><|im_end|>"
+
+
+@pytest.mark.parametrize(
+    "blocks,decode_forwards,tasks,errors",
+    [
+        (["<silence><|im_end|>"] * 3, 0, [], []),
+        (["<listen><|im_end|>", SPOKEN_BLOCK, "<silence><|im_end|>"], 4, [], []),
+        ([SPOKEN_BLOCK, "<listen><|im_end|>", SPOKEN_BLOCK], 8, [], []),
+        (
+            [OPENED_DELEGATION, "<silence> me<|im_end|>", CLOSED_DELEGATION],
+            15,
+            ["find me it"],
+            [],
+        ),
+        ([OPENED_DELEGATION, "<listen><|im_end|>", "<silence><|im_end|>"], 7, [], []),
+        # A quiet state sampled in the middle of speech ends the block too, and is reported.
+        (
+            ["<response>hi<silence><|im_end|>", SPOKEN_BLOCK],
+            7,
+            [],
+            ["extra_protocol_token_in_body"],
+        ),
+        # The end of a reply is kept even when it arrives in a quiet block.
+        (
+            [
+                "<response>hi<|im_end|>",
+                "<silence><|turn_eos|><|im_end|>",
+                "<silence><|im_end|>",
+            ],
+            5,
+            [],
+            ["quiet_state_payload"],
+        ),
+    ],
+)
+def test_quiet_blocks_skip_a_forward_and_keep_the_same_history(
+    thinker: LiveAdapter,
+    blocks: list[str],
+    decode_forwards: int,
+    tasks: list[str],
+    errors: list[str],
+) -> None:
+    protocol = thinker.protocol
+    identity = SessionIdentity("call")
+    thinker.calls[identity] = ThinkerCall(
+        DelegationStream(*protocol.delimiters), {"temperature": 0}, 1.0
+    )
+    session = Session(0, "native", streaming=True)
+    history, forwards, delegations, reported = [], 0, [], []
+    for i, block in enumerate(blocks):
+        feedback = "done" if i == 1 else ""
+        if feedback:
+            thinker.calls[identity].feedback.append(feedback)
+        else:
+            pass
+        expected_tokens = thinker.tokenizer.encode(block, add_special_tokens=False)
+        payload = StagePayload(f"unit-{i}", OmniRequest(inputs=None), None)
+        unit = thinker.build(
+            identity, TimedChunk(AUDIO, i, 400, i, bytes(12800), format=PCM16), payload
+        )
+        request = session.create_req(
+            TokenizedGenerateReqInput(
+                rid=payload.request_id,
+                input_text=None,
+                input_ids=array("q", unit.req.origin_input_ids),
+                input_embeds=None,
+                mm_inputs=None,
+                token_type_ids=None,
+                sampling_params=unit.req.sampling_params,
+                session_params=SessionParams(id="native"),
+                stream=False,
+                logprob_start_len=-1,
+                return_logprob=False,
+                top_logprobs_num=0,
+                token_ids_logprob=None,
+            ),
+            thinker.tokenizer,
+            thinker.vocabulary_size,
+            eos_token_ids=unit.req.eos_token_ids,
+        )
+        history += protocol.chunk_ids(i == 0, feedback)[0]
+        assert list(request.origin_input_ids) == history
+        [span] = unit.unit_embedding_spans
+        offset = len(request.origin_input_ids) - len(unit.req.origin_input_ids)
+        assert history[offset + span.start : offset + span.end] == [protocol.pad] * 5
+        for token in expected_tokens:
+            request.output_ids.append(token)
+            request.update_finish_state()
+            if request.finished():
+                break
+            else:
+                forwards += 1
+        assert request.finished()
+        session.finish_req(request)
+        unit.output_ids = list(request.output_ids_through_stop)
+        unit.model_inputs["speak_probability"] = 0.0
+        decision = thinker.result(identity, unit).data
+        assert decision["token_ids"] == expected_tokens
+        reported += decision["protocol_errors"]
+        delegations += decision["delegations"]
+        history += expected_tokens
+    assert (forwards, delegations, reported) == (decode_forwards, tasks, errors)

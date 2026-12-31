@@ -59,6 +59,7 @@ ATTRIBUTES = [
 
 
 STATES = ("silence", "response", "backchannel", "listen")
+QUIET_STATES = ("silence", "listen")
 
 
 class TokenDecoder(Protocol):
@@ -204,7 +205,7 @@ class DelegationStream:
             errors.append("more_than_5_body_tokens")
         else:
             pass
-        if state in {"silence", "listen"}:
+        if state in QUIET_STATES:
             if body or attrs or turn:
                 errors.append("quiet_state_payload")
             else:
@@ -299,6 +300,7 @@ class DuplexProtocol:
         else:
             pass
         self.ids = ids
+        self.quiet_ids = {ids[name] for name in QUIET_STATES}
         vocab = tokenizer.get_vocab()
         self.attrs = {vocab[f"<|{a}|>"]: a for a in ATTRIBUTES if f"<|{a}|>" in vocab}
         self.pad = special_id(tokenizer, "<|audio_pad|>")
@@ -336,12 +338,18 @@ class DuplexProtocol:
             + self.newline
         )
 
-    def chunk_ids(self, first: bool, prefix: str = "") -> tuple[list[int], int]:
+    def chunk_ids(
+        self, first: bool, prefix: str = "", closes_previous_block: bool = False
+    ) -> tuple[list[int], int]:
         if not isinstance(prefix, str):
             raise ValueError("prefix must be a string")
         else:
             pass
         head = self.user if first else self.newline + self.user
+        if closes_previous_block:
+            head = [self.im_end] + head
+        else:
+            pass
         feedback = self.content("\n" + prefix) if prefix else []
         return head + self.audio + feedback + self.assistant, len(head)
 
