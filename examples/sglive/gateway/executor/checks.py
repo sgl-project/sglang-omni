@@ -1359,11 +1359,13 @@ class PageChecks:
         check_controls: bool = False,
         check_context: bool = False,
         dispatch_screenshots: list[bytes] | None = None,
+        skip_reasons: list[str] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
         check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
+        skip_reasons collects the pointer checks that failed on the final look.
         """
         zoom = self.browser_zoom
         points = [self.pixel(action)] if "x" in action else []
@@ -1374,6 +1376,7 @@ class PageChecks:
         while True:
             fresh = None
             if not points:
+                reasons: list[str] = []
                 moved = await self.left_field(focused)
                 if not moved and "inserted" in action and "typed" not in action:
                     # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
@@ -1410,14 +1413,24 @@ class PageChecks:
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                target_moved = place is False or (changed and not (again and place))
-                moved = (
-                    self.browser_zoom != zoom
-                    or target_moved
-                    or spatial
-                    or context_changed
-                )
+                pixels_changed = changed and not (again and place)
+                reasons = [
+                    reason
+                    for reason, applies in (
+                        ("zoom_changed", self.browser_zoom != zoom),
+                        ("control_changed", place is False),
+                        ("target_pixels_changed", pixels_changed),
+                        ("layout_changed", spatial),
+                        ("context_changed", context_changed),
+                    )
+                    if applies
+                ]
+                moved = bool(reasons)
             if self.may_act.is_set():
+                if skip_reasons is not None:
+                    skip_reasons.extend(reasons)
+                else:
+                    pass
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
                 else:

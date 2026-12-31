@@ -5493,6 +5493,15 @@ class ButtonDesktop(Desktop):
         self.actions.append(self.label)
 
 
+def skipped_pointer_reasons(emit: AsyncMock) -> list[list[str]]:
+    return [
+        call.args[0]["skip_reasons"]
+        for call in emit.await_args_list
+        if call.args[0]["type"] == "action_feedback"
+        and call.args[0]["status"] == "skipped"
+    ]
+
+
 @pytest.mark.parametrize(
     "line,changed,pressed",
     [
@@ -5530,11 +5539,15 @@ def test_an_action_in_a_window_whose_content_changed_is_skipped(
     monkeypatch.setattr(Executor, "deltas", deltas)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     monkeypatch.setattr(browser, "SETTLE_S", 0)
-    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
     runner.may_act.set()
     assert asyncio.run(runner.run("save it")) == "looked again"
     assert page.actions == pressed
     assert ("SKIPPED" in texts[1]) == (not pressed)
+    assert skipped_pointer_reasons(emit) == (
+        [] if pressed else [["target_pixels_changed"]]
+    )
     # Every capture is of the display the step was planned on.
     assert set(page.captured) == {LargeDisplay()}
 
@@ -5671,11 +5684,15 @@ def test_a_later_click_on_a_listed_control_that_moved_is_skipped(
     monkeypatch.setattr(Executor, "deltas", deltas)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     monkeypatch.setattr(browser, "SETTLE_S", 0)
-    runner = Executor("", "local", Tabs([page]), AsyncMock(), AsyncMock())
+    emit = AsyncMock()
+    runner = Executor("", "local", Tabs([page]), emit, AsyncMock())
     runner.may_act.set()
     assert asyncio.run(runner.run("archive two")) == "looked again"
     assert len(page.actions) == pressed
     assert ("SKIPPED" in texts[1]) == (pressed == 1)
+    assert skipped_pointer_reasons(emit) == (
+        [["control_changed"]] if pressed == 1 else []
+    )
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
