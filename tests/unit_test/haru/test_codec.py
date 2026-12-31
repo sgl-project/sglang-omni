@@ -31,22 +31,44 @@ class FrameGraphStub:
         return target[0].to(dtype, copy=True)
 
 
-def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse() -> None:
+def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     capacity = 35
     graphs = {width: FrameGraphStub(width) for width in (1, 2, 4, 8, 10, 16, 32)}
     direction = DynamicCodecDirection(graphs, capacity, torch.float32)
     reference = [torch.zeros(capacity, 2), torch.zeros(capacity, 1, 2)]
+    foreach_copy = torch._foreach_copy_  # noqa: leading-underscore
+    copies = []
 
-    def step(slots: list[int]) -> None:
+    def record_copy(destinations, sources):
+        copies.append(1)
+        return foreach_copy(destinations, sources)
+
+    monkeypatch.setattr(torch, "_foreach_copy_", record_copy)
+
+    def step(slots: list[int]) -> torch.Tensor:
         frames = torch.arange(1, 2 * len(slots) + 1, dtype=torch.float32).view(-1, 2)
         expected = []
         for slot, frame in zip(slots, frames, strict=True):
             reference[0][slot] += frame
             reference[1][slot] += frame[None] * 2
             expected.append(reference[0][slot].clone())
-        assert torch.equal(direction.step(slots, frames), torch.stack(expected))
+        output = direction.step(slots, frames)
+        assert torch.equal(output, torch.stack(expected))
         for actual, expected_state in zip(direction.state, reference, strict=True):
             assert torch.equal(actual, expected_state)
+        return output
+
+    first = step([4])
+    first_copy = first.clone()
+    assert graphs[1].live_state_index == 1
+    step([7])
+    assert graphs[1].live_state_index == 0
+    step([4])
+    assert graphs[1].live_state_index == 1
+    assert torch.equal(first, first_copy)
+    assert len(copies) == 6
 
     step([4, 1, 7, 2])
     assert graphs[4].live_state_index == 1
@@ -58,8 +80,14 @@ def test_dynamic_state_follows_selected_slots_across_graph_swaps_and_reuse() -> 
     direction.reset(4)
     for layer in reference:
         layer[4].zero_()
+    step([4])
     step([4, 1])
+    singleton_index = graphs[1].live_state_index
+    step(list(reversed(range(33))))
+    assert graphs[1].live_state_index == 1 - singleton_index
+    assert len(copies) == 10
     step(list(reversed(range(capacity))))
+    assert len(copies) == 10
 
 
 @pytest.mark.parametrize("layout", ["rows", "windows"])

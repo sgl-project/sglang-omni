@@ -41,6 +41,21 @@ class DynamicCodecDirection:
         for start in range(0, len(slots), CODEC_GRAPH_BUCKETS[-1]):
             selected = slots[start : start + CODEC_GRAPH_BUCKETS[-1]]
             count = len(selected)
+            if count == 1:
+                slot = selected[0]
+                graph = self.graphs[1]
+                views = [pool[slot : slot + 1] for pool in self.state]
+                torch._foreach_copy_(  # noqa: leading-underscore  # torch's multi-tensor copy
+                    graph.states[graph.live_state_index], views
+                )
+                output = graph.step(frames[start : start + count], self.dtype)
+                torch._foreach_copy_(  # noqa: leading-underscore  # torch's multi-tensor copy
+                    views, graph.states[graph.live_state_index]
+                )
+                outputs.append(output)
+                continue
+            else:
+                pass
             width = next(width for width in self.graphs if width >= count)
             graph = self.graphs[width]
             indices = torch.tensor(
