@@ -9,6 +9,7 @@ import logging
 from uuid import uuid4
 
 from sglang_omni.agent.adapters.audio_io import SpeechSynthesizer
+from sglang_omni.agent.adapters.openai_audio_client import AudioApiError
 from sglang_omni.agent.adapters.realtime_protocol import (
     REALTIME_AUDIO_CHUNK_MS,
     REALTIME_SAMPLE_RATE,
@@ -214,7 +215,13 @@ class ResponseDriver:
             return
         else:
             pass
-        pcm_bytes = await self.synthesizer.synthesize(text, self.voice)
+        try:
+            pcm_bytes = await self.synthesizer.synthesize(text, self.voice)
+        except AudioApiError as exc:
+            logger.warning(
+                f"External TTS failed for {self.session_id}; omitting audio clause: {exc}"
+            )
+            return
         if (
             self.active_response_id != response_id
             or response_id in self.response_done_ids

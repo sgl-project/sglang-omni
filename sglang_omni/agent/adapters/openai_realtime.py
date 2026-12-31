@@ -16,6 +16,7 @@ from sglang_omni.agent.adapters.audio_io import (
     Transcriber,
     VadEventKind,
 )
+from sglang_omni.agent.adapters.openai_audio_client import AudioApiError
 from sglang_omni.agent.adapters.realtime_protocol import (
     EventIdGenerator,
     WireSender,
@@ -257,9 +258,15 @@ class OpenAIRealtimeSessionHandler:
                 pass
 
     async def handle_utterance_end(self, item_id: str, pcm_bytes: bytes) -> None:
-        transcript = await self.transcriber.transcribe(
-            pcm_bytes, self.vad.sample_rate_hz
-        )
+        try:
+            transcript = await self.transcriber.transcribe(
+                pcm_bytes, self.vad.sample_rate_hz
+            )
+        except AudioApiError as exc:
+            logger.warning(
+                f"External ASR failed for {self.session_id}; skipping turn: {exc}"
+            )
+            transcript = ""
         if not transcript:
             return
         else:

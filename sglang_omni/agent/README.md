@@ -35,6 +35,28 @@ Runtime layer on top of PR #7085's shared-cache inference substrate (`SharedCach
 4. **Executor ACK is not semantic success**: tool results move `EXECUTING -> ACK` (`NACK` on error); only verifier reconciliation moves `ACK`/`UNKNOWN -> VERIFIED` (or `RECOVERY`). `TOMBSTONE` and `ABORTED` never resurrect on late results. Irreversible actions interrupted after dispatch become `UNKNOWN`, never success.
 5. **Client context folding mirrored in KV view item order**: server-emitted `function_call` and assistant `message` items are stored before `output_item.done` is sent, so client `conversation.item.delete` + `conversation.item.create(previous_item_id=...)` folds replace items in their exact original slot. `SharedCacheAgentBackend.flush_committed_block` commits finalized branch tails into the root chain non-destructively via `merge_blocks` (never mutating blocks referenced by other branch views).
 
+## External DeepSeek ASR and TTS API integration
+
+Speech input and output do not consume NPU HBM. `adapters/deepseek_audio_client.py` implements DeepSeek's official tool endpoints (note their paths and fields differ from OpenAI's default `/audio/*`):
+
+- **ASR** (`DeepSeekAsrTranscriber`): `POST {base_url}/v1/tools/asr`, multipart `file` field only (16-bit PCM WAV; native 24 kHz supported). Non-streaming per VAD utterance; response `text` is used. No `model` or `language` fields are sent.
+- **TTS** (`DeepSeekTtsSynthesizer`): `POST {base_url}/v1/tools/tts`, JSON `text`, `voice_id` (`stella` default or `tide`), `format: "pcm"`, `filter_markdown: true`. `pcm` returns raw 24 kHz 16-bit mono PCM directly, requiring no WAV decode or resample. Empty/odd-byte bodies are treated as failed audio.
+- Both retry 429/503/504 and transport errors with bounded backoff and never retry 400 client/content-filter errors. `AudioApiError` is isolated inside the realtime bridge: ASR failure skips that utterance, TTS failure omits that audio clause, and neither emits fatal `server_error` frames to the benchmark client.
+- Key handling: set `DEEPSEEK_API_KEY` in the environment (never in code, YAML, or git). Locally on this Mac the key is stored outside all git repos at `~/.config/duplexcua/deepseek.env` (0600): `source ~/.config/duplexcua/deepseek.env`.
+
+Real API round-trip verified from the Mac on 2026-12-31 (English sentence, `voice_id="stella"`): TTS synthesized 4.24 s of real PCM in 1.23 s wall time, and DeepSeek ASR transcribed that PCM back verbatim in 0.53 s wall time. Note that ASR is non-streaming (no partial text during speech) and TTS has no resume-after-interrupt; barge-in drops unplayed clauses server-side, and future TTFA optimization can use DeepSeek's WebSocket TTS (`wss://api.deepseek.com/v1/tools/tts`) to stream PCM frames before a clause finishes.
+
+Usage on the server side (once machine access is authorized and outbound reachability to `api.deepseek.com` is verified in the container):
+
+```python
+from sglang_omni.agent.adapters.deepseek_audio_client import (
+    DeepSeekAsrConfig, DeepSeekAsrTranscriber, DeepSeekTtsConfig, DeepSeekTtsSynthesizer,
+)
+asr = DeepSeekAsrTranscriber(DeepSeekAsrConfig())
+tts = DeepSeekTtsSynthesizer(DeepSeekTtsConfig())
+app = create_realtime_app(coordinator, model_name, asr, tts, api_key=...)
+```
+
 ## Running CPU tests locally (no torch, no NPU)
 
 From the repository root with a pure Python 3.12 env containing `pytest`, `pytest-asyncio`, `pydantic`, `fastapi`, `uvicorn`, `websockets`, `httpx`:
