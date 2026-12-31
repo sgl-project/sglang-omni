@@ -31,7 +31,6 @@ from test_windows_bar import FakeWindows
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import macos as bar_macos
-    from gateway.bar.fonts import bar_points
     from gateway.bar.input import LINE_POINTS
     from test_native_confirmation_position import NativePanelSession, input_of
 elif sys.platform == "win32":
@@ -179,7 +178,7 @@ def test_the_windows_field_fits_again_after_each_paste_and_undo(
 
 
 @ON_A_MAC
-def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
+def test_the_mac_capsule_grows_up_then_scrolls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
@@ -227,17 +226,14 @@ def test_the_mac_capsule_gets_wider_then_higher_then_scrolls(
             return session.frame.size.width, frame.size.height / LINE_POINTS
 
         width = usual.size.width
-        widest = bar_points(INPUT_WIDTH) + (
-            bar_macos.INPUT_INSET_POINTS + bar_macos.CLOSE_OVERHANG
-        )
         assert size("") == size(SHORT) == (width, 1)
         wider, lines = size(WIDER)
-        assert width < wider < widest and lines == 1
+        assert width == wider and lines == 1
         for text in (CHINESE, ENGLISH):
             wider, lines = size(text * 4)
-            assert wider == widest and 1 < lines < INPUT_LINES
+            assert wider == width and 1 < lines < INPUT_LINES
             assert not scroll_view.hasVerticalScroller()
-            assert size(text * 40) == (widest, INPUT_LINES)
+            assert size(text * 40) == (width, INPUT_LINES)
             assert scroll_view.hasVerticalScroller()
         # A new state does not take the user back to the cursor.
         scroll_view.contentView().scrollToPoint_((0, 0))
@@ -270,7 +266,7 @@ def test_the_mac_field_fits_what_an_input_method_composes(
         field.setMarkedText_selectedRange_replacementRange_(
             WIDER, (len(WIDER), 0), (AppKit.NSNotFound, 0)
         )
-        assert session.frame.size.width > width
+        assert session.frame.size.width == width
         # The first send only ends the composing.
         session.controls.finish_editing()
         assert session.panel.editing and not field.hasMarkedText()
