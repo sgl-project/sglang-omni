@@ -381,7 +381,9 @@ class SpeechWebSocketSession:
             uploaded_voice=self.config_uploaded_voice(),
         )
         audio_stream = SpeechAudioStream(
-            output_sample_rate=self.config.sample_rate, speed=encode_speed
+            output_sample_rate=self.config.sample_rate,
+            speed=encode_speed,
+            continuous_speed=self.speech_service.continuous_stream_speed,
         )
         total_bytes = 0
         chunk_count = 0

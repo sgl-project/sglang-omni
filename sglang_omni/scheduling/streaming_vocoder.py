@@ -173,7 +173,7 @@ class StreamingVocoderBase(
     ) -> None:
         self.stream_states: dict[str, StreamStateT] = {}
         self.emitted_stream_ids: set[str] = set()
-        self.completed_stream_request_ids: dict[str, None] = {}
+        self.completed_stream_request_ids: dict[str, int | None] = {}
         # Note (Junnan Li): A Session's appends reach the client as timed chunks in arrival order; a control unit waits for the units before it.
         self.session_appends: dict[str, SessionOperation] = {}
         # Note (Junnan Li): A unit that is a whole reply publishes turn.started before its first chunk and turn.done after its last.
@@ -398,7 +398,9 @@ class StreamingVocoderBase(
         else:
             pass
         waveform = self.decode_delta(request_id, state, is_final=True)
-        if (
+        if self.is_aborted(request_id):
+            return []
+        elif (
             waveform is None
             and not self.stream_has_emitted(request_id)
             and operation is None
