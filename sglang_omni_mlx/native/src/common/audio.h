@@ -19,7 +19,7 @@ inline constexpr int kMelBinCount = 128;
 inline constexpr float kLogMelFloor = 1e-10f;
 inline constexpr float kLogMelDynamicRange = 8.0f;
 // Mono PCM16 or float32 WAV at sample_rate to float32 samples; throws
-// std::invalid_argument for anything else.
+// std::invalid_argument for anything else, NaN and infinite samples included.
 std::vector<float> DecodeWav(std::string_view wav_bytes,
                              int sample_rate = kSampleRate);
 // Samples as 16-bit little-endian PCM, clipped to [-1, 1] and scaled by
@@ -45,11 +45,13 @@ mlx::core::array LogMel(const std::vector<float> &samples,
 // Whisper's fixed 30 s encoder window.
 inline constexpr int kWhisperWindowSampleCount = 30 * kSampleRate;
 
-// Whisper log-mel of one 30 s window, zero padded, [frames, mel_bins].
+// Whisper log-mel of one window, zero padded to window_sample_count (a
+// multiple of the hop), [frames, mel_bins].
 // Note (Dayuxiaoshui): the floor is taken per window, not over the recording,
 // because the reference extracts each 30 s window on its own.
-mlx::core::array WhisperWindowFeatures(const float *samples, int sample_count,
-                                       int mel_bin_count);
+mlx::core::array
+WhisperWindowFeatures(const float *samples, int sample_count, int mel_bin_count,
+                      int window_sample_count = kWhisperWindowSampleCount);
 
 bool PeakIsSilent(const float *samples, size_t sample_count,
                   float peak_threshold);

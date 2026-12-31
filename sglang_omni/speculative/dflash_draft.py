@@ -19,6 +19,7 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.models.dflash import DFlashDraftModel
 from sglang.srt.runtime_context import get_exec
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from torch import nn
 from transformers import Qwen3Config
@@ -27,6 +28,7 @@ from sglang_omni.speculative.draft_checkpoint import (
     resolve_draft_directory,
     write_draft_checkpoint,
 )
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 
 DRAFT_ARCHITECTURE = "ReducedVocabularyDFlashDraftModel"
 SELECTOR_DRAFT_ARCHITECTURE = "DFlash2DraftModel"
@@ -218,8 +220,14 @@ class DraftBlockSampler:
             device=draft_model.lm_head.weight.device,
         )
 
+    def prepare_step(self, *, bs: int, sampling_info: SamplingBatchInfo) -> None:
+        """The draft proposes by argmax, so a step has nothing to set."""
+
     def __call__(
-        self, hidden_states: torch.Tensor, input_ids: torch.Tensor | None = None
+        self,
+        hidden_states: torch.Tensor,
+        input_ids: torch.Tensor,
+        req_pool_indices: torch.Tensor,
     ) -> None:
         # The capture hook hands every sampler input_ids; a block's first row is its
         # anchor, already committed, so it has no proposal.
@@ -232,7 +240,7 @@ class DraftBlockSampler:
         )
 
 
-class ReducedVocabularyDFlashWorker(DFlashWorkerV2):
+class ReducedVocabularyDFlashWorker(MinPDFlashWorker):
     """Propose from the draft's trained head on both the captured and the eager path."""
 
     def _maybe_build_draft_sampler(  # noqa: leading-underscore  # upstream spelling, or the public name is already taken

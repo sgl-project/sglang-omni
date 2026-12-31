@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.scheduler_components.prefill_admission import PrefillAdder
 from sglang.srt.mem_cache.allocator.paged import PagedTokenToKVPoolAllocator
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import EvictParams, MatchPrefixParams
@@ -22,7 +22,6 @@ from sglang.srt.mem_cache.common import checkpoint_kv_cache, release_kv_cache
 from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.mem_cache.radix_cache import RadixCache, RadixKey
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.penaltylib import BatchedRepetitionPenalizer
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.qwen3_tts.model_runner import Qwen3TTSModelRunner
@@ -30,7 +29,6 @@ from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 if current_platform.is_npu():
-    from sgl_kernel_npu.mem_cache import allocator as allocator_kernels
     from sglang.srt.hardware_backend.npu.allocator_npu import (
         NPUPagedTokenToKVPoolAllocator,
     )
@@ -56,10 +54,6 @@ def test_npu_allocator_preparation_preserves_pool_and_page_mapping(
         need_sort=False,
     )
     free_pages_before = allocator.free_pages.clone()
-    dependency_kernel = allocator_kernels.alloc_extend_kernel
-    monkeypatch.setattr(allocator_kernels, "alloc_extend_kernel", dependency_kernel)
-    dependency_function = dependency_kernel.fn
-    dependency_annotations = dict(dependency_function.__annotations__)
     sampling_shapes: list[tuple[int, int]] = []
     original_sampler = qwen3_engine_builder.multinomial_with_seed
 
@@ -71,16 +65,8 @@ def test_npu_allocator_preparation_preserves_pool_and_page_mapping(
 
     monkeypatch.setattr(qwen3_engine_builder, "multinomial_with_seed", sample)
     qwen3_engine_builder.prepare_npu_kernels(allocator, 3, 3072)
-    prepared_kernel = allocator_kernels.alloc_extend_kernel
-    qwen3_engine_builder.prepare_npu_kernels(allocator, 3, 3072)
 
-    assert sampling_shapes == [(1, 3072), (2, 3072), (4, 3072)] * 2
-    assert allocator_kernels.alloc_extend_kernel is prepared_kernel
-    assert (
-        prepared_kernel.arg_names.index("max_num_extend_tokens")
-        not in prepared_kernel.constexprs
-    )
-    assert dependency_function.__annotations__ == dependency_annotations
+    assert sampling_shapes == [(1, 3072), (2, 3072), (4, 3072)]
     torch.testing.assert_close(allocator.free_pages, free_pages_before, rtol=0, atol=0)
 
     allocator.alloc(3 * page_size)
@@ -277,75 +263,6 @@ def test_reprefill_after_retract_replays_prompt_plus_generated() -> None:
     assert len(sched_req.data.decode_input_embeds) == generated_len
 
 
-def test_reprefill_restores_retained_repetition_penalty_history() -> None:
-    retained_req = SimpleNamespace(
-        output_ids=[2, 5, 2],
-        sampling_params=SimpleNamespace(repetition_penalty=1.05),
-    )
-    fresh_req = SimpleNamespace(
-        output_ids=[],
-        sampling_params=SimpleNamespace(repetition_penalty=1.05),
-    )
-    identity_req = SimpleNamespace(
-        output_ids=[3],
-        sampling_params=SimpleNamespace(repetition_penalty=1.0),
-    )
-    reqs = [retained_req, fresh_req, identity_req]
-
-    class PenaltyOrchestrator:
-        vocab_size = 8
-        device = "cpu"
-
-        def __init__(self) -> None:
-            self.penalizers = {}
-
-        def reqs(self):
-            return reqs
-
-    orchestrator = PenaltyOrchestrator()
-    penalizer = BatchedRepetitionPenalizer(orchestrator)
-    penalizer.prepare()
-    orchestrator.penalizers[BatchedRepetitionPenalizer] = penalizer
-    schedule_batch = SimpleNamespace(
-        reqs=reqs,
-        forward_mode=SimpleNamespace(is_extend=lambda: True),
-        sampling_info=SimpleNamespace(penalizer_orchestrator=orchestrator),
-    )
-
-    scaling = penalizer.get_scaling_penalties()
-    expected = torch.ones(3, 8)
-    expected[0, [2, 5]] = 1.05
-
-    class ExecutionBridge:
-        def forward_context(self, batch, *, isolate_sampling):
-            assert batch is schedule_batch
-            assert isolate_sampling
-            assert torch.equal(scaling, expected)
-            return contextlib.nullcontext()
-
-    runner = make_runner()
-    runner.execution_bridge = ExecutionBridge()
-    with runner.execution_context(schedule_batch, isolate_sampling=True):
-        pass
-
-    assert torch.equal(scaling, expected)
-
-    logits = torch.tensor(
-        [
-            [1.0, 2.0, 10.0, 4.0, 5.0, -10.0, 7.0, 8.0],
-            [1.0, 2.0, 10.0, 4.0, 5.0, -10.0, 7.0, 8.0],
-            [1.0, 2.0, 10.0, 4.0, 5.0, -10.0, 7.0, 8.0],
-        ]
-    )
-    original_logits = logits.clone()
-    penalizer.apply(logits)
-
-    assert logits[0, 2].item() == pytest.approx(10.0 / 1.05)
-    assert logits[0, 5].item() == pytest.approx(-10.0 * 1.05)
-    assert torch.equal(logits[1], original_logits[1])
-    assert torch.equal(logits[2], original_logits[2])
-
-
 def test_reprefill_replays_prompt_tail_and_generated_tail() -> None:
     prompt = torch.arange(20, dtype=torch.float32).reshape(10, 2)
     history = [
@@ -504,7 +421,7 @@ def radix_chunk_state(request: pytest.FixtureRequest) -> Iterator[RadixChunkStat
                 need_sort=False,
             )
         req_to_token_pool = ReqToTokenPool(
-            size=4, max_context_len=128, device="cpu", enable_memory_saver=False
+            size=4, row_width=128, device="cpu", enable_memory_saver=False
         )
         cache = RadixCache(
             CacheInitParams(

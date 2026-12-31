@@ -259,6 +259,29 @@
             ]
           }
         ]
+      },
+      {
+        "key": "model-asr.xasr",
+        "rows": [
+          {
+            "id": "asr.xasr",
+            "kind": "asr",
+            "name": "X-ASR Zipformer (int8, CPU)",
+            "default": false,
+            "installed": false,
+            "size_text": "173.6 MB download",
+            "status_text": "Not downloaded",
+            "languages": "Chinese and English · CPU only, no custom vocabulary",
+            "actions": [
+              {
+                "kind": "download",
+                "model_id": "asr.xasr",
+                "label": "Download",
+                "accessibility_label": "Download X-ASR Zipformer (int8, CPU)"
+              }
+            ]
+          }
+        ]
       }
     ],
     "dictation": {
@@ -272,7 +295,7 @@
           "installed": false,
           "size_text": "Built into macOS",
           "status_text": "Ready",
-          "used": "Used by Transcribe, Translate, Ask, Meetings",
+          "used": "Used by Transcribe, Translate, Rewrite, Meetings",
           "languages": "The languages of macOS dictation that this Mac recognises on device (System Settings → Keyboard → Dictation)",
           "actions": [
             {

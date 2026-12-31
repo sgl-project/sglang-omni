@@ -130,7 +130,7 @@ type sessionState struct {
 	// switches (session_switch.go).
 	hotkeyModeIdentity   string
 	hotkeyModeGeneration uint64
-	carbon               []string
+	carbon               []hotkey.Carbon
 	// hotkeyGen numbers the hotkey.configure requests sent (1 on the
 	// first). The helper applies only a newer one and reports it on the
 	// events it decides under it; hotkeyFired drops the rest.
@@ -212,8 +212,8 @@ func (a *app) openSessions() {
 	}
 	resolve, resolveASR, resolveLLM := sessionResolvers(lm)
 	a.mgr = session.New(session.Config{
-		Audio:  a.mic().Listener(), // a dictation during a meeting hears the meeting's microphone
-		Text:   a.textIO(),         // family_runtime.go: the family's paste rule
+		Audio:  heldAudio{a.mic().Listener(), &a.sgliveHolds}, // a dictation during a meeting hears the meeting's microphone
+		Text:   a.textIO(),                                    // family_runtime.go: the family's paste rule
 		Select: session.HelperText{H: sup},
 		Window: func(ctx context.Context, pid int) ([]byte, error) {
 			var r proto.ScreenWindowResult
@@ -432,12 +432,12 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		home := s.Target
 		if s.ID != "" && s.ID == a.panel.micSession {
 			home = a.panel.micHome
-			if a.tasks.to == "" && a.tasks.spoken {
+			if a.tasks.to == a.tasks.heardFor && a.tasks.spoken {
 				s.Target, s.TaskField = a.tasks.target, a.tasks.field
 			} else if item := a.task(a.tasks.heardFor); item != nil {
 				s.Target, s.TaskField = item.target, item.field
-				if a.tasks.to == item.id && a.tasks.spoken {
-					s.Target, s.TaskField = a.tasks.target, a.tasks.field
+				if draft := item.waitingDraft; draft != nil && draft.spoken {
+					s.Target, s.TaskField = draft.target, draft.field
 				}
 			}
 		}
@@ -486,8 +486,8 @@ func (a *app) closeSessions() {
 		a.mgr.Close()
 	}
 	if a.hasMenu {
-		for _, acc := range a.carbon {
-			mygo.GlobalShortcut.Unregister(acc)
+		for _, c := range a.carbon {
+			mygo.GlobalShortcut.Unregister(c.Accelerator)
 		}
 	}
 	a.carbon = nil

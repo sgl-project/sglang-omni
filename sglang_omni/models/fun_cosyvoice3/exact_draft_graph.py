@@ -3,6 +3,7 @@
 
 import torch
 from sglang.srt.kernel_plugins.nvidia.binding import megakernel_draft_sampler
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsTable
 from sglang.srt.speculative.dspark_components.dspark_draft import DraftNoise
 from sglang.srt.speculative.dspark_components.dspark_draft_sampler import (
     DsparkDraftSampler,
@@ -32,6 +33,7 @@ class ExactDraftGraphSampler(DsparkDraftSampler):
         device: torch.device,
         draft_noise: DraftNoise,
         tp_sync: SpecTpSync,
+        sampling_params_table: SamplingParamsTable,
     ) -> None:
         super().__init__(
             model=draft_model,
@@ -41,6 +43,7 @@ class ExactDraftGraphSampler(DsparkDraftSampler):
             noise=draft_noise,
             tp_sync=tp_sync,
             greedy_draft=False,
+            sampling_params_table=sampling_params_table,
         )
         assert draft_model.confidence_head is None
         # note (ratish): a megakernel sampler would skip the exact markov block.

@@ -14,7 +14,8 @@
 // (ASRAccurate "asr.accurate", ASRFast "asr.fast", VADSilero
 // "vad.silero", …); the Hugging Face repository and its pinned revision
 // are recorded beside them. Only Qwen3-ASR takes a context (the
-// dictionary's terms); MOSS gets its plain-text instruction as its prompt.
+// dictionary's terms); MOSS gets its plain-text instruction as its prompt
+// (past 30 s of audio its default one: contextFor).
 // The models other than Qwen3-ASR run on servers of their own
 // (Spec.Binary: whisper_server, parakeet_server, …), which take only the
 // common launch flags; Nemotron and MOSS have a realtime API, the others
@@ -55,10 +56,10 @@
 // terms and 8000 characters), a token budget from the audio's length
 // (28 tokens a second + 64, within 256…8192), Voxt's stop rules and audio
 // layout, and recordings over 60 s (Voxt: 1200 s; the encoder's memory
-// grows with a request's audio) cut at their quietest 100 ms, the
-// chunks sharing the budget and the first chunk's detected language
-// forced on the rest. MOSS instead gets the bounded terms in its Hotwords
-// format on post-stop Finals only, never on live or intermediate previews.
+// grows with a request's audio) cut at their quietest 100 ms, each
+// chunk with a budget of its own and, without a hint, a detected language
+// of its own. MOSS instead gets the bounded terms in its Hotwords format
+// on post-stop Finals only, never on live or intermediate previews.
 // Told the language, Qwen3-ASR writes words for audio without speech:
 // its context, or words of its own. So a request whose audio Silero
 // finds no speech in is not made (speech.go): a chunk, the tail the

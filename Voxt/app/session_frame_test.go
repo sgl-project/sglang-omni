@@ -73,7 +73,7 @@ func TestSessionFrameFromTask(t *testing.T) {
 			b := hudTester(a.boxView, g.Width, g.Height)
 			frames(b)
 			_, ok = b.Find("Voxt")
-			if !ok || g.X != f.X || g.Width != f.Width || g.Y+layout.Pad < area.Y || g.Y+g.Height-layout.Pad > area.Y+area.Height || !a.box.open {
+			if !ok || g != f || g.Y+layout.Pad < area.Y || g.Y+g.Height-layout.Pad > area.Y+area.Height || !a.box.open {
 				t.Fatalf("task %v %v rewrite %v", f, title, g)
 			}
 			a.sessionShortcut(1, false)
@@ -127,6 +127,39 @@ func TestSessionFrameLongResults(t *testing.T) {
 			if !a.taskInFront() || a.panelFrame() != want {
 				t.Fatal("task moved after", kind)
 			}
+		}
+	}
+}
+
+// A standalone task can be narrower than the other session cards. Neither
+// an old saved width nor a new drag should make the window jump on a switch.
+func TestSessionSwitchKeepsTheCardSize(t *testing.T) {
+	for _, drag := range []bool{false, true} {
+		a := newPanelRig(t).a
+		a.setSessionsOn(false)
+		a.setCardFrame("task", settings.CardFrame{W: 360, H: 400})
+		a.setSessionsOn(true)
+		a.boxIn(panelNotes)
+		a.newSession()
+		a.panel.win.area = ovTestArea
+		a.panelListen()
+		if drag {
+			a.resizeTaskCard(cardEdgeRight, -200, 0)
+			if w, _ := a.panelFace(); w != layout.AnswerW {
+				t.Errorf("task shrank to %d during drag, want %d", w, layout.AnswerW)
+			}
+			a.endTaskResize()
+		}
+		f := a.panelFrame()
+		a.panel.win.shown, a.panel.win.card, a.panel.win.frame = true, true, f
+		a.box.winShown = false
+		a.slots[0].answer = answerCard{open: true, id: "answer", kind: store.KindTranscribe, text: "Hello"}
+		a.switchSession(0)
+		if a.answer.text != "Hello" || a.ov.frame.Width == 0 {
+			t.Fatal("the transcription card did not open")
+		}
+		if a.ov.frame.Width != f.Width {
+			t.Errorf("drag=%t: task width %d, transcription width %d", drag, f.Width, a.ov.frame.Width)
 		}
 	}
 }

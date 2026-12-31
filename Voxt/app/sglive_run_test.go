@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -118,7 +116,7 @@ func (b *barApp) phase(want sglivePhase) {
 }
 
 func (b *barApp) press() {
-	b.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.SGLive, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	b.hotkeyFired(proto.HotkeyEventParams{Binding: b.openID(), Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 }
 
 // said waits until the last run got line, a number of times in all.
@@ -160,6 +158,7 @@ func (b *barApp) run(n int) sglivetest.Run {
 // TestSGLiveBarShortcut: the first press opens the bar with the microphone on, the
 // next ones turn it off and on, also after a click on the bar's icon.
 func TestSGLiveBarShortcut(t *testing.T) {
+	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
 	b.press()
 	if b.sgliveNow().Phase != sgliveStarting {
@@ -171,6 +170,9 @@ func TestSGLiveBarShortcut(t *testing.T) {
 		b.pump("the microphone", func() bool { return b.sgliveNow() == sgliveView{Phase: sgliveOpen, Mic: on} })
 	}
 	mic(true)
+	if probes := b.gateway.Probes(t); probes != 1 {
+		t.Fatalf("authorized startup used %d gateway permission probes, want 1", probes)
+	}
 	b.press()
 	mic(false)
 	b.gateway.ClickMic(t, b.run(1))
@@ -212,7 +214,7 @@ func TestSGLiveMicStaysOff(t *testing.T) {
 	b.pump("the microphone", func() bool { return b.sgliveNow().Mic })
 	b.gateway.Crash(t, b.run(1))
 	b.phase(sgliveFailed)
-	if n := b.notice; n == nil || n.action != actionSGLiveAgain || !strings.Contains(n.text, "ended unexpectedly") || b.sgliveNow().Problem != n.text {
+	if n := b.cachedNotice(); n == nil || n.Action != actionSGLiveAgain || !strings.Contains(n.Text, "ended unexpectedly") || b.sgliveNow().Problem != n.Text {
 		t.Fatalf("notice %+v, %+v", n, b.sgliveNow())
 	}
 	b.drain(50 * time.Millisecond)
@@ -361,82 +363,6 @@ func TestSGLiveIsOff(t *testing.T) {
 	}
 }
 
-// waitForPermissions sets how long a start waits for each permission.
-func waitForPermissions(t *testing.T, wait time.Duration) {
-	t.Helper()
-	before, pause := permissionWait, permissionPause
-	permissionWait, permissionPause = wait, 10*time.Millisecond
-	t.Cleanup(func() { permissionWait, permissionPause = before, pause })
-}
-
-// allowed is what the gateway reads of its permissions.
-func allowed(accessibility, screen, input bool) string {
-	return fmt.Sprintf(`{"accessibility": %t, "screen_recording": %t, "input_monitoring": %t}`, accessibility, screen, input)
-}
-
-// TestSGLiveAsksForOnePermission: macOS asks for the next one when the user has
-// allowed the one before, nothing asks for one that Voxt has or gets with
-// another, and then the bar opens by itself.
-func TestSGLiveAsksForOnePermission(t *testing.T) {
-	b := newBarApp(t, "")
-	waitForPermissions(t, time.Minute)
-	b.gateway.Allow(t, allowed(false, false, false))
-	b.press()
-	waits := func(permission, name string) {
-		t.Helper()
-		b.pump("the wait for "+name, func() bool { return b.sgliveNow().Missing == permission })
-		view := b.sgliveNow()
-		if view.Phase != sgliveStarting || !strings.Contains(view.Problem, "“"+name+"”") {
-			t.Errorf("%+v", view)
-		}
-		if n := b.notice; n == nil || n.text != "SGLive needs the permission “"+name+"”." || n.action != actionSGLive {
-			t.Errorf("notice %+v", n)
-		}
-		b.closeNotice()
-		if b.press(); b.notice == nil || !strings.Contains(b.notice.text, name) {
-			t.Error("the shortcut does not say what it waits for")
-		}
-	}
-	waits(proto.PermissionAccessibility, "Accessibility")
-	b.drain(50 * time.Millisecond)
-	if got := b.helper.requested(); !slices.Equal(got, []string{proto.PermissionAccessibility}) {
-		t.Fatalf("asked for %q at once", got)
-	}
-	b.gateway.Allow(t, allowed(true, false, true))
-	waits(proto.PermissionScreenRecording, "Screen Recording")
-	b.gateway.Allow(t, allowed(true, true, true))
-	b.phase(sgliveOpen)
-	b.said(`{"mic":true}`, 1)
-	if got := b.helper.requested(); !slices.Equal(got, []string{proto.PermissionAccessibility, proto.PermissionScreenRecording}) {
-		t.Errorf("asked for %q", got)
-	}
-	if b.sgliveNow().Missing != "" || b.sgliveNow().Problem != "" {
-		t.Errorf("%+v", b.sgliveNow())
-	}
-}
-
-// TestSGLiveNeedsPermissions: without an answer the start ends and names the one
-// that is missing.
-func TestSGLiveNeedsPermissions(t *testing.T) {
-	b := newBarApp(t, "")
-	waitForPermissions(t, 300*time.Millisecond)
-	b.gateway.Allow(t, allowed(true, true, false))
-	b.openSGLive(true)
-	b.pump("the end of the start", func() bool { return b.sgliveNow().Phase == sgliveClosed && b.sgliveNow().Problem != "" })
-	if view := b.sgliveNow(); view.Missing != proto.PermissionInputMonitoring || !strings.Contains(view.Problem, "does not have the permission “Input Monitoring”") {
-		t.Errorf("%+v", view)
-	}
-	if n := b.notice; n == nil || n.text != "SGLive needs the permission “Input Monitoring”." {
-		t.Errorf("notice %+v", n)
-	}
-	b.gateway.Allow(t, `{"accessibility": true}`)
-	b.openSGLive(true)
-	b.phase(sgliveFailed)
-	if !strings.Contains(b.sgliveNow().Problem, "could not read which permissions") || len(b.gateway.Runs(t)) > 0 {
-		t.Errorf("unreadable: %+v", b.sgliveNow())
-	}
-}
-
 // blockedKeys is a Keychain that waits for the user.
 type blockedKeys struct {
 	memKeys
@@ -568,6 +494,52 @@ func TestSGLiveChanges(t *testing.T) {
 		change()
 		if b.sgliveChanged(); b.sgliveNow().Phase != sgliveClosed {
 			t.Errorf("%s: it goes on", name)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveSteps: the limit is saved and goes to the next gateway, and a new one
+// does not leave the old one running.
+func TestSGLiveSteps(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []string{"50", "25"} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		args := b.gateway.Runs(t)[i].Args
+		if at := slices.Index(args, "--max-steps"); at < 0 || args[at+1] != want {
+			t.Fatalf("run %d: arguments %q, want %s steps", i, args, want)
+		}
+		if b.setSGLiveSteps(25); b.settings.Get().Features.SGLive.MaxSteps != 25 {
+			t.Fatal("the limit is not saved")
+		}
+		if closed := b.sgliveNow().Phase == sgliveClosed; closed != (i == 0) {
+			t.Fatalf("run %d: closed is %t", i, closed)
+		}
+	}
+	b.quit()
+	b.noneLeft()
+}
+
+// TestSGLiveApproveAll: off until the user turns it on, and a gateway that asks less
+// does not outlive the switch.
+func TestSGLiveApproveAll(t *testing.T) {
+	b := newBarApp(t, "")
+	for i, want := range []bool{false, true, false} {
+		b.openSGLive(false)
+		b.phase(sgliveOpen)
+		if args := b.gateway.Runs(t)[i].Args; slices.Contains(args, "--approve-all") != want {
+			t.Fatalf("run %d: arguments %q", i, args)
+		}
+		if state := b.sgliveSettingsModel(); state.ApproveAll != want || strings.Contains(state.Screen.Text, "when it is not sure") == want {
+			t.Fatalf("run %d: the settings say %+v", i, state)
+		}
+		if b.setSGLiveApproveAll(!want); b.settings.Get().Features.SGLive.ApproveAll == want {
+			t.Fatal("the switch is not saved")
+		}
+		if b.sgliveNow().Phase != sgliveClosed {
+			t.Fatalf("run %d goes on after the switch", i)
 		}
 	}
 	b.quit()

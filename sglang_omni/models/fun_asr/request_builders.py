@@ -5,18 +5,16 @@ from __future__ import annotations
 import logging
 import math
 import time
+from array import array
 from collections.abc import Mapping, Sized
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Callable, Literal, Protocol
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase
 
@@ -27,6 +25,7 @@ from sglang_omni.models.fun_asr.configuration_fun_asr import FunAsrNanoFeatureEx
 from sglang_omni.models.fun_asr.encoder_service import FunASRPreLMEncoderService
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.token_text_streaming import (
@@ -278,6 +277,7 @@ def make_fun_asr_scheduler_adapters(
     def request_builder(payload: StagePayload) -> FunASRRequestData:
         params = payload.request.params or {}
         temperature = float(params.get("temperature") or 0.0)
+        sampling_seed = resolve_request_seed(params)
         if greedy_only and temperature != 0.0:
             raise ValueError(
                 "Fun-ASR Apple currently requires temperature=0 (greedy decoding)"
@@ -444,6 +444,7 @@ def make_fun_asr_scheduler_adapters(
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
+            sampling_seed=sampling_seed,
             top_p=1.0,
             stop_token_ids=[eos_token_id],
             repetition_penalty=float(params.get("repetition_penalty", 1.0)),
@@ -463,7 +464,7 @@ def make_fun_asr_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

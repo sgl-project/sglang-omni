@@ -33,7 +33,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -86,7 +86,7 @@
       "transcribe_cleanup": "default",
       "title": "Website rules",
       "where": "bad host",
-      "use": "Transcribe, Ask",
+      "use": "Transcribe, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -94,10 +94,10 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Ask"
+          "text": "Transcribe, Rewrite"
         },
         {
-          "name": "AI polish",
+          "name": "LLM polish",
           "text": "Same as Transcribe"
         },
         {
@@ -128,7 +128,7 @@
         },
         {
           "id": "rewrite",
-          "label": "Ask",
+          "label": "Rewrite",
           "checked": true
         }
       ],
@@ -181,7 +181,7 @@
       "transcribe_cleanup": "default",
       "title": "Website rules",
       "where": "bad host",
-      "use": "Transcribe, Ask",
+      "use": "Transcribe, Rewrite",
       "facts": [
         {
           "name": "Instruction",
@@ -189,10 +189,10 @@
         },
         {
           "name": "Use for",
-          "text": "Transcribe, Ask"
+          "text": "Transcribe, Rewrite"
         },
         {
-          "name": "AI polish",
+          "name": "LLM polish",
           "text": "Same as Transcribe"
         },
         {

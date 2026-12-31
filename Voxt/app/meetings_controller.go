@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -50,6 +52,7 @@ type meetingsView struct {
 	typing     summaryTyping
 	// The detail's other inputs that change outside its own events, to rebuild it when they do.
 	detailMTD    bool
+	detailVoice  bool
 	detailActive bool
 	// detailFinishing: meetingFinishingSince of the open meeting
 	detailFinishing time.Time
@@ -154,6 +157,7 @@ func (a *app) prepareMeetingsPage() {
 	if a.mv.detail != nil {
 		canUseLLM := len(a.installed(local.LLM)) > 0
 		if a.mv.detailView == nil || a.mv.detailView.CanUseLLM != canUseLLM || a.mv.locale != i18n.Locale() ||
+			a.mv.detailVoice != (a.voiceModel.Load() != nil) ||
 			a.mv.detailMTD != a.meetingMTDInstalled() || a.mv.detailActive != a.meetingActive() ||
 			!a.mv.detailFinishing.Equal(a.meetingFinishingSince(a.mv.detail.id)) ||
 			a.mv.detailPercent != a.meetingFinishingPercent(a.mv.detail.id) {
@@ -228,21 +232,27 @@ func (a *app) dropMeetingDetail() {
 }
 
 func (a *app) deleteMeeting(id string) {
-	audio := ""
-	for _, stored := range a.mv.list {
-		if stored.ID == id {
-			audio = stored.Audio
-		}
-	}
 	if a.mv.detail != nil && a.mv.detail.id == id {
 		a.closeMeetingDetail()
 	}
+	repo := a.lib.store.Meetings()
 	a.async(func() {
-		_ = a.lib.store.Meetings().DeleteMeeting(context.Background(), id)
-		if audio != "" {
-			_ = os.RemoveAll(filepath.Join(a.dataDir(), "meetings", audio))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		// Read here: the page's list may not hold a meeting opened from elsewhere.
+		stored, _, err := repo.Meeting(ctx, id)
+		if err == nil {
+			err = repo.DeleteMeeting(ctx, id)
 		}
-		a.post(a.loadMeetings)
+		if err == nil && stored.Audio != "" {
+			err = os.RemoveAll(filepath.Join(a.dataDir(), "meetings", stored.Audio))
+		}
+		a.post(func() {
+			if err != nil && !errors.Is(err, core.ErrNotFound) {
+				a.toast(i18n.T("Could not delete the meeting: %v", err))
+			}
+			a.loadMeetings()
+		})
 	})
 }
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import time
+from array import array
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,7 +17,7 @@ from urllib.parse import unquote, urlparse
 import numpy as np
 import torch
 from numpy.typing import NDArray
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.fun_cosyvoice3.payload_types import FunCosyVoice3State
@@ -199,11 +200,11 @@ def clone_reference_tensor(value: object) -> torch.Tensor:
 class CosyVoice3SGLangRequestData(SGLangARRequestData):
     """Fun-CosyVoice3 scheduler-owned request state."""
 
-    output_codes: list[torch.Tensor] = None
+    output_codes: list[int] = field(default_factory=list)
     prompt_input_embeds: torch.Tensor | None = None
     engine_start_s: float = 0.0
     stream_metadata: Mapping[str, object] | None = None
-    stream_code_buffer: list[torch.Tensor] = field(default_factory=list)
+    stream_code_buffer: list[int] = field(default_factory=list)
     stream_code_seen: int = 0
     stream_code_next_flush: int = 0
     stream_prompt_sent: bool = False
@@ -211,12 +212,6 @@ class CosyVoice3SGLangRequestData(SGLangARRequestData):
     flow_prompt_speech_token: torch.Tensor | None = None
     flow_prompt_speech_feat: torch.Tensor | None = None
     flow_embedding: torch.Tensor | None = None
-
-    def __post_init__(self) -> None:
-        if self.output_codes is None:
-            self.output_codes = []
-        else:
-            pass
 
 
 @dataclass
@@ -974,7 +969,7 @@ def build_sglang_cosyvoice3_request(
     req = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=prepared.input_ids_list,
+        origin_input_ids=array("q", prepared.input_ids_list),
         sampling_params=sampling_params,
         vocab_size=TOTAL_VOCAB_SIZE,
     )
@@ -1005,8 +1000,8 @@ def apply_sglang_cosyvoice3_result(
     data: CosyVoice3SGLangRequestData,
 ) -> StagePayload:
     if data.output_codes:
-        codes = torch.stack(data.output_codes, dim=0).to(dtype=torch.long)
-        codes = filter_cosyvoice3_silent_runs(codes).cpu()
+        codes = torch.tensor(data.output_codes, dtype=torch.long).unsqueeze(1)
+        codes = filter_cosyvoice3_silent_runs(codes)
     else:
         codes = torch.empty((0,), dtype=torch.long)
 
@@ -1057,10 +1052,9 @@ def filter_cosyvoice3_silent_runs(codes: torch.Tensor) -> torch.Tensor:
 
 
 def accept_cosyvoice3_stream_token(
-    data: CosyVoice3SGLangRequestData, token: torch.Tensor
+    data: CosyVoice3SGLangRequestData, token_id: int
 ) -> bool:
     """Apply the buffered silent-run policy before emitting a stream chunk."""
-    token_id = int(token.reshape(-1)[0].item())
     if token_id in _COSYVOICE3_SILENT_TOKEN_IDS:
         data.stream_silent_run += 1
         return data.stream_silent_run <= _COSYVOICE3_MAX_CONSECUTIVE_SILENT_TOKENS

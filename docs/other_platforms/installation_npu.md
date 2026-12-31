@@ -35,17 +35,17 @@ Use an ARM64 Linux host with Docker and Ascend A3 devices.
 
 Pull the image matching your hardware from Huawei Cloud SWR:
 
-- **Release:** use `v<version>-cann9.1.0-a3` for deployments, replacing
+- **Release:** use `v<version>-cann9.2.0-a3` for deployments, replacing
   `v<version>` with a published version tag.
-- **Development:** use `main-cann9.1.0-a3` for the latest published development
+- **Development:** use `main-cann9.2.0-a3` for the latest published development
   build. Scheduled or manual publications update this rolling tag.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-a3
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.2.0-a3
 
 # Development (A3):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-a3
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-a3
 
 docker pull "$IMAGE"
 ```
@@ -97,15 +97,15 @@ Use an ARM64 Linux host with Docker and Ascend A2 / 910B devices.
 
 **1. Pull the image**
 
-Use `v<version>-cann9.1.0-910b` for a release, or
-`main-cann9.1.0-910b` for the latest published development build.
+Use `v<version>-cann9.2.0-910b` for a release, or
+`main-cann9.2.0-910b` for the latest published development build.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-910b
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.2.0-910b
 
 # Development (A2 / 910B):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-910b
 
 docker pull "$IMAGE"
 ```
@@ -154,14 +154,14 @@ Use an ARM64 Linux host with Docker and Ascend 950 / A5 devices.
 
 **1. Pull the image**
 
-Use `v<version>-cann9.1.0-950` for a release, or `main-cann9.1.0-950` for the latest published development build.
+Use `v<version>-cann9.2.0-950` for a release, or `main-cann9.2.0-950` for the latest published development build.
 
 ```bash
 # Release (replace v<version> with a published version):
-# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.1.0-950
+# IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:v<version>-cann9.2.0-950
 
 # Development (950 / A5):
-IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-950
+IMAGE=swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-950
 
 docker pull "$IMAGE"
 ```
@@ -289,8 +289,8 @@ installation and do not run this stack upgrade inside those containers.
 
 The helper script `scripts/npu/install_npu_torchcodec.sh` automatically installs:
 * **Audio codec:** `ffmpeg`
-* **CANN 9.1.0 stack:** `toolkit`, `A3-ops`, `nnal`
-* **PyTorch 2.11 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
+* **CANN 9.2.0 stack:** `toolkit`, `A3-ops`, `nnal`
+* **PyTorch 2.13 stack:** `torch`, `torchvision`, `torchaudio`, `torch_npu`, `torchcodec`
 
 To run the installation:
 
@@ -316,7 +316,7 @@ On NPU the reference audio for voice cloning is decoded through the soundfile
 fallback because torchcodec is not usable in NPU images. Validated on Ascend
 910 / CANN 9.1.0 / torch 2.10 / torch_npu 2.10.0.post6 / SGLang 0.5.22.
 
-For [native full-duplex sessions](../cookbook/minicpm_o.md#full-duplex) on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6.
+For [native full-duplex sessions](../cookbook/minicpm_o_4_5.md#full-duplex) on Ascend 910C, the eager speech vocoder can use queue level 2 to reduce host dispatch overhead. The recipe was validated with four concurrent sessions, FP32 Speech and five Flow steps on CANN 9.1.0 and torch_npu 2.10.0.post6.
 
 Stage environment settings are defaults: an existing value in the launching shell takes precedence. Leave the three queue variables unset in the shell (including any `TASK_QUEUE_ENABLE=1` exported for another model). The following command clears them for this launch and scopes level 2 to the Speech worker, keeping the Thinker and Talker NPU decode graphs on their graph-compatible settings.
 
@@ -348,7 +348,7 @@ cat "/sys/bus/pci/devices/${NPU_PCI_BUS_ID,,}/local_cpulist"
 
 Choose CPU IDs from the shell's allowed list on a single node. If the device reports a node, start with allowed CPUs on that node that also appear in `local_cpulist`. With `numa_node` set to `-1`, compare candidate nodes on your host. Pick one hardware thread per physical core (one row per socket and core pair) and set `SERVER_CPUS` to that list. For example, `SERVER_CPUS=88-150:2` selected every second CPU from 88 through 150 on one Ascend 910 host with a 32-CPU quota. CPU numbering and quotas vary.
 
-Apply `taskset` to the server at launch. Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` identical in both runs. With `OMP_NUM_THREADS` unset, a smaller CPU mask can also reduce the number of OpenMP threads assigned by the worker's fallback plan. This example sets all three values to 1 as in the reference run, uses [Speech Flow graph replay](../cookbook/minicpm_o.md#ascend-npu) and disables the sliding window for a short benchmark.
+Apply `taskset` to the server at launch. Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` identical in both runs. With `OMP_NUM_THREADS` unset, a smaller CPU mask can also reduce the number of OpenMP threads assigned by the worker's fallback plan. This example sets all three values to 1 as in the reference run, uses [Speech Flow graph replay](../cookbook/minicpm_o_4_5.md#ascend-npu) and disables the sliding window for a short benchmark.
 
 ```bash
 env -u TASK_QUEUE_ENABLE -u PER_STREAM_QUEUE -u ASCEND_LAUNCH_BLOCKING \

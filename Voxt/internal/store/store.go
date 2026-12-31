@@ -176,6 +176,9 @@ type History interface {
 	// Put inserts or replaces an entry (by ID); its audio file, if any,
 	// must already be in AudioDir.
 	Put(ctx context.Context, e Entry) error
+	// Update replaces an entry that is still there; a deleted one stays
+	// deleted (core.ErrNotFound), and so does a recording cleared since.
+	Update(ctx context.Context, e Entry) error
 	Get(ctx context.Context, id string) (Entry, error)
 	List(ctx context.Context, q HistoryQuery) ([]Entry, error)
 	// Count is how many entries q selects (its Limit and Offset ignored).
@@ -363,18 +366,25 @@ type MeetingQuery struct {
 type Meetings interface {
 	CreateMeeting(ctx context.Context, m Meeting) (Meeting, error)
 	// UpdateMeeting saves the live names when recording ends. Later metadata
-	// snapshots cannot overwrite names edited in the meantime.
+	// snapshots cannot overwrite names edited in the meantime, nor ever the
+	// title, summary and chat, which have their own saves below.
 	UpdateMeeting(ctx context.Context, m Meeting) error
 	// RenameSpeakers updates only the supplied voices. An empty name clears it.
 	RenameSpeakers(ctx context.Context, id string, names map[string]string) error
 	// SetMeetingContext saves the user's context for one meeting, during it or after.
 	SetMeetingContext(ctx context.Context, id, text string) error
+	// SetMeetingSummary saves a meeting's summary and the title it gave.
+	SetMeetingSummary(ctx context.Context, id, title, summary string) error
+	// SetMeetingChat saves the questions asked about a meeting and their answers.
+	SetMeetingChat(ctx context.Context, id, chat string) error
 	AppendSegments(ctx context.Context, seq int64, segs []MeetingSegment) error
 	ClearSegmentTranslations(ctx context.Context, seq int64) error
 	UpdateSegmentTranslation(ctx context.Context, seq int64, idx int, translation string) error
 	// UpdateSegmentTexts rewrites segments' text in one save; "" removes the segment.
 	UpdateSegmentTexts(ctx context.Context, seq int64, texts map[int]string) error
 	ReplaceSegments(ctx context.Context, seq int64, src SegmentSource, segs []MeetingSegment) error
+	// FillSpeakerLabels only fills empty remote labels on an unchanged recording.
+	FillSpeakerLabels(context.Context, Meeting, []MeetingSegment, map[int]string) (bool, error)
 	// SaveMatchedTracks saves both tracks together only if the meeting still
 	// has the same recording, names and transcript as when matching started.
 	SaveMatchedTracks(ctx context.Context, before Meeting, previous []MeetingSegment, tracks map[SegmentSource]MatchedTrack) (bool, error)

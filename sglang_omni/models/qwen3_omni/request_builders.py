@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import logging
 import math
+from array import array
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict, overload
 
 import torch
 import xxhash
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalInputs
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
+from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.tokenizer.tiktoken_tokenizer import TiktokenTokenizer
 from transformers import PreTrainedTokenizerBase
 
@@ -26,6 +30,11 @@ from sglang_omni.models.qwen3_omni.payload_types import (
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.sampling.seed import (
+    SAMPLING_SEED_MASK,
+    resolve_request_seed,
+    validate_request_seed,
+)
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.pending_text_queue import (
     PendingTextTensorQueue,
@@ -71,9 +80,6 @@ SLOWEST_SPEECH_FRAMES_PER_TOKEN = 6.905
 SLOWEST_LONG_SPEECH_FRAMES = 600
 SLOWEST_LONG_SPEECH_FRAMES_PER_TOKEN = 4.405
 SPEECH_BUDGET_MARGIN = 1.5
-
-# Note(Chenchen Hong): PyTorch sampling_seed must fit a positive int32.
-MAX_INT32_POSITIVE = 0x7FFFFFFF
 
 
 class QwenThinkerRequest(ThinkerRequest):
@@ -129,14 +135,8 @@ class TalkerSamplingConfig(OptionalTalkerSamplingConfig):
 
 
 def resolve_seed(params: Mapping[str, object]) -> int | None:
-    """Resolve random seed from request params (accepts both seed and sampling_seed)."""
-    for key in ("seed", "sampling_seed"):
-        value = params.get(key)
-        if value is not None:
-            return int(value)
-        else:
-            pass
-    return None
+    """Prefer an explicit seed, including zero, over the sampling_seed alias."""
+    return resolve_request_seed(params)
 
 
 def output_modalities(request: OmniRequest | None) -> set[str] | None:
@@ -783,11 +783,6 @@ def build_sglang_thinker_request(
     Constructs a SGLang Req with normalized SamplingParams, then wraps it
     in SGLangARRequestData (which inherits ARRequestData).
     """
-    from sglang.srt.managers.schedule_batch import MultimodalInputs
-    from sglang.srt.sampling.sampling_params import SamplingParams
-
-    # SGLangARRequestData already imported at module level
-
     prompt = state.prompt
     input_ids = prompt["input_ids"]
     validate_prompt_token_ids(input_ids, vocab_size)
@@ -886,7 +881,7 @@ def build_sglang_thinker_request(
     req = request_class(
         rid=rid,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         vocab_size=vocab_size,
     )
@@ -994,11 +989,6 @@ def build_sglang_talker_request(
         thinker_layer_hidden: Optional layer-N hidden states for dual-layer mode.
         thinker_token_ids: Optional thinker output token ids aligned with hidden states.
     """
-    from sglang.srt.managers.schedule_batch import MultimodalInputs, Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
-
-    # SGLangARRequestData already imported at module level
-
     if talker_input_embeds is not None:
         prefill_embeds_tensor = talker_input_embeds
         input_ids_tensor = torch.as_tensor(talker_input_ids, dtype=torch.long)
@@ -1022,7 +1012,7 @@ def build_sglang_talker_request(
         repetition_penalty=repetition_penalty,
         stop_token_ids=[int(codec_eos_id)] if codec_eos_id is not None else None,
         logit_bias=None,
-        sampling_seed=seed,
+        sampling_seed=validate_request_seed(seed),
     )
     sampling_params.normalize(tokenizer)
     sampling_params.verify(codec_vocab_size)
@@ -1031,7 +1021,7 @@ def build_sglang_talker_request(
     req = Req(
         rid=rid,
         origin_input_text="",
-        origin_input_ids=input_ids_list,
+        origin_input_ids=array("q", input_ids_list),
         sampling_params=sampling_params,
         input_embeds=None,
         eos_token_ids={int(codec_eos_id)} if codec_eos_id is not None else None,
@@ -1414,7 +1404,7 @@ def build_talker_request_data(
     if sampling_cfg.get("seed") is None:
         sampling_cfg["seed"] = (
             xxhash.xxh64_intdigest(str(payload.request_id).encode("utf-8"))
-            & MAX_INT32_POSITIVE
+            & SAMPLING_SEED_MASK
         )
     else:
         pass

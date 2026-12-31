@@ -149,10 +149,12 @@ class Thought:
             return THINK_LEVEL
 
 
-def call_content(text: str) -> str:
-    """The part of the thinker's text its tool calls are written in: what follows the thought."""
+def call_content(text: str, thinking: bool) -> str:
+    """The part of the thinker's text its tool calls are written in: what follows the thought. A round that thinks has none until its thought has ended: a call the thought only considers is not one."""
     if THINK_END in text:
         return text.split(THINK_END, 1)[1]
+    elif thinking:
+        return ""
     else:
         return text
 
@@ -423,6 +425,8 @@ class Reply:
         # Calls the client has been sent (call_sent), and those whose response has been closed (split_after_calls)
         self.calls_sent = 0
         self.calls_split = 0
+        # The session closes a call's response from its own task while the reply's loop goes on: one at a time
+        self.split_lock = asyncio.Lock()
 
     @property
     def fillers(self) -> list[str]:
@@ -500,7 +504,8 @@ class Reply:
                 pass
             name = str(call["name"])
             # Never act on a turn that has not been taken; a decided call takes it once the user is quiet.
-            if not self.released.is_set() and self.take_turn is not None:
+            if self.take_turn is not None:
+                # Also for a turn already taken: a command may have taken it at a pause, and a call after it still waits for the turn's end.
                 await self.take_turn(is_command(self.tools, name))
             else:
                 pass
@@ -564,7 +569,11 @@ class Reply:
                         head = text.split(THINK_END)[0].replace("<think>", "")
                         thought.text = (base + head).strip()
                         # Every parameter is written: the call goes out without waiting for its closing tags.
-                        send_new(call_content(finished_call(text, self.tools) or text))
+                        send_new(
+                            call_content(
+                                finished_call(text, self.tools) or text, thinking
+                            )
+                        )
                         if sending and is_past_calls(text):
                             # Words after the calls: no other call follows.
                             break
@@ -573,9 +582,10 @@ class Reply:
                 text = finished_call(text, self.tools) or text
                 if THINK_END in text:
                     reasoning, content = text.split(THINK_END, 1)
-                elif "<tool_call>" in text:
+                elif "<tool_call>" in text and not thinking:
                     reasoning, content = "", text
                 else:
+                    # A thought that never ended: what it wrote, a call included, stays a thought.
                     reasoning, content = text, ""
                 reasoning = reasoning.replace("<think>", "")
                 send_new(content)
@@ -639,6 +649,8 @@ class Reply:
         start = self.clock()
         self.voice.flush()
         while not thought.is_complete and self.clock() - start < self.options.tool_wait:
+            # Also while a call is out: a talker that has failed ends the reply now, not at the tool's timeout.
+            self.voice.check()
             if (
                 not thought.calls
                 and self.voice.ahead() < self.options.lead - TOOL_QUIET_S
@@ -658,17 +670,19 @@ class Reply:
 
     async def split_after_calls(self) -> None:
         """A call closes the response that made it: what is said after it goes in a new response, however soon its result came back."""
-        if self.calls_sent > self.calls_split:
-            self.calls_split = self.calls_sent
-            if self.split is not None:
-                await self.voice.drain()
-                await self.split()
-                self.result.is_started = False
-                self.is_after_split = True
+        # note (BKtensor): the lock makes a second caller wait until the response is closed. Without it the speaker, finishing a clause while a call closes the response, sent the clause's audio under the new response before that response had started (found by WilsonZheng0327).
+        async with self.split_lock:
+            if self.calls_sent > self.calls_split:
+                self.calls_split = self.calls_sent
+                if self.split is not None:
+                    await self.voice.drain()
+                    await self.split()
+                    self.result.is_started = False
+                    self.is_after_split = True
+                else:
+                    pass
             else:
                 pass
-        else:
-            pass
 
     @property
     def speaker_conversation(self) -> Conversation:
@@ -719,6 +733,7 @@ class Reply:
     async def wait_for_thought(self, seconds: float) -> None:
         start = self.clock()
         while not self.thought.is_complete and self.clock() - start < seconds:
+            self.voice.check()
             await asyncio.sleep(0.05)
 
     async def run(self) -> ReplyResult:
@@ -824,7 +839,12 @@ class Reply:
                         break
                 else:
                     pass
-                if self.is_held(text) and written_with != thought.block():
+                # The conclusion is written again once the thought is complete, not on every piece of it: rewriting on each piece kept the speaker silent until the thought's end, 20 s and more on a hard question.
+                if (
+                    self.is_held(text)
+                    and thought.is_complete
+                    and written_with != thought.block()
+                ):
                     # The thought completed while this clause was written without it: write it again.
                     continue
                 elif not held and not thought.is_complete and self.is_held(text):

@@ -29,7 +29,7 @@ func TestTranslatePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/translate")
 	for _, s := range []string{
 		"Translate", "Translate can’t hear you yet",
-		"Translate needs an AI service", "Translate into", "Automatic (now: Simplified Chinese)",
+		"Translate needs an LLM service", "Translate into", "Automatic (now: Simplified Chinese)",
 		"Rules for Translate",
 	} {
 		if !has(tt, s) {
@@ -61,7 +61,7 @@ func TestTranslatePage(t *testing.T) {
 	a.navigate("/settings/translate")
 	readyModels(a)
 	frames(tt)
-	if has(tt, "Translate needs an AI service") {
+	if has(tt, "Translate needs an LLM service") {
 		t.Error("notice with a ready model")
 	}
 }
@@ -69,8 +69,8 @@ func TestTranslatePage(t *testing.T) {
 func TestRewritePage(t *testing.T) {
 	a, tt := pageTester(t, "/settings/rewrite")
 	for _, s := range []string{
-		"Ask", "Ask needs a speech model", "Ask needs an AI service",
-		"Rules for Ask",
+		"Rewrite", "Rewrite needs a speech model", "Rewrite needs an LLM service",
+		"Rules for Rewrite",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, firstTexts(tt))
@@ -88,24 +88,31 @@ func TestRewritePage(t *testing.T) {
 	openInstructions(t, a, tt)
 }
 
-// TestOverlayWriting: the overlay through Translate and Rewrite: reading a
-// selection shows the bar as it starts, translating the working capsule (spec 4.2), the card streams, a failure
-// waits in the card with Try again, a follow-up records over the card.
+// TestOverlayWriting: selected-text and speech Translate stream into the
+// answer card, a failure waits in the card with Try again, and a follow-up
+// records over the card.
 func TestOverlayWriting(t *testing.T) {
 	a, _, _ := newTestApp(t)
+	previewH := layout.PillH
+	if a.prefs.Overlay.LiveLines {
+		previewH = layout.LiveH
+	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Reading})
 	if a.ov.mode != ovRecording || !a.ov.projection.view.Pill.Starting || a.hotkeyPhase() != hotkey.Busy {
 		t.Errorf("reading %s", a.ov.mode)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你"})
-	if a.ov.mode != ovWorking || a.ov.h != layout.WorkH || liveLineText(a.sess) != "Hi" {
-		t.Errorf("selection %s %d text %q", a.ov.mode, a.ov.w, liveLineText(a.sess))
+	// Selected-text Translate keeps the same preview before and after its
+	// first draft arrives.
+	if a.ov.mode != ovRecording || a.ov.h != previewH || a.ov.projection.view.Pill.Title != "Translating" || liveLineText(a.sess) != "Hi" {
+		t.Errorf("selection %s %dx%d %q text %q", a.ov.mode, a.ov.w, a.ov.h, a.ov.projection.view.Pill.Title, liveLineText(a.sess))
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Composing, Selection: "Hi", Draft: "你好", Card: true, TargetLanguage: "zh-Hans"})
-	// The card streams the draft, in its language; the pill line keeps the
-	// selection, not the draft.
-	if v := a.cardNow(); a.ov.mode != ovAnswer || a.answer.open || !v.writing || v.text != "你好" || v.lang != "zh-Hans" || liveLineText(a.sess) != "Hi" {
-		t.Errorf("the draft of a card's answer: %s %+v text %q", a.ov.mode, v, liveLineText(a.sess))
+	if a.ov.mode != ovAnswer {
+		t.Errorf("the selection's draft did not stream into the card: %s", a.ov.mode)
+	}
+	if v := a.cardNow(); !v.writing || v.text != "你好" {
+		t.Errorf("the streaming selection: %+v", v)
 	}
 	snap(a, session.Snapshot{ID: "t1", Kind: store.KindTranslate, State: session.Done, Selection: "Hi", Result: "你好", Card: true, Delivery: deliver.ReasonCard, TargetLanguage: "zh-Hans"})
 	if !a.answer.open || a.answer.input.Selection != "Hi" || a.answer.lang != "zh-Hans" {

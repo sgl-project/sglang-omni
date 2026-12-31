@@ -21,7 +21,7 @@ from sglang_omni.scheduling.stage_cache import StageOutputCache
 from sglang_omni.utils.device import has_device_streams
 
 if TYPE_CHECKING:
-    from sglang.srt.managers.schedule_batch import MultimodalDataItem
+    from sglang.srt.managers.req_types import MultimodalDataItem
 
     from sglang_omni.models.moss_transcribe_diarize.sglang_model import (
         MossTranscribeDiarizeForConditionalGeneration,

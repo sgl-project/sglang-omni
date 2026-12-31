@@ -13,18 +13,19 @@ import torch
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
+from sglang.srt.layers.attention.intel_amx_backend import IntelAMXAttnBackend
 from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool, HybridReqToTokenPool
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
 from sglang.srt.model_executor.runner.eager_runner import EagerRunner
+from sglang.srt.model_executor.runner.prefill_cuda_graph_runner import (
+    PrefillCudaGraphRunner,
+)
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.model_runner.model_worker import ModelWorker
-from sglang_omni.model_runner.request_id_prefill_cuda_graph_runner import (
-    RequestIdPrefillCudaGraphRunner,
-)
 from sglang_omni.models.fishaudio_drama3 import frame_kernels
 from sglang_omni.models.fishaudio_drama3.decode_state import (
     extend_frame_history,
@@ -85,9 +86,12 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
                 f"Drama 3 needs the hybrid linear-attention backend; got "
                 f"{type(attention_backend).__name__}"
             )
-        elif not isinstance(attention_backend.full_attn_backend, TritonAttnBackend):
+        elif not isinstance(
+            attention_backend.full_attn_backend,
+            (TritonAttnBackend, IntelAMXAttnBackend),
+        ):
             raise RuntimeError(
-                f"Drama 3 needs triton for full attention; got "
+                f"Drama 3 needs triton or intel_amx for full attention; got "
                 f"{type(attention_backend.full_attn_backend).__name__}"
             )
         elif not (
@@ -95,9 +99,7 @@ class Drama3ModelRunner(ModelRunner[Drama3RequestData]):
             or isinstance(decode_graph_runner, DecodeCudaGraphRunner)
         ) or not (
             prefill_graph_runner is None
-            or isinstance(
-                prefill_graph_runner, (EagerRunner, RequestIdPrefillCudaGraphRunner)
-            )
+            or isinstance(prefill_graph_runner, (EagerRunner, PrefillCudaGraphRunner))
         ):
             raise RuntimeError(
                 "Drama 3 replays full decode CUDA graphs and runs its prefill eager "

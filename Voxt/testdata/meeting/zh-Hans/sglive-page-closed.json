@@ -3,12 +3,19 @@
   "kind": "sglive-page",
   "sglive_page": {
     "status": "SGLive 未打开",
-    "hint": "打开后麦克风会自动开启，可以直接说话，也可以在悬浮条里打字",
+    "hint": "打开后麦克风自动开启，可以直接说话，也可以在悬浮条中输入文字",
     "key": {
       "id": "sglive/0",
       "label": "SGLive",
       "text": "⌃⌥S"
     },
+    "keys_do": "打开 SGLive 并开启麦克风；SGLive 已打开时，用于开关麦克风",
+    "stop_key": {
+      "id": "sglive-stop/0",
+      "label": "停止 SGLive",
+      "text": "Esc"
+    },
+    "stop_keys": "Esc",
     "model": "OpenAI · gpt-4.1",
     "examples": [
       "“打开 Safari，查一下杭州的天气”",

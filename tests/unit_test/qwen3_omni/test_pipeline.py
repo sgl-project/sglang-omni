@@ -64,6 +64,7 @@ from sglang_omni.models.qwen3_omni.payload_types import (
 )
 from sglang_omni.models.qwen3_omni.request_builders import (
     apply_thinker_result,
+    build_sglang_talker_request,
     build_sglang_thinker_request,
     compute_mrope_positions,
     merge_for_talker,
@@ -74,6 +75,7 @@ from sglang_omni.models.qwen3_omni.request_builders import (
     resolve_mm_aggregate_wait_sources,
     resolve_preprocessing_next_stages,
     resolve_preprocessing_next_stages_speech,
+    resolve_seed,
 )
 from sglang_omni.preprocessing.audio import decode_audio_bytes
 from sglang_omni.preprocessing.resource_connector import MultiModalResourceConnector
@@ -2108,6 +2110,26 @@ def test_qwen_thinker_request_and_decode_contracts() -> None:
     assert final[0].payload == {"text": "AB"}
 
 
+def test_explicit_zero_seed_takes_precedence_and_preserves_int64() -> None:
+    assert resolve_seed({"seed": 0, "sampling_seed": 7}) == 0
+    assert resolve_seed({"seed": None, "sampling_seed": 2**31 + 7}) == 2**31 + 7
+
+
+def test_talker_preserves_direct_int64_seed_and_rejects_bool() -> None:
+    talker = build_sglang_talker_request(
+        torch.zeros(1, 2), tokenizer=None, codec_vocab_size=3072, seed=2**31 + 7
+    )
+    assert talker.req.sampling_params.sampling_seed == 2**31 + 7
+    negative_talker = build_sglang_talker_request(
+        torch.zeros(1, 2), tokenizer=None, codec_vocab_size=3072, seed=-1
+    )
+    assert negative_talker.req.sampling_params.sampling_seed == -1
+    with pytest.raises(ValueError, match="seed must be an integer"):
+        build_sglang_talker_request(
+            torch.zeros(1, 2), tokenizer=None, codec_vocab_size=3072, seed=False
+        )
+
+
 def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2119,14 +2141,6 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
         captured["input_ids"] = input_ids.clone()
         return torch.zeros((3, input_ids.numel()), dtype=torch.long), torch.tensor(0)
 
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.normalize",
-        lambda self, tokenizer: None,
-    )
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.verify",
-        lambda self, vocab_size: None,
-    )
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.request_builders.compute_mrope_positions",
         fake_mrope,
@@ -2143,7 +2157,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
     )
     req_data = build_sglang_thinker_request(
         state,
-        params={"max_new_tokens": 3, "seed": 123},
+        params={"max_new_tokens": 3, "temperature": 0.8, "seed": 2**31 + 123},
         tokenizer=FakeQwenTokenizer(),
         vocab_size=256,
         request_id="rid-1",
@@ -2156,6 +2170,7 @@ def test_qwen_sglang_request_hashes_media_tokens_without_changing_mrope_ids(
         speaks=False,
     )
 
+    assert req_data.req.sampling_params.sampling_seed == 2**31 + 123
     pad_values = req_data.req.omni_model_inputs["pad_values"]
     assert pad_values["audio"] >= 256
     assert int(req_data.input_ids[1]) == pad_values["audio"]
@@ -2167,14 +2182,6 @@ def test_qwen_sglang_request_records_mm_token_positions(
 ) -> None:
     """Build records per-modality placeholder positions so the thinker prefill
     merge never has to derive placement from GPU tensors."""
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.normalize",
-        lambda self, tokenizer: None,
-    )
-    monkeypatch.setattr(
-        "sglang.srt.sampling.sampling_params.SamplingParams.verify",
-        lambda self, vocab_size: None,
-    )
     monkeypatch.setattr(
         "sglang_omni.models.qwen3_omni.request_builders.compute_mrope_positions",
         lambda input_ids, model_inputs, thinker_config: (
@@ -2965,9 +2972,6 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     from sglang_omni.models.qwen3_omni.components.talker_input import (
         build_prefill_input,
     )
-    from sglang_omni.models.qwen3_omni.request_builders import (
-        build_sglang_talker_request,
-    )
     from sglang_omni.scheduling.omni_scheduler import OmniScheduler
     from tests.unit_test.pipeline.test_scheduler import (
         init_sync_request_build_state,
@@ -3030,8 +3034,8 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.dirty_deferred_request_ids = set()
     scheduler.aborted_request_ids = set()
     scheduler.aborted_request_id_order = deque()
-    scheduler.max_req_len = contexts["talker_ar"] - 1
-    scheduler.max_req_input_len = scheduler.max_req_len - 1
+    scheduler.max_req_len = contexts["talker_ar"]
+    scheduler.max_req_input_len = scheduler.max_req_len - 3
     scheduler.max_new_tokens_limit = None
     scheduler.page_size = 1
     scheduler.max_total_num_tokens = 2 * checkpoint_context
@@ -3040,6 +3044,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     scheduler.tree_cache = SimpleNamespace(
         supports_prefix_sharing=lambda: True,
         window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda req=None: 0,
     )
     scheduler.request_builder = lambda payload: talker
 
@@ -3049,7 +3054,7 @@ def test_speech_talker_clamps_frames_to_the_context_a_long_prompt_leaves() -> No
     assert scheduler.outbox.empty()
     assert list(scheduler.waiting_queue) == [talker.req]
     assert talker.max_new_tokens == (
-        scheduler.max_req_len - len(talker.req.origin_input_ids) + 1
+        scheduler.max_req_len - len(talker.req.origin_input_ids)
     )
 
 
@@ -3391,27 +3396,20 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
         "algorithm",
         "eagle_topk",
         "platform",
-        "sampling_head",
         "penalty_owner",
-        "applies_min_p",
-        "masks_min_p",
     ),
     [
-        ("DFLASH", 1, "cuda", None, "verify_logits", True, False),
-        ("DFLASH", 1, "cuda", "selector", "verify_logits", False, False),
-        ("DFLASH", 1, "cuda", "lilicorr", "verify_logits", False, False),
-        ("EAGLE3", 1, "cuda", None, "verify_logits", False, True),
-        ("EAGLE3", 4, "cuda", None, None, False, True),
-        ("DFLASH", 1, "xpu", None, "verify_logits", False, False),
-        ("EAGLE3", 1, "xpu", None, None, False, False),
-        ("EAGLE3", 1, "npu", None, None, False, False),
-        ("DFLASH", 1, "npu", None, None, False, False),
-        (None, None, "cuda", None, None, False, False),
+        ("DFLASH", 1, "cuda", "verify_logits"),
+        ("EAGLE3", 1, "cuda", "verify_logits"),
+        ("EAGLE3", 4, "cuda", None),
+        ("DFLASH", 1, "xpu", "verify_logits"),
+        ("EAGLE3", 1, "xpu", None),
+        ("EAGLE3", 1, "npu", None),
+        ("DFLASH", 1, "npu", None),
+        (None, None, "cuda", None),
     ],
     ids=[
         "dflash",
-        "dflash-selector",
-        "dflash-lilicorr",
         "eagle3-chain",
         "eagle3-tree",
         "dflash-xpu",
@@ -3421,22 +3419,14 @@ def test_server_warmup_request_carries_an_image_and_a_second_of_audio(
         "no-draft",
     ],
 )
-def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_min_p_on_cuda(
+def test_a_linear_block_thinker_penalizes_in_verify_and_dflash_takes_seeds_on_cuda(
     monkeypatch: pytest.MonkeyPatch,
     algorithm: str | None,
     eagle_topk: int | None,
     platform: str,
-    sampling_head: str | None,
     penalty_owner: str | None,
-    applies_min_p: bool,
-    masks_min_p: bool,
 ) -> None:
-    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not.
-
-    Only the Omni DFlash worker filters a sampled verify by min_p, and it leaves a
-    selector or LiLiCorr draft's sampled candidates to SGLang's verify. EAGLE3 masks
-    min_p on CUDA.
-    """
+    """DFlash and a topk-1 EAGLE3 chain verify one linear block per request; a wider EAGLE3 tree does not."""
     server_args = SimpleNamespace(
         disable_cuda_graph=True,
         speculative_algorithm=algorithm,
@@ -3445,12 +3435,7 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
     model_config = SimpleNamespace(
         model_path="model", vocab_size=8, hf_config=SimpleNamespace(thinker_config=None)
     )
-    worker = SimpleNamespace(
-        speculative_worker=SimpleNamespace(
-            selector=object() if sampling_head == "selector" else None,
-            lilicorr=object() if sampling_head == "lilicorr" else None,
-        )
-    )
+    worker = SimpleNamespace(speculative_worker=SimpleNamespace())
     create_infrastructure = Mock(return_value=(worker, None, None, None, model_config))
     monkeypatch.setattr(
         "sglang.srt.arg_groups.model_override_base.resolved_view", lambda value: value
@@ -3468,8 +3453,6 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
         "sglang_omni.models.qwen3_omni.thinker_model_runner.Qwen3OmniThinkerModelRunner",
         lambda *args, **kwargs: SimpleNamespace(
             speculative_repetition_penalty_owner=None,
-            speculative_verify_applies_min_p=False,
-            speculative_verify_masks_min_p=False,
             prompt_hidden_store=None,
         ),
     )
@@ -3496,8 +3479,6 @@ def test_a_linear_block_thinker_applies_repetition_penalty_in_verify_and_dflash_
         server_args, enable_async_decode=False
     )
     assert scheduler.model_runner.speculative_repetition_penalty_owner == penalty_owner
-    assert scheduler.model_runner.speculative_verify_applies_min_p is applies_min_p
-    assert scheduler.model_runner.speculative_verify_masks_min_p is masks_min_p
     assert (
         create_infrastructure.call_args.kwargs["speculative_worker_class"]
         is MinPDFlashWorker
