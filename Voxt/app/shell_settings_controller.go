@@ -25,6 +25,7 @@ type settingsState struct {
 	settingsForm // shell_settings.go: the controls that edit a setting
 
 	settingsRevision uint64
+	scaleSave        chan struct{} // last queued interface size edit
 	generalCache     struct {
 		key   generalSettingsCacheKey
 		state settingsGeneralViewState
@@ -96,6 +97,10 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 	if a.paletteSavePending {
 		// An earlier background save can publish after a newer accent.
 		new.Appearance.Palette = a.prefs.Appearance.Palette
+	}
+	if a.scaleSave != nil {
+		// The next key must step from the latest press, even if an earlier save just arrived.
+		new.Appearance.Scale = a.prefs.Appearance.Scale
 	}
 	// The live detail width moves only on the main thread (a drag save or
 	// a reset); a notification published before a reset must not restore it.
@@ -203,7 +208,7 @@ func (a *app) loadSettingsForm() {
 	f.menuBar, f.closeToTray, f.openAtLogin = general.MenuBar, general.CloseToTray, general.OpenAtLogin
 	f.dock, f.copyResult = general.Dock, general.CopyResult
 	appearance := a.appearanceSettingsModel()
-	f.theme, f.scale, f.font, f.reduceMotion = appearance.Theme, appearance.Scale, appearance.Font, appearance.ReduceMotion
+	f.theme, f.font, f.reduceMotion = appearance.Theme, appearance.Font, appearance.ReduceMotion
 	f.sidebar = appearance.Sidebar
 	f.sessionsOn = s.Features.SessionsOn
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText

@@ -4,6 +4,7 @@ package main
 // (settings_overlay.go), and the text and the sidebar.
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/plugins/glass"
@@ -15,7 +16,6 @@ import (
 
 type settingsAppearanceLocalUI struct {
 	theme           int
-	scale           int
 	font            int
 	reduceMotion    bool
 	sidebar         []sidebarSetting
@@ -54,9 +54,11 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	}
 	settingGroup(c, "", func() {
 		fontRow(c, state, actions, local)
-		settingRow(c, "scale", i18n.T("Interface size"), i18n.T("Font size for the main window and cards"), func() {
-			if segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
-				actions.setInterfaceScale(state.ScaleValues[local.scale])
+		title := i18n.T("Interface size")
+		settingRow(c, "scale", title, i18n.T("Font size for the main window and cards"), func() {
+			selected := state.ScaleOptions[state.Scale]
+			if ui.Select(c.Key("scale-select"), &selected, state.ScaleOptions).Label(title).Width(px(c.Theme(), 110)).Changed() {
+				actions.setInterfaceScale(state.ScaleValues[slices.Index(state.ScaleOptions, selected)])
 			}
 		})
 	})

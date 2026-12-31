@@ -50,6 +50,22 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 	settingGroup(c, i18n.T("While you record"), func() {
 		rows(true)
 	})
+	scaleShortcutSettings(c, state, actions)
+}
+
+func scaleShortcutSettings(c *ui.Context, state settingsShortcutsViewState, actions settingsShortcutsActions) {
+	settingGroup(c, i18n.T("Main window"), func() {
+		for _, size := range state.ScaleKeys {
+			settingRowWith(c, size.Key.ID, size.Key.Label, i18n.T("Click to change. Press Delete to clear."), "", func() {
+				if size.Problem != "" {
+					warnLine(c, size.Problem)
+				}
+			}, func() { keyButton(c, size.Key, actions) })
+		}
+		if state.CustomScaleKeys {
+			navRow(c, "restore-scale-keys", i18n.T("Restore default size shortcuts"), "", "", actions.restoreScaleKeys)
+		}
+	})
 }
 
 // shortcutRow is a feature's shortcuts and their problems. A click on one opens its editor under the row.

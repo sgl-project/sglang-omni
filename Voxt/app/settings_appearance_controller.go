@@ -17,7 +17,41 @@ func (a *app) setTheme(theme string) {
 }
 
 func (a *app) setInterfaceScale(scale float64) {
-	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
+	if a.prefs.Appearance.Scale == scale {
+		return
+	}
+	// Apply each press immediately, but save in order even when keys repeat.
+	save := a.savingSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
+	before, done := a.scaleSave, make(chan struct{})
+	a.scaleSave = done
+	a.async(func() {
+		if before != nil {
+			<-before
+		}
+		save()
+		a.post(func() {
+			if a.scaleSave != done {
+				return
+			}
+			a.scaleSave = nil
+			// A failed save posts an error but no settings change.
+			if saved := a.settings.Get().Appearance.Scale; saved != a.prefs.Appearance.Scale {
+				a.prefs.Appearance.Scale = saved
+				a.settingsRevision++
+				a.overlayStyleChanged()
+			}
+		})
+		close(done)
+	})
+}
+
+func (a *app) adjustInterfaceScale(step int) {
+	if step == 0 {
+		a.setInterfaceScale(1)
+		return
+	}
+	i := slices.Index(settings.Scales, a.prefs.Appearance.Scale)
+	a.setInterfaceScale(settings.Scales[min(max(i+step, 0), len(settings.Scales)-1)])
 }
 
 func (a *app) setFont(font string) {

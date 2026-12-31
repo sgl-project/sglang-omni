@@ -556,6 +556,7 @@
   "Add Ctrl, Alt, Shift or Win": "请加上 Ctrl、Alt、Shift 或 Win",
   "%s has no key yet. Pick one to use it from any app.": "“%s”还没有快捷键。选一个，就能在任意应用里使用",
   "shortcut\u0004Used by %s": "已被 %s 使用",
+  "Main window": "主窗口",
   "Nothing came through": "没有收到内容",
   "Sound": "音效",
   "%s · %s": "%s · %s",

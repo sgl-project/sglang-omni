@@ -127,6 +127,14 @@ func (a *app) pressKeys(keys string, known bool) {
 	case keys == deleteKeys:
 		a.saveKeys(feature, index, "")
 		return
+	case scaleKey(feature):
+		// The Mac helper reports left/right modifiers. A window shortcut
+		// sees either side, so check both for conflicts before saving.
+		for family := range chord.Mods {
+			chord.Mods[family] = proto.SideAny
+		}
+		keys = chord.String()
+		refusal = a.scaleKeyRefusal(feature, chord)
 	case hotkey.Refused(chord) && !cancel:
 		refusal = i18n.Platform("Add ⌃, ⌥, ⇧ or ⌘", "Add Ctrl, Alt, Shift or Win")
 	case hotkey.SystemShortcut(chord) != "":
@@ -134,7 +142,10 @@ func (a *app) pressKeys(keys string, known bool) {
 	default:
 		if other := hotkey.TakenBy(a.prefs.Features, feature, index, chord); other != "" {
 			refusal = i18n.X("shortcut", "Used by %s", uitext.FeatureTitleFor(i18n.CurrentTranslator(), other))
-		} else if app := a.keysOfApp(keys); app != "" {
+		}
+	}
+	if refusal == "" {
+		if app := a.keysOfApp(keys); app != "" {
 			refusal = i18n.X("shortcut", "Used by %s", app)
 		}
 	}
@@ -167,6 +178,10 @@ func (a *app) keysOfApp(keys string) string {
 
 func (a *app) saveKeys(feature string, index int, keys string) {
 	a.stopKeys()
+	if scaleKey(feature) {
+		a.saveScaleKey(feature, keys)
+		return
+	}
 	if feature == hotkey.SGLive || feature == hotkey.SGLiveStop {
 		a.updateSGLive(func(s *settings.SGLive) {
 			f := settings.Features{SGLive: *s}

@@ -160,10 +160,16 @@ func shortcutSheetView(c *ui.Context, state *sheetViewState, open *bool) {
 	})
 }
 
-// shellShortcuts handles the window's keys (the nav model's shortcut
-// pages). Each opens rather than toggles what the native menu's items
-// also open, so a key that reaches both does the same thing once.
-func shellShortcuts(c *ui.Context, state *navViewState, actions shellKeyActions, sheetOpen *bool) {
+// shellShortcuts handles the main window's keys. Register size changes
+// only here so the native menu cannot apply the same step twice.
+func shellShortcuts(c *ui.Context, state *navViewState, sizes []scaleShortcut, actions shellKeyActions, sheetOpen *bool) {
+	for _, size := range sizes {
+		for _, shortcut := range size.bindings {
+			if c.Shortcut(shortcut.mods, shortcut.key) {
+				actions.adjustInterfaceScale(size.step)
+			}
+		}
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyK) {
 		actions.openPalette()
 	}

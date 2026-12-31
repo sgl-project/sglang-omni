@@ -56,14 +56,14 @@ type sheetViewState struct {
 
 // buildSheetViewState lists the keyboard shortcuts: the features' first
 // ones anywhere on the Mac, and the window's.
-func buildSheetViewState(translator *i18n.Translator, features settings.Features) sheetViewState {
+func buildSheetViewState(translator *i18n.Translator, features settings.Features, sizes []scaleShortcut) sheetViewState {
 	first := func(hs []settings.Hotkey) string {
 		if len(hs) == 0 {
 			return "—"
 		}
 		return uitext.HotkeyGlyphs(hs[0].Keys)
 	}
-	return sheetViewState{Groups: []sheetGroupViewState{
+	state := sheetViewState{Groups: []sheetGroupViewState{
 		{i18n.PlatformFor(translator, "Anywhere on the Mac", "Anywhere in Windows"), []sheetRowViewState{
 			{first(features.Transcribe.Hotkeys), translator.T("Transcribe")},
 			{first(features.Translate.Hotkeys), translator.T("Translate")},
@@ -80,4 +80,14 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 			{"Esc", translator.T("Close a dialog or popover")},
 		}},
 	}}
+	group := sheetGroupViewState{Title: translator.T("Main window")}
+	for _, size := range sizes {
+		if len(size.bindings) > 0 {
+			group.Rows = append(group.Rows, sheetRowViewState{size.text, size.title})
+		}
+	}
+	if len(group.Rows) > 0 {
+		state.Groups = append(state.Groups, group)
+	}
+	return state
 }

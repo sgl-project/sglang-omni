@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -37,7 +38,13 @@ type settingsAppearanceViewState struct {
 // themeOrder is settings.Themes in the picker's order.
 var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.ThemeDark, settings.ThemeBlack, settings.ThemeTransparent}
 
-var scaleLabels = []string{"90%", "100%", "110%", "125%"}
+var scaleLabels = func() []string {
+	labels := make([]string, len(settings.Scales))
+	for i, scale := range settings.Scales {
+		labels[i] = fmt.Sprintf("%.0f%%", scale*100)
+	}
+	return labels
+}()
 
 type settingsAppearanceFeatureViewState struct {
 	ID    string `json:"id"`

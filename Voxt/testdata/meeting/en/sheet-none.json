@@ -59,6 +59,23 @@
             "title": "Close a dialog or popover"
           }
         ]
+      },
+      {
+        "title": "Main window",
+        "rows": [
+          {
+            "keys": "⌘+",
+            "title": "Increase interface size"
+          },
+          {
+            "keys": "⌘-",
+            "title": "Decrease interface size"
+          },
+          {
+            "keys": "⌘0",
+            "title": "Reset interface size"
+          }
+        ]
       }
     ]
   }

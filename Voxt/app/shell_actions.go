@@ -46,6 +46,8 @@ type shellKeyActions interface {
 	navigate(path string)
 	// toggleLogsPanel shows or hides the logs panel (⇧⌘L).
 	toggleLogsPanel()
+	// adjustInterfaceScale moves one step up or down. Zero restores 100%.
+	adjustInterfaceScale(step int)
 }
 
 // sidebarUpdateActions are the intents of the sidebar footer update control.

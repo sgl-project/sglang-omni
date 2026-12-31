@@ -185,8 +185,78 @@ func TestDefaultPaletteIsTheDesignGreen(t *testing.T) {
 	}
 }
 
+func TestInterfaceSizeShortcuts(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	frames(tt)
+	check := func(want float64) {
+		t.Helper()
+		frames(tt)
+		if got, saved := a.prefs.Appearance.Scale, a.settings.Get().Appearance.Scale; got != want || saved != want {
+			t.Fatalf("interface size: live %g, saved %g, want %g", got, saved, want)
+		}
+	}
+	tt.Key(0, ui.KeyMinus)
+	tt.Key(ui.Cmd|ui.Alt, ui.KeyEqual)
+	check(1)
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	check(1.05)
+	// On a US Mac keyboard '+' arrives as the shifted physical '=' key.
+	tt.KeyAt(ui.Cmd|ui.Shift, ui.KeyEqual)
+	check(1.1)
+	a.navigate("/settings/appearance")
+	tt.SetSize(windowWidth, 1700)
+	frames(tt)
+	for _, want := range []float64{1.15, 1.2, 1.25, 1.25} {
+		tt.Key(ui.Cmd, ui.KeyEqual)
+		check(want)
+		if !hasExact(tt, fmt.Sprintf("%.0f%%", want*100)) {
+			t.Fatalf("Appearance does not show the current size %g", want)
+		}
+	}
+	tt.Key(ui.Cmd, ui.Key0)
+	check(1)
+	for _, want := range []float64{0.95, 0.9, 0.9} {
+		tt.Key(ui.Cmd, ui.KeyMinus)
+		check(want)
+	}
+	clickControl(t, tt, "Interface size")
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	check(0.95)
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	check(1)
+
+	// Deliver the first save's notifications between the second and third presses.
+	var queued []func()
+	a.postQueue = func(fn func()) { queued = append(queued, fn) }
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	frames(tt)
+	first := queued
+	queued = nil
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	frames(tt)
+	for _, notify := range first {
+		notify()
+	}
+	tt.Key(ui.Cmd, ui.KeyEqual)
+	frames(tt)
+	a.postQueue = nil
+	for _, notify := range queued {
+		notify()
+	}
+	check(1.15)
+
+	store := a.settings
+	a.settings = lostSave{store, fmt.Errorf("disk full")}
+	tt.Key(ui.Cmd, ui.KeyMinus)
+	check(1.15)
+	a.settings = store
+}
+
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
-	a, _, _ := newTestApp(t)
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1700)
+	a.navigate("/settings/appearance")
 	before := a.settings.Get()
 	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
 		s.Appearance.Palette = "#b25280"
@@ -206,8 +276,9 @@ func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 		appearance.WindowTransparency != settings.MaxWindowTransparency || appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
 		t.Fatalf("late preview notifications changed appearance to %+v", appearance)
 	}
-	if a.scale != 3 || a.prefs.Privacy.KeepHistory || a.keepHistory {
-		t.Fatalf("late preview notifications reverted scale or privacy: scale index %d, keep history %v", a.scale, a.keepHistory)
+	frames(tt)
+	if !hasExact(tt, "125%") || a.prefs.Privacy.KeepHistory || a.keepHistory {
+		t.Fatalf("late preview notifications reverted size or privacy: controls %q, keep history %v", tt.Texts(), a.keepHistory)
 	}
 }
 

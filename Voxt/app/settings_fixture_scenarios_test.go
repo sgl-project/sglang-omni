@@ -135,12 +135,15 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scenarios = append(scenarios, appearance)
 	blackAppearance := newSettingsFixtureScenario("settings-appearance-pure-black", "appearance")
 	blackAppearance.settings.preferences.Appearance.Theme = settings.ThemeBlack
+	blackAppearance.settings.preferences.Appearance.Scale = 0.95
 	scenarios = append(scenarios, blackAppearance)
 	lightAppearance := newSettingsFixtureScenario("settings-appearance-light", "appearance")
 	lightAppearance.settings.preferences.Appearance.Theme = "light"
+	lightAppearance.settings.preferences.Appearance.Scale = 1.05
 	scenarios = append(scenarios, lightAppearance)
 	transparentAppearance := newSettingsFixtureScenario("settings-appearance-transparent", "appearance")
 	transparentAppearance.settings.preferences.Appearance.Theme = settings.ThemeTransparent
+	transparentAppearance.settings.preferences.Appearance.Scale = 1.15
 	transparentAppearance.settings.preferences.Appearance.Palette = "#b25280"
 	scenarios = append(scenarios, transparentAppearance)
 	scale90 := newSettingsFixtureScenario("settings-appearance-scale-90", "appearance")
@@ -151,6 +154,7 @@ func settingsFixtureScenarios() []meetingFixtureScenario {
 	scenarios = append(scenarios, scale110)
 	fontSerif := newSettingsFixtureScenario("settings-appearance-font-serif", "appearance")
 	fontSerif.settings.preferences.Appearance.Font = settings.FontSerif
+	fontSerif.settings.preferences.Appearance.Scale = 1.2
 	scenarios = append(scenarios, fontSerif)
 
 	overlay := newSettingsFixtureScenario("settings-appearance-overlay-top-live-lines", "appearance")
