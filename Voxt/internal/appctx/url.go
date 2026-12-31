@@ -67,7 +67,7 @@ func isDigits(s string) bool {
 }
 
 // CanonicalPattern is a URL rule as it is matched: trimmed, lower case,
-// without a scheme, "www." or a port; a rule without a path is the whole
+// without a scheme, "www." or a port, its path decoded; a rule without a path is the whole
 // site ("github.com" is "github.com/*"), and one ending in "/" takes what
 // follows ("github.com/hehehai/" is "github.com/hehehai/*").
 func CanonicalPattern(p string) string {
@@ -95,6 +95,10 @@ func CanonicalPattern(p string) string {
 		if !strings.HasSuffix(path, "*") {
 			path += "*"
 		}
+	}
+	// A browser copies "/语音" as "/%E8%AF%AD…"; ParseAddress decodes it too.
+	if decoded, err := url.PathUnescape(path); err == nil {
+		path = strings.ToLower(decoded)
 	}
 	return host + path
 }
