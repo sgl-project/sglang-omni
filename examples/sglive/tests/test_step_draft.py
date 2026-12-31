@@ -16,6 +16,7 @@ from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
 from playwright.async_api import Error as PlaywrightError
 from test_frame_prefill import jpeg
 
@@ -540,6 +541,110 @@ def test_drafted_payment_still_asks() -> None:
     assert run.confirm.await_args.args[0]["element"] == "Pay now"
     assert run.clicks == 1
     assert len(run.bodies) == 2
+
+
+@pytest.mark.parametrize(
+    ("words", "revised"),
+    [("Saturday instead", True), ("The date is Saturday", False)],
+)
+def test_speech_during_settle_does_not_change_what_the_draft_saw(
+    words: str, revised: bool
+) -> None:
+    async def check() -> None:
+        run = Run([FIRST, "done Friday", f'retain ["{words}"]\ndone Saturday'])
+        permission = run.agent.may_act
+        # Note (Zihao Wang): the first transcript must reach the next request even if another pause would outlast the task.
+        speech = permission.speech = TaskSpeech(pause_seconds=30.0)
+        task = asyncio.create_task(run.answer())
+        while not run.settling:
+            assert not task.done()
+            await asyncio.sleep(0.01)
+        permission.user_speaks()
+        speech.pending.append(words)
+        speech.revised = revised
+        permission.set()
+        assert await task == "Saturday"
+        assert run.clicks == 1 and len(run.bodies) == 3
+        assert words not in str(run.bodies[1])
+        assert words in str(run.bodies[2])
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("selection", "accepted"),
+    [
+        ('retain ["Saturday instead"]', True),
+        ('retain "Saturday instead"', True),
+        ('retain "is"', False),
+        ('retain "Saturday', False),
+        ('retain ["Saturday instead", "Sunday"]', False),
+        ("retain 1", False),
+        ('retain ["Saturday', False),
+        ('retain ["is"]', False),
+    ],
+)
+def test_draft_remembers_only_valid_selections(selection: str, accepted: bool) -> None:
+    run = Run([f"<think>retain none</think>\n{selection}\n{FIRST}", "done ok"])
+    run.agent.may_act.speech = TaskSpeech(
+        pending=["Lunch is ready. The day is Saturday instead, do not submit."]
+    )
+    assert asyncio.run(run.answer()) == "ok"
+    assert run.clicks == 1 and len(run.bodies) == 2
+    prompt = str(run.bodies[-1])
+    assert "The day is Saturday instead, do not submit." in prompt
+    assert ("Lunch is ready" in prompt) != accepted
+
+
+def test_a_spoken_revision_outlasts_later_background_speech() -> None:
+    speech = TaskSpeech(pending=["天气还挺好的。", "小助手，后面的日期改成周六。"])
+    speech.observe()
+    speech.remember('retain "改成周六"\nclick 500 500 Saturday')
+    speech.pending.append("回头见。")
+    speech.observe()
+    speech.remember("retain none\nclick 500 500 Saturday")
+    prompt = speech.observe()
+    assert "小助手，后面的日期改成周六。" in prompt
+    assert "天气" not in prompt and "回头见" not in prompt
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'retain ["a pair"] total 0',
+        'retain ["a pair"] total -1',
+        'retain ["a pair"] total 2.5',
+        'retain ["a pair"] total 2 extra',
+        'retain ["unknown"] total 2',
+        "retain [] total 2",
+        "retain none total 2",
+    ],
+)
+def test_an_invalid_total_cannot_extend_the_sequence(selection: str) -> None:
+    speech = TaskSpeech(clicks=1, shown=["Just a pair."])
+    speech.remember(selection)
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_total_survives_a_remark_but_not_a_new_target() -> None:
+    speech = TaskSpeech(clicks=1, pending=["Just a pair."])
+    speech.observe()
+    speech.remember('retain ["a pair"] total 2')
+    speech.pending.append("See you later.")
+    speech.observe()
+    speech.remember("retain none")
+    assert speech.wrong_count({"action": "done"})
+    speech.pending.append("Switch to the other folder.")
+    speech.observe()
+    speech.remember('retain ["other folder"]')
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_new_button_starts_a_new_sequence() -> None:
+    speech = TaskSpeech(clicks=1, click_label="star", total=2)
+    speech.record_click({"action": "click", "element": "Like"})
+    assert not speech.wrong_count({"action": "done"})
+    assert speech.clicks == 1
 
 
 def test_hold_during_settle_keeps_the_draft_from_acting() -> None:

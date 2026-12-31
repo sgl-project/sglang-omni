@@ -20,7 +20,7 @@ from gateway.executor.browser import (
     press_shortcut,
     released_on_cancel,
 )
-from gateway.executor.checks import SpeechCheck, Unanswered
+from gateway.executor.checks import SpeechChanged, SpeechCheck, Unanswered
 from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import (
@@ -30,6 +30,7 @@ from gateway.executor.requests import (
     start_turn,
 )
 from gateway.executor.speculation import Speculation
+from gateway.executor.task_speech import TaskSpeech
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
 from gateway.remote import client_result
@@ -56,6 +57,7 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
+from gateway.session.first_words import FirstWords, record_transcript
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead, norm
 from gateway.session.memory import EventKind, SessionMemory, action_words
@@ -171,6 +173,7 @@ class Routing:
 
     broadcast: EventBroadcaster
     listen_ahead: ListenAhead | None
+    first_words: FirstWords
     speech: list[bytes]
     pending_audio: bytes
     pending: asyncio.Task | None
@@ -577,7 +580,18 @@ class Routing:
                 await self.may_end(executor)
             else:
                 pass
-            await emit(event)
+            if (
+                speech is not None
+                and event.get("status") == "completed"
+                and (
+                    speech.pending
+                    or speech.revised
+                    or not executor.may_act.understood.is_set()
+                )
+            ):
+                raise SpeechChanged("New speech arrived before the answer.")
+            else:
+                await emit(event)
 
         async def ask(question: str) -> str:
             if vision:
@@ -599,6 +613,22 @@ class Routing:
             reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
             screen=self.screen if vision else None,
         )
+        if (
+            vision
+            and STYLE == "line"
+            and not CLIENT
+            and settings.speech_in_steps
+            # Note (Zihao Wang): an explicit request for progress needs the router unless the user also chose speech in steps.
+            and (
+                not settings.task_progress
+                or "speech_in_steps" in settings.model_fields_set
+            )
+            and not settings.front_ws
+        ):
+            speech = executor.may_act.speech = TaskSpeech(pause_seconds=VAD_EARLY_S)
+        else:
+            speech = None
+
         executor.hear_out, executor.hears_words = self.hear_out, self.hears_words
         if self.native_controls_active and self.page_top is not None:
             executor.show_pen, executor.page_top = self.show_pen, self.page_top
@@ -827,7 +857,12 @@ class Routing:
                         # Note (Jiaxin Deng): a request longer than a part must not be judged as two halves.
                         said_before = heard.before.text if heard.before else ""
                         heard.text = text
-                        if text and said_before and not is_stop(text):
+                        if (
+                            text
+                            and said_before
+                            and not is_stop(text)
+                            and self.first_words.task_speech() is None
+                        ):
                             text = f"{said_before} {text}"
                         else:
                             pass
@@ -1131,7 +1166,10 @@ class Routing:
             self.first_words.hold(part, text)
         else:
             pass
-        verdict = await self.verdict_while_waiting(text)
+        if self.first_words.task_speech() is not None:
+            verdict = None
+        else:
+            verdict = await self.verdict_while_waiting(text)
         if is_over():
             self.first_words.let_go(part)
             return
@@ -1398,7 +1436,11 @@ class Routing:
         else:
             pass
         if stopping:
-            if not from_text and self.locked_task() is not None:
+            if (
+                not from_text
+                and self.locked_task() is not None
+                and self.first_words.task_speech() is None
+            ):
                 # Note (Jiaxin Deng): "stop" said to someone else beside the microphone used to end the task. The task
                 # takes no step while the router decides, and no verdict is a stop.
                 self.executor.may_act.pause()
@@ -1705,6 +1747,41 @@ class Routing:
                             "text": "听到了。" if check["chinese"] else "I heard you.",
                         }
                     )
+                else:
+                    pass
+                return
+            elif (
+                not (from_text or is_offered or from_offer or answer_only)
+                and (speech := self.first_words.task_speech()) is not None
+            ):
+                if (
+                    partial
+                    and self.pending is asyncio.current_task()
+                    and self.is_same_conversation()
+                ):
+                    # Note (Zihao Wang): the first pause may supply a correction before the next screen request.
+                    await self.first_words.hear(
+                        text, is_final=False, voice_checked=True
+                    )
+                else:
+                    pass
+                await final.wait()
+                if (
+                    self.pending is not asyncio.current_task()
+                    or not self.is_same_conversation()
+                    or self.first_words.task_speech() is not speech
+                ):
+                    return
+                else:
+                    pass
+                await self.commit_transcript(text, partial or progress is not None)
+                if (
+                    self.pending is asyncio.current_task()
+                    and self.is_same_conversation()
+                    and self.first_words.task_speech() is speech
+                ):
+                    self.pending_audio = b""
+                    record_transcript(speech, text)
                 else:
                     pass
                 return
