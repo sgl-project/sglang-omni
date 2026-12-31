@@ -122,6 +122,8 @@ PASTE_GRACE_S = 0.5
 UNSEEN_PASTE_GRACE_S = 2
 # The time from a click to the text typed there includes a look at the screen and one reply of the model.
 TYPING_TARGET_S = 10
+POINTER_ACTIONS = ("click", "double_click", "drag", "scroll")
+BAR_HELD_POLL_S = 0.02
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
 COMMIT_BUTTON = re.compile(
@@ -1717,15 +1719,16 @@ class DesktopPage:
     @asynccontextmanager
     async def pointer_guard(self, target: Target, action: dict) -> AsyncIterator[None]:
         bar = self.pointer_bar
-        if (
-            bar is None
-            or action["action"] not in ("click", "double_click", "drag", "scroll")
-            or not self.panel_overlaps(target, action)
-        ):
+        if bar is None or action["action"] not in POINTER_ACTIONS:
+            yield
+            return
+        await self.bar_is_let_go()
+        if not self.panel_overlaps(target, action):
             yield
             return
         self.check(target)
         focus_before_lock = self.focus(target)
+        shown_frames = window_frames(bar.process.pid)
         try:
             pointer_id = await bar.lock_pointer()
         except TimeoutError as exc:
@@ -1733,6 +1736,7 @@ class DesktopPage:
                 "Desktop panel did not release pointer control"
             ) from exc
         try:
+            self.monitor.hidden_frames = shown_frames
             self.check(target)
             if self.focus(target) != focus_before_lock:
                 raise PlaywrightError("Focused control or action target changed")
@@ -1741,6 +1745,18 @@ class DesktopPage:
             yield
         finally:
             bar.unlock_pointer(pointer_id)
+            self.monitor.hidden_frames = ()
+
+    async def bar_is_let_go(self) -> None:
+        # Note (Jiaxin Deng): there is one pointer, so a click now would pull the bar out of the user's hand and drop it
+        # at the target.
+        while (
+            Q.CGEventSourceButtonState(
+                Q.kCGEventSourceStateHIDSystemState, Q.kCGMouseButtonLeft
+            )
+            and self.monitor.bar_pressed
+        ):
+            await asyncio.sleep(BAR_HELD_POLL_S)
 
     async def settled_hits(
         self,
@@ -1933,6 +1949,10 @@ class DesktopPage:
             raise PlaywrightError("Action target changed before dispatch")
 
         async def still_ours() -> None:
+            if kind in POINTER_ACTIONS:
+                await self.bar_is_let_go()
+            else:
+                pass
             check_target()
             if expected_hits is not None:
                 hits = await self.settled_action_hits(target, action, expected_hits)

@@ -45,6 +45,7 @@ async def run() -> None:
 
         page = macos.DesktopPage.__new__(macos.DesktopPage)
         page.pointer_bar = bar_process
+        page.monitor = Mock()
         page.check = Mock()
         page.focus = Mock(return_value=1)
         target = Mock()
