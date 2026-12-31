@@ -17,6 +17,7 @@ from gateway.session.options import (
     VOCABULARY,
 )
 from gateway.session.phrases import is_stop
+from gateway.session.routing import CONFIRM_ASKED
 from playwright.async_api import Error as PlaywrightError
 
 if TYPE_CHECKING:
@@ -115,6 +116,13 @@ class FirstWords(AsrPartials):
     async def judge(self, text: str) -> None:
         gateway = self.gateway
         speech = gateway.hearing
+        # note (Buffett Liu): without the question, the router took the first words of a yes for a stop.
+        is_answer = (
+            speech is not None
+            and gateway.pending_confirm is not None
+            and not gateway.pending_confirm.done()
+            and speech.confirmation_id == gateway.confirmation_id
+        )
         try:
             verdict = await judge_for_task(
                 gateway.http,
@@ -127,6 +135,7 @@ class FirstWords(AsrPartials):
                 VOCABULARY,
                 DECISION_REASONING,
                 **request_options_kwargs(DECISION_REQUEST_OPTIONS),
+                **({"asked": CONFIRM_ASKED} if is_answer else {}),
             )
         except (httpx.HTTPError, ValueError, PlaywrightError):
             verdict = None

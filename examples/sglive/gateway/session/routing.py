@@ -1477,6 +1477,10 @@ class Routing:
                     )
                 else:
                     pass
+                if approves and not from_text:
+                    self.trust_answer()
+                else:
+                    pass
                 pending.set_result(approves)
                 return
             # Note (Jiaxin Deng): a client that names its requests answers with confirm. The open action may belong to

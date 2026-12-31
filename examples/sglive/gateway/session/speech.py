@@ -455,6 +455,22 @@ class Speech:
             (part, time.monotonic()),
         ]
 
+    def trust_answer(self) -> None:
+        """All of the part is a plain yes, so what the router made of its first words no longer keeps the step back."""
+        part = self.routed
+        if (
+            part is not None
+            and part.job is asyncio.current_task()
+            and part.has_early_stop
+            # note (Buffett Liu): a stop phrase in the first words is no guess, so the user is still asked.
+            and not is_stop(part.early[1])
+        ):
+            self.doubted = [
+                doubted for doubted in self.doubted if doubted[0] is not part
+            ]
+        else:
+            pass
+
     def in_doubt(self, due: float) -> list[Heard]:
         """The parts that keep back a step due at a time. Words that nobody read do so without a limit."""
         return [
