@@ -176,6 +176,9 @@ type History interface {
 	// Put inserts or replaces an entry (by ID); its audio file, if any,
 	// must already be in AudioDir.
 	Put(ctx context.Context, e Entry) error
+	// Update replaces an entry that is still there; a deleted one stays
+	// deleted (core.ErrNotFound).
+	Update(ctx context.Context, e Entry) error
 	Get(ctx context.Context, id string) (Entry, error)
 	List(ctx context.Context, q HistoryQuery) ([]Entry, error)
 	// Count is how many entries q selects (its Limit and Offset ignored).

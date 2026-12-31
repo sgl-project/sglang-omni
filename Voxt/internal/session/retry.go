@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -41,7 +42,8 @@ var ErrNoRecording = errors.New("session: the entry kept no recording")
 // the new error. A success drops a recording kept only for the retry
 // (store.Entry.AudioUntil) when the settings keep no recordings. It
 // runs beside any session (it never takes the Manager's), blocking; it
-// returns the entry as written.
+// returns the entry as written. An entry deleted meanwhile stays deleted
+// (core.ErrNotFound).
 func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, error) {
 	cfg := m.cfg
 	e := req.Entry
@@ -90,7 +92,11 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	}
 	pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer pcancel()
-	if perr := cfg.History.Put(pctx, out); perr != nil {
+	switch perr := cfg.History.Update(pctx, out); {
+	case errors.Is(perr, core.ErrNotFound):
+		r.logf("info", "retry: the entry was deleted meanwhile")
+		err = perr
+	case perr != nil:
 		r.logf("error", "history: %v", perr)
 		if err == nil {
 			err = perr

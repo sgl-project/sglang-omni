@@ -105,6 +105,48 @@ func TestHistoryRetryRow(t *testing.T) {
 	}
 }
 
+// deletedMeanwhile is a speech model during whose work the user deletes
+// the entry.
+type deletedMeanwhile struct {
+	*fakeTranscriptions
+	remove func()
+	err    error
+}
+
+func (f *deletedMeanwhile) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	f.remove()
+	if f.err != nil {
+		return asr.Result{}, f.err
+	}
+	return f.fakeTranscriptions.Transcribe(ctx, req)
+}
+
+// TestHistoryRetryDeleted: an entry deleted while its retry runs stays
+// deleted, whether the retry then succeeds or fails; it used to come back.
+func TestHistoryRetryDeleted(t *testing.T) {
+	for name, modelErr := range map[string]error{"succeeds": nil, "fails": &asr.Error{Kind: asr.KindTimeout}} {
+		t.Run(name, func(t *testing.T) {
+			model := &deletedMeanwhile{fakeTranscriptions: &fakeTranscriptions{text: "Deleted words."}, err: modelErr}
+			old := newLocalServices
+			newLocalServices = func(*app) local.Services { return &fakeLocal{ASRP: model} }
+			t.Cleanup(func() { newLocalServices = old })
+			a, _, tt := newTestApp(t)
+			seedRetryEntry(t, a)
+			a.navigate("/history")
+			frames(tt)
+			model.remove = func() { a.deleteHistoryEntry(histRetry) }
+			a.retryHistoryEntry(histRetry)
+			frames(tt)
+			if list, err := a.lib.store.History().List(context.Background(), store.HistoryQuery{}); err != nil || len(list) != 0 {
+				t.Errorf("the deleted entry is back: %+v, %v", list, err)
+			}
+			if hasPrefix(tt, "Retry failed") || hasPrefix(tt, "Recognised again") || a.hist.retry.id != "" {
+				t.Errorf("after the retry: %q, retry %+v", firstTexts(tt), a.hist.retry)
+			}
+		})
+	}
+}
+
 // TestHistoryRetryDetail: the details of a failed entry with a recording
 // say how long the recording is kept and offer Retry; a done entry with
 // a recording offers Transcribe again; a failed one without, nothing.
