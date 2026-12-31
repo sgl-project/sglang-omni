@@ -5,12 +5,14 @@ package main
 // use a panel only over another application's full-screen Space.
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 const (
@@ -27,6 +29,7 @@ type taskPanelWindow struct {
 	shown, key            bool
 	fullscreenPanel       bool
 	frame, area           mygo.Rectangle
+	scale                 float64
 	resize                cardResize
 	drag                  *taskPanelDrag
 	capsuleW, capsuleH    int
@@ -44,10 +47,15 @@ func (a *app) panelAvailable() bool {
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
 }
 
-func taskPanelWindowOptions(content mygo.Content, fullscreen bool) mygo.WindowOptions {
+func taskPanelWindowOptions(content mygo.Content, fullscreen, card bool) mygo.WindowOptions {
 	options := cardWindowOptions(i18n.T("Task"), panelCardW+2*layout.Pad, panelCardH+2*layout.Pad, content)
 	options.Panel = fullscreen
-	options.Vibrancy = mygo.VibrancyHUD
+	// The folded capsule draws its own fill and shadow. A window-wide HUD
+	// would put an opaque rounded backdrop around it, so only an open card
+	// gets the material.
+	if card {
+		options.Vibrancy = mygo.VibrancyHUD
+	}
 	return options
 }
 
@@ -60,7 +68,9 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 		}
 		return a.taskPanelModel(time.Now()), true
 	}, a, &a.tasksUI, a.taskPanelLook)
-	options := taskPanelWindowOptions(content, fullscreen)
+	options := taskPanelWindowOptions(content, fullscreen, pw.card)
+	scaled := scaledCardFrame(mygo.Rectangle{Width: options.Width, Height: options.Height}, a.prefs.Appearance.Scale)
+	options.Width, options.Height = scaled.Width, scaled.Height
 	// The capsule accepts clicks and drags without taking the editor's keyboard.
 	options.NonActivating = !pw.card
 	w = mygo.NewWindow(options)
@@ -114,6 +124,7 @@ func (a *app) syncTaskPanel() {
 		}
 		return
 	}
+	a.panelMoved() // a frame from a stale place would move it back
 	if !a.overlayNative() {
 		return // tests: the state is enough
 	}
@@ -144,9 +155,10 @@ func (a *app) syncTaskPanel() {
 		pw.w.SetVibrancyStyle(style)
 	}
 	// SetContentBounds can draw synchronously with the new corner radius.
-	if fresh || frame != pw.frame {
-		pw.frame = frame
-		pw.w.SetContentBounds(frame)
+	scale := a.prefs.Appearance.Scale
+	if fresh || frame != pw.frame || scale != pw.scale {
+		pw.frame, pw.scale = frame, scale
+		pw.w.SetContentBounds(scaledCardFrame(frame, scale))
 	}
 	pw.w.Invalidate()
 	if !pw.shown {
@@ -155,7 +167,7 @@ func (a *app) syncTaskPanel() {
 			pw.w.Destroy()
 			a.newTaskPanelWindow(true)
 			pw.w.SetVibrancyStyle(pw.style)
-			pw.w.SetContentBounds(frame)
+			pw.w.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
 			showFloating(pw.w, frame.X, frame.Y)
 		}
 		pw.shown = true
@@ -177,8 +189,8 @@ func (a *app) syncTaskPanel() {
 }
 
 func (a *app) taskPanelLook() taskPanelLook {
-	return taskPanelLook{Palette: a.prefs.Appearance.Palette, Dark: a.prefs.Overlay.Dark, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
-		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion()}
+	return taskPanelLook{Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, Dark: a.prefs.Overlay.Dark, Black: a.prefs.Appearance.Theme == settings.ThemeBlack, Radius: faceRadius(a.prefs.Overlay, ovAnswer, panelCardH),
+		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
 }
 
 func (a *app) panelFace() (int, int) {
@@ -189,14 +201,22 @@ func (a *app) panelFace() (int, int) {
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
 		if pw.resize.edges != 0 {
 			frame = pw.resize.frame
-		} else if frame.W == 0 || frame.H == 0 {
-			frame.W, frame.H = panelCardW, panelCardH
+		} else {
+			h := panelCardH
 			if a.panel.current == "" {
-				frame.H = panelDraftH
+				h = panelDraftH
 			}
+			frame.W, frame.H = cmp.Or(frame.W, panelCardW), cmp.Or(frame.H, h)
 		}
 		minW, minH := card.minFace()
-		return fitFace(frame, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		w, h := layout.FitFace(frame.W, frame.H, minW, minH, pw.area, a.prefs.Overlay.Margin)
+		if a.prefs.Features.SessionsOn && pw.resize.edges == 0 {
+			w = a.sessionWidth(pw.area)
+			if a.sharedSessionFace() {
+				h = a.sessionHeight(pw.area)
+			}
+		}
+		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:
 		return pw.capsuleW, pw.capsuleH
 	default:
@@ -210,7 +230,7 @@ func (a *app) panelFrame() mygo.Rectangle {
 	w, h := a.panelFace()
 	frame := a.voiceFrame(pw.area, w, h)
 	if pw.resize.edges != 0 && a.panel.open {
-		return a.onScreen(pw.resize.resizedFrame(frame), pw.area)
+		return pw.resize.resizedFrame(frame) // on the screen once let go
 	}
 	return frame
 }
@@ -229,23 +249,19 @@ func (a *app) measureTaskCapsule(w, h float32) {
 // card takes too: one place for Voxt's cards.
 func (a *app) panelMoved() {
 	pw := &a.panel.win
-	if pw.w == nil || !pw.shown || pw.resize.edges != 0 {
+	// A resize, and a drag by a tab or the capsule, move the window themselves.
+	if pw.w == nil || !pw.shown || pw.resize.edges != 0 || pw.drag != nil {
 		return
 	}
-	bounds := pw.w.ContentBounds()
-	if bounds.X == pw.frame.X && bounds.Y == pw.frame.Y {
-		return // its own move
-	}
-	from := pw.area
-	pw.area = a.screenArea(mygo.Screen.DisplayMatching(bounds))
-	a.holdVoice(bounds, from, pw.area) // watchVoiceDrag lets go of it
-	pw.frame.X, pw.frame.Y = bounds.X, bounds.Y
+	a.cardDragged(pw.w, pw.frame, pw.area, func(bounds mygo.Rectangle) {
+		a.holdCard(bounds, &pw.frame, &pw.area)
+	})
 }
 
 // panelLetterKeys reports whether r and c act on the panel: they bind while the pointer is on a
 // card with an answer, as for the answer card (wall 146).
 func (a *app) panelLetterKeys() bool {
-	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || !a.panelVisible() {
+	if !a.panel.hover || !a.panel.open || a.panel.keyed || a.panel.draft || a.protectChat() || !a.panelVisible() {
 		return false
 	}
 	item := a.task(a.panel.current)

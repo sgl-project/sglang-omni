@@ -10,7 +10,7 @@
       "全部",
       "转录",
       "翻译",
-      "提问"
+      "改写"
     ],
     "keep_history": false,
     "settings_available": true,
@@ -58,7 +58,7 @@
         "id": "history-rewritten",
         "title": "A formal answer",
         "failed_title": false,
-        "meta": "提问，在 Notes，5 分钟前",
+        "meta": "改写，在 Notes，5 分钟前",
         "selected": false,
         "copy_text": "A formal answer",
         "raw_copy_text": "Rewrite formally",

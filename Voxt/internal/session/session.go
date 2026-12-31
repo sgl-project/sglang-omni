@@ -93,6 +93,7 @@ const (
 	ProblemSpeechWait = "speechWait"
 	// ProblemMicrophone: macOS refused the microphone.
 	ProblemMicrophone = "microphone"
+	ProblemMicBusy    = "mic-busy"
 	// ProblemDevice: no input gave audio.
 	ProblemDevice = "device"
 	// ProblemHelper: the helper is not running (or died).
@@ -192,9 +193,12 @@ type Snapshot struct {
 	HoldBinding string
 	// Target is the app in front when the shortcut was pressed.
 	Target proto.App
-	// StartedAt: the shortcut; HeardAt: the first audio (zero until then:
-	// the user's first words are not heard yet); StoppedAt: Stop.
-	StartedAt, HeardAt, StoppedAt time.Time
+	// StartedAt: the shortcut; CapturedAt: when the microphone began
+	// delivering audio (including any initial digital silence, which still
+	// counts toward MaxLen and UploadLen); HeardAt: the first real audio
+	// (zero until then: the user's first words are not heard yet);
+	// StoppedAt: Stop.
+	StartedAt, CapturedAt, HeardAt, StoppedAt time.Time
 	// MaxLen is the length a recording stops at (Audio.MaxSeconds; 0:
 	// none); UploadLen how long a recording gets before it is past the
 	// speech model's upload limit and goes in pieces (0: none applies).
@@ -258,8 +262,10 @@ type Snapshot struct {
 	// Inserted: the result was pasted; Card: it shows in the answer card
 	// (Delivery says why it was not inserted). While the model writes,
 	// Card says the answer streams into the card.
+	// Pasting: Delivering found a place that takes text.
 	Inserted bool
 	Card     bool
+	Pasting  bool
 	Delivery deliver.Reason
 	// Replace: the card's result goes over the text selected in an
 	// editable field when the session started (its Insert says Replace);
@@ -314,8 +320,8 @@ func (s Snapshot) CanStop() bool {
 	return s.Kind != store.KindTranscribe && s.State == Composing && s.Card && !s.Try && strings.TrimSpace(s.Draft) != ""
 }
 
-// Elapsed is how long the recording has run (from the first audio), at
-// now.
+// Elapsed is how long the recording has run (from the first real audio),
+// at now.
 func (s Snapshot) Elapsed(now time.Time) time.Duration {
 	if s.HeardAt.IsZero() {
 		return 0
@@ -328,6 +334,28 @@ func (s Snapshot) Elapsed(now time.Time) time.Duration {
 		return 0
 	}
 	return end.Sub(s.HeardAt)
+}
+
+// CapturedElapsed is how long the microphone has been delivering audio
+// (including any leading digital silence), at now. Capture counts leading
+// silence toward MaxLen and UploadLen, so limit warnings use this instead
+// of Elapsed. Falls back to HeardAt when CapturedAt is unset.
+func (s Snapshot) CapturedElapsed(now time.Time) time.Duration {
+	start := s.CapturedAt
+	if start.IsZero() {
+		start = s.HeardAt
+	}
+	if start.IsZero() {
+		return 0
+	}
+	end := now
+	if !s.StoppedAt.IsZero() {
+		end = s.StoppedAt
+	}
+	if end.Before(start) {
+		return 0
+	}
+	return end.Sub(start)
 }
 
 // Audio is the microphone: the helper's capture.start and capture.stop.
@@ -451,6 +479,8 @@ type StartRequest struct {
 	// (Snapshot.Result), not inserted. Its history entry stays, so that
 	// text not sent yet survives a quit.
 	Task bool
+	// SelectionWithoutCopy restricts a task to accessibility reads while a chat may have focus.
+	SelectionWithoutCopy bool
 	// At is when the shortcut fired (zero: now).
 	At time.Time
 	// Text starts Translate or Rewrite with its input, without recording
@@ -539,7 +569,7 @@ func ProblemOf(err error) *Problem {
 		case proto.CodeDeviceUnavailable:
 			p.Code = ProblemDevice
 		case proto.CodeBusy:
-			p.Code = ProblemDevice
+			p.Code = ProblemMicBusy
 		}
 	case errors.As(err, &ae):
 		p.Code = ProblemASR

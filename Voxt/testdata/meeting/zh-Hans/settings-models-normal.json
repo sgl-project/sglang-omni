@@ -8,13 +8,13 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
-        "english": "Speech models AI services download delete install recognition"
+        "title": "模型",
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "通用",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,28 +58,48 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "翻译",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
-        "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting"
+        "title": "改写",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "会议",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "models": {
@@ -315,6 +335,29 @@
                 ]
               }
             ]
+          },
+          {
+            "key": "model-asr.xasr",
+            "rows": [
+              {
+                "id": "asr.xasr",
+                "kind": "asr",
+                "name": "X-ASR Zipformer (int8, CPU)",
+                "default": false,
+                "installed": false,
+                "size_text": "需下载 173.6 MB",
+                "status_text": "未下载",
+                "languages": "中文和英语 · 纯 CPU，不支持自定义词表",
+                "actions": [
+                  {
+                    "kind": "download",
+                    "model_id": "asr.xasr",
+                    "label": "下载",
+                    "accessibility_label": "下载 X-ASR Zipformer (int8, CPU)"
+                  }
+                ]
+              }
+            ]
           }
         ],
         "llm": null,
@@ -351,7 +394,8 @@
               "label": "直到退出 Voxt",
               "value": "quit"
             }
-          ]
+          ],
+          "offers_keep_resident": true
         },
         "delete": {},
         "network": {
@@ -379,6 +423,30 @@
                 "name": "OpenAI Transcribe",
                 "model": "gpt-4o-mini-transcribe",
                 "where": "远程",
+                "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "soniox",
+                "account": "asr.soniox",
+                "name": "Soniox",
+                "model": "stt-rt-v6",
+                "where": "远程",
+                "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -394,6 +462,9 @@
                 "model": "volc.seedasr.sauc.duration",
                 "where": "远程",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -423,6 +494,65 @@
                 "model": "fun-asr-realtime",
                 "where": "远程",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "minimax",
+                "account": "asr.minimax",
+                "name": "MiniMax ASR",
+                "model": "asr-1.0",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "moss",
+                "account": "asr.moss",
+                "name": "MOSS ASR",
+                "model": "moss-transcribe-diarize-pro",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "siliconflow",
+                "account": "asr.siliconflow",
+                "name": "SiliconFlow",
+                "model": "Qwen/Qwen3-ASR-1.7B",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "openrouter",
+                "account": "asr.openrouter",
+                "name": "OpenRouter",
+                "model": "qwen/qwen3-asr-1.7b",
+                "where": "远程",
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -466,6 +596,9 @@
                 "model": "gemini-3.5-transcribe-live",
                 "where": "远程",
                 "realtime": true,
+                "streaming": {
+                  "on": true
+                },
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -481,6 +614,66 @@
                 "model": "muse-voice-transcribe-1.0",
                 "where": "远程",
                 "realtime": true,
+                "streaming": {
+                  "on": true,
+                  "can_change": true
+                },
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "groq",
+                "account": "asr.groq",
+                "name": "Groq",
+                "model": "whisper-large-v3-turbo",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "mistral",
+                "account": "asr.mistral",
+                "name": "Mistral",
+                "model": "voxtral-mini-transcribe-3-1",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "fireworks",
+                "account": "asr.fireworks",
+                "name": "Fireworks AI",
+                "model": "whisper-v3-turbo",
+                "where": "远程",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "asr",
+                "id": "custom",
+                "account": "asr.custom",
+                "name": "OpenAI-compatible",
+                "model": "未选择模型",
+                "where": "远程",
                 "configured": false,
                 "missing": "key",
                 "status": "neutral",
@@ -496,57 +689,23 @@
         "kind": "llm",
         "groups": [
           {
-            "key": "remote-here",
-            "title": "本机",
-            "caption": "免费，文字不离开这台 Mac",
-            "cards": [
-              {
-                "kind": "llm",
-                "id": "ollama",
-                "account": "llm.ollama",
-                "name": "Ollama",
-                "model": "qwen3",
-                "where": "",
-                "configured": false,
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "omlx",
-                "account": "llm.omlx",
-                "name": "oMLX",
-                "model": "未选择模型",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              },
-              {
-                "kind": "llm",
-                "id": "lmstudio",
-                "account": "llm.lmstudio",
-                "name": "LM Studio",
-                "model": "未选择模型",
-                "where": "",
-                "configured": false,
-                "missing": "model",
-                "status": "neutral",
-                "status_text": "未设置",
-                "key_text": "…",
-                "key_status": "neutral"
-              }
-            ]
-          },
-          {
             "key": "remote-online",
             "title": "在线服务",
             "cards": [
+              {
+                "kind": "llm",
+                "id": "custom",
+                "account": "llm.custom",
+                "name": "自定义（OpenAI 兼容）",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "endpoint",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
               {
                 "kind": "llm",
                 "id": "anthropic",
@@ -566,7 +725,7 @@
                 "id": "gemini",
                 "account": "llm.gemini",
                 "name": "Google Gemini",
-                "model": "gemini-2.5-flash",
+                "model": "gemini-3.5-flash-lite",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -622,7 +781,7 @@
                 "id": "xai",
                 "account": "llm.xai",
                 "name": "xAI",
-                "model": "grok-4-1-fast-non-reasoning",
+                "model": "grok-4.3",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -731,10 +890,10 @@
               },
               {
                 "kind": "llm",
-                "id": "codex",
-                "account": "llm.codex",
-                "name": "ChatGPT (Codex)",
-                "model": "gpt-6.1-sol",
+                "id": "groq",
+                "account": "llm.groq",
+                "name": "Groq",
+                "model": "openai/gpt-oss-120b",
                 "where": "",
                 "configured": false,
                 "missing": "key",
@@ -745,13 +904,131 @@
               },
               {
                 "kind": "llm",
-                "id": "custom",
-                "account": "llm.custom",
-                "name": "自定义（OpenAI 兼容）",
+                "id": "mistral",
+                "account": "llm.mistral",
+                "name": "Mistral",
+                "model": "mistral-small-latest",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "fireworks",
+                "account": "llm.fireworks",
+                "name": "Fireworks AI",
+                "model": "accounts/fireworks/models/deepseek-v3p1",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "together",
+                "account": "llm.together",
+                "name": "Together AI",
+                "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "hunyuan",
+                "account": "llm.hunyuan",
+                "name": "Tencent Hunyuan",
+                "model": "hunyuan-turbos-latest",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "siliconflow",
+                "account": "llm.siliconflow",
+                "name": "SiliconFlow",
+                "model": "deepseek-ai/DeepSeek-V3",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "codex",
+                "account": "llm.codex",
+                "name": "ChatGPT (OpenAI)",
+                "model": "gpt-6.1-sol",
+                "where": "",
+                "configured": false,
+                "missing": "key",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              }
+            ]
+          },
+          {
+            "key": "remote-here",
+            "title": "本机",
+            "caption": "免费，文字不离开这台 Mac",
+            "cards": [
+              {
+                "kind": "llm",
+                "id": "ollama",
+                "account": "llm.ollama",
+                "name": "Ollama",
+                "model": "qwen3",
+                "where": "",
+                "configured": false,
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "omlx",
+                "account": "llm.omlx",
+                "name": "oMLX",
                 "model": "未选择模型",
                 "where": "",
                 "configured": false,
-                "missing": "endpoint",
+                "missing": "model",
+                "status": "neutral",
+                "status_text": "未设置",
+                "key_text": "…",
+                "key_status": "neutral"
+              },
+              {
+                "kind": "llm",
+                "id": "lmstudio",
+                "account": "llm.lmstudio",
+                "name": "LM Studio",
+                "model": "未选择模型",
+                "where": "",
+                "configured": false,
+                "missing": "model",
                 "status": "neutral",
                 "status_text": "未设置",
                 "key_text": "…",

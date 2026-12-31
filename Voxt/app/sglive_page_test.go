@@ -10,27 +10,29 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-func sgliveInSidebar(a *app) (shown bool, badge string) {
+func sgliveInSidebar(a *app) (group, badge string) {
 	for _, group := range a.navModel().Groups {
 		for _, page := range group.Pages {
 			if page.Path == sglivePath {
-				return true, page.Badge
+				return group.Title, page.Badge
 			}
 		}
 	}
-	return false, ""
+	return "", ""
 }
 
 // TestSGLivePageShows: the page is in the sidebar, the rail and the palette only if
-// this Voxt contains SGLive and it is on. Turning it off leaves the page.
+// this Voxt contains SGLive and it is on, in the sidebar with the other features. Turning it off leaves the page.
 func TestSGLivePageShows(t *testing.T) {
 	a, tt, _, fake := newSGLiveApp(t)
+	a.navigate("/home")
 	check := func(want bool) {
 		t.Helper()
 		frames(tt)
 		listed := slices.ContainsFunc(a.commandList(), func(c command) bool { return c.id == "go"+sglivePath })
-		if shown, _ := sgliveInSidebar(a); shown != want || listed != want {
-			t.Fatalf("in the sidebar %t, in the palette %t, want %t", shown, listed, want)
+		group, _ := sgliveInSidebar(a)
+		if want && group != "Features" || !want && group != "" || listed != want {
+			t.Fatalf("in the sidebar's group %q, in the palette %t, want %t", group, listed, want)
 		}
 	}
 	check(true)
@@ -57,10 +59,11 @@ func TestSGLivePageShows(t *testing.T) {
 
 	a.navigate(sgliveSetupPath)
 	a.setSGLiveOn(false)
-	check(false)
 	if a.router.Path() != "/home" || a.shownPath() != sgliveSetupPath {
 		t.Fatalf("turned off: %s under %s", a.router.Path(), a.shownPath())
 	}
+	a.navigate("/home")
+	check(false)
 	if a.navigate(sglivePath); a.shownPath() != "/home" {
 		t.Fatalf("the hidden page opens %s", a.shownPath())
 	}
@@ -89,6 +92,7 @@ func TestSGLivePageHistory(t *testing.T) {
 // a failure and after a wait for a permission. The same button closes it, and the
 // second click of a double click does nothing.
 func TestSGLivePageOpens(t *testing.T) {
+	needsAllOfMacOS(t)
 	b := newBarApp(t, "")
 	waitForPermissions(t, time.Minute)
 	tt := ui.NewTester(b.view, windowWidth, 900)
@@ -164,7 +168,7 @@ func TestSGLivePageSetup(t *testing.T) {
 	leads("Choose a model for SGLive in its settings.", "SGLive settings", sgliveSetupPath)
 	a.setSGLiveModel("openai gpt-4.1")
 	fake.ready = false
-	leads("SGLive needs a speech model to hear you.", "Open AI and speech", modelsPath)
+	leads("SGLive needs a speech model to hear you.", "Open Models", modelsPath)
 	fake.ready = true
 	leads("read and allow what it sends", "SGLive settings", sgliveSetupPath)
 	a.allowSGLiveScreen()
@@ -187,7 +191,7 @@ func TestSGLivePageAfterAFailure(t *testing.T) {
 	if !has(tt, "SGLive stopped.") || !has(tt, "The key was refused.") || !has(tt, "Open SGLive") {
 		t.Fatalf("%q", tt.Texts())
 	}
-	clickControl(t, tt, "Open AI and speech")
+	clickControl(t, tt, "Open Models")
 	if b.shownPath() != remotePath {
 		t.Fatalf("went to %s", b.shownPath())
 	}
@@ -209,12 +213,12 @@ func TestSGLivePageDemoActionControls(t *testing.T) {
 		{"open", "Close SGLive", "closeSGLive"},
 		{"listening", "Close SGLive", "closeSGLive"},
 		{"failed", "Open SGLive", "openSGLiveToSpeak"},
-		{"cannot-work", "Open AI and speech", "noticeAction " + actionLanguage},
+		{"cannot-work", "Open Models", "noticeAction " + actionLanguage},
 		{"cannot-work", "Open SGLive", "openSGLiveToSpeak"},
 		{"permission", "Open System Settings", "openPrivacy " + privacyScreenCapture},
 		{"permission", "Open SGLive", "openSGLiveToSpeak"},
 		{"no-model", "SGLive settings", "noticeAction " + actionSGLive},
-		{"no-speech-model", "Open AI and speech", "noticeAction " + actionModels},
+		{"no-speech-model", "Open Models", "noticeAction " + actionModels},
 		{"no-consent", "SGLive settings", "noticeAction " + actionSGLive},
 		{"closed", "SGLive settings", "navigate " + sgliveSetupPath},
 		{"closed", "SGLive ⌃⌥S", "recordKeys sglive/0"},

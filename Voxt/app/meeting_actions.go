@@ -23,6 +23,7 @@ type meetingsActions interface {
 	meetingReprocess(id string)
 	continueMeeting(id string)
 	meetingReprocessSpeech(id string)
+	meetingFillSpeakers(id string)
 	meetingCorrect(id string)
 	showMeetingInFinder(id string)
 	regenerateMeetingSummary(id string)
@@ -53,7 +54,10 @@ type meetingOverlayActions interface {
 	answerMeetingCard(question string, yes bool)
 	allowMeetingSystemAudio()
 	openSavedMeeting()
+	continueUnfinishedMeeting()
 	keepMeetingRecording()
+	resizeMeetingCard(edges uint8, dx, dy float32)
+	endMeetingResize()
 }
 
 // meetingOverlayAfterFrame runs the overlay's actions after the frame that
@@ -88,4 +92,11 @@ func (o meetingOverlayAfterFrame) answerMeetingCard(question string, yes bool) {
 }
 func (o meetingOverlayAfterFrame) allowMeetingSystemAudio() { o.a.post(o.a.allowMeetingSystemAudio) }
 func (o meetingOverlayAfterFrame) openSavedMeeting()        { o.a.post(o.a.openSavedMeeting) }
-func (o meetingOverlayAfterFrame) keepMeetingRecording()    { o.a.post(o.a.keepMeetingRecording) }
+func (o meetingOverlayAfterFrame) continueUnfinishedMeeting() {
+	o.a.post(o.a.continueUnfinishedMeeting)
+}
+func (o meetingOverlayAfterFrame) keepMeetingRecording() { o.a.post(o.a.keepMeetingRecording) }
+func (o meetingOverlayAfterFrame) resizeMeetingCard(edges uint8, dx, dy float32) {
+	o.a.post(func() { o.a.resizeMeetingCard(edges, dx, dy) })
+}
+func (o meetingOverlayAfterFrame) endMeetingResize() { o.a.post(o.a.endMeetingResize) }

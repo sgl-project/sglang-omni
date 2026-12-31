@@ -8,13 +8,13 @@
     "sections": [
       {
         "id": "models",
-        "title": "AI 与语音",
-        "english": "Speech models AI services download delete install recognition"
+        "title": "模型",
+        "english": "Speech models LLM services download delete install recognition"
       },
       {
         "id": "general",
         "title": "通用",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -58,28 +58,48 @@
       },
       {
         "id": "language-models",
-        "title": "AI 服务",
-        "english": "Language models services providers API"
+        "title": "LLM",
+        "english": "Language models LLM services providers API"
       },
       {
         "id": "transcribe",
         "title": "转录",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
         "title": "翻译",
-        "english": "Translate shortcut target language review before inserting"
+        "english": "Translate shortcut target language review before inserting instructions rules test"
       },
       {
         "id": "rewrite",
-        "title": "提问",
-        "english": "Ask rewrite shortcut review before inserting"
+        "title": "改写",
+        "english": "Rewrite shortcut review before inserting instructions rules test"
       },
       {
         "id": "meetings",
         "title": "会议",
-        "english": "Meetings speakers summary captions translation detect recording"
+        "english": "Meetings speakers summary captions translation detect recording instructions correction template test"
+      },
+      {
+        "id": "tasks",
+        "title": "Vocode",
+        "english": "Vocode model folder backup capsule agent"
+      },
+      {
+        "id": "how-it-works",
+        "title": "工作原理",
+        "english": "How it works Lab changes defaults dictionary about the speech"
+      },
+      {
+        "id": "app-enhancement",
+        "title": "应用规则",
+        "english": "App rules enhancement instructions websites browsers"
+      },
+      {
+        "id": "experiments",
+        "title": "实验",
+        "english": "Experiments Lab sessions early"
       }
     ],
     "audio": {
@@ -94,7 +114,7 @@
       "live_result": true,
       "upload_mb": 12,
       "max_minutes": 30,
-      "mute_output": true,
+      "mute_output": false,
       "sounds": {
         "source_options": [
           "自带",

@@ -75,8 +75,7 @@ var openInsightsLink = func(address string, after time.Duration) {
 	time.AfterFunc(after, func() { _ = mygo.Shell.OpenExternal(address) }) // the browser's own error is the user's to see
 }
 
-// openInsightsShare opens the card to share. The other five and their
-// picker (insights_picker.go) are kept, without a way to them.
+// openInsightsShare starts on the highlights card.
 func (a *app) openInsightsShare() {
 	themes := make([]int, len(insightsCardKinds))
 	for i := range themes {
@@ -169,7 +168,8 @@ func (a *app) insightsModel(now time.Time, still bool) insightsDeckViewState {
 }
 
 func (a *app) insightsDialog(c *uiContext) {
-	if !a.share.insights.open {
+	// Closing the personal card returns to the same highlights and theme.
+	if !a.share.insights.open || a.share.open {
 		return
 	}
 	if a.share.insights.picking {

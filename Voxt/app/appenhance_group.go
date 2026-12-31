@@ -97,7 +97,7 @@ func appEnhancementWriteRows(c *ui.Context, state *appEnhancementEditorState, ac
 	t := c.Theme()
 	navRow(c, "ae-instruction", i18n.T("Instruction"), i18n.T("Added after your instructions"), state.Facts[0].Text, func() { local.instruction.edit(state.ID) })
 	if state.TranscribeCleanup != "" {
-		title := i18n.T("AI polish in these apps")
+		title := i18n.T("LLM polish in these apps")
 		settingRowNote(c, "ae-cleanup", title, i18n.T("Transcribe only"), func() {
 			choices := []string{i18n.T("Same as Transcribe"), i18n.T("Always"), i18n.T("Never")}
 			values := []string{"default", "on", "off"}
@@ -201,14 +201,14 @@ func appEnhancementAutoKeyEditor(c *ui.Context, state *appEnhancementGroupDetail
 		return
 	}
 	groupBlock(c, func() {
-		input := ui.TextInput(c.Key("ae-key-custom"), &local.keyText).Placeholder("Command+Return").Label(i18n.T("Custom key after inserting")).Font("monospace").MaxWidth(px(theme, 300))
+		input := ui.TextInput(c.Key("ae-key-custom"), &local.keyText).Placeholder(i18n.Platform("Command+Return", "Ctrl+Enter")).Label(i18n.T("Custom key after inserting")).Font("monospace").MaxWidth(px(theme, 300))
 		if input.Submitted() || input.Changed() && !input.Focused() {
 			actions.commitAppEnhancementCustomAutoKey(state.ID, local.keyText)
 		}
 		if local.keyErr != "" {
 			warnLine(c, local.keyErr)
 		} else {
-			caption(c, i18n.T("Type the keys and press Return: Command+Return, Control+Return, Tab."))
+			caption(c, i18n.Platform("Type the keys and press Return: Command+Return, Control+Return, Tab.", "Type the keys and press Enter: Ctrl+Enter, Shift+Enter, Tab."))
 		}
 	})
 }

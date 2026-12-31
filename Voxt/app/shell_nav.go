@@ -6,7 +6,7 @@ package main
 // until the user chooses, the rail shows while the window is narrow.
 
 import (
-	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -35,10 +35,12 @@ type navLocalUI struct {
 
 // navIcon is a page's icon in the sidebar and the rail.
 func navIcon(path string) icons.Icon {
-	for _, p := range labPages {
-		if path == p.path {
-			return p.icon
-		}
+	if path == settingsPath {
+		return icons.Settings
+	}
+	if section(path) == settingsPath {
+		id := strings.TrimPrefix(path, settingsPath+"/")
+		return settingsSectionIcon(id)
 	}
 	for _, g := range navGroups {
 		for _, p := range g.pages {
@@ -71,6 +73,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 	}
 	local.rail = rail
 	if rail {
+		sidebarInset = px(t, railWidth) + 1
 		// The window controls (the traffic lights) reach past the rail:
 		// page titles move over to keep clear of them.
 		headerInset = max(0, c.TitleBar().Left-px(t, railWidth)-px(t, sp4)+px(t, sp2))
@@ -92,6 +95,7 @@ func sidebarFrame(c *ui.Context, state *navViewState, notices []noticeViewState,
 		}
 		local.sideW, local.sideWScale = px(t, float32(w)), scale
 	}
+	sidebarInset = local.sideW + 1
 	split := ui.Split(c.Key("sidebar-split"), &local.sideW, func() {
 		ui.Column(c).Fill().Background(sidebarBg).Children(func() { sidebar(c, state, notices, update, actions, noticeActs, updateActs, local, sidebarBg) })
 	}, func() {
@@ -137,7 +141,7 @@ func navRail(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	// shorter one scrolls the list, with a fade at its foot as the
 	// sidebar's.
 	ui.Column(c).AlignItems(ui.Center).Padding(px(t, 2), 0).Shrink(0).Children(func() {
-		railButton(c, "rail-search", icons.LineSearch, k.Text70, i18n.T("Command palette"), withKeys(i18n.T("Command palette"), commandKey("K")), false, "", actions.openPalette)
+		railButton(c, "rail-search", icons.Magnifer, k.Text70, i18n.T("Command palette"), withKeys(i18n.T("Command palette"), commandKey("K")), false, "", actions.openPalette)
 	})
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
@@ -173,17 +177,10 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 	ic := navIcon(p.Path)
 	tip := p.Title
 	if p.Keys != "" {
-		tip += " (" + p.Keys + ")"
+		tip += " (" + i18n.Keys(p.Keys) + ")"
 	}
 	if p.Path != settingsPath {
-		if state.Lab && slices.ContainsFunc(state.Footer, func(back navPageViewState) bool { return back.Path == p.Path }) {
-			ic = icons.LineBack
-		}
-		badge := p.Badge
-		if p.Changed {
-			badge = "changed"
-		}
-		railButton(c, "rail"+p.Path, ic, navTint(c.Theme(), state.Lab, p.Path), p.Title, tip, p.Selected, badge, func() { actions.navigate(p.Path) })
+		railButton(c, "rail"+p.Path, ic, tok(c.Theme()).Text70, p.Title, tip, p.Selected, p.Badge, func() { actions.navigate(p.Path) })
 		return
 	}
 	tip, dot := withKeys(tip, commandKey(",")), ""
@@ -191,7 +188,7 @@ func railItem(c *ui.Context, p navPageViewState, state *navViewState, notices []
 		tip = i18n.T("%s, %s", state.NoticesLabel, tip)
 		dot = "notices"
 	}
-	b := railButton(c, "rail"+p.Path, ic, navTint(c.Theme(), state.Lab, p.Path), p.Title, tip, state.SettingsSelected || *local.noticesOpen, dot, func() {
+	b := railButton(c, "rail"+p.Path, ic, tok(c.Theme()).Text70, p.Title, tip, state.SettingsSelected || *local.noticesOpen, dot, func() {
 		if state.NoticesCount > 0 {
 			*local.noticesOpen = !*local.noticesOpen
 			return
@@ -218,14 +215,11 @@ func railButton(c *ui.Context, key string, ic icons.Icon, tint ui.Color, label, 
 		b.Background(k.Hover)
 	}
 	b.Children(func() {
-		ui.Icon(c, ic.Linear).Size(px(t, 18), px(t, 18)).TextColor(tint)
+		ui.Icon(c, ic.Get(selected)).Size(px(t, 18), px(t, 18)).TextColor(tint)
 		if badge != "" {
 			col := k.Live
-			switch badge {
-			case "notices":
+			if badge == "notices" {
 				col = k.Danger // notifications: a red dot
-			case "changed":
-				col = labColor(t)
 			}
 			ui.Box(c).Absolute().Top(px(t, 4)).Right(px(t, 5)).Size(px(t, 7), px(t, 7)).Radius(px(t, 4)).Background(col)
 		}
@@ -245,17 +239,18 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 		}
 	})
 	sidebarSearch(c, actions)
-	// MyGo draws sidebar icons with Accent and AccentText.
-	side := *t
-	side.Accent = navTint(t, state.Lab, "")
-	side.AccentText = side.Accent
-	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
-	side.Spacing = px(t, 4)
 	// Settings' item is the chosen one while its dialog shows, over the
 	// page, and the page's again once it closes.
 	if state.SettingsSelected {
 		*local.nav = settingsPath
-	} else if *local.nav == settingsPath {
+		for _, group := range state.Groups {
+			for _, page := range group.Pages {
+				if page.Selected {
+					*local.nav = page.Path
+				}
+			}
+		}
+	} else if section(*local.nav) == settingsPath {
 		*local.nav = state.Current
 	}
 	// The list scrolls: a fade at its foot says there is more below.
@@ -264,18 +259,10 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 			for _, g := range state.Groups {
 				items := func() {
 					for _, p := range g.Pages {
-						c.SetTheme(&side)
-						item := ui.SidebarItem(c, p.Path, navIcon(p.Path).Linear, p.Title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
-						c.SetTheme(t)
-						if p.Path == *local.nav {
-							item.Background(k.Pressed)
-						}
+						item := navItem(c, p.Path, p.Title, p.Path == *local.nav)
 						if p.Badge != "" {
 							item.Children(func() {
-								badge := ui.Text(c, p.Badge).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Shrink(0)
-								if state.Lab {
-									badge.FontSize(px(t, fsMicro)).TextColor(labColor(t))
-								}
+								ui.Text(c, p.Badge).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Shrink(0)
 							})
 						}
 					}
@@ -298,10 +285,6 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 	ui.Column(c).Shrink(0).Padding(px(t, sp1), px(t, 10), px(t, 10)).Gap(1).Children(func() {
 		for _, p := range state.Footer {
-			ic := navIcon(p.Path)
-			if state.Lab {
-				ic = icons.LineBack
-			}
 			b := ui.ButtonBase(c.Key("footer"+p.Path)).Justify(ui.Start).Gap(px(t, sp2)).Padding(0, px(t, sp2)).Height(px(t, 26)).Radius(px(t, 6)).Label(p.Title)
 			switch {
 			case p.Path == settingsPath && state.SettingsSelected:
@@ -310,11 +293,8 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 				b.Background(k.Hover)
 			}
 			b.Children(func() {
-				ui.Icon(c, ic.Linear).Size(px(t, 16), px(t, 16)).TextColor(navTint(t, false, p.Path))
+				ui.Icon(c, navIcon(p.Path).Get(p.Path == *local.nav)).Size(px(t, 16), px(t, 16)).TextColor(k.Text70)
 				ui.Text(c, p.Title).TextColor(k.Ink(.86)).SingleLine().Ellipsis("…").MinWidth(0)
-				if p.Changed {
-					statusDot(c, labColor(t))
-				}
 			})
 			if b.Clicked() {
 				actions.navigate(p.Path)
@@ -329,15 +309,23 @@ func sidebar(c *ui.Context, state *navViewState, notices []noticeViewState, upda
 	}
 }
 
-// navTint is a page's icon colour in the sidebar: the accent, Lab's purple, Settings' grey.
-func navTint(t *ui.Theme, lab bool, path string) ui.Color {
-	switch {
-	case lab || path == "/lab":
-		return labColor(t)
-	case path == settingsPath:
-		return tok(t).Ink(.6)
+// navItem is a row of the sidebar, and of Settings' column of sections.
+func navItem(c *ui.Context, path, title string, selected bool) ui.Element {
+	t := c.Theme()
+	k := tok(t)
+	// MyGo draws sidebar icons with Accent and AccentText.
+	side := *t
+	side.Accent = k.Text70
+	side.AccentText = k.Text
+	side.SurfaceHover, side.SurfacePressed = k.Hover, k.Pressed
+	side.Spacing = px(t, 4)
+	c.SetTheme(&side)
+	item := ui.SidebarItem(c, path, navIcon(path).Get(selected), title).Padding(0, px(t, sp2)).Height(px(t, 26)).TextColor(k.Ink(.86))
+	c.SetTheme(t)
+	if selected {
+		item.Background(k.Pressed).FontWeight(600)
 	}
-	return tok(t).AccentInk
+	return item
 }
 
 func labColor(t *ui.Theme) ui.Color {
@@ -355,9 +343,9 @@ func sidebarSearch(c *ui.Context, actions navActions) {
 			b.Background(k.Shade(.26))
 		}
 		b.Children(func() {
-			ui.Icon(c, icons.LineSearch.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2)
+			ui.Icon(c, icons.Magnifer.Linear).Size(px(t, 14), px(t, 14)).TextColor(k.Text2)
 			ui.Text(c, i18n.T("Search")).TextColor(k.Text2).SingleLine().Grow(1).MinWidth(0)
-			ui.Text(c, "⌘K").FontSize(px(t, fsMicro)).TextColor(k.Text3)
+			ui.Text(c, i18n.Keys("⌘K")).FontSize(px(t, fsMicro)).TextColor(k.Text3)
 		})
 		if b.Clicked() {
 			actions.openPalette()

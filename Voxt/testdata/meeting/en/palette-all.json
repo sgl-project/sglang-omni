@@ -25,6 +25,21 @@
         "keys": "⌘3"
       },
       {
+        "id": "go/transcribe",
+        "group": "Go to",
+        "title": "Transcribe"
+      },
+      {
+        "id": "go/translate",
+        "group": "Go to",
+        "title": "Translate"
+      },
+      {
+        "id": "go/rewrite",
+        "group": "Go to",
+        "title": "Rewrite"
+      },
+      {
         "id": "go/meetings",
         "group": "Go to",
         "title": "Meetings",
@@ -33,7 +48,7 @@
       {
         "id": "go/tasks",
         "group": "Go to",
-        "title": "Tasks"
+        "title": "Vocode"
       },
       {
         "id": "go/dictionary",
@@ -47,49 +62,9 @@
         "title": "Snippets"
       },
       {
-        "id": "go/app-enhancement",
-        "group": "Go to",
-        "title": "App rules"
-      },
-      {
         "id": "go/logs",
         "group": "Go to",
         "title": "Logs"
-      },
-      {
-        "id": "go/lab",
-        "group": "Go to",
-        "title": "Lab"
-      },
-      {
-        "id": "go/lab-transcribe",
-        "group": "Go to",
-        "title": "Lab: Transcribe"
-      },
-      {
-        "id": "go/lab-translate",
-        "group": "Go to",
-        "title": "Lab: Translate"
-      },
-      {
-        "id": "go/lab-rewrite",
-        "group": "Go to",
-        "title": "Lab: Ask"
-      },
-      {
-        "id": "go/lab-meetings",
-        "group": "Go to",
-        "title": "Lab: Meetings"
-      },
-      {
-        "id": "go/lab-tasks",
-        "group": "Go to",
-        "title": "Lab: Tasks"
-      },
-      {
-        "id": "go/lab-experiments",
-        "group": "Go to",
-        "title": "Lab: Experiments"
       },
       {
         "id": "go/settings",
@@ -100,7 +75,7 @@
       {
         "id": "go/models",
         "group": "Settings",
-        "title": "AI and speech"
+        "title": "Models"
       },
       {
         "id": "go/settings/general",
@@ -150,27 +125,32 @@
       {
         "id": "go/language-models",
         "group": "Settings",
-        "title": "AI services"
-      },
-      {
-        "id": "go/settings/transcribe",
-        "group": "Settings",
-        "title": "Transcribe"
-      },
-      {
-        "id": "go/settings/translate",
-        "group": "Settings",
-        "title": "Translate"
-      },
-      {
-        "id": "go/settings/rewrite",
-        "group": "Settings",
-        "title": "Ask"
+        "title": "LLM"
       },
       {
         "id": "go/settings/meetings",
         "group": "Settings",
         "title": "Meetings"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Vocode"
+      },
+      {
+        "id": "go/settings/how-it-works",
+        "group": "Settings",
+        "title": "How it works"
+      },
+      {
+        "id": "go/settings/app-enhancement",
+        "group": "Settings",
+        "title": "App rules"
+      },
+      {
+        "id": "go/settings/experiments",
+        "group": "Settings",
+        "title": "Experiments"
       },
       {
         "id": "palette",

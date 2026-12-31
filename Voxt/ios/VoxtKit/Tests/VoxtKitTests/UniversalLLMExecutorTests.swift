@@ -1,0 +1,318 @@
+import Foundation
+import Testing
+@testable import VoxtBridge
+@testable import VoxtKit
+
+private final class MockLLMURLProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let handler = Self.handler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (resp, data) = try handler(request)
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+private func makeMockSession() -> URLSession {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.protocolClasses = [MockLLMURLProtocol.self]
+    return URLSession(configuration: cfg)
+}
+
+private func readBody(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buf = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let n = stream.read(&buf, maxLength: buf.count)
+        if n > 0 { data.append(buf, count: n) } else { break }
+    }
+    return data
+}
+
+@Suite(.serialized)
+struct UniversalLLMExecutorTests {
+    @Test func goCoreResolvesAllLLMPlansAndRoundTripsConfig() async throws {
+        let core = VoxtCore()
+        let codex = try await core.resolveLLMPlan(LLMPlanRequest(preset: "codex"))
+        #expect(codex.wireAPI == "responses")
+        #expect(codex.endpoint == "https://api.openai.com/v1/responses")
+        #expect(codex.auth.kind == "oauth_refresh")
+        #expect(codex.auth.oauth?.contentType == "application/x-www-form-urlencoded")
+        #expect(codex.auth.oauth?.accountHeader == nil)
+        #expect(codex.headers?["originator"] == nil)
+        #expect(codex.bareBody == true)
+        #expect(codex.streamRequired == true)
+        #expect(codex.skipPrewarm == true)
+
+        let openai = try await core.resolveLLMPlan(LLMPlanRequest(preset: "openai", model: "gpt-4.1-mini"))
+        #expect(openai.wireAPI == "chat_completions")
+        #expect(openai.supportsPredictedOutputs == true)
+        #expect(openai.maxTokensField == "max_completion_tokens")
+
+        let deepseek = try await core.resolveLLMPlan(LLMPlanRequest(preset: "deepseek"))
+        #expect(deepseek.extraBodyJSON?.contains("disabled") == true)
+
+        let anthropicMsg = try await core.resolveLLMPlan(LLMPlanRequest(preset: "anthropic", api: "messages"))
+        #expect(anthropicMsg.wireAPI == "anthropic_messages")
+        #expect(anthropicMsg.auth.kind == "header")
+        #expect(anthropicMsg.auth.headerName == "x-api-key")
+        #expect(anthropicMsg.headers?["anthropic-version"] == "2023-06-01")
+
+        // Backward-compatible ExperimentalKeyboardMicConfig round-trip
+        let cfg = ExperimentalKeyboardMicConfig(enabled: true, llmPreset: "codex", llmPlan: codex)
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(ExperimentalKeyboardMicConfig.self, from: encoded)
+        #expect(decoded.llmPlan == codex)
+
+        let legacy = try JSONDecoder().decode(ExperimentalKeyboardMicConfig.self, from: Data("{}".utf8))
+        #expect(legacy.llmPlan == nil)
+    }
+
+    @Test func responsesOAuthRefreshRotatesTokenAndRetries401Once() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "oauth-demo",
+            model: "gpt-6-luna",
+            wireAPI: "responses",
+            endpoint: "https://example.test/backend/responses",
+            auth: LLMAuthPlan(
+                kind: "oauth_refresh",
+                oauth: LLMOAuthRefreshPlan(
+                    tokenEndpoint: "https://auth.example.test/oauth/token",
+                    clientID: "client-123",
+                    contentType: "application/json",
+                    refreshField: "r",
+                    accountField: "a",
+                    emailField: "e",
+                    accountHeader: "X-Account-ID"
+                )
+            ),
+            headers: ["originator": "voxt_test"],
+            bareBody: true,
+            streamRequired: true
+        )
+
+        let initialBlob = OAuthRefreshTokenCache.encodeBase64URLJSON([
+            "r": "rt_initial",
+            "a": "acct_1",
+            "e": "user@example.test",
+        ])!
+
+        final class StringRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String] = []
+            func append(_ v: String) {
+                lock.lock(); defer { lock.unlock() }
+                values.append(v)
+            }
+            var snapshot: [String] {
+                lock.lock(); defer { lock.unlock() }
+                return values
+            }
+        }
+        var tokenRefreshCount = 0
+        var llmCallCount = 0
+        let rotatedBlobs = StringRecorder()
+
+        MockLLMURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            if url == "https://auth.example.test/oauth/token" {
+                tokenRefreshCount += 1
+                let payload = try JSONSerialization.jsonObject(with: readBody(req)) as? [String: String]
+                #expect(payload?["grant_type"] == "refresh_token")
+                #expect(payload?["client_id"] == "client-123")
+                let access = tokenRefreshCount == 1 ? "at_stale_1" : "at_fresh_2"
+                let nextRefresh = tokenRefreshCount == 1 ? "rt_rotated_1" : "rt_rotated_2"
+                let respData = try JSONSerialization.data(withJSONObject: [
+                    "access_token": access,
+                    "refresh_token": nextRefresh,
+                    "expires_in": 3600,
+                ])
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, respData)
+            }
+
+            llmCallCount += 1
+            #expect(req.value(forHTTPHeaderField: "originator") == "voxt_test")
+            #expect(req.value(forHTTPHeaderField: "X-Account-ID") == "acct_1")
+            let bodyObj = try JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]
+            #expect(bodyObj?["store"] as? Bool == false)
+            #expect(bodyObj?["stream"] as? Bool == true)
+            #expect(bodyObj?["temperature"] == nil) // bareBody omits sampling fields
+
+            if llmCallCount == 1 {
+                #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer at_stale_1")
+                return (HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!, Data("unauthorized".utf8))
+            }
+
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer at_fresh_2")
+            let sse = """
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"<output>Hello "}
+
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"world.</output>"}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"<output>Hello world.</output>"}]}]}}
+
+            """
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        let output = try await executor.execute(
+            plan: plan,
+            secret: initialBlob,
+            system: "Clean dictation.",
+            user: "<input>hello world</input>",
+            onRotatedSecret: { rotatedBlobs.append($0) },
+            session: session
+        )
+        #expect(output == "<output>Hello world.</output>")
+        #expect(tokenRefreshCount == 2)
+        #expect(llmCallCount == 2)
+        let recorded = rotatedBlobs.snapshot
+        #expect(recorded.count == 2)
+        let latestDecoded = OAuthRefreshTokenCache.decodeBase64URLJSON(recorded.last!)
+        #expect(latestDecoded?["r"] as? String == "rt_rotated_2")
+        #expect(latestDecoded?["a"] as? String == "acct_1")
+    }
+
+    @Test func chatCompletionsExtraBodyAndAnthropicMessagesWorkGenerically() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+
+        // 1) Chat Completions with custom headers + extraBodyJSON
+        let chatPlan = ResolvedLLMPlan(
+            preset: "generic-chat",
+            model: "demo-fast",
+            wireAPI: "chat_completions",
+            endpoint: "https://chat.example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            headers: ["X-Title": "Voxt"],
+            extraBodyJSON: #"{"thinking":{"type":"disabled"}}"#,
+            maxTokensField: "max_tokens"
+        )
+        MockLLMURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+            #expect(req.value(forHTTPHeaderField: "X-Title") == "Voxt")
+            let body = try JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]
+            let thinking = body?["thinking"] as? [String: String]
+            #expect(thinking?["type"] == "disabled")
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>Clean chat</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, reply)
+        }
+        let chatOut = try await executor.execute(plan: chatPlan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(chatOut == "<output>Clean chat</output>")
+
+        // 2) Anthropic Messages API with custom header auth
+        let msgPlan = ResolvedLLMPlan(
+            preset: "generic-messages",
+            model: "claude-test",
+            wireAPI: "anthropic_messages",
+            endpoint: "https://msg.example.test/v1/messages",
+            auth: LLMAuthPlan(kind: "header", headerName: "x-api-key"),
+            headers: ["anthropic-version": "2023-06-01"],
+            extraBodyJSON: #"{"thinking":{"type":"disabled"}}"#
+        )
+        MockLLMURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "x-api-key") == "ant-key")
+            #expect(req.value(forHTTPHeaderField: "anthropic-version") == "2023-06-01")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == nil)
+            let reply = Data(#"{"content":[{"type":"text","text":"<output>Clean messages</output>"}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, reply)
+        }
+        let msgOut = try await executor.execute(plan: msgPlan, secret: "ant-key", system: "sys", user: "usr", session: session)
+        #expect(msgOut == "<output>Clean messages</output>")
+    }
+
+    @Test func oauthRefreshCacheIsolatesMultipleAccountsOnSamePreset() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "codex",
+            model: "gpt-5.4-mini",
+            wireAPI: "responses",
+            endpoint: "https://example.test/backend/responses",
+            auth: LLMAuthPlan(
+                kind: "oauth_refresh",
+                oauth: LLMOAuthRefreshPlan(
+                    tokenEndpoint: "https://auth.example.test/oauth/token",
+                    clientID: "client-multi",
+                    contentType: "application/json",
+                    refreshField: "r",
+                    accountField: "a",
+                    emailField: "e",
+                    accountHeader: "ChatGPT-Account-ID"
+                )
+            ),
+            bareBody: true,
+            streamRequired: true
+        )
+        let blob1 = OAuthRefreshTokenCache.encodeBase64URLJSON([
+            "r": "rt_acct_1",
+            "a": "acct_work",
+            "e": "work@example.test",
+        ])!
+        let blob2 = OAuthRefreshTokenCache.encodeBase64URLJSON([
+            "r": "rt_acct_2",
+            "a": "acct_personal",
+            "e": "personal@example.test",
+        ])!
+
+        var refreshedTokens: [String] = []
+        var seenPairs: [(String?, String?)] = []
+
+        MockLLMURLProtocol.handler = { req in
+            let url = req.url!.absoluteString
+            if url == "https://auth.example.test/oauth/token" {
+                let payload = try JSONSerialization.jsonObject(with: readBody(req)) as? [String: String]
+                let rt = payload?["refresh_token"] ?? ""
+                refreshedTokens.append(rt)
+                let at = rt == "rt_acct_1" ? "at_work" : "at_personal"
+                let respData = try JSONSerialization.data(withJSONObject: [
+                    "access_token": at,
+                    "refresh_token": rt,
+                    "expires_in": 3600,
+                ])
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, respData)
+            }
+            seenPairs.append((req.value(forHTTPHeaderField: "Authorization"), req.value(forHTTPHeaderField: "ChatGPT-Account-ID")))
+            let sse = """
+            event: response.completed
+            data: {"type":"response.completed","response":{"output":[{"content":[{"type":"output_text","text":"<output>ok</output>"}]}]}}
+
+            """
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        _ = try await executor.execute(plan: plan, secret: blob1, system: "s", user: "u", session: session)
+        _ = try await executor.execute(plan: plan, secret: blob2, system: "s", user: "u", session: session)
+        // Re-running account 1 must hit account 1's cached token without refreshing or leaking account 2's token.
+        _ = try await executor.execute(plan: plan, secret: blob1, system: "s", user: "u", session: session)
+
+        #expect(refreshedTokens == ["rt_acct_1", "rt_acct_2"])
+        #expect(seenPairs.count == 3)
+        #expect(seenPairs[0].0 == "Bearer at_work" && seenPairs[0].1 == "acct_work")
+        #expect(seenPairs[1].0 == "Bearer at_personal" && seenPairs[1].1 == "acct_personal")
+        #expect(seenPairs[2].0 == "Bearer at_work" && seenPairs[2].1 == "acct_work")
+    }
+}

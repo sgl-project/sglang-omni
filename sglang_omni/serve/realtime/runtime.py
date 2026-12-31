@@ -12,6 +12,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from typing import Literal
 
 from sglang_omni.admission import (
     ContextExhaustedError,
@@ -44,6 +45,8 @@ from sglang_omni.serve.realtime.control import (
     UnitCompleted,
     Updated,
 )
+from sglang_omni.serve.realtime.host_load import report_host_load
+from sglang_omni.serve.realtime.lateness import UnitLatenessMonitor
 from sglang_omni.serve.realtime.negotiation import SessionNegotiation
 from sglang_omni.serve.realtime.output import (
     OutputEvent,
@@ -77,6 +80,8 @@ logger = logging.getLogger(__name__)
 
 MAX_FRAME_LOOKAHEAD_UNITS = 2
 MAX_FAILURE_MESSAGE_CHARS = 512
+MAX_INJECTED_TEXT_CHARS = 3000
+MAX_PENDING_TEXT_INJECTIONS = 64
 MEDIA_TIME_TOLERANCE_MS = 1e-7
 
 
@@ -87,8 +92,31 @@ class PendingCallOutput:
     output: str
     completion: asyncio.Future[None]
 
+    def is_cancelled(self) -> bool:
+        return self.completion.cancelled()
+
     def finish(self, error: ProtocolError | None = None) -> None:
         if self.completion.cancelled():
+            return
+        elif error is not None:
+            self.completion.set_exception(error)
+        else:
+            self.completion.set_result(None)
+
+
+@dataclass(kw_only=True)
+class PendingTextInjection:
+    before_unit_index: int
+    role: Literal["user", "system"]
+    text: str
+    event_id: str | None = None
+    completion: asyncio.Future[None] | None = None
+
+    def is_cancelled(self) -> bool:
+        return self.completion is not None and self.completion.cancelled()
+
+    def finish(self, error: ProtocolError | None = None) -> None:
+        if self.completion is None or self.completion.cancelled():
             return
         elif error is not None:
             self.completion.set_exception(error)
@@ -126,7 +154,9 @@ class SessionRuntime:
         self.unit_bytes = capabilities.native_unit_bytes
         self.pending_pcm = bytearray()
         self.pending_commits = 0
-        self.pending_call_outputs: deque[PendingCallOutput] = deque()
+        self.pending_ordered_inputs: deque[PendingCallOutput | PendingTextInjection] = (
+            deque()
+        )
         self.pending_frames: dict[int, list[tuple[float, bytes]]] = {}
         self.ready_observations: dict[int, SessionUnitReadyObservation] | None = None
         self.next_unit_index = 0
@@ -146,6 +176,16 @@ class SessionRuntime:
         self.is_admitting: bool = False
         self.is_unit_in_flight: bool = False
         self.output_buffer = OutputBuffer(limits)
+        self.lateness = (
+            UnitLatenessMonitor(
+                self.session_id,
+                unit_ms=capabilities.native_unit_ms,
+                sample_rate_hz=capabilities.input_sample_rate_hz,
+            )
+            if capabilities.reports_unit_lateness
+            else None
+        )
+        self.host_load_task: asyncio.Task[None] | None = None
         self.pump_task: asyncio.Task[None] | None = None
         self.watchdog_task: asyncio.Task[None] | None = None
         self.close_task: asyncio.Task[None] | None = None
@@ -163,6 +203,25 @@ class SessionRuntime:
     def uncut_unit_bytes(self) -> int:
         """Bytes from the start of the next unit to cut, including its audio already handed to the adapter."""
         return self.open_unit_samples * self.bytes_per_sample + len(self.pending_pcm)
+
+    def audio_boundary(self, *, include_queued: bool) -> int:
+        """Monotonic counter of audio units, frames, or samples already cut or ready to cut."""
+        frame_samples = self.capabilities.native_input_frame_samples
+        if self.forwards_partial_units:
+            if include_queued:
+                return self.accepted_samples
+            else:
+                return self.accepted_samples - self.pending_samples
+        elif frame_samples is not None:
+            queued = (
+                len(self.pending_pcm) // (frame_samples * self.bytes_per_sample)
+                if include_queued
+                else 0
+            )
+            return self.next_frame_sequence + queued
+        else:
+            queued = self.uncut_unit_bytes // self.unit_bytes if include_queued else 0
+            return self.next_unit_index + queued
 
     def mark_ready_units(
         self, first_ready_unit_index: int, ready_unit_count: int
@@ -196,7 +255,15 @@ class SessionRuntime:
         self.admission_deadline_seconds = (
             time.monotonic() + self.limits.session_update_timeout_s
         )
-        self.notify(Created(self.session_id, self.model, "realtime"))
+        self.notify(
+            Created(
+                self.session_id,
+                self.model,
+                "realtime",
+                self.capabilities.supports_priority_output_control,
+                self.capabilities.supports_tentative_barge_in,
+            )
+        )
         self.watchdog_task = asyncio.create_task(self.watch_activity())
 
     def expire_admission_if_due(self) -> bool:
@@ -239,7 +306,13 @@ class SessionRuntime:
                     "output_modalities", self.capabilities.output_modalities
                 )
             )
-            self.output_buffer.emit(event, producing_unit, modalities)
+            # note (shichangs): A slow sender only needs the unit's timing and identity.
+            output_unit = (
+                replace(producing_unit, pcm=b"", images=())
+                if producing_unit is not None
+                else None
+            )
+            self.output_buffer.emit(event, output_unit, modalities)
             self.mark_activity()
 
     def enqueue_playback_control(self, event: PlaybackControl) -> None:
@@ -303,6 +376,14 @@ class SessionRuntime:
                 else:
                     pass
                 self.adapter = adapter
+                if self.lateness is not None:
+                    self.lateness.max_unanswered_units = adapter.max_unanswered_units
+                    if adapter.max_unanswered_units > 1:
+                        adapter.unit_answered = self.note_unit_answered
+                    else:
+                        pass
+                else:
+                    pass
                 if self.close_task is not None:
                     # Note (Junnan Li): Admission cleanup belongs to the closing owner; do not publish OPEN here.
                     return
@@ -311,9 +392,20 @@ class SessionRuntime:
                 self.state = "OPEN"
                 self.mark_activity()
                 self.pump_task = asyncio.create_task(self.pump())
+                effective_tentative_barge_in = adapter.tentative_barge_in_enabled
+                if "tentative_barge_in" in candidate.get("sglang", {}):
+                    candidate["sglang"][
+                        "tentative_barge_in"
+                    ] = effective_tentative_barge_in
+                else:
+                    pass
+                granted["tentative_barge_in"] = effective_tentative_barge_in
             else:
                 assert self.adapter is not None
                 await self.adapter.update_at_input(candidate, self.accepted_samples)
+                granted["tentative_barge_in"] = self.granted.get(
+                    "tentative_barge_in", False
+                )
                 self.mark_activity()
             self.config, self.granted = candidate, granted
             public_config = {
@@ -376,6 +468,8 @@ class SessionRuntime:
                     return False
                 else:
                     raise ProtocolError("admission_rejected", str(exc)) from exc
+            elif ContextExhaustedError.matches(exc):
+                raise ProtocolError("invalid_request", str(exc)) from exc
             elif isinstance(exc, TimeoutError):
                 message = str(exc) or "session open timed out"
                 raise SessionOpenTimeoutError(message) from exc
@@ -436,6 +530,10 @@ class SessionRuntime:
             self.pending_pcm.extend(pcm)
             self.accepted_samples += len(pcm) // self.bytes_per_sample
             self.next_append_sequence += 1
+            if self.lateness is not None:
+                self.lateness.input_accepted(self.accepted_samples, time.monotonic())
+            else:
+                pass
             pending_unit_count_before = pending_bytes_before // ready_bytes
             newly_ready_unit_count = (
                 pending_bytes_before + len(pcm)
@@ -519,8 +617,9 @@ class SessionRuntime:
                     )
             else:
                 pass
-            for pending_output in self.pending_call_outputs:
-                pending_output.before_unit_index = self.next_unit_index
+            boundary = self.audio_boundary(include_queued=False)
+            for pending_input in self.pending_ordered_inputs:
+                pending_input.before_unit_index = boundary
             self.ready_observations = None
             self.discarded_samples += cleared_samples
             self.notify(
@@ -533,7 +632,14 @@ class SessionRuntime:
         async with self.command_lock:
             self.require_open()
             assert self.adapter is not None
-            await self.adapter.cancel()
+            kept_inputs: deque[PendingCallOutput | PendingTextInjection] = deque()
+            for pending_input in self.pending_ordered_inputs:
+                if isinstance(pending_input, PendingTextInjection):
+                    pending_input.finish()
+                else:
+                    kept_inputs.append(pending_input)
+            self.pending_ordered_inputs = kept_inputs
+            await self.adapter.cancel_at_input(self.accepted_samples)
             self.mark_activity()
 
     async def truncate(self, item_id: str, audio_end_ms: float) -> None:
@@ -556,16 +662,70 @@ class SessionRuntime:
             elif self.is_input_ended:
                 raise ProtocolError("invalid_state", "audio input has ended")
             else:
-                queued_units = len(self.pending_pcm) // self.unit_bytes
                 pending_output = PendingCallOutput(
-                    before_unit_index=self.next_unit_index + queued_units,
+                    before_unit_index=self.audio_boundary(include_queued=True),
                     call_id=call_id,
                     output=output,
                     completion=asyncio.get_running_loop().create_future(),
                 )
-                self.pending_call_outputs.append(pending_output)
+                self.pending_ordered_inputs.append(pending_output)
                 self.input_ready.set()
         await pending_output.completion
+
+    async def create_item(
+        self,
+        role: Literal["user", "system"],
+        text: str,
+        *,
+        wait: bool = True,
+        event_id: str | None = None,
+    ) -> None:
+        """Inject a text message into the open session at the current audio boundary."""
+        async with self.command_lock:
+            self.require_open()
+            assert self.adapter is not None
+            if not self.capabilities.supports_text_injection:
+                raise ProtocolError("not_supported", "text injection is not supported")
+            elif self.is_input_ended:
+                raise ProtocolError("invalid_state", "audio input has ended")
+            elif not text.strip():
+                raise ProtocolError(
+                    "invalid_request", "injected message text is blank", "item.content"
+                )
+            elif len(text) > MAX_INJECTED_TEXT_CHARS:
+                raise ProtocolError(
+                    "invalid_request",
+                    f"injected message exceeds {MAX_INJECTED_TEXT_CHARS} characters",
+                    "item.content",
+                )
+            elif (
+                sum(
+                    1
+                    for item in self.pending_ordered_inputs
+                    if isinstance(item, PendingTextInjection)
+                )
+                >= MAX_PENDING_TEXT_INJECTIONS
+            ):
+                raise ProtocolError(
+                    "buffer_overflow", "too many pending injected text messages"
+                )
+            else:
+                completion = (
+                    asyncio.get_running_loop().create_future() if wait else None
+                )
+                pending_injection = PendingTextInjection(
+                    before_unit_index=self.audio_boundary(include_queued=True),
+                    role=role,
+                    text=text,
+                    event_id=event_id,
+                    completion=completion,
+                )
+                self.pending_ordered_inputs.append(pending_injection)
+                self.input_ready.set()
+        if completion is not None:
+            await completion
+        else:
+            pass
 
     async def say(self, text: str) -> None:
         """Have the session speak the text verbatim."""
@@ -654,7 +814,7 @@ class SessionRuntime:
         is_eos = (
             self.is_input_ended
             and not self.pending_pcm
-            and not self.pending_call_outputs
+            and not self.pending_ordered_inputs
             and not (self.capabilities.separate_audio_eos and real_samples > 0)
         )
         if self.open_unit_samples:
@@ -708,7 +868,11 @@ class SessionRuntime:
             self.next_unit_index += 1
             self.open_unit_samples = 0
             receipt = replace(
-                unit, start_sample=unit_start_sample, real_samples=unit_samples
+                unit,
+                start_sample=unit_start_sample,
+                real_samples=unit_samples,
+                pcm=b"",
+                images=(),
             )
         else:
             self.open_unit_start_sample = unit_start_sample
@@ -740,8 +904,10 @@ class SessionRuntime:
         has_full_unit = (
             self.open_unit_samples + self.open_unit_padding_samples
         ) * self.bytes_per_sample == self.unit_bytes
-        is_eos = has_input_ended and (
-            has_full_unit or not needs_padding or self.open_unit_samples == 0
+        is_eos = (
+            has_input_ended
+            and not self.pending_ordered_inputs
+            and (has_full_unit or not needs_padding or self.open_unit_samples == 0)
         )
         ready_observation = (
             self.ready_observations.pop(self.next_frame_sequence, None)
@@ -764,6 +930,7 @@ class SessionRuntime:
                 unit,
                 start_sample=self.open_unit_start_sample,
                 real_samples=self.open_unit_samples,
+                pcm=b"",
             )
             self.next_unit_index += 1
             self.open_unit_samples = 0
@@ -785,20 +952,20 @@ class SessionRuntime:
                 await self.input_ready.wait()
                 async with self.command_lock:
                     self.input_ready.clear()
-                    pending_output = None
+                    pending_input: PendingCallOutput | PendingTextInjection | None = (
+                        None
+                    )
                     while (
-                        self.pending_call_outputs
-                        and self.pending_call_outputs[0].completion.cancelled()
+                        self.pending_ordered_inputs
+                        and self.pending_ordered_inputs[0].is_cancelled()
                     ):
-                        self.pending_call_outputs.popleft()
+                        self.pending_ordered_inputs.popleft()
                     if self.state != "OPEN":
                         return
-                    elif (
-                        self.pending_call_outputs
-                        and self.pending_call_outputs[0].before_unit_index
-                        == self.next_unit_index
-                    ):
-                        pending_output = self.pending_call_outputs[0]
+                    elif self.pending_ordered_inputs and self.pending_ordered_inputs[
+                        0
+                    ].before_unit_index <= self.audio_boundary(include_queued=False):
+                        pending_input = self.pending_ordered_inputs.popleft()
                         unit = None
                     elif (
                         not self.is_input_ended
@@ -824,19 +991,39 @@ class SessionRuntime:
                     self.is_unit_in_flight = True
                 if unit is None:
                     try:
-                        if pending_output is None:
+                        if pending_input is None:
                             await self.adapter.commit()
                         else:
                             self.processing_unit.set(None)
                             try:
-                                await self.adapter.answer_call(
-                                    pending_output.call_id, pending_output.output
-                                )
+                                if isinstance(pending_input, PendingCallOutput):
+                                    await self.adapter.answer_call(
+                                        pending_input.call_id, pending_input.output
+                                    )
+                                else:
+                                    await self.adapter.create_item(
+                                        pending_input.role, pending_input.text
+                                    )
                             except ProtocolError as exc:
-                                pending_output.finish(exc)
+                                if pending_input.completion is None:
+                                    self.notify(
+                                        Failure(
+                                            exc.code,
+                                            str(exc),
+                                            False,
+                                            pending_input.event_id,
+                                            exc.param,
+                                        )
+                                    )
+                                else:
+                                    pending_input.finish(exc)
+                            except BaseException:
+                                pending_input.finish(
+                                    ProtocolError("invalid_state", "session is closing")
+                                )
+                                raise
                             else:
-                                pending_output.finish()
-                            self.pending_call_outputs.popleft()
+                                pending_input.finish()
                     finally:
                         self.is_unit_in_flight = False
                     self.mark_activity()
@@ -854,6 +1041,12 @@ class SessionRuntime:
                 else:
                     pass
                 self.processing_unit.set(unit)
+                if self.lateness is not None:
+                    self.lateness.unit_started(
+                        unit.start_sample + unit.real_samples, time.monotonic()
+                    )
+                else:
+                    pass
                 try:
                     consumption = (
                         0
@@ -863,6 +1056,10 @@ class SessionRuntime:
                 finally:
                     self.is_unit_in_flight = False
                 self.mark_activity()
+                if self.adapter.max_unanswered_units == 1:
+                    self.note_unit_answered()
+                else:
+                    pass
                 if isinstance(consumption, tuple):
                     consumed_samples, discarded_samples = consumption
                 else:
@@ -946,8 +1143,8 @@ class SessionRuntime:
             )
             self.fail(str(exc), code)
         finally:
-            while self.pending_call_outputs:
-                self.pending_call_outputs.popleft().finish(
+            while self.pending_ordered_inputs:
+                self.pending_ordered_inputs.popleft().finish(
                     ProtocolError("invalid_state", "session is closing")
                 )
 
@@ -972,8 +1169,9 @@ class SessionRuntime:
             elif remaining_seconds > 0:
                 await asyncio.sleep(min(remaining_seconds, maximum_wait_seconds))
             elif self.state == "CREATED":
-                self.expire_admission_if_due()
-                return
+                # note (shichangs): A timely update can still be negotiating its configuration in a worker.
+                async with self.command_lock:
+                    self.expire_admission_if_due()
             else:
                 self.state = "CLOSING"
                 self.fail(
@@ -1003,8 +1201,34 @@ class SessionRuntime:
             pass
         await asyncio.shield(self.close_task)
 
+    def note_unit_answered(self) -> None:
+        if self.lateness is None or self.close_task is not None:
+            return
+        else:
+            self.lateness.unit_answered(
+                time.monotonic(), queued_output_bytes=self.output_buffer.queued_bytes
+            )
+        if self.lateness.is_behind and (
+            self.host_load_task is None or self.host_load_task.done()
+        ):
+            self.host_load_task = asyncio.create_task(
+                report_host_load(self.session_id, lambda: self.lateness.is_behind)
+            )
+        else:
+            pass
+
     async def run_close(self, reason: str, event_id: str | None = None) -> None:
         self.close_reason = reason
+        if self.lateness is not None:
+            logger.info(
+                f"Realtime session {self.session_id} pace: {self.lateness.summary()}"
+            )
+            if self.host_load_task is not None:
+                self.host_load_task.cancel()
+            else:
+                pass
+        else:
+            pass
         # Note (Junnan Li): Set CLOSING under the command lock, then release it: adapter
         # teardown can run a VAD callback that must observe CLOSING.
         async with self.command_lock:

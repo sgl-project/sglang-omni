@@ -17,6 +17,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meetdetect"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -54,6 +55,9 @@ func (a *app) strictFeature() string {
 	case a.sess.Note:
 		return hotkey.Note
 	case a.sess.Task:
+		if a.sess.ID != "" && a.sess.ID == a.panel.micSession {
+			return a.panel.micFeature
+		}
 		return hotkey.Task
 	case a.sess.Kind == store.KindTranslate:
 		return hotkey.Translate
@@ -72,7 +76,7 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	mode := a.overlayModeNow()
 	// The pointer over the card: bound whenever it showed, c and r were
 	// taken from the app the user types in (wall 146).
-	if mode == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) && !a.renaming && !a.answer.ui.editing && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
+	if mode == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn()) && !a.renaming && !a.answer.ui.editing && (a.answer.open || !a.emptyCard) && !a.boxHoldsCard(mode) {
 		identity = a.sess.ID + "/draft"
 		if a.answer.open {
 			identity = a.answer.id + "/open"
@@ -92,6 +96,10 @@ func (a *app) cardHotkeyGeneration() uint64 {
 	return a.hotkeyCardGeneration
 }
 
+// cardLetterKeys: the pointer on the card binds its letters, but hover alone
+// must not take letters typed in a meeting's chat.
+func (a *app) cardLetterKeys() bool { return a.ov.cardHover && !a.protectChat() }
+
 // cardAwaitsReturn says a finished result waits to replace a selection.
 // Return is the card's then wherever the pointer is, while the app it goes
 // into is in front: there it would put a line break over the text still
@@ -108,6 +116,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Binding == proto.HotkeyCancel {
 		a.stopSGLiveTask() // whatever else it does here
 	}
+	if a.sgliveStopPressed(e) { // also while a shortcut is recorded, or under an older configuration
+		return
+	}
 	if a.keyRec.ID != "" {
 		return // sent before the helper heard of the pause
 	}
@@ -122,11 +133,25 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	if e.Front != nil {
 		target = *e.Front
 	}
-	if e.Binding == hotkey.SGLive {
+	if _, _, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
 		if e.Phase == proto.PhaseTrigger {
 			a.sgliveKeyPressed() // sglive_run.go: no session of Voxt's
 		}
 		return
+	}
+	if e.Binding == proto.HotkeyCancel && !a.sess.State.Live() {
+		menu := &a.answer.ui.sessionAddOpen
+		if a.taskInFront() {
+			menu = &a.tasksUI.sessions.sessionAddOpen
+			if a.tasksUI.sessionMoreOpen {
+				menu = &a.tasksUI.sessionMoreOpen
+			}
+		}
+		if *menu {
+			*menu = false
+			a.overlaySync()
+			return
+		}
 	}
 	if e.Binding == proto.HotkeyCancel && a.taskInFront() && !a.sess.State.Live() {
 		a.panelFold()
@@ -179,10 +204,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		return
 	}
 	if action, generation, ok := hotkey.CardAction(e.Binding); ok {
-		if generation != a.cardHotkeyGeneration() {
+		if generation == 0 || generation != a.cardHotkeyGeneration() {
 			return
 		}
-		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn())) {
+		if a.panelLetterKeys() && !(a.overlayModeNow() == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn())) {
 			a.panelLetter(action)
 			return
 		}
@@ -234,6 +259,10 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		hold := ""
 		if d.Hold {
 			hold = e.Binding
+		}
+		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
+			a.recordTaskCard(d.Feature, hold)
+			return
 		}
 		if d.Feature == hotkey.Rewrite || d.Feature == hotkey.Translate && !a.leavesCard(store.KindTranslate, false) {
 			a.panel.selected = false
@@ -333,11 +362,11 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 	}
 }
 
-// Return ends recording, including task dictation, with Settings → Shortcuts'
-// switch on. The plan binds Finish then, and routing reads it for a
-// paste-last tap on the same key.
+// The Finish binding and paste-last routing must agree about Return.
+// A voice task that leaves the keyboard in chat also leaves Return there.
 func (a *app) returnFinishes() bool {
-	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes
+	return a.sess.State == session.Recording && !a.sess.Note && a.prefs.Features.ReturnFinishes &&
+		(!a.sess.Task || !a.leaveTaskKeyboardOutside())
 }
 
 // hotkeyPlan is what the settings' shortcuts become.
@@ -348,6 +377,9 @@ func (a *app) hotkeyPlan() hotkey.Plan {
 	}
 	if a.returnFinishes() {
 		shown = append(shown, hotkey.FinishID)
+	}
+	if a.bar.view.Phase == sgliveOpen { // else its keys are the other apps'
+		shown = append(shown, hotkey.SGLiveStop)
 	}
 	return hotkey.Build(a.prefs.Features, shown)
 }
@@ -360,17 +392,19 @@ func (a *app) syncHotkeys() {
 	cardGeneration := a.cardHotkeyGeneration()
 	modeGeneration := a.modeHotkeyGeneration()
 	a.syncCarbon(plan)
+	a.tellSGLiveStopKeys()
 	if !a.helperReady() {
-		a.hotkeysSent = ""
+		a.hotkeysSent, a.bar.watchedStop = "", ""
 		return
 	}
+	watchedStop := a.sgliveWatchedStop(plan)
 	params := plan.Configure(a.sess.State.Live() || a.answer.open || a.bgID != "")
 	if cardGeneration != 0 {
 		// The card's single-letter keys (#4127) bind only while it shows.
 		bindings := hotkey.CardBindings(cardGeneration, plan.Cancel)
-		if a.overlayModeNow() == ovAnswer && (a.ov.cardHover || a.cardAwaitsReturn()) {
+		if a.overlayModeNow() == ovAnswer && (a.cardLetterKeys() || a.cardAwaitsReturn()) {
 			actions := []string{hotkey.CardInsert}
-			if a.ov.cardHover {
+			if a.cardLetterKeys() {
 				actions = append(actions, hotkey.CardCopy)
 				if a.canFollowUp() {
 					actions = append(actions, hotkey.CardRewrite)
@@ -417,7 +451,8 @@ func (a *app) syncHotkeys() {
 			return
 		}
 		was := a.hotkeys.Installed
-		a.hotkeys = st
+		a.hotkeys, a.bar.watchedStop = st, watchedStop
+		a.tellSGLiveStopKeys()
 		if st.Installed != was {
 			a.syncCarbon(a.hotkeyPlan())
 		}
@@ -434,34 +469,29 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 	if !a.hasMenu {
 		return
 	}
-	var want []string
-	byAcc := map[string]string{}
+	var want []hotkey.Carbon
 	if !a.hotkeys.Installed {
-		for _, c := range plan.Carbon {
-			want = append(want, c.Accelerator)
-			byAcc[c.Accelerator] = c.ID
-		}
+		want = plan.Carbon
 	}
-	if strings.Join(want, "\n") == strings.Join(a.carbon, "\n") {
+	if slices.Equal(want, a.carbon) {
 		return
 	}
-	for _, acc := range a.carbon {
-		mygo.GlobalShortcut.Unregister(acc)
+	for _, c := range a.carbon {
+		mygo.GlobalShortcut.Unregister(c.Accelerator)
 	}
 	a.carbon = nil
-	for _, acc := range want {
-		id := byAcc[acc]
-		err := mygo.GlobalShortcut.Register(acc, func() {
+	for _, c := range want {
+		err := mygo.GlobalShortcut.Register(c.Accelerator, func() {
 			a.post(func() {
 				front := a.front
-				a.hotkeyFired(proto.HotkeyEventParams{Binding: id, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+				a.hotkeyFired(proto.HotkeyEventParams{Binding: c.ID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			})
 		})
 		if err != nil {
-			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + acc + ": " + err.Error()})
+			a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.SeverityWarning, Source: sessionSource, Message: "shortcut " + c.Accelerator + ": " + err.Error()})
 			continue
 		}
-		a.carbon = append(a.carbon, acc)
+		a.carbon = append(a.carbon, c)
 	}
 }
 
@@ -469,3 +499,7 @@ func (a *app) syncCarbon(plan hotkey.Plan) {
 func (a *app) inCardApp(app proto.App) bool {
 	return app.BundleID == "" || isSelf(app) || strings.EqualFold(app.BundleID, a.answer.target.BundleID)
 }
+
+func meetingApp(bundle string) bool { return bundle == "zoom.us" || meetdetect.IsNative(bundle) }
+
+func (a *app) protectChat() bool { return a.meetingActive() || meetingApp(a.front.BundleID) }

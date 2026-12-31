@@ -36,6 +36,7 @@ const (
 // after a few seconds.
 type sessionNotice struct {
 	text, more string
+	localize   func(*i18n.Translator) string // when set, supplies text in the language of the overlay
 	action     string
 	entry      string        // actionRetry's history entry, actionMeeting's meeting
 	warn       bool          // a warning (the session went on), not an error
@@ -137,7 +138,7 @@ func (a *app) noticeAction(action string) {
 	case actionUndo:
 		undo()
 	case actionSound:
-		openExternal(soundInputURL)
+		openExternal(systemSettingsURL(soundInputURL))
 	case actionSGLive:
 		a.showMainWindow()
 		a.navigate(sgliveSetupPath)

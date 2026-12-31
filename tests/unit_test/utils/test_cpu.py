@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import ctypes
+import multiprocessing
+import os
+import platform
+import struct
+import threading
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -157,3 +165,74 @@ def test_gpu_cpu_locality_uses_sysfs_without_changing_thread_affinity(
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     expected = {0, 1, 2, 3, 8, 10, 11} if local_cpu_text == "0-3,8,10-11" else {1, 2}
     assert cpu.gpu_local_cpus([0]) == expected
+
+
+def read_scheduler_slice_ns(thread_id: int) -> int:
+    _, get_attributes = cpu.SCHED_ATTR_SYSCALLS[platform.machine()]
+    attributes = ctypes.create_string_buffer(struct.calcsize(cpu.SCHED_ATTR_FORMAT))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(get_attributes, thread_id, attributes, len(attributes), 0):
+        raise OSError(ctypes.get_errno(), "sched_getattr")
+    else:
+        return struct.unpack(cpu.SCHED_ATTR_FORMAT, attributes.raw)[5]
+
+
+def slices_after_shortening() -> tuple[int, int, int]:
+    """The slice of a thread started before the call, of one started after it, and the nice value."""
+    slices: list[int] = []
+    shortened = threading.Event()
+
+    def record() -> None:
+        shortened.wait()
+        slices.append(read_scheduler_slice_ns(threading.get_native_id()))
+
+    earlier = threading.Thread(target=record)
+    earlier.start()
+    is_shortened = cpu.shorten_scheduler_slice()
+    shortened.set()
+    earlier.join()
+    later = threading.Thread(target=record)
+    later.start()
+    later.join()
+    assert is_shortened
+    return slices[0], slices[1], os.getpriority(os.PRIO_PROCESS, 0)
+
+
+@pytest.mark.skipif(
+    platform.system() != "Linux"
+    or platform.machine() not in cpu.SCHED_ATTR_SYSCALLS
+    or tuple(int(part) for part in platform.release().split(".")[:2]) < (6, 12),
+    reason="Linux honors the slice from 6.12 on",
+)
+def test_the_scheduler_slice_covers_running_and_later_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(cpu.SCHEDULER_SLICE_ENV, "200")
+    nice = os.getpriority(os.PRIO_PROCESS, 0)
+    context = multiprocessing.get_context("spawn")
+
+    with ProcessPoolExecutor(1, mp_context=context) as pool:
+        slices = pool.submit(slices_after_shortening).result(timeout=60)
+
+    assert slices == (200_000, 200_000, nice)
+
+
+def test_a_zero_scheduler_slice_changes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(cpu.SCHEDULER_SLICE_ENV, "0")
+    monkeypatch.setattr(cpu.ctypes, "CDLL", Mock(side_effect=AssertionError))
+
+    assert not cpu.shorten_scheduler_slice()
+
+
+def test_a_refused_scheduler_slice_keeps_the_default(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    libc = Mock()
+    libc.syscall.side_effect = [0, -1]
+    monkeypatch.setattr(cpu.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(cpu.ctypes, "CDLL", lambda *args, **kwargs: libc)
+
+    assert not cpu.shorten_scheduler_slice()
+    assert "default scheduler slice" in caplog.text

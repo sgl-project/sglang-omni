@@ -13,6 +13,43 @@ from comtypes.gen import UIAutomationClient as UIA  # noqa: E402
 
 MAX_ELEMENTS = 60
 MAX_NAME = 40
+MAX_HIT_DEPTH = 12
+MAX_HIT_NAME = 100
+PAGE_CONTROL_TYPES = frozenset(
+    {
+        UIA.UIA_WindowControlTypeId,
+        UIA.UIA_DocumentControlTypeId,
+        UIA.UIA_PaneControlTypeId,
+    }
+)
+PRESSED_CONTROL_TYPES = frozenset(
+    {
+        UIA.UIA_ButtonControlTypeId,
+        UIA.UIA_SplitButtonControlTypeId,
+        UIA.UIA_HyperlinkControlTypeId,
+        UIA.UIA_MenuItemControlTypeId,
+    }
+)
+TOGGLE_CONTROL_TYPES = frozenset(
+    {
+        UIA.UIA_CheckBoxControlTypeId,
+        UIA.UIA_RadioButtonControlTypeId,
+    }
+)
+# Custom containers that frameworks turn into buttons via InvokePattern (or Tab-focused custom controls).
+CUSTOM_INVOKABLE_TYPES = frozenset(
+    {
+        UIA.UIA_CustomControlTypeId,
+        UIA.UIA_GroupControlTypeId,
+    }
+)
+# Child text or icon nodes whose own label can name an enclosing button or toggle.
+BUTTON_CONTENT_TYPES = frozenset(
+    {
+        UIA.UIA_TextControlTypeId,
+        UIA.UIA_ImageControlTypeId,
+    }
+)
 ROLES = {
     UIA.UIA_ButtonControlTypeId: "button",
     UIA.UIA_MenuItemControlTypeId: "menu",
@@ -82,6 +119,14 @@ def setup() -> None:
         UIA.UIA_SelectionItemIsSelectedPropertyId,
     ):
         request.AddProperty(prop)
+    taskbar_request = automation.CreateCacheRequest()
+    for prop in (
+        UIA.UIA_NamePropertyId,
+        UIA.UIA_ControlTypePropertyId,
+        UIA.UIA_AutomationIdPropertyId,
+        UIA.UIA_BoundingRectanglePropertyId,
+    ):
+        taskbar_request.AddProperty(prop)
     focus_request = automation.CreateCacheRequest()
     for prop in (
         UIA.UIA_ControlTypePropertyId,
@@ -108,6 +153,7 @@ def setup() -> None:
     STATE.update(
         automation=automation,
         request=request,
+        taskbar_request=taskbar_request,
         focus_request=focus_request,
         condition=condition,
     )
@@ -117,6 +163,144 @@ def _cached_bool(element, prop_id: int) -> bool | None:
     # Unsupported UIA properties return a truthy NotSupported sentinel when ignoreDefaultValue is True.
     value = element.GetCachedPropertyValueEx(prop_id, True)
     return value if isinstance(value, bool) else None
+
+
+def _normalized_name(element) -> str:
+    return " ".join((element.CurrentName or "").split())[:MAX_HIT_NAME]
+
+
+def _element_runtime_id(element) -> tuple[int, ...]:
+    try:
+        return tuple(element.GetRuntimeId() or ())
+    except Exception:
+        return ()
+
+
+def _is_disabled(element) -> bool:
+    try:
+        return element.CurrentIsEnabled is False or element.CurrentIsEnabled == 0
+    except Exception:
+        return False
+
+
+def _supports_invoke(element) -> bool:
+    try:
+        return (
+            element.GetCurrentPropertyValueEx(
+                UIA.UIA_IsInvokePatternAvailablePropertyId, True
+            )
+            is True
+        )
+    except Exception:
+        return False
+
+
+def describe_hit(element, walker, *, for_focus: bool = False) -> dict | None:
+    """Summarize a UIA hit element and its enclosing clickable control for confirmation checks."""
+    if not element:
+        return None
+    leaf_type = element.CurrentControlType
+    leaf_id = _element_runtime_id(element)
+    if leaf_type in PAGE_CONTROL_TYPES:
+        return {
+            "runtime_id": leaf_id,
+            "chain": (leaf_id,) if leaf_id else (),
+            "labels": (),
+            "disabled": False,
+            "is_page": True,
+        }
+    leaf_content = (
+        _normalized_name(element) if leaf_type in BUTTON_CONTENT_TYPES else ""
+    )
+    leaf_disabled = _is_disabled(element)
+    chain: list[tuple[int, ...]] = []
+    pressed: tuple[tuple[int, ...], str, bool] | None = None
+    fallback: tuple[tuple[int, ...], str, bool] | None = None
+    current = element
+    for _ in range(MAX_HIT_DEPTH):
+        if not current:
+            break
+        control_type = current.CurrentControlType
+        if control_type in PAGE_CONTROL_TYPES:
+            break
+        current_id = _element_runtime_id(current)
+        if current_id:
+            chain.append(current_id)
+        if control_type in PRESSED_CONTROL_TYPES:
+            pressed = (current_id, _normalized_name(current), _is_disabled(current))
+            break
+        if fallback is None and control_type in TOGGLE_CONTROL_TYPES:
+            fallback = (current_id, _normalized_name(current), _is_disabled(current))
+        elif (
+            fallback is None
+            and control_type in CUSTOM_INVOKABLE_TYPES
+            and _supports_invoke(current)
+        ):
+            # Unnamed wrapper groups in Chromium/Electron expose InvokePattern for delegated clicks;
+            # only treat a custom invokable element as a clickable control when it carries its own name.
+            invokable_name = _normalized_name(current)
+            if invokable_name:
+                fallback = (current_id, invokable_name, _is_disabled(current))
+        current = walker.GetParentElement(current)
+    if pressed is not None:
+        control_id, control_name, control_disabled = pressed
+        labels = tuple(
+            dict.fromkeys(text for text in (leaf_content, control_name) if text)
+        )
+        return {
+            "runtime_id": control_id or leaf_id,
+            "chain": tuple(dict.fromkeys(chain)),
+            "labels": labels,
+            "disabled": control_disabled or leaf_disabled,
+            "is_page": False,
+        }
+    if fallback is not None:
+        control_id, control_name, control_disabled = fallback
+        labels = tuple(
+            dict.fromkeys(text for text in (leaf_content, control_name) if text)
+        )
+        return {
+            "runtime_id": control_id or leaf_id,
+            "chain": tuple(dict.fromkeys(chain)),
+            "labels": labels,
+            "disabled": control_disabled or leaf_disabled,
+            "is_page": False,
+        }
+    if for_focus and leaf_type in CUSTOM_INVOKABLE_TYPES:
+        focus_name = _normalized_name(element)
+        if focus_name:
+            return {
+                "runtime_id": leaf_id,
+                "chain": tuple(dict.fromkeys(chain)),
+                "labels": (focus_name,),
+                "disabled": leaf_disabled,
+                "is_page": False,
+            }
+    return {
+        "runtime_id": leaf_id,
+        "chain": tuple(dict.fromkeys(chain)),
+        "labels": (),
+        "disabled": False,
+        "is_page": False,
+    }
+
+
+def hit_point(x: int, y: int) -> dict | None:
+    """Read the control at a screen pixel and its enclosing clickable ancestor. Runs on THREAD."""
+    if not STATE:
+        setup()
+    automation = STATE["automation"]
+    element = automation.ElementFromPoint(UIA.tagPOINT(int(x), int(y)))
+    return describe_hit(element, automation.RawViewWalker)
+
+
+def hit_focused() -> dict | None:
+    """Read the focused control for keyboard activation checks. Runs on THREAD."""
+    if not STATE:
+        setup()
+    automation = STATE["automation"]
+    element = automation.GetFocusedElement()
+    return describe_hit(element, automation.RawViewWalker, for_focus=True)
 
 
 def focused() -> str:
@@ -201,17 +385,77 @@ def read(window: int) -> list[dict]:
                 )
                 state = TOGGLE_STATES.get(toggle, "") if isinstance(toggle, int) else ""
                 state += " [selected]" if selected is True else ""
-            elements.append(
-                {
-                    "role": role,
-                    "name": name,
-                    "state": state,
-                    "rect": (rect.left, rect.top, rect.right, rect.bottom),
-                }
-            )
+            control: dict[str, str | bool | tuple[int, int, int, int]] = {
+                "role": role,
+                "name": name,
+                "state": state,
+                "rect": (rect.left, rect.top, rect.right, rect.bottom),
+            }
+            if role == "tab" and selected is False:
+                control["inactive_tab"] = True
+            else:
+                pass
+            elements.append(control)
         if len(elements) == MAX_ELEMENTS:
             break
     return elements
+
+
+def taskbar_controls(window: int) -> list[dict]:
+    """List app buttons exposed by the taskbar UI Automation provider."""
+    if not STATE:
+        setup()
+    else:
+        pass
+    root = STATE["automation"].ElementFromHandle(window)
+    found = root.FindAllBuildCache(
+        UIA.TreeScope_Descendants, STATE["condition"], STATE["taskbar_request"]
+    )
+    controls = []
+    for index in range(found.Length):
+        button = found.GetElement(index)
+        automation_id = button.CachedAutomationId or ""
+        if (
+            not automation_id.startswith("Appid:")
+            or ROLES[button.CachedControlType] != "button"
+        ):
+            continue
+        else:
+            pass
+        name = " ".join((button.CachedName or "").split())
+        rect = button.CachedBoundingRectangle
+        runtime_id = tuple(button.GetRuntimeId() or ())
+        if name and runtime_id and rect.left < rect.right and rect.top < rect.bottom:
+            controls.append(
+                {
+                    "role": "button",
+                    "name": f"Taskbar: {name}",
+                    "rect": (rect.left, rect.top, rect.right, rect.bottom),
+                    "taskbar_id": automation_id,
+                    "taskbar_runtime_id": runtime_id,
+                }
+            )
+        else:
+            pass
+    return controls
+
+
+def taskbar_button_matches(
+    point: tuple[int, int], automation_id: str, runtime_id: tuple[int, ...]
+) -> bool:
+    """Check the current UI Automation element at a listed button's center."""
+    automation = STATE["automation"]
+    hit = automation.ElementFromPoint(UIA.tagPOINT(*point))
+    while hit:
+        if tuple(hit.GetRuntimeId() or ()) == runtime_id:
+            return (
+                hit.CurrentAutomationId == automation_id
+                and hit.CurrentIsEnabled
+                and not hit.CurrentIsOffscreen
+            )
+        else:
+            hit = automation.RawViewWalker.GetParentElement(hit)
+    return False
 
 
 if __name__ == "__main__":

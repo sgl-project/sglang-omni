@@ -26,7 +26,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 		}
 	}
 	transfers, canTransfer := actions.(settingsTransferActions)
-	if canTransfer && state.Transfer != nil && state.Transfer.Expanded {
+	if canTransfer && state.Transfer != nil && state.Transfer.Expanded && state.Transfer.LegacyImport {
 		transferSettings(c, state.Transfer, transfers, local)
 		return
 	}
@@ -89,7 +89,7 @@ func storageSettings(c *ui.Context, state settingsStorageViewState, actions sett
 				})
 			})
 		}
-		if canTransfer {
+		if canTransfer && state.Transfer != nil {
 			transferSettings(c, state.Transfer, transfers, local)
 		}
 	})
@@ -185,7 +185,7 @@ func storageDialogs(c *ui.Context, state settingsStorageViewState, actions setti
 	modal(c.Key("st-ask-import"), &importOpen, func() {
 		ui.Text(c, i18n.T("Import a library?")).Bold()
 		ui.Text(c, i18n.T("Voxt will restart and replace your history, meetings, dictionary, snippets and shared settings. Your current library will stay in the data folder as %s.", state.ImportKeptName)).Width(px(t, 380))
-		checkbox(c.Key("st-import-keys"), &local.libraryKeys, i18n.T("Add missing API keys to this Mac’s Keychain"))
+		checkbox(c.Key("st-import-keys"), &local.libraryKeys, i18n.Platform("Add missing API keys to this Mac’s Keychain", "Add missing API keys to this PC’s Credential Manager"))
 		if local.libraryKeys {
 			ui.Text(c, i18n.T("Only services set up on this device with the same address can receive keys.")).Width(px(t, 380))
 		}

@@ -49,6 +49,12 @@ def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) ->
     assert "--client-screen requires --executor-style line" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("screen", ["--desktop", "--client-screen"])
+def test_the_tick_style_needs_the_browser(screen: str) -> None:
+    with pytest.raises(SystemExit):
+        config.from_command_line([screen, "--executor-style", "tick"])
+
+
 @pytest.mark.parametrize(
     ("file_value", "argument", "enabled"),
     [
@@ -69,7 +75,7 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     file = tmp_path / "sglive.yaml"
     file.write_text(
         "tts_base_url: http://speech/v1//\ntts_voice: original\n"
-        "tts_model: clone\ntts_ref_audio: voice.wav\n"
+        "tts_model: clone\ntts_ref_audio: voice.wav\ntts_progress: false\n"
     )
     loaded = config.from_command_line(
         ["--config", str(file), "--tts-voice", "speaker", "--tts-ref-text", "Hello"]
@@ -77,6 +83,10 @@ def test_tts_options_and_command_line_overrides(tmp_path: Path) -> None:
     assert loaded.tts_base_url == "http://speech/v1"
     assert (loaded.tts_model, loaded.tts_voice) == ("clone", "speaker")
     assert (loaded.tts_ref_audio, loaded.tts_ref_text) == ("voice.wav", "Hello")
+    assert not loaded.tts_progress
+    assert config.from_command_line(
+        ["--config", str(file), "--tts-progress"]
+    ).tts_progress
     disabled = config.from_command_line(
         [
             "--config",
@@ -198,6 +208,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "65536"], "cdp_port"),
         (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
+        (["--max-steps", "101"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
         (["--vad-rms", "-10"], "vad_rms"),
         (["--vad-rms", "nan"], "vad_rms"),
@@ -228,6 +239,7 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
+        ("max_steps: 101", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
         ("vad_rms: 0", "vad_rms"),
@@ -236,6 +248,8 @@ def test_invalid_numeric_arguments_are_rejected(
         ("vad_rms: -.inf", "vad_rms"),
         ("vad_rms: true", "vad_rms"),
         ("vad_rms: yes", "vad_rms"),
+        ("reply_seconds: true", "reply_seconds"),
+        ("tts_barge_in_min_seconds: off", "tts_barge_in_min_seconds"),
     ],
 )
 def test_invalid_numeric_yaml_values_are_rejected(
@@ -258,14 +272,18 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\n")
-    assert config.from_command_line(["--config", str(file)]).port == 0
+    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    loaded = config.from_command_line(["--config", str(file)])
+    assert loaded.port == 0
+    assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
     assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
-    high = config.from_command_line(["--port", "65535", "--cdp-port", "1"])
-    assert (high.port, high.cdp_port) == (65535, 1)
+    high = config.from_command_line(
+        ["--port", "65535", "--cdp-port", "1", "--max-steps", "100"]
+    )
+    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 100)
 
 
 @pytest.mark.parametrize(
@@ -297,6 +315,24 @@ def test_front_ws_off_is_case_insensitive(
     assert loaded.front_ws == ""
 
 
+def test_reply_seconds_is_unset_or_a_positive_number(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert config.from_command_line([]).reply_seconds is None
+    assert config.from_command_line(["--reply-seconds", "20"]).reply_seconds == 20
+    for value in ("0", "-1", "inf"):
+        with pytest.raises(SystemExit):
+            config.from_command_line([f"--reply-seconds={value}"])
+        assert "reply_seconds" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("color", ["pink", "#e0559", "#e0559aff", "e0559a", "#e0559g"])
+def test_bar_color_is_six_hex_digits(color: str) -> None:
+    assert config.from_command_line(["--bar-color", "#E0559a"]).bar_color == "#E0559a"
+    with pytest.raises(SystemExit):
+        config.from_command_line(["--bar-color", color])
+
+
 def test_front_ws_url_is_preserved() -> None:
     url = "ws://127.0.0.1:28900/v1/realtime"
     assert config.from_command_line(["--front-ws", url]).front_ws == url
@@ -315,26 +351,6 @@ def test_front_ws_url_is_preserved() -> None:
         (["--desktop", "--native-client", "--host", "127.0.0.2"], None, "--host"),
         (["--desktop", "--native-client", "--host", "[::1]"], None, "--host"),
         (["--desktop", "--native-client", "--host", "hunter2"], None, "--host"),
-        (
-            ["--desktop", "--native-client", "--tts-base-url", "http://speech/v1"],
-            None,
-            "leave --tts-base-url unset with --native-client",
-        ),
-        (
-            [
-                "--desktop",
-                "--native-client",
-                "--front-ws",
-                "ws://hunter2@127.0.0.1:28900/v1/realtime",
-            ],
-            None,
-            "--front-ws off",
-        ),
-        (
-            ["--desktop", "--native-client"],
-            "front_ws: ws://127.0.0.1:28900/v1/realtime\n",
-            "--front-ws off",
-        ),
     ],
 )
 def test_native_client_rejects_incompatible_settings(
@@ -358,6 +374,28 @@ def test_native_client_rejects_incompatible_settings(
     assert "hunter2" not in error
     assert "error: :" not in error
     assert "Value error, " not in error
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (["--desktop"], True),
+        (["--desktop", "--host", "0.0.0.0", "--front-ws", "OFF"], True),
+        ([], False),
+        (["--desktop", "--no-native-client"], False),
+        (["--desktop", "--client-screen"], False),
+        (["--desktop", "--supervised"], False),
+        (["--desktop", "--no-status-bar"], False),
+        (["--desktop", "--port", "0"], False),
+        (["--desktop", "--host", "192.168.1.5"], False),
+        (["--desktop", "--tts-base-url", "http://speech/v1"], True),
+        (["--desktop", "--front-ws", "ws://127.0.0.1:28900/v1"], True),
+    ],
+)
+def test_desktop_needs_no_web_page_unless_a_setting_does(
+    arguments: list[str], expected: bool
+) -> None:
+    assert config.from_command_line(arguments).native_client is expected
 
 
 @pytest.mark.parametrize(
@@ -430,3 +468,56 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+def test_decision_options_resolve_at_session_start() -> None:
+    script = """
+import json, sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.session import options as o
+print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None]))
+"""
+    import json
+
+    def resolve(*args: str) -> list:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    "--executor-base-url",
+                    "http://router/v1",
+                    "--executor-model",
+                    "router",
+                    "--executor-reasoning",
+                    "high",
+                    *args,
+                ],
+                cwd=ROOT,
+            )
+        )
+
+    assert resolve() == ["http://router/v1", "router", "high", None]
+    assert resolve("--decision-model", "other") == [
+        "http://router/v1",
+        "other",
+        None,
+        "EXECUTOR_API_KEY",
+    ]
+    assert resolve("--decision-base-url", "http://decision/v1/") == [
+        "http://decision/v1",
+        "router",
+        None,
+        "DECISION_API_KEY",
+    ]
+    assert resolve(
+        "--decision-base-url",
+        "http://decision/v1",
+        "--decision-model",
+        "other",
+        "--decision-reasoning",
+        "low",
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]
