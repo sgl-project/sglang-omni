@@ -404,6 +404,7 @@ class ModelCalls:
     before_drawing = b""
 
     lost_reply: Exception | None = None
+    speech_context: str = ""
     last_reply: str = ""
     last_reasoning: str = ""
     last_tool_calls: str = ""
@@ -1472,6 +1473,7 @@ class ModelCalls:
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
             f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if self.takes_notes else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
+            + self.speech_context
         )
 
     async def kept_text(self, task: str, history: list[str], controls: str) -> str:
@@ -1489,7 +1491,7 @@ class ModelCalls:
         self.asked = Asked(text, len(history), len(self.clarifications))
         window = await self.tabs.describe_for_executor(self.coordinate_range)
         listed = f"Controls:\n{controls}" if controls else ""
-        return f"{text}{window}\n{listed}{self.hold_help}"
+        return f"{text}{window}\n{listed}{self.hold_help}{self.speech_context}"
 
     async def step_request(
         self, task: str, history: list[str], shot: bytes, *, controls=None

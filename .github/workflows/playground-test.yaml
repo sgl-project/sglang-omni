@@ -139,7 +139,7 @@ jobs:
           log_file="${RUNNER_TEMP}/sglive-browser-guards.log"
           python -m pytest -rs tests/test_confirm_guards.py tests/test_release_on_stop.py tests/test_notes.py \
             tests/test_executor_check.py tests/test_step_draft.py tests/test_speculate.py \
-            tests/test_page_list.py | tee "${log_file}"
+            tests/test_page_list.py tests/test_interrupt_run.py | tee "${log_file}"
           python -m pytest -rs tests/test_browser_observation.py -k zoom | tee -a "${log_file}"
           python -m pytest -rs tests/test_side_talk.py -k send_is_held_when_the_router_never_answers | tee -a "${log_file}"
           if grep -Fq "no Chromium for Playwright" "${log_file}"; then

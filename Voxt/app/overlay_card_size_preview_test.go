@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -143,6 +146,61 @@ func TestTranslatePreviewSaysItWorks(t *testing.T) {
 						if a.ov.w != width {
 							t.Errorf("%s: %d wide, was %d", state, a.ov.w, width)
 						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestWorkingTitleCentersWithoutBody checks the waiting title in the shared
+// working capsule: with no live-text body, it is centred in the face for
+// Translate, Transcribe and Rewrite, at every fixed card size.
+func TestWorkingTitleCentersWithoutBody(t *testing.T) {
+	for _, kind := range []store.Kind{store.KindTranslate, store.KindTranscribe, store.KindRewrite} {
+		for _, size := range previewSizes(kind)[1:4] {
+			for _, liveLines := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/live-lines-%t", kind, size.name, liveLines), func(t *testing.T) {
+					a := previewSizeApp(t, kind, size, liveLines)
+					s := session.Snapshot{ID: "works", Kind: kind, State: session.Reading, ReadingSelection: true, Selection: "Meet at three"}
+					snap(a, s)
+					readingX, readingWidth := a.ov.frame.X, a.ov.frame.Width
+					s.State = session.Composing
+					snap(a, s)
+					tt := drawPreview(a)
+					label := i18n.T("Writing")
+					switch kind {
+					case store.KindTranslate:
+						label = i18n.T("Translating")
+					case store.KindTranscribe:
+						label = i18n.T("Transcribing")
+					}
+					r, ok := tt.Find(label)
+					if !ok {
+						t.Fatalf("no waiting title %q in %q", label, tt.Texts())
+					}
+					if dir := os.Getenv("VOXTNEW_INK"); dir != "" {
+						file, err := os.Create(filepath.Join(dir, fmt.Sprintf("u024-%s-%s-liveLines=%t.png", kind, size.name, liveLines)))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := png.Encode(file, tt.Image()); err != nil {
+							file.Close()
+							t.Fatal(err)
+						}
+						if err := file.Close(); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if !liveLines {
+						centre := r.Y + r.H/2
+						wantCentre := float32(a.ov.frame.Height) / 2
+						if centre < wantCentre-1 || centre > wantCentre+1 {
+							t.Errorf("%q centre is %.2f, want %.2f (title %+v, face height %d)", label, centre, wantCentre, r, a.ov.frame.Height)
+						}
+					}
+					if kind == store.KindTranslate && (a.ov.frame.X != readingX || a.ov.frame.Width != readingWidth) {
+						t.Errorf("waiting card moved from x=%d width=%d to x=%d width=%d", readingX, readingWidth, a.ov.frame.X, a.ov.frame.Width)
 					}
 				})
 			}

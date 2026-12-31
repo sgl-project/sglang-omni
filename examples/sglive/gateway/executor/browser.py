@@ -421,6 +421,7 @@ async def fill_time_field(
     focused: ElementHandle | None = None,
     *,
     routed_by: BrowserActions | None = None,
+    press: asyncio.Event | None = None,
 ) -> bool:
     """Sets a focused date or time field to text and reports whether the focus is in one. Typed keys go to its parts in the order the browser shows them, so 2026-03-05 became the year 60305 and 2:30 PM became 23:00."""
     if DESKTOP:
@@ -463,7 +464,7 @@ async def fill_time_field(
             else:
                 pass
         else:
-            pass
+            check_dispatch(press)
         await focused.fill(value, timeout=5000)
         # The picker would stay over the controls below it.
         if await focused.evaluate(
@@ -499,7 +500,9 @@ async def find_open_select(page: Page) -> ElementHandle | None:
     return None
 
 
-async def page_handles(page: Page, shortcut: str) -> bool:
+async def page_handles(
+    page: Page, shortcut: str, press: asyncio.Event | None = None
+) -> bool:
     """Press shortcut and tell whether the page or one of its frames kept it from the browser.
 
     A key that no frame saw was taken by a listener of the page before ours, or its frame is gone.
@@ -511,22 +514,35 @@ async def page_handles(page: Page, shortcut: str) -> bool:
         ),
         return_exceptions=True,
     )
-    await page.keyboard.press(shortcut)
-    handled = await asyncio.gather(
-        *(
-            asyncio.wait_for(watch.evaluate("read=>read()"), 1)
-            for watch in watches
-            if not isinstance(watch, BaseException)
-        ),
-        return_exceptions=True,
-    )
+    try:
+        check_dispatch(press)
+        await page.keyboard.press(shortcut)
+    finally:
+        handled = await asyncio.gather(
+            *(
+                asyncio.wait_for(watch.evaluate("read=>read()"), 1)
+                for watch in watches
+                if not isinstance(watch, BaseException)
+            ),
+            return_exceptions=True,
+        )
     return False not in handled
 
 
-async def press_shortcut(page: Page, shortcut: str) -> str | None:
+def check_dispatch(press: asyncio.Event | None) -> None:
+    if press is not None and not press.is_set():
+        raise PlaywrightError("Action interrupted by user input")
+    else:
+        pass
+
+
+async def press_shortcut(
+    page: Page, shortcut: str, press: asyncio.Event | None = None
+) -> str | None:
     """Release keys Playwright pressed before it rejected an unknown key. Returns go_back, go_forward or reload when the key did that."""
     shortcut = normalize_shortcut(shortcut, desktop=DESKTOP)
     move = await page_move(page, shortcut)
+    check_dispatch(press)
     if move:
         if move != "reload" and not await has_page(page, move):
             # As a failed step the model sees that the page stayed.
@@ -534,6 +550,7 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                 f"there is no page to go {move.removeprefix('go_')} to"
             )
         else:
+            check_dispatch(press)
             await getattr(page, move)(wait_until="domcontentloaded", timeout=15000)
             return move
     else:
@@ -553,6 +570,7 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                     # On macOS Escape leaves a native picker open; Tab dismisses it without
                     # firing the editor's Escape keyup handler. Focus the select again so
                     # Enter cannot activate the control after it.
+                    check_dispatch(press)
                     await field.press("Tab")
                     with suppress(PlaywrightError):
                         await field.focus()
@@ -560,13 +578,14 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
                     with suppress(PlaywrightError):
                         await field.dispose()
             else:
+                check_dispatch(press)
                 await page.keyboard.press(shortcut)
         elif (
             not DESKTOP
             and shortcut.lower().replace("controlormeta", "meta").replace("shift+", "")
             in BROWSER_FIELD_KEYS
         ):
-            handled = await page_handles(page, shortcut)
+            handled = await page_handles(page, shortcut, press)
         else:
             await page.keyboard.press(shortcut)
     except PlaywrightError:
@@ -765,8 +784,16 @@ async def height_above_page(page: Page) -> float | None:
     return None
 
 
+EMPTY_DRAFT = (
+    "!!e?.matches(':is(input:not([type]),input[type=text],textarea):read-write"
+    ":not([maxlength],[inputmode],[pattern],[autocomplete])')&&!e.value"
+)
+
+
 class BrowserActions:
     """The part of the executor that sees and acts."""
+
+    dispatch_permission: asyncio.Event | None = None
 
     def native_observation(self, target, permission, is_current):
         generation = self.page.screen_stream.generation
@@ -999,6 +1026,7 @@ class BrowserActions:
         return not self.may_act.is_set() or generation != self.may_act.generation
 
     def check_typing(self, page: Page, generation: int) -> None:
+        check_dispatch(self.dispatch_permission)
         if (
             self.stopped.is_set()
             or generation != self.may_act.generation
@@ -1232,6 +1260,7 @@ class BrowserActions:
                 pass
         else:
             pass
+        check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
         if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
@@ -1473,6 +1502,7 @@ class BrowserActions:
         """Keeps the mouse button down where the mouse is, and releases it however the block ends."""
         mouse = self.page.mouse
         options = {} if click_count == 1 else {"click_count": click_count}
+        check_dispatch(self.dispatch_permission)
         try:
             await mouse.down(**options)
             yield
@@ -1594,9 +1624,11 @@ class BrowserActions:
                 return left + pixel[0], top + self.page_top + pixel[1]
 
     async def execute(self, action: dict) -> None:
+        press = self.dispatch_permission
         kind = action["action"]
         if CLICK_MARK:
             await self.mark(None)
+        check_dispatch(press)
         if kind == "goto":
             before = self.page.url
             try:
@@ -1615,6 +1647,7 @@ class BrowserActions:
                 if "modifiers" in action
                 else []
             ):
+                check_dispatch(press)
                 await self.page.mouse.click(*self.pixel(action))
             if CLICK_MARK:
                 await self.mark(self.pixel(action))
@@ -1624,6 +1657,7 @@ class BrowserActions:
                 await self.page.mouse.dblclick(*point)
             else:
                 async with self.first_click(action):
+                    check_dispatch(press)
                     await self.page.mouse.click(*point)
                 # note (Songyi Li): A click with count two would send both presses again.
                 async with self.button_down(click_count=2):
@@ -1697,9 +1731,12 @@ class BrowserActions:
         elif kind in ("type", "append"):
             if DESKTOP:
                 focused = None
+                draft = False
             else:
                 page = self.page
-                generation = self.may_act.generation
+                permission = self.may_act
+                generation = permission.generation
+                draft = press is not None and not permission.is_careful
             focus = "text" if DESKTOP else await self.focused_kind()
             if focus != "text":
                 while (
@@ -1711,7 +1748,9 @@ class BrowserActions:
                 self.check_uninterrupted()
             else:
                 pass
-            if focus == "press":
+            if draft and focus != "text":
+                raise PlaywrightError("The empty field lost focus")
+            elif focus == "press":
                 raise PlaywrightError(
                     f"{NOT_TYPED}, the focused control is not a text field; click a text field first"
                 )
@@ -1724,19 +1763,27 @@ class BrowserActions:
             number = None
             if not DESKTOP:
                 # Note (shichangs): a dialog may have moved focus from its opener to the editor during the wait.
-                focused = await self.answered(self.innermost())
-                self.check_typing(page, generation)
-                if await fill_time_field(page, action["text"], focused):
+                answered = self.answered
+                focused = await answered(self.innermost())
+                if draft and (
+                    focused is None
+                    or not await answered(focused.evaluate(f"e=>{EMPTY_DRAFT}"))
+                ):
+                    raise PlaywrightError("The draft field changed")
+                else:
+                    self.check_typing(page, generation)
+                if await fill_time_field(page, action["text"], focused, press=press):
                     return
                 number = await self.check_text_length(action["text"], mode=kind)
                 self.check_typing(page, generation)
                 await page.keyboard.press("ControlOrMeta+a")
-                if focused is not None and not await self.answered(
+                if focused is not None and not await answered(
                     focused.evaluate(
-                        "(e,replace)=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "(e,[replace,draft])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        f"if(draft)return {EMPTY_DRAFT};"
                         "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
                         "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
-                        kind == "type",
+                        [kind == "type", draft],
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
@@ -1749,6 +1796,7 @@ class BrowserActions:
                     await self.page.keyboard.check_focus()
                 else:
                     pass
+                check_dispatch(press)
                 await self.page.keyboard.press("Control+End")
             elif kind == "append":
                 # note (XinhhD): ArrowRight collapses a selection to the start of right-to-left text.
@@ -1766,6 +1814,7 @@ class BrowserActions:
                         )
                     )
                 if not positioned:
+                    check_dispatch(press)
                     await self.page.keyboard.press("ArrowRight")
                 else:
                     pass
@@ -1812,6 +1861,7 @@ class BrowserActions:
                 await select.press("Tab")
                 await select.focus()
 
+            check_dispatch(press)
             if picker_open:
                 # Escape on keyup can cancel the editor. Close first so a highlighted option cannot override the choice.
                 await self.page.keyboard.press(
@@ -1891,6 +1941,7 @@ class BrowserActions:
                 )
             else:
                 pass
+            check_dispatch(press)
             await select.select_option(label=match, timeout=5000)
             if picker_open:
                 # The option can open another page, and then there is no picker left to close.
@@ -1912,7 +1963,7 @@ class BrowserActions:
                 pass
             await self.scroll_and_wait_for_frame(action["dy"])
         elif kind == "key":
-            self.page_step = await press_shortcut(self.page, action["key"])
+            self.page_step = await press_shortcut(self.page, action["key"], press)
         elif kind == "hold":
             shortcut = normalize_shortcut(action["key"], desktop=DESKTOP)
             await self.hold(shortcut_key_names(shortcut), action["ms"])
@@ -1942,6 +1993,7 @@ class BrowserActions:
             async with self.number_field_held():
                 # Chromium can deliver the wheel before mouse.wheel returns.
                 frame = None if DESKTOP else await self.held(SCROLL_FRAME_JS)
+                check_dispatch(self.dispatch_permission)
                 await self.page.mouse.wheel(0, dy)
             if frame is None:
                 return
@@ -2022,6 +2074,7 @@ class BrowserActions:
             raise PlaywrightError("Holding a key is not supported here")
         try:
             for key in keys:
+                check_dispatch(self.dispatch_permission)
                 if DESKTOP:
                     await keyboard.down(key)
                     down.append(key)
@@ -2075,7 +2128,10 @@ class BrowserActions:
         ):
             await asyncio.sleep(WATCH_POLL_S)
             now = ScreenSample(await self.screenshot())
-            if len(self.clarifications) > told:
+            speech = self.may_act.speech
+            if len(self.clarifications) > told or (
+                speech is not None and speech.pending and speech.revised
+            ):
                 return True
             elif not looks_same(now, last, 1.5):
                 await self.until_still()

@@ -91,6 +91,10 @@ def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         pytest.fail("Unit tests must not contact model services")
 
     monkeypatch.setattr(httpx.AsyncClient, "send", reject)
+    # Note (Zihao Wang): these tests script the separate router's answers to speech during a task.
+    patch_all(
+        monkeypatch, "session", "settings", config.Settings(speech_in_steps=False)
+    )
     route_request = routing.route_request
 
     async def route(*args, **options) -> dict:
@@ -480,7 +484,9 @@ def test_progress_between_two_clicks(
     monkeypatch: pytest.MonkeyPatch, enabled: bool
 ) -> None:
     """A question about the running task is answered and the task goes on, with or without --task-progress."""
-    options = config.from_command_line(["--task-progress"] if enabled else [])
+    options = config.from_command_line(
+        ["--task-progress"] if enabled else ["--no-speech-in-steps"]
+    )
     patch_all(monkeypatch, "session", "settings", options)
     question = "还要多久？"
 
