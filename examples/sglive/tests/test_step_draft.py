@@ -608,6 +608,45 @@ def test_a_spoken_revision_outlasts_later_background_speech() -> None:
     assert "天气" not in prompt and "回头见" not in prompt
 
 
+@pytest.mark.parametrize(
+    "selection",
+    [
+        'retain ["a pair"] total 0',
+        'retain ["a pair"] total -1',
+        'retain ["a pair"] total 2.5',
+        'retain ["a pair"] total 2 extra',
+        'retain ["unknown"] total 2',
+        "retain [] total 2",
+        "retain none total 2",
+    ],
+)
+def test_an_invalid_total_cannot_extend_the_sequence(selection: str) -> None:
+    speech = TaskSpeech(clicks=1, shown=["Just a pair."])
+    speech.remember(selection)
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_total_survives_a_remark_but_not_a_new_target() -> None:
+    speech = TaskSpeech(clicks=1, pending=["Just a pair."])
+    speech.observe()
+    speech.remember('retain ["a pair"] total 2')
+    speech.pending.append("See you later.")
+    speech.observe()
+    speech.remember("retain none")
+    assert speech.wrong_count({"action": "done"})
+    speech.pending.append("Switch to the other folder.")
+    speech.observe()
+    speech.remember('retain ["other folder"]')
+    assert not speech.wrong_count({"action": "done"})
+
+
+def test_a_new_button_starts_a_new_sequence() -> None:
+    speech = TaskSpeech(clicks=1, click_label="star", total=2)
+    speech.record_click({"action": "click", "element": "Like"})
+    assert not speech.wrong_count({"action": "done"})
+    assert speech.clicks == 1
+
+
 def test_hold_during_settle_keeps_the_draft_from_acting() -> None:
     async def check() -> None:
         run = Run([FIRST, "click 90 90 next\n", "done ok"])

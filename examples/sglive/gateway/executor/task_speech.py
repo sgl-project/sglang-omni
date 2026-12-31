@@ -65,20 +65,15 @@ def can_continue(action: Mapping[str, str | int | float]) -> bool:
 
 
 PlannedClick = tuple[dict[str, str | int], str]
-FIRST_ITEMS = re.compile(
-    r"(?:^|[,，]\s*)(?:only|just) (?:[a-z]+ )?(?:the )?first (?:[2-9]|two|three|four|five|six|seven|eight|nine|ten)\b"
-    r"|只(?:[\u4e00-\u9fff]{1,3})?前[两二三四五六七八九十2-9]",
-    re.IGNORECASE,
-)
-EXCLUSION = re.compile(
-    r"\b(?:skip|avoid|exclude|except|after|not|ignore|omit)\b|跳过|除|略过|忽略|排除",
-    re.IGNORECASE,
-)
 
 
 def button_label(action: Mapping[str, str | int]) -> str:
     """Allow a numbered caption to change across otherwise identical buttons."""
-    return re.sub(r"\d+", "#", one_word(str(action.get("element", "")))).casefold()
+    label = one_word(str(action.get("element", "")))
+    if is_generic(label) or RISKY.search(label) or SENDS.fullmatch(label):
+        return ""
+    else:
+        return re.sub(r"\d+", "#", label).casefold()
 
 
 async def remaining_clicks(
@@ -88,7 +83,7 @@ async def remaining_clicks(
 ) -> list[PlannedClick]:
     """Keep only the uninterrupted run of distinct, equally labelled buttons."""
     label = button_label(clicked)
-    if is_generic(label) or RISKY.search(label) or SENDS.fullmatch(label):
+    if not label:
         return []
     else:
         points = [(int(clicked["x"]), int(clicked["y"]))]
@@ -126,12 +121,42 @@ class TaskSpeech:
     refused: bool = False
     recheck: bool = False
     check_progress: bool = False
+    click_label: str = ""
+    clicks: int = 0
+    total: int | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     preview: str = ""
     observed: str = ""
     pending: list[str] = field(default_factory=list)
     shown: list[str] = field(default_factory=list)
     corrections: list[str] = field(default_factory=list)
+
+    def reset_clicks(self) -> None:
+        self.click_label = ""
+        self.clicks = 0
+        self.total = None
+
+    def record_click(self, action: Mapping[str, str | int]) -> None:
+        label = button_label(action)
+        if not label:
+            self.reset_clicks()
+            return
+        elif label != self.click_label:
+            self.reset_clicks()
+            self.click_label = label
+        else:
+            pass
+        self.clicks += 1
+
+    def wrong_count(self, action: Mapping[str, str | int]) -> bool:
+        return self.total is not None and (
+            (action["action"] == "done" and self.clicks != self.total)
+            or (
+                action["action"] == "click"
+                and self.clicks >= self.total
+                and button_label(action) == self.click_label
+            )
+        )
 
     def needs_update(self, may_continue: bool) -> bool:
         return self.revised or (bool(self.pending) and not may_continue)
@@ -191,6 +216,15 @@ class TaskSpeech:
             pass
         if self.shown:
             task += f"\n{SELECTION}"
+            if self.clicks:
+                task += (
+                    "\nIf the user changes only how many items to click in the same order, "
+                    'write retain ["verbatim quote"] total N on the first line. '
+                    "Replace N with the requested final count in digits, including successful clicks. "
+                    "Omit total for relative amounts, new targets, a different order or words addressed to others."
+                )
+            else:
+                pass
         else:
             pass
         if self.corrections:
@@ -204,6 +238,14 @@ class TaskSpeech:
             task += (
                 f"\nSuccessful inputs so far: {successful_actions}. Skipped actions and waits do not count. "
                 "Check the screen for completed items. Do only what remains under the latest limit, then give done."
+            )
+        else:
+            pass
+        if self.total is not None:
+            task += (
+                f"\nSuccessful clicks in this sequence: {self.clicks} of {self.total}. "
+                f"{max(0, self.total - self.clicks)} remaining. Planned clicks have not happened. "
+                "Use the next available item in order. Never repeat an item to reach the total. Stop at the total."
             )
         else:
             pass
@@ -234,23 +276,20 @@ class TaskSpeech:
         reply: str,
         action: dict[str, str | int],
         plan: list[PlannedClick],
-        successful_actions: int,
     ) -> list[PlannedClick]:
         """A changed task can reuse the next target of a shorter sequence, never the whole sequence."""
         revised = self.check_progress
         dismissed = action["action"] != "unreadable" and self.remember(reply)
-        if not any(
+        matches = any(
             same_action(action, item) and button_label(action) == button_label(item)
             for item, _ in plan
-        ):
-            return []
-        elif dismissed and not revised:
+        )
+        if dismissed and not revised and matches:
             return plan
         elif (
-            successful_actions == 1
-            and len(self.corrections) == 1
-            and FIRST_ITEMS.search(self.corrections[0])
-            and not EXCLUSION.search(self.corrections[0])
+            self.total is not None
+            and self.clicks < self.total <= self.clicks + len(plan)
+            and (matches or action["action"] == "done")
         ):
             return plan[:1]
         else:
@@ -270,12 +309,20 @@ class TaskSpeech:
         else:
             pass
         try:
-            quotes = json.loads(first.removeprefix("retain "))
+            payload = first.removeprefix("retain ")
+            quotes, end = json.JSONDecoder().raw_decode(payload)
         except (ValueError, RecursionError):
             return False
+        suffix = payload[end:].strip()
+        if suffix and not re.fullmatch(r"total [1-9][0-9]{0,3}", suffix):
+            return False
+        else:
+            pass
         # Note (Zihao Wang): a single correction sometimes comes back without the surrounding array.
         if isinstance(quotes, str):
             quotes = [quotes]
+        elif not isinstance(quotes, list):
+            return False
         else:
             pass
         selected: set[str] = set()
@@ -288,7 +335,14 @@ class TaskSpeech:
                 return False
             else:
                 selected.update(matches)
-        self.check_progress &= bool(selected)
+        if selected:
+            self.total = (
+                int(suffix.removeprefix("total ")) if suffix and self.clicks else None
+            )
+            self.recheck = False
+        else:
+            pass
+        self.check_progress &= bool(selected) and self.total is None
         self.corrections.extend(words for words in self.shown if words in selected)
         self.shown.clear()
         return False

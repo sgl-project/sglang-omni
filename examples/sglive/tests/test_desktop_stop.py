@@ -1264,24 +1264,41 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
 @pytest.mark.parametrize(
     ("words", "decision", "expected"),
     [
-        ("它怎么又点错了", "retain none", [200, 500, 800]),
+        ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
         (
-            "Actually, only skip the first two posts.",
-            'retain ["skip the first two"]',
-            [200, 800],
-        ),
-        ("改成只跳过前两条。", 'retain ["只跳过前两条"]', [200, 800]),
-        ("小王，改成只点赞第一条。", "", [200, 500, 800]),
-        (
-            "Actually, only like the first two posts.",
-            'retain ["only like the first two posts"]',
+            "等下，点两条就够了。",
+            'retain ["点两条就够了"] total 2\ndone Liked both',
             [200, 500],
         ),
-        ("改一下，只点赞前两条，第三条不要点。", 'retain ["只点赞前两条"]', [200, 500]),
-        ("改成只点赞第一条。", 'retain ["只点赞第一条"]', [200]),
+        (
+            "A pair will do.",
+            'retain ["A pair will do"] total 2\nclick 500 800 Like',
+            [200, 500],
+        ),
+        (
+            "Actually, only skip the first two posts.",
+            'retain ["skip the first two"]\nclick 500 800 Like',
+            [200, 800],
+        ),
+        (
+            "改成只跳过前两条。",
+            'retain ["只跳过前两条"]\nclick 500 800 Like',
+            [200, 800],
+        ),
+        (
+            "Actually, only like the first two posts.",
+            'retain ["only like the first two posts"] total 2\nclick 500 800 Like',
+            [200, 500],
+        ),
+        (
+            "改一下，只点赞前两条，第三条不要点。",
+            'retain ["只点赞前两条"] total 2\nclick 500 800 Like',
+            [200, 500],
+        ),
+        ("改成只点赞第一条。", 'retain ["只点赞第一条"] total 1\ndone Checked', [200]),
         (
             "Actually, like the last post instead.",
-            'retain ["last post instead"]',
+            'retain ["last post instead"]\nclick 500 800 Like',
             [200, 800],
         ),
     ],
@@ -1320,14 +1337,9 @@ def test_speech_after_first_click_in_a_plan(
                 yield "click 500 200 Like\n"
                 yield "click 500 500 Like\nclick 500 800 Like\n"
             elif "New speech:" in text:
-                assert decision and words in text
-                # Note (Zihao Wang): after the interruption the model counted a planned click as a successful one.
-                proposed = (
-                    "done Finished" if expected == [200] else "click 500 800 Like"
-                )
-                yield f"{decision}\n{proposed}\n"
+                assert words in text
+                yield decision + "\n"
             else:
-                assert words not in text or decision
                 yield "done Checked\n"
 
         monkeypatch.setattr(desktop, "act", act)
@@ -1335,6 +1347,106 @@ def test_speech_after_first_click_in_a_plan(
         async with session.http:
             assert await agent.run("Like all three posts in order.") == "Checked"
         assert clicks == expected
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+@pytest.mark.parametrize("next_step", ["done Finished", "click 500 500 Star", "wait"])
+def test_a_spoken_total_is_checked_without_a_saved_plan(
+    monkeypatch: pytest.MonkeyPatch, next_step: str
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        desktop = Desktop()
+        session = listening_task(monkeypatch, desktop, "等下，点两条就够了。", router)
+        agent = session.executor
+        assert agent is not None
+        prompts: list[str] = []
+        events = AsyncMock()
+        agent.emit = events
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                yield "click 100 100 Open\nclick 500 200 Star\n"
+                await speak(session)
+                assert session.pending is not None
+                await session.pending
+            elif len(prompts) == 2:
+                yield 'retain ["点两条就够了"] total 2\ndone Starred both\n'
+            elif len(prompts) == 3:
+                assert "1 of 2" in text
+                yield next_step + "\n"
+            elif len(prompts) == 4 and next_step == "wait":
+                assert "1 of 2" in text
+                yield "click 500 500 Star\n"
+            elif len(prompts) == (5 if next_step == "wait" else 4):
+                assert "2 of 2" in text
+                yield "click 500 800 Star\n"
+            else:
+                assert len(prompts) <= 6
+                yield "done Checked\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http:
+            await agent.run("Open the page and star three items.")
+        results = [
+            call.args[0]
+            for call in events.await_args_list
+            if call.args[0].get("type") == "done"
+        ]
+        assert len(results) == 1
+        if next_step.startswith("done"):
+            assert results[0]["status"] == "failed"
+            assert "1 of 2" in results[0]["answer"]
+            assert len(desktop.injected) == 2
+        else:
+            assert results[0]["status"] == "completed"
+            assert len(desktop.injected) == 3
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 6))
+
+
+def test_new_speech_after_a_single_click_precedes_the_next_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        desktop = Desktop()
+        words = "Skip the next item."
+        session = listening_task(monkeypatch, desktop, words, router)
+        agent = session.executor
+        assert agent is not None
+        prompts: list[str] = []
+
+        async def finish() -> None:
+            await asyncio.sleep(0.15)
+            await end_speech(session)
+            assert session.pending is not None
+            await session.pending
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                yield "click 500 200 Star\n"
+                await session.on_mic(LOUD)
+                tasks.create_task(finish())
+            elif len(prompts) == 2:
+                assert words in text
+                yield 'retain ["Skip the next item"]\nclick 500 800 Star\n'
+            else:
+                yield "done Checked\n"
+
+        monkeypatch.setattr(agent, "deltas", reply)
+        async with session.http, asyncio.TaskGroup() as tasks:
+            assert await agent.run("Star three items in order.") == "Checked"
+        assert len(desktop.injected) == 2
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))

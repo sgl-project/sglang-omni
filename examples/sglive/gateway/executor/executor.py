@@ -614,9 +614,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         return
                     else:
                         action, line = proposal
-                    plan = update.resume(
-                        self.last_reply, action, plan, successful_actions
-                    )
+                    plan = update.resume(self.last_reply, action, plan)
                     if not plan:
                         yield action, line
                         async for item in response:
@@ -785,7 +783,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                 else:
                     pass
-                if remaining and not self.may_act.understood.is_set():
+                # Note (Zihao Wang): a correction can start just after a click, even if that reply had no second line.
+                if (
+                    speech is not None
+                    and speech.clicks
+                    and (remaining or speech.waiting_for_words)
+                    and not self.may_act.understood.is_set()
+                ):
                     try:
                         async with asyncio.timeout(CAREFUL_WAIT_S):
                             await self.may_act.understood.wait()
@@ -1553,9 +1557,18 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     self.first_prefill.close()
                     self.first_prefill = None
                 self.claimed_list = None
+                new_surface = (
+                    speech is not None
+                    and speech.clicks
+                    and plan_surface != (self.page, fence)
+                )
+                if speech is not None and new_surface:
+                    speech.reset_clicks()
+                else:
+                    pass
                 if (
                     speech is not None
-                    and self.prefill is None
+                    and (self.prefill is None or new_surface)
                     and not await include_speech(speech)
                 ):
                     return None
@@ -1697,6 +1710,25 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 and action["action"] != "unreadable"
                             ):
                                 speech.remember(self.last_reply)
+                            else:
+                                pass
+                            if speech.wrong_count(action):
+                                await self.may_act.understood.wait()
+                                if self.stopped.is_set():
+                                    return None
+                                elif speech.recheck and not speech.needs_update(False):
+                                    await self.emit(
+                                        {
+                                            "type": "done",
+                                            "status": "failed",
+                                            "reason": "cannot",
+                                            "answer": f"Dispatched {speech.clicks} of {speech.total} requested clicks.",
+                                        }
+                                    )
+                                    return None
+                                else:
+                                    speech.recheck = refresh = True
+                                    break
                             else:
                                 pass
                             if await speech.reconsider(
@@ -3143,22 +3175,34 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and entry is None
                             and not action.get("modifiers")
                             and not action.get("ask")
+                            and not action.get("disabled")
                             and "x" in action
                             and "y" in action
                             and self.click_count is None
-                            and not speech.corrections
                             and not speech.refused
+                            and not self.irreversible
                             and execution_method != "taskbar_button"
                         ):
+                            speech.record_click(action)
                             prior_click = action
                             plan_surface, plan_shot = (self.page, fence), shot
-                            if speech.pending or not self.may_act.understood.is_set():
+                            if not speech.corrections and (
+                                speech.pending or not self.may_act.understood.is_set()
+                            ):
                                 remaining = await remaining_clicks(action, stream)
                                 break
                             else:
                                 pass
                         else:
                             prior_click = None
+                            if (
+                                speech is not None
+                                and status == "succeeded"
+                                and action["action"] != "wait"
+                            ):
+                                speech.reset_clicks()
+                            else:
+                                pass
                         # A failed call ends the step too: the calls after it were planned on its success.
                         # A field that was rebuilt can be another conversation's: nothing is sent before the next look.
                         if (
