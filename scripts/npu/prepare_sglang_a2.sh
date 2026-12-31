@@ -19,7 +19,7 @@ curl --fail --silent --show-error --location --retry 3 \
 patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
 --- npu.Dockerfile
 +++ npu.Dockerfile
-@@ -79,6 +79,7 @@
+@@ -130,6 +130,7 @@
      case "$DEVICE_TYPE" in \
        950) MF_SOC_VERSION="A5" ;; \
        a3)  MF_SOC_VERSION="A3" ;; \
@@ -27,14 +27,14 @@ patch --batch --forward --fuzz=0 --reject-file=- "$dockerfile" <<'PATCH'
        *)   echo "Unsupported DEVICE_TYPE for mfcli kernel install: $DEVICE_TYPE" >&2; \
             exit 1 ;; \
      esac; \
-@@ -147,7 +148,7 @@
+@@ -206,7 +207,7 @@
      mkdir /tmp/sgl-kernel-npu; \
      cd /tmp/sgl-kernel-npu; \
      wget \
--        "https://github.com/sgl-project/sgl-kernel-npu/releases/download/${SGLANG_KERNEL_NPU_TAG}/sgl-kernel-npu-${SGLANG_KERNEL_NPU_TAG}-torch${PYTORCH_VERSION}-py312-cann${CANN_VERSION}-${DEVICE_TYPE}-$(arch).zip"; \
-+        "https://github.com/sgl-project/sgl-kernel-npu/releases/download/${SGLANG_KERNEL_NPU_TAG}/sgl-kernel-npu-${SGLANG_KERNEL_NPU_TAG}-torch${PYTORCH_VERSION}-py312-cann${CANN_VERSION}-a3-$(arch).zip"; \
+-      "https://github.com/sgl-project/sgl-kernel-npu/releases/download/${SGLANG_KERNEL_NPU_TAG}/sgl-kernel-npu-${SGLANG_KERNEL_NPU_TAG}-torch${PYTORCH_VERSION}-py312-cann${CANN_VERSION}-${DEVICE_TYPE}-$(arch).zip"; \
++      "https://github.com/sgl-project/sgl-kernel-npu/releases/download/${SGLANG_KERNEL_NPU_TAG}/sgl-kernel-npu-${SGLANG_KERNEL_NPU_TAG}-torch${PYTORCH_VERSION}-py312-cann${CANN_VERSION}-a3-$(arch).zip"; \
      unzip ./*.zip; \
-     ${PIP_INSTALL} --no-deps ./sgl_kernel_npu*.whl && \
-     ${PIP_INSTALL} ./deep_ep*.whl ./torch_memory_saver*.whl && \
+     ${PIP_INSTALL} \
+         ./sgl_kernel_npu*.whl \
 PATCH
 mv -- "$dockerfile" npu.Dockerfile

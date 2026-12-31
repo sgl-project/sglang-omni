@@ -50,7 +50,8 @@ public enum ClipboardPicture {
         if let file {
             guard UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true else { return (nil, false) }
             guard !exceedsFileSizeLimit(file) else { return (nil, true) }
-            return thumbnail(CGImageSourceCreateWithURL(file as CFURL, nil), maxSide: maxSide)
+            let result = thumbnail(CGImageSourceCreateWithURL(file as CFURL, nil), maxSide: maxSide)
+            if result.image != nil || result.tooLarge { return result }
         }
         guard !types.contains(UTType.utf8PlainText.identifier) else { return (nil, false) }
         var rejectedTooLarge = false
@@ -101,7 +102,8 @@ public enum ClipboardPicture {
         if let file {
             guard UTType(filenameExtension: file.pathExtension)?.conforms(to: .image) == true,
                   !exceedsFileSizeLimit(file) else { return nil }
-            return thumbnail(CGImageSourceCreateWithURL(file as CFURL, nil), maxSide: maxSide).image
+            let result = thumbnail(CGImageSourceCreateWithURL(file as CFURL, nil), maxSide: maxSide)
+            if result.image != nil || result.tooLarge { return result.image }
         }
         let withoutPlaceholder = types.filter { $0 != UTType.utf8PlainText.identifier }
         for type in imageTypes where withoutPlaceholder.contains(type) {

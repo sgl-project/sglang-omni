@@ -237,7 +237,7 @@ def test_streamlined_request_builder_preserves_exact_input_ids() -> None:
     ]
     assert data.input_ids.tolist() == expected_input_ids
     assert data.prompt_token_ids == expected_input_ids
-    assert data.req.origin_input_ids == expected_input_ids
+    assert list(data.req.origin_input_ids) == expected_input_ids
     assert audio_item.offsets == [(2, 63), (65, 67)]
     assert audio_item.model_specific_data["audio_feature_lengths"].tolist() == [
         13,
@@ -662,6 +662,39 @@ def test_request_builder_uses_default_prompt_for_empty_transcription_prompt() ->
     )
 
 
+@pytest.mark.parametrize(
+    ("prompt", "expected_instruction"),
+    [
+        (None, f"{DEFAULT_TRANSCRIBE_DIARIZE_PROMPT}热词提示：RadixArk, 赵晨阳"),
+        ("请转写这段音频。", "请转写这段音频。热词提示：RadixArk, 赵晨阳"),
+        ("Transcribe the audio.", "Transcribe the audio. Hotwords: RadixArk, 赵晨阳"),
+    ],
+)
+def test_request_builder_appends_keyterms_in_the_instruction_language(
+    prompt: str | None, expected_instruction: str
+) -> None:
+    """The label follows the instruction's language, not the terms'."""
+    processor = FakeProcessor()
+    request_builder = make_request_builder(processor)
+
+    request_builder(payload(prompt=prompt, params={"keyterms": ["RadixArk", "赵晨阳"]}))
+
+    assert processor.messages is not None
+    assert processor.messages[0]["content"][1]["text"] == expected_instruction
+
+
+def test_request_builder_rejects_keyterms_on_a_full_template_prompt() -> None:
+    request_builder = make_request_builder()
+
+    with pytest.raises(ValueError, match="keyterms cannot extend a prompt"):
+        request_builder(
+            payload(
+                prompt="<|im_start|>user\n<|audio_pad|><|im_end|>",
+                params={"keyterms": ["SGLang"]},
+            )
+        )
+
+
 def test_request_builder_rejects_direct_waveform_list() -> None:
     request_builder = make_request_builder()
 
@@ -721,3 +754,36 @@ def test_request_builder_uses_string_prompt_when_audio_is_supplied_separately() 
 
     assert processor.messages is not None
     assert processor.messages[0]["content"][1]["text"] == "custom diarization prompt"
+
+
+def test_request_builder_propagates_and_validates_sampling_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_builder = make_request_builder()
+
+    seeded = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": 42})
+    )
+    aliased = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"sampling_seed": 29})
+    )
+    unseeded = request_builder(payload_with_inputs({"audios": [wav_bytes()]}))
+
+    assert seeded.req.sampling_params.sampling_seed == 42
+    assert aliased.req.sampling_params.sampling_seed == 29
+    assert unseeded.req.sampling_params.sampling_seed is None
+
+    with pytest.raises(ValueError, match="seed"):
+        request_builder(
+            payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": "bad"})
+        )
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_transcribe_diarize.request_builders.prepare_audio",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("must reject bad seed before prepare_audio")
+        ),
+    )
+    with pytest.raises(
+        ValueError, match=r"sampling_seed must be in \[-2\*\*63, 2\*\*63 - 1\]"
+    ):
+        request_builder(payload_with_inputs({"audios": []}, params={"seed": 2**63}))

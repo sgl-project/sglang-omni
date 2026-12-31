@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Mapping
 from uuid import uuid4
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig
@@ -53,6 +54,8 @@ MAX_AUTOMATIC_KV_TOKENS = 131_072
 CUDA_MAX_PREFILL_TOKENS = 40_960
 # note (XXXXRT666): The generic full-prefill estimate exceeds 16 GiB even though the AR weights and 6 GiB KV pool fit.
 CUDA_STATIC_MEMORY_FRACTION = 0.60
+# note (siju-samuel): Measured on an Arc Pro B60 (23.91 GiB): the automatic fraction reserves activations for the whole unchunked prefill budget and resolves to -0.116.
+XPU_STATIC_MEMORY_FRACTION = 0.60
 
 
 class TextToSemanticRequestBuilder:
@@ -146,7 +149,7 @@ class TextToSemanticRequestBuilder:
         sglang_request = Req(
             rid=row_id,
             origin_input_text="",
-            origin_input_ids=[0] * prompt_length,
+            origin_input_ids=array("q", [0]) * prompt_length,
             sampling_params=sampling_params,
             vocab_size=config.vocab_size,
             eos_token_ids={config.eos_token_id},
@@ -174,9 +177,11 @@ class TextToSemanticResultAdapter:
             semantic_ids = semantic_ids[:-1]
         else:
             pass
+        # note (XXXXRT666): A blocking upload here also waits for the next decode already queued on this stream.
+        device = state.prompt_semantic_ids.device
         state.semantic_ids = torch.tensor(
-            semantic_ids, dtype=torch.int64, device=state.prompt_semantic_ids.device
-        )
+            semantic_ids, dtype=torch.int64, device="cpu"
+        ).to(device, non_blocking=device.type == "cuda")
         state.finish_reason = request_data.finish_reason
         return payload
 
@@ -236,6 +241,7 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
             "max_running_requests": self.max_running_requests,
             "disable_cuda_graph": not self.cuda_graph,
             "cuda_graph_backend_prefill": CudaGraphBackend.DISABLED,
+            # note (XXXXRT666): Omni's launch/resolve loop owns the in-flight prompt and decode steps.
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_mixed_chunk": False,
@@ -249,6 +255,8 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
         if current_platform.is_cuda():
             defaults["max_prefill_tokens"] = CUDA_MAX_PREFILL_TOKENS
             defaults["mem_fraction_static"] = CUDA_STATIC_MEMORY_FRACTION
+        elif current_platform.is_xpu():
+            defaults["mem_fraction_static"] = XPU_STATIC_MEMORY_FRACTION
         else:
             pass
         return defaults
@@ -263,7 +271,7 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
                 "prefix-LM prefill attends over the whole prompt"
             )
         elif not server_args.disable_overlap_schedule:
-            raise ValueError("GPT-SoVITS runs without overlap scheduling")
+            raise ValueError("GPT-SoVITS uses Omni's async_decode for overlap")
         elif (server_args.tp_size, server_args.pp_size, server_args.dp_size) != (
             1,
             1,
@@ -372,6 +380,7 @@ class GPTSoVITSEngineBuilder(TtsEngineBuilder[GPTSoVITSRequestData]):
         return {
             "should_run_top_priority_stream": current_platform.is_cuda(),
             "enable_async_decode": self.async_decode,
+            "async_prefill": self.async_decode and current_platform.is_cuda(),
         }
 
     def make_scheduler(

@@ -13,6 +13,8 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import compute_process_thread_defaults
 
 _PKG = "sglang_omni.models.ming_tts"
 
@@ -20,6 +22,7 @@ PREPROCESSING_STAGE = "preprocessing"
 REFERENCE_ENCODE_STAGE = "reference_encode"
 TTS_ENGINE_STAGE = "tts_engine"
 AUDIO_DECODE_STAGE = "audio_decode"
+MODEL_STAGES = (REFERENCE_ENCODE_STAGE, TTS_ENGINE_STAGE, AUDIO_DECODE_STAGE)
 
 MING_TTS_AUDIO_DECODE_MAX_BATCH_SIZE = 1
 MING_TTS_AUDIO_DECODE_MAX_BATCH_WAIT_MS = 0
@@ -28,6 +31,7 @@ MING_TTS_DEFAULT_MAX_DECODE_STEPS_CAP = 256
 MING_TTS_DEFAULT_INITIAL_CHUNK_PATCHES = 2
 MING_TTS_DEFAULT_STEADY_CHUNK_PATCHES = 4
 MING_TTS_DEFAULT_STREAMING_CUDA_GRAPH = False
+MING_TTS_AUDIO_VAE_DTYPE = "float32" if current_platform.is_cpu() else "bfloat16"
 
 
 def validate_ming_tts_pipeline_contract(
@@ -278,7 +282,7 @@ class MingTTSPipelineConfig(PipelineConfig):
             name=REFERENCE_ENCODE_STAGE,
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_reference_encode_executor",
-            factory=FactoryArgs(dtype="bfloat16"),
+            factory=FactoryArgs(dtype=MING_TTS_AUDIO_VAE_DTYPE),
             gpu=0,
             next=TTS_ENGINE_STAGE,
         ),
@@ -296,7 +300,7 @@ class MingTTSPipelineConfig(PipelineConfig):
             process="pipeline",
             factory_path=f"{_PKG}.stages.create_audio_decode_executor",
             factory=MingTTSAudioDecodeFactoryArgs(
-                dtype="bfloat16",
+                dtype=MING_TTS_AUDIO_VAE_DTYPE,
                 initial_chunk_patches=MING_TTS_DEFAULT_INITIAL_CHUNK_PATCHES,
                 steady_chunk_patches=MING_TTS_DEFAULT_STEADY_CHUNK_PATCHES,
                 streaming_cuda_graph=MING_TTS_DEFAULT_STREAMING_CUDA_GRAPH,
@@ -362,6 +366,14 @@ class MingTTSPipelineConfig(PipelineConfig):
                 continue
             else:
                 pass
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_process_thread_defaults(
+                self, stage_name, MODEL_STAGES, current_platform
+            ),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
 
 EntryClass = MingTTSPipelineConfig

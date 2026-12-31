@@ -6,7 +6,7 @@ general_mm_embed_routine, matching the qwen3_asr / higgs_audio_asr pattern.
 """
 
 import logging
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn as nn
@@ -17,14 +17,11 @@ from sglang.srt.managers.mm_utils import (
     MultiModalityDataPaddingPatternMultimodalTokens,
     general_mm_embed_routine,
 )
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-)
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen2 import Qwen2ForCausalLM
+from sglang.srt.multimodal.modality import Modality
 
 from .audio_lengths import arkasr_num_audio_tokens
 from .audio_tower import ArkAudioMLPAdapter
@@ -39,7 +36,7 @@ class ArkasrForConditionalGeneration(nn.Module):
     def __init__(
         self,
         config: ArkasrConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -77,11 +74,11 @@ class ArkasrForConditionalGeneration(nn.Module):
             pass
         self.encoder_max_batch_size = max_batch_size
 
-    def pad_input_ids(self, input_ids: List[int], mm_inputs: MultimodalInputs):
+    def pad_input_ids(self, input_ids: list[int], mm_inputs: MultimodalInputs):
         return self.pattern.pad_input_tokens(input_ids, mm_inputs)
 
     @torch.no_grad()
-    def get_audio_feature(self, items: List[MultimodalDataItem]) -> torch.Tensor:
+    def get_audio_feature(self, items: list[MultimodalDataItem]) -> torch.Tensor:
         """Encode cache-miss audio items in bounded sequential microbatches.
 
         SGLang calls this once for every audio embedding-cache miss in a
@@ -106,7 +103,7 @@ class ArkasrForConditionalGeneration(nn.Module):
             )
         return torch.cat(outputs, dim=0)
 
-    def encode_audio_batch(self, items: List[MultimodalDataItem]) -> torch.Tensor:
+    def encode_audio_batch(self, items: list[MultimodalDataItem]) -> torch.Tensor:
         """Pad and encode one bounded batch of audio items."""
         device = next(self.audio_encoder.parameters()).device
         dtype = self.audio_encoder.dtype
@@ -227,7 +224,7 @@ class ArkasrForConditionalGeneration(nn.Module):
             positions=positions,
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]):
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
         llm_stacked_params = [
             ("qkv_proj", "q_proj", "q"),
             ("qkv_proj", "k_proj", "k"),

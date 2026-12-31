@@ -10,6 +10,7 @@
 #include "common/audio.h"
 #include "common/http.h"
 #include "common/realtime_connection.h"
+#include "common/reference_audio.h"
 #include "common/text.h"
 #include "haru/haru_audio.h"
 
@@ -19,30 +20,12 @@ namespace {
 
 constexpr int kNativeUnitMs = 400; // three 3200-sample frames
 constexpr int kNativeUnitFrames = 3;
-// Modified Bessel function of the first kind, order zero, from its power
-// series in Abramowitz & Stegun 9.8.1:
-// I0(x) = sum_k (x^2/4)^k / (k!)^2,  term_{k+1} = term_k * (x/2k)^2.
-// The Kaiser window needs it and libc++ does not ship std::cyl_bessel_i.
-double BesselI0(double x) {
-  double term = 1.0;
-  double sum = 1.0;
-  for (int order = 1; order < 32; ++order) {
-    const double half = x / (2.0 * order);
-    term *= half * half;
-    sum += term;
-    if (term < sum * 1e-17) {
-      break;
-    } else {
-    }
-  }
-  return sum;
-}
 
 // Half the length of the 16 kHz resampling filter, in input samples. Ten taps
 // per side, the width scipy.signal.resample_poly designs for a 3:2 ratio.
 constexpr int kResampleHalfTaps = 10;
 constexpr double kResampleKaiserBeta = 5.0;
-const double kBesselI0Beta = BesselI0(kResampleKaiserBeta);
+const double kBesselI0Beta = omni_common::BesselI0(kResampleKaiserBeta);
 
 // Windowed sinc for the 3:2 upsampler. The kernel keeps the amplitude of the
 // input: a constant input comes out with the same constant, which is what the
@@ -55,8 +38,8 @@ double ResampleKernel(double t) {
   const double sinc = t == 0.0 ? 1.0 : std::sin(M_PI * t) / (M_PI * t);
   const double ratio = t / static_cast<double>(kResampleHalfTaps);
   const double window =
-      BesselI0(kResampleKaiserBeta *
-               std::sqrt(std::max(0.0, 1.0 - ratio * ratio))) /
+      omni_common::BesselI0(kResampleKaiserBeta *
+                            std::sqrt(std::max(0.0, 1.0 - ratio * ratio))) /
       kBesselI0Beta;
   return sinc * window;
 }
@@ -307,7 +290,23 @@ void HaruRealtimeSession::EmitPendingUnits() {
   pending_units_.clear();
 }
 
+nlohmann::json HaruRealtimeSession::FrameMediaTime(const Frame &frame) const {
+  // Frame 0 is generated before any input, so it opens unit 0.
+  const int64_t unit_index =
+      frame.index == 0 ? 0 : (frame.index - 1) / kNativeUnitFrames;
+  const int64_t pending_index = unit_index - unit_count_;
+  const bool is_complete =
+      pending_index >= 0 &&
+      pending_index < static_cast<int64_t>(pending_units_.size());
+  const double duration_ms = is_complete ? pending_units_[pending_index]
+                                         : static_cast<double>(kNativeUnitMs);
+  return {{"media_time",
+           {{"t_start_ms", static_cast<double>(unit_index) * kNativeUnitMs},
+            {"duration_ms", duration_ms}}}};
+}
+
 void HaruRealtimeSession::EmitFrame(const Frame &frame) {
+  const nlohmann::json media_time = FrameMediaTime(frame);
   if (!response_open_) {
     response_open_ = true;
     SendEvent("response.created",
@@ -315,7 +314,8 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
                 {{"id", "resp_" + std::to_string(response_index_)},
                  {"object", "realtime.response"},
                  {"status", "in_progress"},
-                 {"output", nlohmann::json::array()}}}});
+                 {"output", nlohmann::json::array()}}},
+               {"sglang", media_time}});
   } else {
   }
   const nlohmann::json position = {
@@ -326,11 +326,13 @@ void HaruRealtimeSession::EmitFrame(const Frame &frame) {
   nlohmann::json audio_event = position;
   audio_event["delta"] =
       omni_server::EncodeBase64(omni_common::Pcm16Bytes(frame.audio));
+  audio_event["sglang"] = media_time;
   SendEvent("response.output_audio.delta", audio_event);
   if (!frame.text.empty()) {
     transcript_ += frame.text;
     nlohmann::json text_event = position;
     text_event["delta"] = frame.text;
+    text_event["sglang"] = media_time;
     SendEvent("response.output_audio_transcript.delta", text_event);
   } else {
   }

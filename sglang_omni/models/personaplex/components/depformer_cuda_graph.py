@@ -204,7 +204,6 @@ class DepformerCudaGraphRunner:
         if (
             batch_size > 0
             and bucket_size is not None
-            and hidden_states.is_cuda
             and hidden_states.device == projection_weight.device
             and hidden_states.dtype == projection_weight.dtype
         ):

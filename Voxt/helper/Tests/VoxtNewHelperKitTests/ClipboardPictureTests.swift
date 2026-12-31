@@ -213,4 +213,47 @@ final class ClipboardPictureTests: XCTestCase {
         XCTAssertNil(unreadable.image, "a text file: not its icon")
         XCTAssertFalse(unreadable.tooLarge, "a non-image file is not an oversized image")
     }
+
+    func testUnreadableImageFileFallsBackToClipboardTIFF() async throws {
+        let tiff = UTType.tiff.identifier
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pic = dir.appendingPathComponent("copied.tiff")
+        try imageData(10, 10, type: .tiff).write(to: pic)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: pic.path)
+        XCTAssertThrowsError(try Data(contentsOf: pic), "the fixture must really be unreadable")
+
+        let clipboard = imageData(30, 60, type: .tiff)
+        let types = [UTType.fileURL.identifier, tiff]
+        let result = await ClipboardPicture.image(types: types, file: pic, maxSide: 1600) { type in
+            type == tiff ? clipboard : nil
+        }
+        XCTAssertEqual(result.image.map { [$0.width, $0.height] }, [30, 60])
+        XCTAssertFalse(result.tooLarge)
+
+        let selection = ClipboardPicture.imageForCopiedSelection(
+            types: [text, tiff], data: [tiff: clipboard], file: pic, maxSide: 1600, text: "[Image]"
+        )
+        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [30, 60])
+    }
+
+    func testReadableImageFileStillWinsOverClipboardData() async throws {
+        let tiff = UTType.tiff.identifier
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pic = dir.appendingPathComponent("copied.png")
+        try imageData(40, 20).write(to: pic)
+        let clipboard = imageData(30, 60, type: .tiff)
+        let types = [UTType.fileURL.identifier, tiff]
+        let result = await ClipboardPicture.image(types: types, file: pic, maxSide: 1600) { type in
+            type == tiff ? clipboard : nil
+        }
+        XCTAssertEqual(result.image.map { [$0.width, $0.height] }, [40, 20])
+        let selection = ClipboardPicture.imageForCopiedSelection(
+            types: [text, tiff], data: [tiff: clipboard], file: pic, maxSide: 1600, text: "[Image]"
+        )
+        XCTAssertEqual(selection.map { [$0.width, $0.height] }, [40, 20])
+    }
 }

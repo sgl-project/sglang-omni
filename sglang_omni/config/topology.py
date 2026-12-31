@@ -38,6 +38,7 @@ class LogicalProcess:
     # Note (kaige): one inner tuple per replica, each holding tp_size device
     # ids. None when the process declares no replica_devices.
     replica_devices: tuple[tuple[int, ...], ...] | None
+    fill_requests: int | None = None
 
     @property
     def is_replicated(self) -> bool:
@@ -160,7 +161,9 @@ def resolve_coordinator_max_in_flight(
     logical_process_plan: LogicalProcessPlan,
 ) -> int | None:
     """Return the in-flight cap: the generation stage capacity, or an entry
-    stage limit no larger than any engine stage capacity, across replicas."""
+    stage limit no larger than any engine stage capacity, across replicas.
+    If the entry limit is None, use engine_stages[0] (first declared,
+    e.g., Qwen3-Omni's thinker) and assume unbounded downstream queues."""
     config_cls = type(config)
     engine_stages = [
         stage
@@ -231,6 +234,7 @@ def build_logical_process(
             policy,
             tp_size=tp_size,
         ),
+        fill_requests=policy.fill_requests,
     )
 
 

@@ -15,7 +15,8 @@ from sglang.srt.layers.sampler import (
     top_k_top_p_min_p_sampling_from_probs_torch,
 )
 from sglang.srt.runtime_context import get_context
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
+from sglang.srt.sampling.sampling_batch_info import SamplingFacts
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 
@@ -772,15 +773,11 @@ def codebook_step_inputs(
 
 
 @pytest.mark.parametrize("batch_size", [1, 16, 64])
-@pytest.mark.parametrize("max_top_k,top_p", [(50, 1.0), (128, 0.8)])
+@pytest.mark.parametrize("max_top_k,top_p", [(50, 1.0), (128, 0.8), (256, 0.8)])
 @pytest.mark.parametrize("projected_size", [0, 1024])
 def test_sampled_codes_and_codec_gather_match_the_separate_launches(
     batch_size: int, max_top_k: int, top_p: float, projected_size: int
 ) -> None:
-    if torch.cuda.get_device_capability() != (9, 0):
-        pytest.skip("the split sampler runs on sm_90")
-    else:
-        pass
     inputs = codebook_step_inputs(batch_size, max_top_k, top_p, projected_size)
     expected_codes = sample_from_logits_with_seed_top_k_top_p(
         inputs.logits,
@@ -921,7 +918,9 @@ def test_talker_precompile_leaves_the_first_prefill_samples_nothing_to_compile()
                 mrope_positions=None,
                 forward_mode=SimpleNamespace(is_extend=lambda: True),
                 extend_seq_lens=torch.full((rows,), 2, device="cuda"),
-                sampling_info=SimpleNamespace(sampling_seed=None),
+                sampling_info=SimpleNamespace(
+                    sampling_seeds=None, facts=SamplingFacts()
+                ),
             )
             runner.install_sampling_seeds(forward_batch, [seeded_request] * rows)
             hidden_states = torch.randn(
@@ -939,7 +938,7 @@ def test_talker_precompile_leaves_the_first_prefill_samples_nothing_to_compile()
                 torch.ones(rows, device="cuda"),
                 torch.zeros(rows, device="cuda"),
                 False,
-                forward_batch.sampling_info.sampling_seed,
+                forward_batch.sampling_info.sampling_seeds,
                 torch.full((rows,), 7, device="cuda"),
             )
     assert counters["stats"]["unique_graphs"] == compiled_graphs

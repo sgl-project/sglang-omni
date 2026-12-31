@@ -17,9 +17,9 @@ from typing import Literal, ParamSpec, TypeVar
 
 import msgspec
 import torch
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.allocator.base import BaseTokenToKVPoolAllocator
-from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
+from sglang.srt.mem_cache.memory_pool import KVCache, MHATokenToKVPool, ReqToTokenPool
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.comm import KVBufferRegion, KVPageDestination, KVPool
@@ -185,6 +185,7 @@ class DecodeAdmission:
     continuation: DecodeContinuation
     allocation: ReservedKV
     replica_bindings: dict[str, int] = dataclasses.field(default_factory=dict)
+    generation: int = 0
 
 
 StateBuilder = Callable[
@@ -288,9 +289,6 @@ def req_from_continuation(
     state_restorer: StateRestorer,
 ) -> Req:
     """Install a transferred request as SGLang's existing PREBUILT input."""
-
-    from sglang.srt.managers.schedule_batch import Req
-    from sglang.srt.sampling.sampling_params import SamplingParams
 
     sampling_values = dict(continuation.sampling_params)
     if isinstance(sampling_values.get("stop_token_ids"), list):
@@ -422,6 +420,16 @@ def defer_first_token_finish(reqs: list[Req]) -> Generator[None, None, None]:
 
 
 def build_kv_pool(token_to_kv_pool: KVCache, *, pool_id: str) -> KVPool:
+    if (
+        isinstance(token_to_kv_pool, MHATokenToKVPool)
+        and token_to_kv_pool.k_scale_buffer is not None
+    ):
+        raise NotImplementedError(
+            "PD does not transfer the scales of a quantized KV cache; set "
+            "kv_cache_dtype to auto, bf16, fp8_e4m3 or fp8_e5m2"
+        )
+    else:
+        pass
     getter = getattr(
         token_to_kv_pool, "_pd_registerable_tensors", None
     )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -545,6 +553,15 @@ class DecodeKVReceiver:
         else:
             pass
         bindings = dict(request.metadata.get("replica_bindings") or {})
+        raw_generation = request.metadata.get("generation", 0)
+        if (
+            isinstance(raw_generation, int)
+            and not isinstance(raw_generation, bool)
+            and raw_generation >= 0
+        ):
+            generation = raw_generation
+        else:
+            generation = 0
         with self.lock:
             if self.closed:
                 raise RuntimeError("decode KV receiver is closed")
@@ -579,7 +596,7 @@ class DecodeKVReceiver:
                 seq_len=seq_len,
             )
             self.reservations[request.transfer_id] = DecodeAdmission(
-                continuation, allocation, bindings
+                continuation, allocation, bindings, generation=generation
             )
         return KVPageDestination(self.pool_id, allocation.page_indices)
 

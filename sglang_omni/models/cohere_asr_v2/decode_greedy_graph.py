@@ -19,11 +19,9 @@ from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
 from sglang.srt.runtime_context import get_parallel
 
 from sglang_omni.model_runner.base import ModelRunner, request_suppress_tokens
+from sglang_omni.model_runner.decode_graph_indices import DecodeGraphIndices
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
-from sglang_omni.models.cohere_asr_v2.decode_graph_indices import (
-    CohereAsrV2DecodeGraphIndices,
-)
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.types import (
     RequestDataInput,
@@ -42,7 +40,7 @@ class CohereAsrV2GreedyGraphIds:
         *,
         max_rows: int,
         device: torch.device,
-        graph_indices: CohereAsrV2DecodeGraphIndices | None,
+        graph_indices: DecodeGraphIndices | None,
     ) -> None:
         # note (0xjeffro): replays write these in place, and capture runs under inference mode, so they are made as normal tensors up front.
         with torch.inference_mode(False):
@@ -162,26 +160,14 @@ def greedy_ids_match_sampler(
     """
     sampling_info = forward_batch.sampling_info
     observer = sglang_runner.sampling_observer
-    penalizer = sampling_info.penalizer_orchestrator
     if (
-        not sampling_info.is_all_greedy
+        not sampling_info.facts.all_greedy
         or forward_batch.return_logprob
         or forward_batch.spec_info is not None
         or forward_batch.ngram_embedding_info is not None
-        or sampling_info.logit_bias is not None
-        or sampling_info.grammars
-        or sampling_info.grammar_mask is not None
-        or sampling_info.has_custom_logit_processor
-        or (penalizer is not None and penalizer.is_required)
-        or sampling_info.acc_additive_penalties is not None
-        or sampling_info.acc_scaling_penalties is not None
+        or sampling_info.facts.edits_logits
         or sampling_info.sampling_mask_batch_indices is not None
-        or sampling_info.sampling_seed is not None
-        or sampling_info.rows_with_seed is not None
-        or (
-            sglang_runner.watermark_state is not None
-            and sampling_info.has_watermark_candidates
-        )
+        or sampling_info.sampling_seeds is not None
         or (observer is not None and observer.is_active(sampling_info))
         or sglang_runner.canary_manager is not None
         or sglang_runner.uocr_greedy_graph is not None
@@ -266,7 +252,7 @@ def install_cohere_asr_v2_greedy_graph_ids(
     sglang_runner: SGLModelRunner,
     *,
     model_name: str,
-    graph_indices: CohereAsrV2DecodeGraphIndices | None,
+    graph_indices: DecodeGraphIndices | None,
 ) -> CohereAsrV2GreedyGraphIds | None:
     """Make the decode graphs record the greedy argmax, before they are captured, where the sampler would return it."""
     if get_parallel().tp_size != 1:

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The DFlash draft for a target on the Qwen3 decoder (Qwen3-ASR, MOSS-TD,
 // ARK-ASR): a short Qwen3 decoder whose context is the target's hidden states,
-// proposing a block of tokens per round.
+// proposing a block of tokens per round. Its network and checkpoint checks are
+// shared with DSpark drafts.
 #pragma once
 
 #include <atomic>
@@ -18,6 +19,9 @@
 #include "mlx/mlx.h"
 
 namespace omni_common {
+
+// The group size of the draft's linear layers that --draft-bits quantizes.
+inline constexpr int kDraftQuantizationGroupSize = 64;
 
 enum class DraftPolicy { kAdaptive, kFixed };
 
@@ -42,7 +46,81 @@ struct DraftOptions {
   void Check() const;
 };
 
-struct LoadedDraft;
+// A Speculators draft checkpoint (DFlash or DSpark) as read from directory.
+struct DraftCheckpoint {
+  std::filesystem::path directory;
+  nlohmann::json config;
+  omni_common::WeightMap weights;
+
+  // Throws std::runtime_error unless the checkpoint stores name with shape.
+  void RequireShape(const std::string &name,
+                    const mlx::core::Shape &shape) const;
+};
+
+// Reads the Speculators draft in directory, refusing one whose network does
+// not fit the target: its hidden size, the target layers it reads (in
+// order), a causal block of at least two tokens, and the fc, hidden_norm,
+// norm, lm_head and d2t shapes.
+DraftCheckpoint ReadDraftCheckpoint(const std::filesystem::path &directory,
+                                    const Qwen3DecoderConfig &target);
+
+// The network DFlash and DSpark drafts share: a short Qwen3 decoder whose
+// context is the target's hidden states entering some of its layers, through
+// fc and hidden_norm, and whose block positions after the anchor are read
+// through norm and lm_head.
+class DraftNetwork {
+public:
+  DraftNetwork(DraftCheckpoint draft, const QuantizationBits &bits_for);
+
+  // Appends the first token_count positions of the target hidden states
+  // entering each aux layer, each [1, length, hidden], as context.
+  void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
+                     int token_count,
+                     std::vector<omni_common::KVCache> &caches) const;
+  // AppendContext for several rows: each row's context is the token_counts
+  // positions from its row_starts in hidden states laid out as ForwardRows
+  // lays them out.
+  void AppendContext(
+      const std::vector<mlx::core::array> &aux_hidden_states,
+      const std::vector<int> &row_starts, const std::vector<int> &token_counts,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  // lm_head logits [rows, block_size - 1, draft vocabulary] after each row's
+  // anchor, from block_embeddings [1, rows * block_size, hidden]: each row's
+  // anchor, then mask tokens, at the positions after that row's context. The
+  // blocks' own keys and values leave the caches.
+  mlx::core::array BlockLogits(
+      const mlx::core::array &block_embeddings,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
+  std::vector<omni_common::KVCache> NewCaches() const {
+    return decoder_.NewCaches();
+  }
+  const omni_common::Checkpoint &checkpoint() const { return checkpoint_; }
+  // Target layers (0-indexed) whose entering hidden states form the context.
+  const std::vector<int> &aux_layers() const { return aux_layers_; }
+  // Tokens per block: the anchor and block_size - 1 proposals.
+  int block_size() const { return block_size_; }
+
+private:
+  omni_common::Checkpoint checkpoint_;
+  Qwen3Decoder decoder_;
+  std::vector<int> aux_layers_;
+  int block_size_;
+};
+
+// Throws std::runtime_error unless the target's and the draft's caches both
+// hold expected_offset positions: the prompt and every committed token but
+// the last.
+void CheckDraftAlignment(const std::vector<omni_common::KVCache> &caches,
+                         const std::vector<omni_common::KVCache> &draft_caches,
+                         int expected_offset);
+
+// A sequence prefilled alone, with the draft's context over its prompt, to
+// decode in a batch with others.
+struct DraftSequence {
+  PrefilledSequence target;
+  std::vector<omni_common::KVCache> draft_caches;
+  int max_new_tokens = 0;
+};
 
 class DFlashDraft {
 public:
@@ -53,14 +131,14 @@ public:
   // Greedy decoding with the draft: each round the target verifies the block
   // the draft proposed, cut to the tokens max_new_tokens still allows, and
   // commits the accepted tokens plus one more. Tokens go to commit until it
-  // reports the output complete. A positive prefill_step_tokens bounds prompt
-  // chunks, leaving the last token for the first logits; zero prefills the
-  // prompt in one pass.
+  // reports the output complete. A positive prefill_step_tokens bounds the
+  // prompt tokens of each pass; zero prefills the prompt in one.
   DraftStatistics Decode(const Qwen3Decoder &target,
                          const mlx::core::array &embeddings, int max_new_tokens,
                          int prefill_step_tokens,
                          const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel) const;
+                         const std::atomic<bool> &cancel,
+                         float repetition_penalty = 1.0f) const;
   // The same decode over caches the caller keeps: the target's keys and
   // values and the draft's context, over the same positions, which embeddings
   // and the committed tokens but the last extend. guessed_ids, tokens likely
@@ -71,48 +149,52 @@ public:
   // note (chenye): When set, reports guesses accepted in initial verification.
   // verified_guess_count, when set, reports the guesses that verification
   // checked.
-  DraftStatistics Decode(const Qwen3Decoder &target,
-                         const mlx::core::array &embeddings,
-                         const std::vector<int> &guessed_ids,
-                         int max_new_tokens, int prefill_step_tokens,
-                         const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel,
-                         std::vector<omni_common::KVCache> &caches,
-                         std::vector<omni_common::KVCache> &draft_caches,
-                         int *accepted_guess_count = nullptr,
-                         int *verified_guess_count = nullptr) const;
+  DraftStatistics
+  Decode(const Qwen3Decoder &target, const mlx::core::array &embeddings,
+         const std::vector<int> &guessed_ids, int max_new_tokens,
+         int prefill_step_tokens, const std::function<bool(int)> &commit,
+         const std::atomic<bool> &cancel,
+         std::vector<omni_common::KVCache> &caches,
+         std::vector<omni_common::KVCache> &draft_caches,
+         float repetition_penalty = 1.0f, int *accepted_guess_count = nullptr,
+         int *verified_guess_count = nullptr) const;
+  // Decodes the sequences together, each round proposing every unfinished
+  // sequence's block in one draft pass and verifying them in one target pass.
+  // commit(index, token_id) takes each sequence's tokens and returns true once
+  // that sequence is done, at its max_new_tokens tokens at the latest;
+  // on_finished(index, statistics) follows its last round, and the
+  // sequence's caches are released after it returns. Neither guesses nor the
+  // adaptive backoff apply.
+  void DecodeGreedyBatch(
+      const Qwen3Decoder &target, std::vector<DraftSequence> &sequences,
+      const std::function<bool(size_t, int)> &commit,
+      const std::function<void(size_t, const DraftStatistics &)> &on_finished)
+      const;
   // Extends caches the caller keeps, the target's and the draft's over the
-  // same positions, by embeddings [1, length, hidden] without decoding.
-  void Prefill(const Qwen3Decoder &target, const mlx::core::array &embeddings,
-               std::vector<omni_common::KVCache> &caches,
-               std::vector<omni_common::KVCache> &draft_caches) const;
+  // same positions, by embeddings [1, length, hidden] without decoding;
+  // returns the target's last hidden states.
+  mlx::core::array
+  Prefill(const Qwen3Decoder &target, const mlx::core::array &embeddings,
+          std::vector<omni_common::KVCache> &caches,
+          std::vector<omni_common::KVCache> &draft_caches) const;
   // Empty caches for the draft's context.
   std::vector<omni_common::KVCache> NewCaches() const {
-    return decoder_.NewCaches();
+    return network_.NewCaches();
   }
 
 private:
-  DFlashDraft(LoadedDraft draft, int quantization_bits, DraftPolicy policy);
+  DFlashDraft(DraftCheckpoint draft, int quantization_bits, DraftPolicy policy);
 
-  // Appends the first token_count positions of the target hidden states
-  // entering each aux layer, each [1, length, hidden], as context.
-  void AppendContext(const std::vector<mlx::core::array> &aux_hidden_states,
-                     int token_count,
-                     std::vector<omni_common::KVCache> &caches) const;
-  // Proposes the target token ids after the anchor, [block_size - 1], from
-  // the block's embeddings [1, block_size, hidden]: the anchor, then mask
-  // tokens, at the positions after the context.
-  mlx::core::array
-  ProposeBlock(const mlx::core::array &block_embeddings,
-               std::vector<omni_common::KVCache> &caches) const;
+  // Proposes each row's target token ids after its anchor, int32 [rows,
+  // block_size - 1], in one draft pass: each row's block is its anchor, then
+  // mask tokens, at the positions after that row's context.
+  mlx::core::array ProposeBlocks(
+      const Qwen3Decoder &target, const std::vector<int> &anchor_ids,
+      const std::vector<std::vector<omni_common::KVCache> *> &row_caches) const;
 
-  omni_common::Checkpoint checkpoint_;
-  Qwen3Decoder decoder_;
-  // Target layers (0-indexed) whose entering hidden states form the context.
-  std::vector<int> aux_layers_;
-  // Tokens per block: the anchor and block_size - 1 proposals.
-  int block_size_;
+  // Read from the checkpoint before network_ takes it.
   int mask_token_id_;
+  DraftNetwork network_;
   DraftPolicy policy_;
   // Note (XXXXRT666): the plain decoding speed the last probe measured, kept
   // for the next requests so that each does not pay for a probe of its own

@@ -7,6 +7,7 @@ import asyncio
 import json
 import pickle
 import threading
+import weakref
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from sglang_omni.comm.data_ref import DataRef
 from sglang_omni.config.schema import FactoryArgs
 from sglang_omni.pipeline.control_plane import deserialize_message, serialize_message
 from sglang_omni.pipeline.local_dispatch import LocalStageDispatcher
-from sglang_omni.pipeline.stage.stream_queue import StreamQueue
+from sglang_omni.pipeline.stage.stream_queue import StreamItem, StreamQueue
 from sglang_omni.pipeline.umm import (
     CONTEXT_KEY,
     CONTINUATION_METADATA_KEY,
@@ -38,7 +39,7 @@ from sglang_omni.pipeline.umm import (
     route_umm,
     umm_stream_done_targets,
 )
-from sglang_omni.proto import DataAckMessage, DataReadyMessage
+from sglang_omni.proto import DataAckMessage, DataReadyMessage, SubmitMessage
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.proto.session import SESSION_METADATA_KEY
 from sglang_omni.relay.shm import ShmRelay
@@ -730,6 +731,38 @@ def start_relay():
     return relay, thread
 
 
+@pytest.mark.asyncio
+async def test_idle_output_relay_releases_the_last_segment_and_result() -> None:
+    """The output stage retained the last segment and result after delivery."""
+    relay, thread = start_relay()
+    output = make_stage(name="output", scheduler=relay, is_terminal=True)
+    output.control_plane.send_stream = AsyncMock()
+    output.active_requests.add("req")
+    drain = asyncio.create_task(output.drain_outbox())
+    try:
+        stream_item = StreamItem(0, {"kind": "image"}, "orchestrator")
+        segment = weakref.ref(stream_item)
+        payload = initial(stream=True)
+        released = threading.Event()
+        weakref.finalize(payload, released.set)
+        relay.inbox.put(IncomingMessage("req", "stream_chunk", stream_item))
+        relay.inbox.put(IncomingMessage("req", "new_request", payload))
+        del stream_item, payload
+
+        assert await asyncio.to_thread(released.wait, 2)
+        assert not drain.done()
+        assert segment() is None
+        stream = output.control_plane.send_stream.call_args.args[0]
+        assert stream.chunk == {"kind": "image"}
+        (completion,) = output.control_plane.completions
+        assert completion.success and completion.request_id == "req"
+    finally:
+        relay.stop()
+        thread.join(timeout=2)
+        output.end_outbox_drain()
+        await asyncio.wait_for(drain, 2)
+
+
 async def stop_real_stages(stages, controller, relay, relay_thread):
     controller.stop()
     relay.stop()
@@ -968,3 +1001,79 @@ async def test_waiting_controller_reports_its_deadline_through_its_stage(ending)
     assert list(controller.contexts) == ([] if ending == "deadline" else ["other"])
     with pytest.raises(RuntimeError, match="inactive request"):
         controller.advance(reply(dispatched, generate("late")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["deadline", "shed"])
+async def test_waiting_controller_reports_deadline_and_shed_with_positive_generation(
+    ending,
+):
+    clock = [0.0]
+    waiting = []
+
+    class Planner(SplitAdapter):
+        def start(self, context):
+            if ending == "shed":
+                for other in waiting:
+                    other.shed()
+            else:
+                pass
+            waiting.append(context)
+            return super().start(context)
+
+    adapter = Planner()
+    controller = make_controller(
+        adapter,
+        limits=limits(timeout_s=1),
+        stage_name="planner",
+        clock=lambda: clock[0],
+    )
+    orchestrator = make_stage(name="planner", get_next=route_umm, scheduler=controller)
+    orchestrator.send_to_stage = AsyncMock()
+    loop = asyncio.get_running_loop()
+
+    await orchestrator.on_submit(
+        SubmitMessage(request_id="req", data=initial("req"), generation=2)
+    )
+    controller.run_single(controller.inbox.get_nowait(), loop)
+    orchestrator.end_outbox_drain()
+    await orchestrator.drain_outbox_external()
+    assert orchestrator.send_to_stage.await_count == 1
+    assert not orchestrator.active_requests
+    assert orchestrator.completed_requests["req"] == 2
+    assert controller.contexts["req"].generation == 2
+
+    if ending == "shed":
+        await orchestrator.on_submit(
+            SubmitMessage(request_id="other", data=initial("other"), generation=5)
+        )
+        controller.run_single(controller.inbox.get_nowait(), loop)
+        orchestrator.end_outbox_drain()
+        await orchestrator.drain_outbox_external()
+        assert orchestrator.send_to_stage.await_count == 2
+        assert not orchestrator.active_requests
+        assert orchestrator.completed_requests["other"] == 5
+        assert controller.contexts["req"].generation == 2
+        assert controller.contexts["other"].generation == 5
+    else:
+        clock[0] = 2.0
+
+    controller.expire()
+    controller.expire()
+    orchestrator.end_outbox_drain()
+    await orchestrator.drain_outbox_external()
+
+    (failure,) = orchestrator.control_plane.completions
+    assert failure.request_id == "req"
+    assert not failure.success and "timeout_s=1" in failure.error
+    assert not orchestrator.active_requests and "req" in orchestrator.aborted
+    assert orchestrator.completed_requests["req"] == 2
+    error = QueueFullError.from_message(failure.error)
+    status, wording, reason = {
+        "deadline": (500, "deadline exceeded", "expired"),
+        "shed": (503, "Retry it later", "shed"),
+    }[ending]
+    assert generation_error_status_code(error) == status and wording in str(error)
+    assert "stages.planner.factory.timeout_s" in str(error)
+    assert adapter.closed == [reason]
+    assert list(controller.contexts) == ([] if ending == "deadline" else ["other"])

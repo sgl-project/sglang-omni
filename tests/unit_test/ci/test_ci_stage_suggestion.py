@@ -68,6 +68,7 @@ class RecordingGithub:
         author_login: str = CONTRIBUTOR_LOGIN,
         state: str = "open",
         draft: bool = False,
+        base_ref: str = "main",
         approval_actor: str = "github-actions[bot]",
         collaborator_permissions: dict[str, str] | None = None,
     ) -> None:
@@ -80,6 +81,7 @@ class RecordingGithub:
         self.author_login = author_login
         self.state = state
         self.draft = draft
+        self.base_ref = base_ref
         self.approval_actor = approval_actor
         self.collaborator_permissions = (
             collaborator_permissions
@@ -110,6 +112,7 @@ class RecordingGithub:
             "draft": self.draft,
             "labels": [{"name": label} for label in self.labels],
             "user": {"login": self.author_login},
+            "base": {"ref": self.base_ref},
             "head": {"sha": HEAD_SHA, "repo": head_repository_payload},
         }
 
@@ -463,13 +466,11 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
 
 
 @pytest.mark.parametrize(
-    ("labels", "changed_paths"),
+    ("labels", "changed_paths", "expects_auto_merge_hint"),
     [
-        (["run-lint-only"], [DOCS_ONLY_PATH]),
-        (["run-mac-ci"], [VOXT_DOCS_PATH]),
-        (["run-mac-ci"], [MLX_DOCS_PATH]),
-        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
-        (["run-mac-metal-ci"], [MLX_DOCS_PATH]),
+        (["run-lint-only"], [DOCS_ONLY_PATH], False),
+        (["run-mac-ci"], [VOXT_DOCS_PATH], True),
+        (["run-mac-ci"], [MLX_DOCS_PATH], True),
     ],
 )
 def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
@@ -478,6 +479,7 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
     monkeypatch: pytest.MonkeyPatch,
     labels: list[str],
     changed_paths: list[str],
+    expects_auto_merge_hint: bool,
 ) -> None:
     recording_github = RecordingGithub(
         comments=[],
@@ -489,17 +491,22 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
-    assert recording_github.writes == [], (labels, changed_paths)
+    if expects_auto_merge_hint:
+        assert len(recording_github.writes) == 1, (labels, changed_paths)
+        written_body = recording_github.writes[0][2]
+        assert "All set." in written_body
+        assert "will auto-merge" in written_body
+        assert "/approve-ci" not in written_body
+        assert "approved-to-run-ci" not in written_body
+    else:
+        assert recording_github.writes == [], (labels, changed_paths)
 
 
-@pytest.mark.parametrize(
-    ("mac_path", "mac_label"),
-    [("Voxt/app/main.go", "run-mac-ci"), (MLX_PATH, "run-mac-metal-ci")],
-)
+@pytest.mark.parametrize("mac_path", ["Voxt/app/main.go", MLX_PATH])
 def test_mac_selection_does_not_cover_omni_unit_tests(
-    suggester: ModuleType, mac_path: str, mac_label: str
+    suggester: ModuleType, mac_path: str
 ) -> None:
-    labels = frozenset({mac_label})
+    labels = frozenset({"run-mac-ci"})
     paths = [mac_path, TEST_ONLY_PATH]
     body = suggester.build_comment_body(
         [TEST_ONLY_PATH], labels, PULL_REQUEST_NUMBER, False
@@ -554,7 +561,6 @@ def test_invalid_fork_approval_is_visible_before_target_selection(
         (["run-mac-ci"], [MLX_PATH]),
         (["run-mac-ci"], ["Voxt/main.go"]),
         (["run-mac-ci"], [".github/workflows/mac-ci.yaml"]),
-        (["run-mac-metal-ci"], [MLX_PATH]),
     ],
 )
 def test_fork_pull_request_with_mac_label_on_matching_path_prompts_for_approve_ci(
@@ -618,7 +624,13 @@ def test_voxt_docs_only_pull_request_with_ci_approved_does_not_prompt_for_target
 
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
-    assert recording_github.writes == []
+    assert len(recording_github.writes) == 1
+    written_body = recording_github.writes[0][2]
+    assert "All set." in written_body
+    assert "will auto-merge" in written_body
+    assert "run-mac-ci" not in written_body
+    assert "run-lint-only" not in written_body
+    assert "/approve-ci" not in written_body
 
 
 @pytest.mark.parametrize(("state", "draft"), [("closed", False), ("open", True)])
@@ -771,6 +783,24 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
     ("paths", "expected_labels"),
     [
         ([DOCS_ONLY_PATH], {"run-lint-only"}),
+        (
+            [
+                "docs/README.md",
+                "scripts/check_doc_style.py",
+                "tests/unit_test/scripts/test_check_doc_style.py",
+            ],
+            {"run-lint-only"},
+        ),
+        (
+            [
+                ".github/scripts/docs_diff.py",
+                "tests/unit_test/scripts/test_docs_diff.py",
+                "tests/unit_test/scripts/test_check_doc_style_navigation.py",
+            ],
+            {"run-lint-only"},
+        ),
+        (["scripts/check_doc_style.py", TEST_ONLY_PATH], {"run-unit-test-ci-only"}),
+        (["scripts/check_doc_style.py", WHISPER_PATH], {"run-whisper-large-v3"}),
         ([DOCS_ONLY_PATH, MLX_DOCS_PATH], {"run-lint-only"}),
         (["playground/README.md"], {"run-unit-test-ci-only"}),
         (
@@ -781,15 +811,14 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
         (["sglang_omni/platforms/cpu.py"], {"run-intel-cpu-ci"}),
         ([INTEL_CPU_TEST_PATH], {"run-intel-cpu-ci"}),
         ([TEST_ONLY_PATH], {"run-unit-test-ci-only"}),
-        ([MLX_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
-        ([".github/workflows/mac-metal-ci.yaml"], {"run-mac-metal-ci"}),
+        ([MLX_PATH], {"run-mac-ci"}),
         (["Voxt/main.go"], {"run-mac-ci"}),
         (["Voxt/app/main.go", TEST_ONLY_PATH], {"run-mac-ci", "run-unit-test-ci-only"}),
         (
             [MLX_PATH, TEST_ONLY_PATH],
-            {"run-mac-ci", "run-mac-metal-ci", "run-unit-test-ci-only"},
+            {"run-mac-ci", "run-unit-test-ci-only"},
         ),
-        ([MLX_PATH, DOCS_ONLY_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
+        ([MLX_PATH, DOCS_ONLY_PATH], {"run-mac-ci"}),
         (["Voxt/main.go", WHISPER_PATH], {"run-mac-ci", "run-whisper-large-v3"}),
         (["tests/unit_test/xpu/test_device.py"], {"run-intel-xpu-ci"}),
         (["tests/unit_test/models/test_ellsa2_xpu.py"], {"run-intel-xpu-ci"}),
@@ -824,9 +853,7 @@ def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
     } == expected_labels
     assert "/tag-" not in body and "/approve-ci" not in body
     assert ("approved-to-run-ci" in body) == ("run-lint-only" not in expected_labels)
-    assert ("H100" in body) == bool(
-        expected_labels - {"run-lint-only", "run-mac-ci", "run-mac-metal-ci"}
-    )
+    assert ("H100" in body) == bool(expected_labels - {"run-lint-only", "run-mac-ci"})
 
 
 @pytest.mark.parametrize("platform", ["cpu", "xpu"])
@@ -1001,3 +1028,259 @@ def test_docs_only_change_does_not_create_a_comment_for_the_preview_hint(
     suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
 
     assert recording_github.writes == []
+
+
+def test_workflow_change_adds_actions_policy_hint_to_the_notice(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[".github/workflows/lint.yaml"],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "repository Actions Policies" in body
+    assert "`pull_request_target` workflows execute the default branch copy" in body
+
+
+@pytest.mark.parametrize(
+    ("labels", "changed_paths"),
+    [
+        (["run-mac-ci"], [".github/workflows/voxtnew-ci.yaml"]),
+        (["run-lint-only"], [".github/workflows/lint.yaml"]),
+    ],
+)
+def test_workflow_change_with_non_approval_label_posts_policy_hint_without_ci_approval(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    labels: list[str],
+    changed_paths: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=labels,
+        changed_paths=changed_paths,
+        head_repository_full_name=FORK_REPOSITORY,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    assert (
+        suggester.build_comment_body(
+            changed_paths, frozenset(labels), PULL_REQUEST_NUMBER, False
+        )
+        is None
+    )
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "All set." in body
+    assert "repository Actions Policies" in body
+    assert "/approve-ci" not in body
+    assert "approved-to-run-ci" not in body
+
+
+def test_non_workflow_change_gets_no_actions_policy_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=[MINICPM_PATH],
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "repository Actions Policies" not in recording_github.writes[0][2]
+    assert "will auto-merge" not in recording_github.writes[0][2]
+
+
+@pytest.mark.parametrize(
+    "changed_paths",
+    [
+        ["Voxt/app/main.go"],
+        ["examples/sglive/client/index.html"],
+        ["examples/sglive/gateway/executor/browser.py"],
+        ["sglang_omni_mlx/runtime/asr.py"],
+        ["Voxt/internal/sglive/risk.go", "examples/sglive/tests/test_client_risk.py"],
+    ],
+)
+def test_sglive_voxt_mlx_change_includes_auto_merge_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_paths: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        changed_paths=changed_paths,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    body = recording_github.writes[0][2]
+    assert "SGLive / Voxt / MLX" in body
+    assert "do-not-merge" in body
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "labels"),
+    [
+        (["Voxt/app/main.go", MINICPM_PATH], []),
+        (["sglang_omni/models/streaming_cascade/pipeline.py"], []),
+        (["Voxt/scripts/release.sh"], []),
+        (["Voxt/scripts/build-omni.sh"], []),
+        (["Voxt/scripts/sglive/check.sh"], []),
+        (["examples/sglive/client/index.html"], ["do-not-merge"]),
+        (["examples/sglive/client/index.html"], ["hold"]),
+        ([".github/workflows/voxtnew-ci.yaml"], []),
+    ],
+)
+def test_out_of_scope_or_opted_out_change_omits_auto_merge_hint(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_paths: list[str],
+    labels: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=labels,
+        changed_paths=changed_paths,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    assert "will auto-merge" not in recording_github.writes[0][2]
+
+
+def test_existing_comment_for_sglive_voxt_pr_keeps_auto_merge_hint_when_all_set(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[
+            {
+                "id": 42,
+                "login": approval_module.APPROVAL_CREATOR,
+                "body": f"{suggester.COMMENT_HEADER}\n\nold body",
+            }
+        ],
+        labels=["run-mac-ci"],
+        changed_paths=["Voxt/app/main.go"],
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    method, endpoint, body = recording_github.writes[0]
+    assert method == "PATCH"
+    assert endpoint.endswith("/comments/42")
+    assert "All set." in body
+    assert "SGLive / Voxt / MLX" in body
+    assert "do-not-merge" in body
+
+
+@pytest.mark.parametrize(
+    ("changed_paths", "labels"),
+    [
+        (["examples/sglive/gateway/executor/browser.py"], ["run-lint-only"]),
+        (["Voxt/app/main.go"], ["run-mac-ci"]),
+        (["Voxt/README.md"], []),
+    ],
+)
+def test_already_labeled_sglive_voxt_pr_posts_auto_merge_hint_without_existing_comment(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    changed_paths: list[str],
+    labels: list[str],
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=labels,
+        changed_paths=changed_paths,
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert len(recording_github.writes) == 1
+    method, endpoint, body = recording_github.writes[0]
+    assert method == "POST"
+    assert endpoint.endswith(f"/issues/{PULL_REQUEST_NUMBER}/comments")
+    assert "All set." in body
+    assert "SGLive / Voxt / MLX" in body
+    assert "do-not-merge" in body
+
+
+def test_already_labeled_opted_out_sglive_pr_stays_silent_without_existing_comment(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-lint-only", "do-not-merge"],
+        changed_paths=["examples/sglive/gateway/executor/browser.py"],
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []
+
+
+def test_non_main_base_branch_sglive_pr_omits_auto_merge_hint_and_stays_silent(
+    suggester: ModuleType,
+    approval_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recording_github = RecordingGithub(
+        comments=[],
+        labels=["run-lint-only"],
+        changed_paths=["examples/sglive/gateway/executor/browser.py"],
+        head_repository_full_name=REPOSITORY,
+        author_login=MAINTAINER_LOGIN,
+        base_ref="release/v0.5",
+    )
+    patch_github(monkeypatch, suggester, approval_module, recording_github)
+
+    suggester.update_stage_suggestion(REPOSITORY, PULL_REQUEST_NUMBER)
+
+    assert recording_github.writes == []
+
+
+def test_stage_suggestion_workflow_refreshes_on_base_branch_edit_only() -> None:
+    workflow_path = REPO_ROOT / ".github" / "workflows" / "pr-ci-stage-suggestion.yml"
+    workflow = yaml.load(
+        workflow_path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader
+    )
+    assert isinstance(workflow, Mapping)
+    pull_request_target = workflow["on"]["pull_request_target"]
+    suggest_job = workflow["jobs"]["suggest"]
+
+    assert "edited" in pull_request_target["types"]
+    assert "github.event.changes.base != null" in str(suggest_job.get("if", ""))

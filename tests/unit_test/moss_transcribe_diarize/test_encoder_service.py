@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality
 
 from sglang_omni.models.moss_transcribe_diarize import encoder_service
 from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
@@ -64,6 +65,7 @@ def test_encoder_service_uses_model_device_module(
         "get_device_module",
         lambda device: device_module,
     )
+    monkeypatch.setattr(encoder_service, "has_device_streams", lambda device: True)
     monkeypatch.setattr(threading.Thread, "start", lambda thread: None)
 
     service = BatchedAudioEncoderService(model)

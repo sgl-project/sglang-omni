@@ -226,21 +226,21 @@ class TimestepEmbedder(nn.Module):
         self.scale = 1000
         half = frequency_embedding_size // 2
         # note (MayDomine): autocast timesteps can remain FP32 with FP16 weights.
+        # note (goldenfox2025): key by (device, dtype) so mixed-dtype calls never overwrite a tensor captured by CUDA graphs.
         self.frequencies = torch.exp(
             -math.log(TIMESTEP_MAX_PERIOD) * torch.arange(half) / half
         )
-        self.frequency_cache: torch.Tensor | None = None
+        self.frequency_cache: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        if (
-            self.frequency_cache is None
-            or self.frequency_cache.device != t.device
-            or self.frequency_cache.dtype != t.dtype
-        ):
-            self.frequency_cache = self.frequencies.to(t)
+        cache_key = (t.device, t.dtype)
+        frequencies = self.frequency_cache.get(cache_key)
+        if frequencies is None:
+            frequencies = self.frequencies.to(t)
+            self.frequency_cache[cache_key] = frequencies
         else:
             pass
-        angles = (t * self.scale)[:, None] * self.frequency_cache[None]
+        angles = (t * self.scale)[:, None] * frequencies[None]
         embedding = torch.cat([torch.cos(angles), torch.sin(angles)], dim=-1)
         if self.frequency_embedding_size % 2:
             embedding = torch.cat(

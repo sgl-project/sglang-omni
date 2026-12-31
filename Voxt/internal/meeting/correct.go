@@ -83,6 +83,7 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 	if m.cfg.Context != nil {
 		tc = m.cfg.Context(ctx)
 	}
+	tc = tc.withContext(mt.Context)
 	fixed := map[int]string{}
 	var firstErr error
 	c := &corrector{chat: chat, tc: tc, style: currentSettings.CorrectionStyle, tuning: m.cfg.tuning(), clean: m.cfg.clean(), together: m.cfg.together(), log: m.cfg.Log, now: m.cfg.clock()}
@@ -118,10 +119,39 @@ func (m *Manager) CorrectTranscript(ctx context.Context, id string) error {
 		}
 	}
 	// A failed save still lands nothing: no half-written transcript.
-	if err := m.cfg.Store.UpdateSegmentTexts(ctx, mt.Seq, fixed); err != nil {
+	if err := m.saveCorrection(ctx, mt, fixed); err != nil {
 		return err
 	}
 	return firstErr
+}
+
+// saveCorrection writes the corrected lines, after a final pass that runs:
+// the pass saves nothing when the lines it began with have changed. Lines it
+// replaced have new indexes, so an old line's correction touches none of them.
+func (m *Manager) saveCorrection(ctx context.Context, mt store.Meeting, fixed map[int]string) error {
+	for {
+		m.mu.Lock()
+		pass, running := m.finalizing[mt.ID]
+		if !running {
+			defer m.mu.Unlock() // no pass begins during the write
+			return m.cfg.Store.UpdateSegmentTexts(ctx, mt.Seq, fixed)
+		}
+		m.mu.Unlock()
+		select {
+		case <-pass.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// CorrectAndSummarize corrects a stored meeting's transcript, then
+// summarizes it, also when the correction failed: the summary then reads
+// the lines as recognised, as it does after a meeting ends
+// (correctAndSummarize). It returns the first error.
+func (m *Manager) CorrectAndSummarize(ctx context.Context, id string) error {
+	err := m.CorrectTranscript(ctx, id)
+	return cmp.Or(err, m.GenerateMeetingSummary(ctx, id))
 }
 
 type correctLine struct {

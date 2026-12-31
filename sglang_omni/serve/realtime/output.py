@@ -45,12 +45,22 @@ class AudioDelta(ResponseEvent):
 
 
 @dataclass(frozen=True)
+class UnitDecision:
+    """The model's P(speak) at this unit's listen/speak decision point, when the binary or log-prob head computed it."""
+
+    speak_probability: float
+    is_listen: bool | None = None
+    end_of_turn: bool | None = None
+
+
+@dataclass(frozen=True)
 class ResponseProgress(ResponseEvent):
     """The reply text's first text_end characters have audio, ending audio_ms after the reply's first sample."""
 
     item_id: str
     text_end: int
     audio_ms: float
+    aligned: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,12 @@ class ResponseHeard(ResponseEvent):
 
     item_id: str
     text_end: int
+
+
+@dataclass(frozen=True)
+class ResponseScreen(ResponseEvent):
+    item_id: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -148,6 +164,8 @@ OutputEvent = (
     | AudioDelta
     | ResponseProgress
     | ResponseHeard
+    | UnitDecision
+    | ResponseScreen
     | AudioFinished
     | FunctionCallFinished
     | ResponseFinished

@@ -144,6 +144,10 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
             pass
         # note (ratish): the layer 0 id is staged to the host ahead of the predictor, so the finalize wait covers the sample and not the predictor.
         self.stage_token_ids(result, result.next_token_ids)
+        if requests:
+            self.model.prepare_prefill_predictor_buffers(requests, forward_batch)
+        else:
+            pass
         self.model.code_predictor_forward(layer0_codes, talker_hidden)
         self.emit_code_chunks_and_feedback(
             schedule_batch=schedule_batch,
@@ -642,7 +646,10 @@ class QwenTalkerModelRunner(ModelRunner["SGLangARRequestData"]):
         device: torch.device,
         dtype: torch.dtype,
     ) -> torch.Tensor:
-        row = row.reshape(-1)
+        if row.ndim != 1:
+            row = row.reshape(-1)
+        else:
+            pass
         if row.device != device or row.dtype != dtype:
             raise RuntimeError(
                 "Talker decode rows must already match the feedback buffer "

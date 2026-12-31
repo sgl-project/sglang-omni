@@ -39,6 +39,12 @@ DONE_EVENT = (
     b'data: {"type":"transcript.text.done","text":"actual transcript",'
     b'"generation_metadata":{"generated_token_count":2,"language":"en","finish_reason":"stop"}}\n\n'
 )
+DRAFT_DONE_EVENT = (
+    b'data: {"type":"transcript.text.done","text":"actual transcript",'
+    b'"generation_metadata":{"generated_token_count":40,"language":"en",'
+    b'"finish_reason":"stop","verify_round_count":9,'
+    b'"proposed_draft_token_count":63,"accepted_draft_token_count":35}}\n\n'
+)
 STUB_KIND_FLAGS = ("--", "--model-kind", "stub_asr")
 
 
@@ -185,9 +191,11 @@ def test_chunked_http_sends_each_chunk_with_its_own_budget(
     [
         ("en", "It's FIVE words right here.", "it's five words", 2, 5),
         ("zh", "今天天气好。", "今天天气好好好", 2, 5),
+        ("en", "hello", "hello 你好", 2, 1),
+        ("zh", "今天", "今าาา天", 3, 2),
     ],
 )
-def test_score_counts_dropped_tails_and_repeated_text(
+def test_score_counts_dropped_and_inserted_text(
     language: str, reference: str, hypothesis: str, errors: int, reference_tokens: int
 ) -> None:
     result = score(reference, hypothesis, language)
@@ -369,11 +377,13 @@ input()
     "reply",
     [
         b":\n\n" + DONE_EVENT,
+        DRAFT_DONE_EVENT,
         b'data: {"type":"error","error":"failed"}\n\n',
         b":\n\n",
     ],
 )
 def test_http_requires_a_successful_final_event(reply: bytes) -> None:
+    """Only a final event returns a transcript; one with draft statistics raised TypeError."""
     submitted = []
 
     class Handler(BaseHTTPRequestHandler):

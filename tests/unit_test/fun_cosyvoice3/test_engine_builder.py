@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +25,10 @@ from sglang_omni.scheduling.generation_batch_policy import (
 )
 from sglang_omni.scheduling.sglang_backend.server_args_builder import (
     build_sglang_server_args,
+)
+from sglang_omni.scheduling.stage_kv_budget import (
+    consume_stage_kv_cache_bytes,
+    stage_kv_cache_budget,
 )
 from tests.unit_test.fixtures.mini_checkpoint import write_mini_llama_checkpoint
 
@@ -70,6 +76,13 @@ def test_operator_max_total_tokens_is_kept() -> None:
     _, overrides = cuda_overrides(max_total_tokens=5000)
 
     assert overrides["max_total_tokens"] == 5000
+
+
+def test_kv_byte_budget_is_not_capped_in_tokens() -> None:
+    with stage_kv_cache_budget("tts_engine", 2 << 30):
+        _, overrides = cuda_overrides()
+        consume_stage_kv_cache_bytes()
+    assert "max_total_tokens" not in overrides
 
 
 def resolved_cuda_server_args(
@@ -122,7 +135,10 @@ def test_a_declared_prefill_ladder_is_served_without_an_added_bucket(
     ("server_args_overrides", "platform"),
     [
         ({"attention_backend": "triton"}, {}),
-        ({}, {"is_sm100": True, "is_hopper_with_cuda_12_3": False}),
+        (
+            {"json_model_override_args": json.dumps({"head_dim": 64})},
+            {"is_sm100": True, "is_hopper_with_cuda_12_3": False},
+        ),
     ],
     ids=["operator_triton", "sm100_default"],
 )
@@ -205,3 +221,62 @@ def test_an_eager_npu_decode_graph_needs_no_queue_settings(
     monkeypatch.delenv("PER_STREAM_QUEUE", raising=False)
 
     FunCosyVoice3EngineBuilder().validate_before_infrastructure(server_args)
+
+
+@pytest.mark.parametrize(
+    ("changes", "decodes_ahead"),
+    [
+        ({}, True),
+        ({"decode_attention_backend": "fa4"}, False),
+        ({"max_running_requests": 64}, False),
+        ({"backend": CudaGraphBackend.DISABLED}, False),
+        ({"has_draft_model": False}, False),
+        ({"is_cuda": False}, False),
+        ({"enable_async_decode": False}, False),
+    ],
+)
+def test_decode_launches_ahead_only_over_fa3_graphs_of_every_batch(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, object], decodes_ahead: bool
+) -> None:
+    values = {
+        "decode_attention_backend": None,
+        "max_running_requests": 32,
+        "backend": CudaGraphBackend.FULL,
+        "has_draft_model": True,
+        "is_cuda": True,
+        "enable_async_decode": True,
+        **changes,
+    }
+    monkeypatch.setattr(
+        engine_builder_module,
+        "current_platform",
+        SimpleNamespace(is_cuda=lambda: values["is_cuda"], is_npu=lambda: False),
+    )
+    monkeypatch.setattr(
+        engine_builder_module, "resolved_view", lambda server_args: server_args
+    )
+    builder = FunCosyVoice3EngineBuilder(
+        enable_async_decode=values["enable_async_decode"]
+    )
+    builder.has_draft_model = values["has_draft_model"]
+
+    builder.validate_before_infrastructure(
+        SimpleNamespace(
+            attention_backend="fa3",
+            prefill_attention_backend=None,
+            decode_attention_backend=values["decode_attention_backend"],
+            max_running_requests=values["max_running_requests"],
+            cuda_graph_config=SimpleNamespace(
+                decode=SimpleNamespace(backend=values["backend"], max_bs=32)
+            ),
+        )
+    )
+
+    assert builder.enable_async_decode is decodes_ahead
+
+
+def test_every_prefill_is_processed_before_the_next_batch_launches() -> None:
+    # A decode launched earlier reads prompt pages the radix cache is about to replace, and a seed stops repeating.
+    extras = FunCosyVoice3EngineBuilder().extra_scheduler_kwargs()
+
+    assert extras["prefill_drain_below_batch_size"] == sys.maxsize

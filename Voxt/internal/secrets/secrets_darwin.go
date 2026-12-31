@@ -24,3 +24,8 @@ func platformSecurity(stdin string, args ...string) ([]byte, error) {
 	}
 	return out, nil
 }
+
+func platformVacant(k Item) bool {
+	args := k.with("find-generic-password", "-s", k.Service, "-a", k.Account)
+	return isExit(exec.Command("/usr/bin/security", args...).Run(), 44)
+}

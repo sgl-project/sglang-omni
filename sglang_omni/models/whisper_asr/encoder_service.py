@@ -11,12 +11,13 @@ import logging
 import queue
 import threading
 import time
+import traceback
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.multimodal.modality import MultimodalInputFormat
 from transformers.models.whisper.feature_extraction_whisper import (
     WhisperFeatureExtractor,
@@ -166,6 +167,9 @@ class WhisperPreLMEncoderService(
             max_bytes=self._cache_max_bytes,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
             cache_device="cpu",
             pin_memory=self._pin_host_memory,  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.pin_failures = 0
         self.prewarm_s = 0.0
@@ -372,11 +376,17 @@ class WhisperPreLMEncoderService(
             raise
         finally:
             if leader:
-                with self.lock:
-                    if self.inflight.get(key) is future:
-                        del self.inflight[key]
-                    else:
-                        pass
+                # note (shichangs): The worker can outlive the caller's timeout.
+                def clear_inflight(
+                    completed: concurrent.futures.Future[torch.Tensor],
+                ) -> None:
+                    with self.lock:
+                        if self.inflight.get(key) is completed:
+                            self.inflight.pop(key)
+                        else:
+                            pass
+
+                future.add_done_callback(clear_inflight)
             else:
                 pass
         if leader:
@@ -718,6 +728,11 @@ class WhisperPreLMEncoderService(
                     batch, shutdown = self.drain_queued_batch()
                 launched = self.launch_batch(batch) if batch else None
                 batch = []
+                if launched is not None and launched.error is not None:
+                    # note (shichangs): The next batch can launch before the failed one is retried.
+                    traceback.clear_frames(launched.error.__traceback__)
+                else:
+                    pass
                 if in_flight is not None:
                     self.finish_batch(in_flight)
                 else:

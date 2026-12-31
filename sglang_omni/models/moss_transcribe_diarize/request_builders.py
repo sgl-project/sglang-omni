@@ -7,18 +7,16 @@ import logging
 import math
 import re
 import time
+from array import array
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Callable, overload
 
 import numpy as np
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, ProcessorMixin
 
@@ -28,6 +26,7 @@ from sglang_omni.models.moss_transcribe_diarize.encoder_service import (
 from sglang_omni.models.moss_transcribe_diarize.fast_features import TrimmedWhisperFbank
 from sglang_omni.preprocessing.transcription import prepare_audio
 from sglang_omni.proto import StagePayload
+from sglang_omni.sampling.seed import resolve_request_seed
 from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.token_text_streaming import (
@@ -43,6 +42,8 @@ _AUDIO_PAD = "<|audio_pad|>"
 _AUDIO_START = "<|audio_start|>"
 _AUDIO_END = "<|audio_end|>"
 _SPECIAL_TOKEN_RE = re.compile(r"<\|(?:im_start|im_end|endoftext)\|>")
+# note (Wilson Zheng): CJK Unified Ideographs and Extension A pick the Chinese hotword label.
+HAN_CHARACTER_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _WHISPER_ENCODER_STRIDE = 2
 DEFAULT_TEMPERATURE = 0.0
 DEFAULT_TOP_P = 0.95
@@ -248,6 +249,8 @@ def prompt_from_payload(
     else:
         pass
 
+    keyterms: object = params.get("keyterms", [])
+    assert isinstance(keyterms, list), keyterms
     input_text: object = params.get("prompt")
     if isinstance(inputs, dict):
         input_text = inputs.get("prompt", inputs.get("text", input_text))
@@ -261,17 +264,30 @@ def prompt_from_payload(
     else:
         pass
     input_text = input_text or ""
-    if _AUDIO_PAD in input_text:
+    if _AUDIO_PAD in input_text and keyterms:
+        raise ValueError(
+            "keyterms cannot extend a prompt that already holds the audio placeholder"
+        )
+    elif _AUDIO_PAD in input_text:
         return str(input_text)
     else:
         pass
 
     if not str(input_text).strip():
-        if default_prompt is not None:
+        if default_prompt is not None and not keyterms:
             return default_prompt
         else:
             pass
         input_text = DEFAULT_TRANSCRIBE_DIARIZE_PROMPT
+    else:
+        pass
+    if keyterms:
+        hotword_label = (
+            "热词提示："
+            if HAN_CHARACTER_PATTERN.search(str(input_text))
+            else " Hotwords: "
+        )
+        input_text = f"{input_text}{hotword_label}{', '.join(keyterms)}"
     else:
         pass
 
@@ -441,6 +457,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
 
     def request_builder(payload: StagePayload) -> MossTranscribeDiarizeRequestData:
         params = payload.request.params or {}
+        sampling_seed = resolve_request_seed(params)
         prepared = prepare_audio(
             payload,
             source_name="MOSS-Transcribe-Diarize",
@@ -608,6 +625,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         sampling_params = SamplingParams(
             max_new_tokens=request_max_new_tokens,
             temperature=temperature,
+            sampling_seed=sampling_seed,
             top_p=top_p,
             top_k=top_k,
             repetition_penalty=repetition_penalty,
@@ -618,7 +636,7 @@ def make_moss_transcribe_diarize_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=padded_input_ids,
+            origin_input_ids=array("q", padded_input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

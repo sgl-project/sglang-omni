@@ -20,17 +20,33 @@ sglang generate \
 
 The external package replaces the in-tree SenseNova pipeline registration while both implementations coexist. The package registers the model classes shipped under `sglang_omni.vendor.sensenova_u1`; it does not import SGLang's SenseNova model implementation. Keep the environment variable set for the launcher and all worker processes.
 
+## Tensor parallelism
+
+Use 1, 2, 4 or 8 devices for a single SenseNova-U1.5-8B-MoT replica. These are the sizes that divide its attention heads, KV heads, MLP width, vocabulary and padded embedding rows; startup refuses any other size and lists the supported ones. Set `tp_size` to the number of devices in `runtime_gpu_ids` and make those devices visible to the process. This example uses two CUDA GPUs or two Ascend NPUs. Intel XPU supports only `tp_size=1`.
+
+```bash
+sgl-omni serve --model-path "$MODEL_PATH" \
+  --generation.runtime_gpu_ids '[0, 1]' \
+  --generation.factory.server_args_overrides.tp_size 2
+```
+
+With `tp_size > 1`, `batching_max_size` must be `1`. A single request can still generate multiple images in sequence. Startup refuses `--use-fsdp-inference`.
+
+Cancellation does not stop generation early when the stage uses more than one device. An aborted request keeps the stage busy until its generation finishes.
+
+Both `/v1/images/generations` and `/v1/images/edits` accept the Cache-DiT settings below.
+
 ## Layerwise offload
 
-On a single NVIDIA GPU, add `--component-residency model=layerwise-offload` to the `sglang generate` command above to stream decoder layers from CPU memory. For the Omni server, set `component_residency: {model: layerwise-offload}` under the generation stage's `server_args_overrides`. The vision encoder and the weights outside the decoder layers stay on the device during generation. This trades host-to-device transfers for lower device weight residency.
+On a single NVIDIA GPU or Ascend NPU, add `--component-residency model=layerwise-offload` to the `sglang generate` command above to stream decoder layers from CPU memory. For the Omni server, set `component_residency: {model: layerwise-offload}` under the generation stage's `server_args_overrides`. The vision encoder and the weights outside the decoder layers stay on the device during generation. This trades host-to-device transfers for lower device weight residency.
 
 ## Image editing
 
-Single-device (CUDA or Ascend NPU) editing accepts one or more reference images. Editing requests run individually; multiple outputs use the native runtime's sequential expansion. This path does not enable mask editing, think mode or TP.
+Editing on CUDA and Ascend accepts one or more reference images. The native runtime runs each edit individually and generates multiple outputs in sequence. Mask editing and think mode are unsupported.
 
 HTTP editing uses `img_cfg_scale=1.0` and the reference preprocessing described below. Custom image guidance is not exposed through this HTTP endpoint.
 
-Use the model path and external package set above. On Ascend, run `export ASCEND_RT_VISIBLE_DEVICES=0` to select the first NPU.
+Use the model path and external package set above. For this single-device example on Ascend, run `export ASCEND_RT_VISIBLE_DEVICES=0` to select the first NPU.
 
 ```bash
 python3 -m sglang_omni.cli serve \
@@ -109,10 +125,53 @@ With Cache-DiT on, a request is rejected with status 400 when its settings use a
 
 The cache stays mounted between requests. A request with the same settings and guidance branches refreshes it, a request with different ones mounts it again, and a request with Cache-DiT off removes it.
 
-With dynamic batching on (`--batching-max-size` above 1), text-to-image requests with the same Cache-DiT switch and settings can share a batch, as in SGLang's other image pipelines. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
+With `tp_size=1` and `batching_max_size` above 1, text-to-image requests with the same Cache-DiT switch and settings can share a batch. The cache then decides for the whole batch at each step whether to reuse the middle layers, so a request's output can depend on the requests batched with it.
 
 ## Devices smaller than the checkpoint
 
-The bf16 checkpoint needs 32.7 GiB because the MoT backbone carries a second expert branch for image tokens. A device whose free memory covers the checkpoint loads it alone. Otherwise the loader walks the visible devices from the launch one upwards and places the backbone on as many of them as the weights need, skipping any whose free memory cannot hold a layer, so the devices it selects rise in index but need not be adjacent; the rest stay free. It sizes that placement from the dense backbone's uniform layers and refuses to split the MoE backbone, whose layers vary. On Intel XPU with 24 GiB Arc Pro B60 cards the checkpoint needs two cards, so the launcher needs at least two visible devices with that much free. Devices that draw on host memory keep single-device loading, because their free device memory omits page cache the kernel can reclaim. Spanning works only outside an Omni stage, such as under `sglang generate`, because a stage shares its visible devices with other stages and cannot tell a free device from one a later stage owns but has not loaded into yet. On Intel XPU a stage that does not use TP is never narrowed to its own devices, and this pipeline accepts only `num_gpus=1`, so serving a checkpoint larger than one card through `sglang_omni.cli serve` is refused rather than spanned.
+The bf16 checkpoint needs 32.7 GiB because the MoT backbone carries a second expert branch for image tokens. A device whose free memory covers the checkpoint loads it alone. Otherwise the loader walks the visible devices from the launch one upwards and places the backbone on as many of them as the weights need, skipping any whose free memory cannot hold a layer, so the devices it selects rise in index but need not be adjacent; the rest stay free. It sizes that placement from the dense backbone's uniform layers and refuses to split the MoE backbone, whose layers vary. On Intel XPU with 24 GiB Arc Pro B60 cards the checkpoint needs two cards, so the launcher needs at least two visible devices with that much free. Devices that draw on host memory keep single-device loading, because their free device memory omits page cache the kernel can reclaim. Spanning works only outside an Omni stage, such as under `sglang generate`, because a stage shares its visible devices with other stages and cannot tell a free device from one a later stage owns but has not loaded into yet. On Intel XPU, a stage using a single native rank shares its visible devices with other stages, so it cannot span a checkpoint larger than one card.
 
 A span gives up Cache-DiT, because its one residual buffer would be added to hidden states another device holds. A request that sets `enable_cache_dit` to true is refused in the worker rather than with the 400 the section above describes, while the server switch alone runs uncached. Intel XPU supports text-to-image generation only.
+
+## Intel CPU
+
+Text-to-image generation runs in bf16 on Intel Xeon CPUs with AMX. Follow the manual install in the [Intel CPU installation guide](../../../docs/other_platforms/installation_cpu.md), including its [tcmalloc and Intel OpenMP preload](../../../docs/other_platforms/installation_cpu.md#preload): without the preload, a 512×512 request that takes 4 s did not finish in 10 minutes. Then add SGLang's diffusion dependencies from the `python` directory of the SGLang checkout:
+
+```bash
+uv pip install -e ".[diffusion]" --no-build-isolation --extra-index-url https://download.pytorch.org/whl/cpu
+```
+
+Set `SGLANG_USE_CPU_ENGINE=1` and start the server. It binds the generation stage to the cores of one NUMA node; `--generation.env.SGLANG_CPU_OMP_THREADS_BIND 0-63` narrows it to the cores you name.
+
+```bash
+export MODEL_PATH=/path/to/SenseNova-U1.5-8B-MoT
+
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path "$MODEL_PATH" \
+  --host 127.0.0.1 --port 30000 \
+  --skip-server-warmup
+```
+
+```bash
+curl http://localhost:30000/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"prompt": "A red apple on a wooden table, natural window light.",
+       "size": "1024x1024", "num_inference_steps": 8, "guidance_scale": 4,
+       "seed": 42, "response_format": "b64_json"}' \
+  | python3 -c 'import base64, json, sys; open("sensenova.jpg", "wb").write(base64.b64decode(json.load(sys.stdin)["data"][0]["b64_json"]))'
+```
+
+The response carries a JPEG, which this writes to `sensenova.jpg`. The `sglang generate` command under [Run](#run) also works with `SGLANG_USE_CPU_ENGINE=1` and saves a PNG under `--output-path`.
+
+Measured with `sensenova/SenseNova-U1.5-8B-MoT` on one idle socket of a Xeon 6980P (128 cores), torch 2.14.0+cpu and SGLang 1.0.0, with `guidance_scale` 4 on a warm server:
+
+| Request | 128 cores | 64 cores | 32 cores |
+|---|---|---|---|
+| 512×512, 4 steps | 3.9 s | 3.6 s | 4.3 s |
+| 1024×1024, 8 steps | 13.5 s | 15.0 s | 19.8 s |
+| 1024×1024, 50 steps | 80 s | | |
+| 2048×2048, 8 steps | 38.5 s | 46 s | 72 s |
+
+The server is ready 27 s after launch with the checkpoint in the page cache, and the generation stage peaks at 34 GiB of host memory. A seeded request repeats byte for byte on one server; a different core count changes the image slightly. Cache-DiT, `n` above 1 and requests without guidance also run.
+
+Editing is not supported on CPU: an edit request is rejected with status 400. Layerwise offload is refused at startup. `tp_size=2` generates, but a 512×512 request took 37 s against 5 s on one rank, so keep `tp_size=1`. The Docker image, CPUs without AMX and precisions other than bf16 are untested.

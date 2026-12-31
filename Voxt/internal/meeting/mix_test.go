@@ -237,7 +237,7 @@ func TestKeepLiveRecognisesNothing(t *testing.T) {
 		cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
 		cfg.keepLive = keep
 		ctx := context.Background()
-		mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeSubtitles), Audio: "m1"}) // Recording mode always keeps its audio
+		mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: StoreMode(ModeSubtitles), Audio: "m1"}) // Recording mode always keeps its audio
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +379,7 @@ func TestMergedFinalPassKeepsLiveSpeakers(t *testing.T) {
 	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
 	cfg.preserveLiveSpeakers = true
 	ctx := context.Background()
-	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1", Speakers: `{"s2":"Alice","s3":"Bob"}`})
+	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: StoreMode(ModeMeeting), Audio: "m1", Speakers: `{"s2":"Alice","s3":"Bob"}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestKeepLiveRetriesAfterAConcurrentEdit(t *testing.T) {
 	cfg.Privacy = func() settings.Privacy { return settings.Privacy{KeepHistory: true} }
 	cfg.keepLive = true
 	ctx := context.Background()
-	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: toStoreMode(ModeMeeting), Audio: "m1"})
+	mt, err := cfg.Store.CreateMeeting(ctx, store.Meeting{ID: "m1", Status: store.MeetingFinishing, Mode: StoreMode(ModeMeeting), Audio: "m1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,8 @@ import logging
 import os
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalInputs, ScheduleBatch
+from sglang.srt.managers.req_types import MultimodalInputs
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
 

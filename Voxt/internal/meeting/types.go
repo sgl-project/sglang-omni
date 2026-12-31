@@ -20,7 +20,8 @@ type Mode string
 
 const (
 	ModeMeeting   Mode = "meeting"
-	ModeSubtitles Mode = "subtitles"
+	ModeSubtitles Mode = "subtitles" // system audio only, as before captions; no longer offered
+	ModeCaptions  Mode = "captions"  // the caption band: microphone and system audio
 	ModeRecording Mode = "recording"
 )
 
@@ -72,9 +73,13 @@ type Segment struct {
 	Text        string
 	Translation string
 	Final       bool
-	StoreIdx    int       // sqlite meeting_segments.idx (-1 before persist)
-	mtdChunk    int       // MOSS restarts speaker numbering per request. Never persisted.
-	mtdAudio    mtdWindow // Actual input, including overlap and padding.
+	StoreIdx    int // sqlite meeting_segments.idx (-1 before persist)
+	mtdChunk    int // MOSS restarts speaker numbering per request. Never persisted.
+	// heardEarlier: speech for this line began this long before Start (the
+	// rest of a phrase cut at punctuation). Only unsaid reads it. Never persisted.
+	heardEarlier time.Duration
+	mtdAudio     mtdWindow // Actual input, including overlap and padding.
+	polished     bool      // A live correction already replaced Text; never persisted.
 }
 
 // Problem is a user-visible warning during a meeting.
@@ -113,7 +118,13 @@ type Snapshot struct {
 	LiveSystemEnd   time.Duration `json:"-"`
 	Segments        []Segment
 	Translate       string
-	Problem         *Problem
+	AutomaticTarget bool
+	Presenting      bool
+	Captions        []Caption
+	CaptionMissed   bool
+	// SpeechLang is the language hint of the last recognition stream opened ("": detected).
+	SpeechLang string
+	Problem    *Problem
 	// Mistake: it asks (StateAsking) because it ended with hardly anything
 	// heard, not because history is off (mistake.go).
 	Mistake bool
@@ -121,8 +132,13 @@ type Snapshot struct {
 
 // StartRequest names a new meeting.
 type StartRequest struct {
-	Mode Mode
-	Lang string
+	MicDevices    []string // preferred inputs, retained across pause and reconnect
+	Mode          Mode
+	Lang          string
+	CaptionTarget string // empty keeps ordinary meeting translation manual
+	CaptionMain   string
+	// Context is the user's context for this meeting (store.Meeting.Context).
+	Context string
 }
 
 // Config wires a Manager to capture, storage, and settings.
@@ -131,6 +147,9 @@ type Config struct {
 	Store       store.Meetings
 	Dir         string // parent of per-meeting folders (<data>/meetings)
 	Settings    func() settings.Meeting
+	// Others are the languages that also go into the main one when live
+	// translation follows Translate's Automatic; nil: none.
+	Others func() []string
 	// LiveOnly reports whether an ending meeting keeps its live transcript
 	// (Power-saving meeting mode setting). If true, the final pass skips
 	// recognition; correction, summary and audio retention still run.
@@ -176,6 +195,8 @@ type Config struct {
 	// Context is what the language model corrects a transcript with;
 	// nil for none.
 	Context func(ctx context.Context) TranscriptContext
+	// SpeechSettings supplies the same prompt preferences as dictation.
+	SpeechSettings func() (settings.Settings, string)
 	// LLM opens the language model for summary and live translation.
 	LLM func(ctx context.Context, id string) (SummaryChat, error)
 	// LLMIsLocal says whether the language model id is served on this Mac
@@ -193,7 +214,8 @@ type Config struct {
 	// of replacing its identities with an untimed or four-speaker pass.
 	preserveLiveSpeakers bool
 	// keepLive: the meeting that just ended keeps its live transcript
-	// (LiveOnly): the final pass recognises nothing, only files it.
+	// (LiveOnly, or every recorded track's ASR is stream-only and live lines
+	// exist): the final pass recognises nothing, only files it.
 	keepLive bool
 	// MainLanguage names the user's primary language for summary prompts;
 	// "" writes them in the meeting's spoken language, else the transcript's.

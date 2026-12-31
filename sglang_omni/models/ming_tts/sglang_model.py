@@ -8,7 +8,7 @@ import math
 import re
 from dataclasses import dataclass
 from functools import partial
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import torch
 import torch.nn.functional as F
@@ -46,6 +46,7 @@ from sglang_omni.modules.ming_audio.flow.flow_loss import (
     build_cfm_sde_random,
     build_cfm_timesteps,
 )
+from sglang_omni.modules.ming_audio.flow.rotary import rotate_query_key_on_cpu
 from sglang_omni.platforms import current_platform
 from sglang_omni.vendor.sglang.core import ForwardBatch
 from sglang_omni.vendor.sglang.layers import (
@@ -236,7 +237,7 @@ class MingBailingMoeAttention(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -387,7 +388,7 @@ class MingBailingMoeMLP(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         intermediate_size: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         reduce_results: bool = True,
         prefix: str = "",
     ) -> None:
@@ -413,7 +414,7 @@ class MingBailingMoeMLP(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         if self.tp_size == 1 and hidden_states.shape[0] == 0:
             return hidden_states
@@ -448,7 +449,7 @@ class MingBailingMoeSparseMoeBlock(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -510,7 +511,7 @@ class MingBailingMoeSparseMoeBlock(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        forward_batch: Optional[ForwardBatch] = None,
+        forward_batch: ForwardBatch | None = None,
     ) -> torch.Tensor:
         original_shape = hidden_states.shape
         hidden_states = hidden_states.view(-1, original_shape[-1])
@@ -534,7 +535,7 @@ class MingBailingMoeDecoderLayer(nn.Module):
         self,
         config: BailingMoeTTSConfig,
         layer_id: int,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -610,7 +611,7 @@ class MingBailingMoeTextModel(nn.Module):
     def __init__(
         self,
         config: BailingMoeTTSConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -717,10 +718,10 @@ class MingBailingMoeTextModel(nn.Module):
 
     def forward(
         self,
-        input_ids: Optional[torch.Tensor],
+        input_ids: torch.Tensor | None,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if input_embeds is None:
             hidden_states = self.word_embeddings(input_ids)
@@ -756,13 +757,17 @@ class MingTTSSGLangModel(nn.Module):
     def __init__(
         self,
         config: BailingMMTTSConfig | BailingMoeTTSConfig,
-        quant_config: Optional[QuantizationConfig] = None,
+        quant_config: QuantizationConfig | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
-        # Note(yzxiao): Ming-TTS requires a platform joint-RoPE implementation;
-        # this release provides CUDA. Resolve it before constructing the model.
-        rope_kernel = current_platform.get_joint_rope_inplace_kernel()
+        # Resolve the required joint-RoPE kernel before constructing the model.
+        # CPU skips the platform hook because Qwen3-Omni's vision encoder reads it
+        # too and would silently switch to rounded BF16 coefficients.
+        if current_platform.is_cpu():
+            rope_kernel = rotate_query_key_on_cpu
+        else:
+            rope_kernel = current_platform.get_joint_rope_inplace_kernel()
         if rope_kernel is None:
             raise RuntimeError(
                 "Ming-TTS requires a joint in-place RoPE kernel, but "
@@ -1022,7 +1027,7 @@ class MingTTSSGLangModel(nn.Module):
         input_ids: torch.Tensor,
         positions: torch.Tensor,
         forward_batch: ForwardBatch,
-        input_embeds: Optional[torch.Tensor] = None,
+        input_embeds: torch.Tensor | None = None,
         pp_proxy_tensors: object = None,
         omni_prefill_rids: list[str] | None = None,
     ) -> LogitsProcessorOutput:
@@ -1082,7 +1087,7 @@ class MingTTSSGLangModel(nn.Module):
             hidden_states=sample_hidden_states,
         )
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> None:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         params_dict = dict(self.named_parameters())
         report = MingTTSWeightReport(
             loaded={OWNER_AR_MODEL: 0, OWNER_TTS_HEADS: 0},

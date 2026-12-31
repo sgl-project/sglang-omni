@@ -6,8 +6,9 @@ import logging
 import queue as _queue_mod
 import threading
 import time
+import typing
 from dataclasses import asdict, dataclass
-from typing import Generic, cast
+from typing import Generic
 
 import torch
 from typing_extensions import TypeVar
@@ -73,7 +74,8 @@ class KeyedReferenceEncodeHook(
     artifact_kind: str
 
     def normalize_input(self, raw_input: RawInputT) -> InputT:
-        return cast(InputT, raw_input)
+        # note (0xtoward): Default identity fallback keeps RawInputT == InputT hooks working.
+        return typing.cast(InputT, raw_input)  # noqa: TID251
 
     def input_key(self, item: InputT) -> str | None:
         raise NotImplementedError
@@ -165,11 +167,20 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
         self._hook = hook  # noqa: leading-underscore
-        self.cache = StageOutputCache(max_size=max_items, max_bytes=max_bytes)
         self.timeout_s = float(timeout_s)
         self.log_prefix = log_prefix
         self.lock = threading.Lock()
         self.inflight: dict[str, concurrent.futures.Future[StoredT]] = {}
+        self.active_uncacheable_encodes: int = 0
+        self.pending_batch_encodes: set[concurrent.futures.Future[ArtifactT]] = set()
+        self.batch_queue_closed: bool = False
+        self.cache = StageOutputCache(
+            max_size=max_items,
+            max_bytes=max_bytes,
+            name="reference_encodings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
+        )
         self.hits = 0
         self.misses = 0
         self.merged = 0
@@ -203,6 +214,15 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
     def batching_enabled(self) -> bool:
         return self.batching
 
+    def can_clear_cache(self) -> bool:
+        """Allow a flush only after callers and their queued encodes have settled."""
+        with self.lock:
+            return not (
+                self.inflight
+                or self.active_uncacheable_encodes
+                or self.pending_batch_encodes
+            )
+
     def close(self) -> None:
         if self.batch_queue is not None:
             self.batch_queue.put(None)
@@ -219,13 +239,32 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         else:
             pass
 
+    def enqueue_reference(
+        self, reference: InputT
+    ) -> concurrent.futures.Future[ArtifactT]:
+        """Queue a reference under the service lock. Its worker may outlive the caller."""
+        assert self.batch_queue is not None
+        if self.batch_queue_closed:
+            raise RuntimeError("reference encode service is shutting down")
+        else:
+            pass
+        future: concurrent.futures.Future[ArtifactT] = concurrent.futures.Future()
+        self.pending_batch_encodes.add(future)
+        future.add_done_callback(self.finish_batch_encode)
+        self.batch_queue.put((reference, future))
+        return future
+
+    def finish_batch_encode(self, future: concurrent.futures.Future[ArtifactT]) -> None:
+        with self.lock:
+            self.pending_batch_encodes.remove(future)
+
     def encode_leader(self, item: InputT) -> ArtifactT:
         if self.batch_queue is None:
             return self._hook.encode_one(item)  # noqa: leading-underscore
         else:
             pass
-        future: concurrent.futures.Future[ArtifactT] = concurrent.futures.Future()
-        self.batch_queue.put((item, future))
+        with self.lock:
+            future = self.enqueue_reference(item)
         return future.result(timeout=self.timeout_s)
 
     def drain_batch(
@@ -267,29 +306,35 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 logger.exception("reference encode batch worker: drain failed")
                 continue
             if batch:
-                try:
-                    results: list[ArtifactT | BaseException] = self.encode_batch(
-                        [item for item, _ in batch]
-                    )
-                except BaseException as exc:
-                    logger.exception("reference encode batch worker: encode failed")
-                    results = [exc] * len(batch)
-                for (_, future), outcome in zip(batch, results):
-                    if future.cancelled():
-                        continue
-                    else:
-                        pass
-                    if isinstance(outcome, BaseException):
-                        future.set_exception(fresh_exception(outcome))
-                    else:
-                        future.set_result(cast(ArtifactT, outcome))
+                self.complete_batch(batch)
+                # note (shichangs): the next drain can block indefinitely while the futures still own the raw artifacts.
+                del batch
             else:
                 pass
             if stopping:
+                # note (shichangs): A future queued after the final drain would keep the cache busy forever.
+                with self.lock:
+                    self.batch_queue_closed = True
                 self.drain_pending_on_shutdown()
                 return
             else:
                 pass
+
+    def complete_batch(
+        self, batch: list[tuple[InputT, concurrent.futures.Future[ArtifactT]]]
+    ) -> None:
+        try:
+            results = self.encode_batch([item for item, _ in batch])
+        except BaseException as exc:
+            logger.exception("reference encode batch worker: encode failed")
+            results = [fresh_exception(exc) for _ in batch]
+        for (_, future), outcome in zip(batch, results):
+            if future.cancelled():
+                continue
+            elif isinstance(outcome, BaseException):
+                future.set_exception(outcome)
+            else:
+                future.set_result(outcome)
 
     def drain_pending_on_shutdown(self) -> None:
         """Fail queued waiters instead of leaving them to time out."""
@@ -338,7 +383,8 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
             try:
                 results.append(self._hook.encode_one(item))  # noqa: leading-underscore
             except Exception as exc:
-                results.append(exc)
+                # note (shichangs): The retry traceback points back to this frame and its successful results.
+                results.append(fresh_exception(exc))
         return results
 
     def get_or_encode(
@@ -349,6 +395,7 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
         if key is None:
             with self.lock:
                 self.uncacheable += 1
+                self.active_uncacheable_encodes += 1
             try:
                 return self.encode_leader(item)
             except BaseException as exc:
@@ -356,6 +403,9 @@ class ReferenceEncodeService(Generic[InputT, ArtifactT, StoredT, RawInputT]):
                 with self.lock:
                     self.failed += 1
                 raise
+            finally:
+                with self.lock:
+                    self.active_uncacheable_encodes -= 1
         else:
             pass
         cache_key = key.to_string()

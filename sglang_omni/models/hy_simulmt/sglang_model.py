@@ -7,16 +7,22 @@ import torch
 from sglang.srt.configs.qwen3_omni import Qwen3OmniMoeAudioEncoderConfig
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.vocab_parallel_embedding import VocabParallelEmbedding
+from sglang.srt.layers.vocab_parallel_embedding import (
+    ParallelLMHead,
+    VocabParallelEmbedding,
+)
 from sglang.srt.managers.mm_utils import prepare_mm_inputs
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.hunyuan_v3 import HYV3ForCausalLM
 from sglang.srt.models.qwen3_omni_moe import Qwen3OmniMoeAudioEncoder
+from sglang.srt.multimodal.modality import Modality
 from torch import nn
 from torch.nn import functional as F
 from transformers import HYV3Config
+
+from sglang_omni.platforms import current_platform
 
 
 class FrameStackAdapter(nn.Module):
@@ -81,6 +87,16 @@ class HYV3SpeechForCausalLM(HYV3ForCausalLM):
         else:
             pass
         super().__init__(config, quant_config, prefix)
+        if current_platform.is_cpu():
+            # note (siju-samuel): SGLang packs a BF16 head for AMX, which this checkpoint's FP32 logits path then reads as a plain matrix.
+            self.lm_head = ParallelLMHead(
+                config.vocab_size,
+                config.hidden_size,
+                params_dtype=torch.float32,
+                prefix=f"{prefix}.lm_head",
+            )
+        else:
+            pass
         self.audio_tower = HySimulMTAudioTower(config)
 
     def get_input_embeddings(self) -> VocabParallelEmbedding:

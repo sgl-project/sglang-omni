@@ -1,13 +1,15 @@
 package main
 
 // The sidebar's pages (shell.go): their groups, paths, titles, icons and
-// badges, the ⌘1–⌘6 shortcuts and the paths that moved.
+// badges, the ⌘1–⌘5 shortcuts and the paths that moved.
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 // navPage is a page of the sidebar.
@@ -30,18 +32,19 @@ var navGroups = []navGroup{
 		{"/history", "History", historyIcon},
 	}},
 	{"Features", []navPage{
+		{"/notes", "Notes", notesIcon},
 		{"/transcribe", "Transcribe", transcribeIcon},
 		{"/translate", "Translate", translateIcon},
 		{"/rewrite", "Rewrite", rewriteIcon},
-		{"/notes", "Notes", notesIcon},
 		{"/meetings", "Meetings", meetingIcon},
-		{"/app-enhancement", "App enhancement", appEnhancementIcon},
+		{tasksPath, "Vocode", tasksIcon},
+		{sglivePath, "SGLive", sgliveIcon},
 	}},
 	{"Resources", []navPage{
 		{"/dictionary", "Dictionary", dictionaryIcon},
 		{"/snippets", "Snippets", snippetsIcon},
 	}},
-	{"System", []navPage{
+	{"System", []navPage{ // not in the sidebar: About's and the footer's
 		{"/logs", "Logs", logsIcon},
 		{settingsPath, "Settings", settingsIcon}, // the dialog over the page, not a page of the router
 	}},
@@ -51,28 +54,70 @@ var navGroups = []navGroup{
 // last.
 const settingsPath = "/settings"
 
-// shortcutPages are the pages ⌘1…⌘6 open, in that order.
-var shortcutPages = []string{"/home", "/history", "/transcribe", "/translate", "/rewrite", "/app-enhancement"}
+// shortcutPages are the pages ⌘1…⌘5 open, in that order.
+var shortcutPages = []string{"/home", "/history", "/notes", "/meetings", "/dictionary"}
 
 // pageHidden reports whether path is the page of a feature the user hid
 // (settings.Features.Hidden, whose ids are the pages' paths).
-func (a *app) pageHidden(path string) bool {
-	return a.prefs.Features.IsHidden(strings.TrimPrefix(path, "/"))
+func (a *app) pageHidden(path string) bool { return pageHiddenIn(a.prefs.Features, path) }
+
+func pageHiddenIn(features settings.Features, path string) bool {
+	if path == sglivePath { // its section of the settings shows also while it is off
+		return !features.SGLive.On || !sgliveShipped()
+	}
+	return features.IsHidden(strings.TrimPrefix(path, "/"))
 }
 
-// pages are every page of the sidebar, in its order: the router's pages,
-// so not Settings, whose item opens its dialog.
+func sidebarOptional(path string) bool {
+	switch path {
+	case "/notes", "/transcribe", "/translate", "/rewrite", "/meetings", tasksPath, sglivePath, "/dictionary", "/snippets":
+		return true
+	}
+	return false
+}
+
+// Settings and its section links open over the page, not as a router page.
 var pages = func() []navPage {
 	var out []navPage
 	for _, g := range navGroups {
 		for _, p := range g.pages {
-			if p.path != settingsPath {
+			if p.path != settingsPath && movedPaths[p.path] == "" {
 				out = append(out, p)
 			}
 		}
 	}
 	return out
 }()
+
+// topLevel reports whether path is a page the sidebar goes to, which has no way back in its top bar.
+func topLevel(path string) bool {
+	return path != "/logs" && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == path })
+}
+
+// featurePageSection is the Settings section whose content belongs to a
+// feature's ordinary top-level page. Old /settings/... links are aliases.
+func featurePageSection(path string) (string, bool) {
+	switch path {
+	case "/transcribe":
+		return "transcribe", true
+	case "/translate":
+		return "translate", true
+	case "/rewrite":
+		return "rewrite", true
+	}
+	return "", false
+}
+
+// meetingPath is the page of a meeting, and meetingOf the meeting of a page, "" for the others.
+func meetingPath(id string) string { return "/meetings/" + id }
+
+func meetingOf(path string) string {
+	id, ok := strings.CutPrefix(path, "/meetings/")
+	if !ok {
+		return ""
+	}
+	return id
+}
 
 // pageKeys is the shortcut of a page ("⌘1"), "" when it has none.
 func pageKeys(path string) string {
@@ -89,7 +134,7 @@ func groupTitleFor(translator *i18n.Translator, id string) string {
 	case "Features":
 		return translator.T("Features")
 	case "Resources":
-		return translator.T("Resources")
+		return translator.T("Across features")
 	case "System":
 		return translator.T("System")
 	}
@@ -102,6 +147,12 @@ func (a *app) navBadge(path string) string {
 	if path == "/dictionary" && len(a.suggestions) > 0 {
 		return itoa(len(a.suggestions))
 	}
+	if path == sglivePath {
+		return a.sgliveBadge()
+	}
+	if n := a.tasksAsking(); path == tasksPath && n > 0 {
+		return itoa(n)
+	}
 	return ""
 }
 
@@ -112,6 +163,8 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 	switch path {
 	case "/home":
 		return translator.T("Home")
+	case sglivePath:
+		return "SGLive"
 	case "/history":
 		return translator.T("History")
 	case "/transcribe":
@@ -122,10 +175,10 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 		return translator.T("Rewrite")
 	case "/notes":
 		return translator.T("Notes")
+	case tasksPath:
+		return translator.T("Vocode")
 	case "/meetings":
 		return translator.T("Meetings")
-	case "/app-enhancement":
-		return translator.T("App enhancement")
 	case modelsPath:
 		return translator.T("Speech models")
 	case remotePath:
@@ -145,14 +198,25 @@ func pageTitleFor(translator *i18n.Translator, path string) string {
 // movedPaths are pages that moved, and where they are now: links,
 // notifications and old settings may still name them.
 var movedPaths = map[string]string{
-	"/permissions":     "/settings/permissions", // a page of the sidebar until 10-2026
-	"/models":          modelsPath,
-	"/models/network":  networkPath,
-	"/language-models": remotePath,
-	// Settings sections in 2.1.4 (#4478), pages of the sidebar again.
+	"/permissions":             "/settings/permissions", // a page of the sidebar until 10-2026
+	"/models":                  modelsPath,
+	"/models/network":          "/settings/storage",
+	"/settings/models/network": "/settings/storage",
+	"/settings/notes":          "/settings/shortcuts",
+	"/language-models":         remotePath,
+	// Feature Settings links resolve to the one top-level page per feature.
 	"/settings/transcribe": "/transcribe",
 	"/settings/translate":  "/translate",
 	"/settings/rewrite":    "/rewrite",
+	// Lab and its pages, sections of Settings since 12-2026.
+	"/lab":             "/settings/how-it-works",
+	"/lab-transcribe":  "/transcribe",
+	"/lab-translate":   "/translate",
+	"/lab-rewrite":     "/rewrite",
+	"/lab-meetings":    "/settings/meetings",
+	"/lab-tasks":       tasksSettingsPath,
+	"/lab-experiments": "/settings/experiments",
+	"/app-enhancement": appRulesPath,
 	// Overlay style, a settings section until wall 181, is part of Appearance.
 	"/settings/overlay": "/settings/appearance",
 }
@@ -165,12 +229,14 @@ var (
 	translateIcon      = icons.Global
 	rewriteIcon        = icons.PenNewRound
 	appEnhancementIcon = icons.Target
-	modelsIcon         = icons.Soundwave
+	modelsIcon         = icons.Widget2
 	remoteIcon         = icons.Cloud
 	dictionaryIcon     = icons.NotebookBookmark
 	snippetsIcon       = icons.TextSquare
 	notesIcon          = icons.Notes
+	tasksIcon          = icons.Command
 	meetingIcon        = icons.Dialog
+	sgliveIcon         = icons.Soundwave
 	permissionsIcon    = icons.ShieldKeyhole
 	logsIcon           = icons.ClipboardList
 	settingsIcon       = icons.Settings

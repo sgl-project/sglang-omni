@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import runpy
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.sampling.logit_bias import LogitBiasRows
 
 import sglang_omni.preprocessing.transcription as transcription
+from sglang_omni.model_runner import base as model_runner_base
+from sglang_omni.models.whisper_asr import engine_builder
 from sglang_omni.models.whisper_asr import request_builders as whisper_request_builders
+from sglang_omni.models.whisper_asr.model_runner import WhisperModelRunner
 from sglang_omni.models.whisper_asr.request_builders import (
     build_prev_context_tokens,
     decoder_token_budgets,
@@ -22,13 +30,30 @@ from sglang_omni.models.whisper_asr.start_of_transcript import (
     StartOfTranscriptPrompt,
     WhisperStartOfTranscript,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
-from sglang_omni.scheduling.types import BeamHypothesis
+from sglang_omni.scheduling.types import BeamHypothesis, DeferredResult
 from sglang_omni.serve.openai_errors import generation_error_status_code
 
 SOT_PREV = 50361
 PREFIX = [50258, 50259, 50359, 50363]
 ENCODER_TOKEN_COUNT = 4
+
+
+def test_partial_whisper_install_disables_only_alignment(monkeypatch) -> None:
+    alignment = "sglang_omni.models.whisper_asr.word_timestamps"
+    monkeypatch.delitem(sys.modules, alignment, raising=False)
+    monkeypatch.setitem(sys.modules, "whisper.timing", None)
+    isolated = runpy.run_path(engine_builder.__file__)
+    assert isolated["prepare_beam_alignment"] is None
+
+
+def test_broken_omni_alignment_import_remains_visible(monkeypatch) -> None:
+    alignment = "sglang_omni.models.whisper_asr.word_timestamps"
+    monkeypatch.setitem(sys.modules, alignment, None)
+    with pytest.raises(ModuleNotFoundError) as error:
+        runpy.run_path(engine_builder.__file__)
+    assert error.value.name == alignment
 
 
 def generation_config() -> SimpleNamespace:
@@ -76,7 +101,9 @@ class FakeTokenizer:
 
 
 def make_request_builder(
-    tokenizer: FakeTokenizer | None = None, speculative_num_steps: int = 0
+    tokenizer: FakeTokenizer | None = None,
+    speculative_num_steps: int = 0,
+    config: SimpleNamespace | None = None,
 ):
     fake_processor = SimpleNamespace(
         feature_extractor=lambda audio, *, sampling_rate, return_tensors: (
@@ -86,7 +113,7 @@ def make_request_builder(
     request_builder, _ = make_whisper_scheduler_adapters(
         processor=fake_processor,
         tokenizer=tokenizer if tokenizer is not None else FakeTokenizer(),
-        generation_config=generation_config(),
+        generation_config=config if config is not None else generation_config(),
         encoder_token_count=ENCODER_TOKEN_COUNT,
         max_new_tokens=32,
         speculative_num_steps=speculative_num_steps,
@@ -236,6 +263,52 @@ def test_speculative_request_keeps_sampling_and_segment_timestamps(
     assert data.req.sampling_params.temperature == 0.7
     assert data.req.sampling_params.custom_params["segment_timestamps"] is True
     assert data.req.custom_logit_processor is not None
+
+
+def test_only_a_speculative_request_carries_the_suppressed_tokens(monkeypatch) -> None:
+    """A draft round reads suppressed tokens from the request alone, and would transcribe them without this bias."""
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    config = generation_config()
+    config.suppress_tokens = [7, 9]
+
+    plain = make_request_builder(config=config)(make_payload())
+    speculative = make_request_builder(speculative_num_steps=7, config=config)(
+        make_payload()
+    )
+
+    assert plain.req.sampling_params.logit_bias is None
+    assert speculative.req.sampling_params.logit_bias == {"7": -1.0e9, "9": -1.0e9}
+
+
+def test_the_batch_mask_picks_the_tokens_the_request_bias_picked(monkeypatch) -> None:
+    """A suppressed token that outscores the rest would be sampled if the mask missed a row or a column."""
+    monkeypatch.setattr(model_runner_base, "current_platform", CPUOmniPlatform())
+    num_requests, vocab_size = 16, 64
+    suppress_index = torch.tensor([1, 2, 7, 40, 63])
+    logits = torch.randn(
+        num_requests, vocab_size, generator=torch.Generator().manual_seed(0)
+    )
+    logits[:, suppress_index] += 10.0
+    biased = logits.clone()
+    LogitBiasRows(
+        rows=torch.arange(num_requests).repeat_interleave(len(suppress_index)),
+        token_ids=suppress_index.repeat(num_requests),
+        values=torch.full((num_requests * len(suppress_index),), -1.0e9),
+    ).apply(biased, 1)
+    runner = WhisperModelRunner(
+        SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None)),
+        None,
+        suppress_index=suppress_index,
+    )
+
+    runner.process_sampling_logits(LogitsProcessorOutput(next_token_logits=logits), [])
+
+    assert torch.equal(logits.argmax(dim=-1), biased.argmax(dim=-1))
+    assert torch.equal(logits.softmax(dim=-1), biased.softmax(dim=-1))
 
 
 def test_decoder_budget_invariant_exhaustive() -> None:
@@ -596,6 +669,23 @@ def test_request_builder_pre_lm_cache_hit_skips_mel(monkeypatch) -> None:
             r"repetition_penalty must be in \(0, 2\], got 'high'",
         ),
         ({"beam_width": 5, "stream": True}, "final transcripts only"),
+        (
+            {"return_word_timestamps": "false"},
+            "return_word_timestamps must be a boolean",
+        ),
+        ({"return_word_timestamps": True}, "return_word_timestamps requires a beam"),
+        (
+            {"beam_width": 2, "return_word_timestamps": True},
+            "requires enable_pre_lm_encoder",
+        ),
+        (
+            {
+                "beam_width": 2,
+                "segment_timestamps": True,
+                "return_word_timestamps": True,
+            },
+            "without segment timestamps",
+        ),
     ],
 )
 def test_request_builder_rejects_beam_options_it_cannot_honor(
@@ -724,6 +814,138 @@ def test_beam_request_carries_whisper_rules_for_its_beams(monkeypatch) -> None:
     assert rules.begin_suppress_token_ids == [220, FakeTokenizer.eos_token_id]
     assert rules.timestamp_params["timestamp_begin_id"] == 50364
     assert rules.timestamp_params["max_initial_timestamp_index"] == 50
+
+
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize(
+    ("prompt", "previous_context"), [("", []), ("hi", [SOT_PREV, 1000, 1001])]
+)
+def test_only_opted_in_beams_retain_the_encoder_output_for_alignment(
+    monkeypatch: pytest.MonkeyPatch,
+    cached: bool,
+    prompt: str,
+    previous_context: list[int],
+) -> None:
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    encoder = torch.randn(ENCODER_TOKEN_COUNT, 2)
+    config = generation_config()
+    config.alignment_heads = [[0, 1]]
+    service = Mock()
+    service.lookup_cached_embedding.return_value = encoder if cached else None
+    service.encode_item.side_effect = lambda item: setattr(
+        item, "precomputed_embeddings", encoder
+    )
+    service.attach_embedding.side_effect = lambda item, value: setattr(
+        item, "precomputed_embeddings", value
+    )
+    processor = Mock()
+    processor.feature_extractor.return_value.input_features = torch.zeros(
+        (1, 128, 3000)
+    )
+    model = Mock()
+    model.config.median_filter_width = 7
+    model.model.decoder.layers = [
+        SimpleNamespace(encoder_attn=SimpleNamespace(num_heads=2))
+    ]
+    builder = SimpleNamespace(
+        processor=processor,
+        tokenizer=FakeTokenizer(),
+        generation_config=config,
+        encoder_token_count=ENCODER_TOKEN_COUNT,
+        max_new_tokens=32,
+        decoder_context_len=448,
+        audio_encoder_service=service,
+        speculative_num_steps=0,
+        start_of_transcript=None,
+    )
+    align = Mock()
+    monkeypatch.setattr(engine_builder, "prepare_beam_alignment", align)
+    build_request, adapt = engine_builder.WhisperASREngineBuilder.make_adapters(
+        builder, model
+    )
+    for requested in (False, True):
+        data = build_request(
+            make_payload(
+                {"beam_width": 2, "return_word_timestamps": requested, "prompt": prompt}
+            )
+        )
+        data.output_ids = [1, 2]
+        data.beam_hypotheses = [
+            BeamHypothesis(
+                token_ids=[1, 2],
+                token_logprobs=[-0.1, -0.3],
+                cumulative_logprob=-0.4,
+                score=-0.2,
+                finish_reason="stop",
+            ),
+            BeamHypothesis(
+                token_ids=[2],
+                token_logprobs=[-0.5],
+                cumulative_logprob=-0.5,
+                score=-0.5,
+                finish_reason="stop",
+            ),
+        ]
+        adapted = adapt(data)
+        if requested:
+            assert data.alignment_encoder_states is encoder
+            assert isinstance(adapted, DeferredResult)
+            align.assert_not_called()
+            assert (
+                adapted.buffer_bytes == 5 * ENCODER_TOKEN_COUNT * torch.float32.itemsize
+            )
+            prepared = adapted.prepare()
+            assert prepared.finish is align.return_value.finish
+            assert prepared.wait_for_copy is align.return_value.wait_for_copy
+            result = align.call_args.kwargs["result"].data["n_best"]
+            assert all("words" not in entry for entry in result)
+            assert [entry["score"] for entry in result] == [-0.2, -0.5]
+            assert align.call_args.kwargs["encoder_states"] is encoder
+            assert (
+                align.call_args.kwargs["prompt_token_ids"] == previous_context + PREFIX
+            )
+            assert align.call_args.kwargs["start_of_transcript_position"] == len(
+                previous_context
+            )
+            align.assert_called_once()
+        else:
+            assert data.alignment_encoder_states is None
+            assert all("words" not in entry for entry in adapted.data["n_best"])
+            align.assert_not_called()
+
+    with monkeypatch.context() as missing_dependency:
+        missing_dependency.setattr(engine_builder, "prepare_beam_alignment", None)
+        without_whisper, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
+            builder, model
+        )
+        plain = without_whisper(make_payload({"beam_width": 2}))
+        assert plain.alignment_encoder_states is None
+        with pytest.raises(ValueError, match="openai-whisper"):
+            without_whisper(
+                make_payload({"beam_width": 2, "return_word_timestamps": True})
+            )
+
+    for invalid in (
+        None,
+        [],
+        [[1, 0]],
+        [[0, 2]],
+        [[-1, 0]],
+        [[0, -1]],
+        [[0]],
+        [[0, 1], [1, 1]],
+    ):
+        config.alignment_heads = invalid
+        unsupported, _ = engine_builder.WhisperASREngineBuilder.make_adapters(
+            builder, model
+        )
+        with pytest.raises(ValueError, match="checkpoint with alignment heads"):
+            unsupported(make_payload({"beam_width": 2, "return_word_timestamps": True}))
+    assert service.encode_item.call_count == (0 if cached else 3)
 
 
 def test_result_adapter_returns_the_n_best_in_score_order() -> None:

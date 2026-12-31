@@ -10,17 +10,17 @@
       {
         "id": "go/models",
         "group": "Settings",
-        "title": "Speech models"
+        "title": "Models"
       },
       {
         "id": "go/language-models",
         "group": "Settings",
-        "title": "Language models"
+        "title": "LLM"
       },
       {
-        "id": "llm-debug",
-        "group": "View",
-        "title": "Language model debug"
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Vocode"
       }
     ]
   }

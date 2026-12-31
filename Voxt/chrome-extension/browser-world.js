@@ -1,0 +1,1 @@
+../internal/harness/plugin/browser-world.js

@@ -95,6 +95,39 @@ func TestSummaryFallsBackToWindows(t *testing.T) {
 	}
 }
 
+// TestSummaryHalvesAWindowTheModelRefuses: a model with a small context
+// (a local server set to 4k) refuses a window of the usual size too, and
+// an hour's meeting was left without its summary.
+func TestSummaryHalvesAWindowTheModelRefuses(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		m, repo, chat := summaryFixture(t, 9)
+		m.cfg.LLMIsLocal = func(string) bool { return local }
+		chat.fail = func(q string) bool { return strings.Count(q, " word word word") > 1 } // room for one line
+		ctx := context.Background()
+		if err := m.GenerateMeetingSummary(ctx, "m"); err != nil {
+			t.Fatalf("local %v: %v", local, err)
+		}
+		if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "summary") {
+			t.Errorf("local %v, no summary: %q", local, mt.Summary)
+		}
+	}
+}
+
+// TestManualCorrectionStillSummarizes: correcting a stored meeting from its
+// page skipped the summary when a batch of the correction failed, and the
+// meeting kept its transcript with no summary.
+func TestManualCorrectionStillSummarizes(t *testing.T) {
+	m, repo, chat := summaryFixture(t, 3)
+	chat.fail = func(q string) bool { return strings.Contains(q, `{"i":`) }
+	ctx := context.Background()
+	if err := m.CorrectAndSummarize(ctx, "m"); err == nil {
+		t.Error("the failed correction was not reported")
+	}
+	if mt, _, _ := repo.Meeting(ctx, "m"); !strings.Contains(mt.Summary, "summary") {
+		t.Errorf("no summary after a failed correction: %q", mt.Summary)
+	}
+}
+
 // TestSummaryLocalModelGoesByWindows: a model served on this Mac may cut a
 // long prompt short without an error, so it gets the meeting window by
 // window from the first request on.

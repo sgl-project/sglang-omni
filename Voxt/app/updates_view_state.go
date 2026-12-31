@@ -117,7 +117,7 @@ func releaseErrTextFor(translator *i18n.Translator, err error) string {
 	case errors.Is(err, errRateLimited):
 		return translator.T("GitHub limits how often Voxt can check. Try again in an hour.")
 	case errors.As(err, &netError) && netError.Timeout(), errors.Is(err, context.DeadlineExceeded):
-		return translator.T("GitHub did not answer in time. Check your connection, or the proxy in Speech models → Network.")
+		return translator.T("GitHub did not answer in time. Check your connection, or the proxy in Settings › History and storage.")
 	}
 	return translator.T("Voxt could not read the list of releases on GitHub: %v", err)
 }
@@ -135,15 +135,11 @@ type sidebarUpdateViewState struct {
 
 func buildSidebarUpdateViewState(translator *i18n.Translator, bundleUpdated bool, installedVersion, availableVersion string) *sidebarUpdateViewState {
 	if bundleUpdated {
-		tip := translator.T("Restart Voxt to finish updating.")
-		if installedVersion != "" {
-			tip = translator.T("Voxt %s is ready. Restart to finish updating.", installedVersion)
-		}
 		return &sidebarUpdateViewState{
 			Ready:   true,
 			Version: installedVersion,
 			Label:   translator.T("Restart to update"),
-			Tooltip: tip,
+			Tooltip: translator.T("Restart to finish updating"),
 		}
 	}
 	if availableVersion == "" {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from array import array
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -141,7 +142,7 @@ def make_thinker_scheduler_adapters(
     """Build StagePayload <-> SGLang request adapters."""
 
     def request_builder(payload: StagePayload) -> "SGLangARRequestData":
-        from sglang.srt.managers.schedule_batch import Req
+        from sglang.srt.managers.req import Req
 
         from sglang_omni.models.ming_omni.io import MingOmniPipelineState
         from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
@@ -209,7 +210,7 @@ def make_thinker_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids_list,
+            origin_input_ids=array("q", input_ids_list),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             eos_token_ids=eos_token_ids,
@@ -338,12 +339,9 @@ def make_text_stream_output_builder(
     (MingStreamingDetokenizeScheduler) does incremental detokenization and
     emits text deltas to the Coordinator.
     """
-    import torch
-
     from sglang_omni.models.ming_omni.components.streaming_detokenizer import (
         text_output_requested,
     )
-    from sglang_omni.scheduling.message import OutgoingMessage
 
     def _build_stream_output(
         request_id: str,
@@ -408,9 +406,6 @@ def make_thinker_stream_output_builder(
     Incomplete UTF-8 sequences (\\ufffd in the decoded result) are buffered
     until the next token completes them.
     """
-    import torch
-
-    from sglang_omni.scheduling.message import OutgoingMessage
 
     def _build_stream_output(
         request_id: str,
@@ -502,8 +497,6 @@ def make_thinker_stream_output_builder(
 
 
 def torch_long() -> torch.dtype:
-    import torch
-
     return torch.long
 
 

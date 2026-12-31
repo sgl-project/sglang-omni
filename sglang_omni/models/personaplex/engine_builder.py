@@ -15,6 +15,7 @@ import torch
 from sentencepiece import SentencePieceProcessor
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 
 from sglang_omni.model_runner.model_worker import ModelWorker
 from sglang_omni.models.personaplex.architecture import MOSHI_WEIGHTS_NAME, TEXT_CARD
@@ -46,6 +47,7 @@ from sglang_omni.scheduling.engine_factory import (
 )
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.sglang_backend.request_data import SGLangARRequestData
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,9 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             # note (wilsonzheng0327): The decode step reads its row from fusion_buffer
             # and leaves its hidden state in hidden_out, so SGLang can replay it.
             # Other platforms keep the eager path they were validated on.
-            "disable_cuda_graph": not current_platform.is_cuda(),
+            "disable_cuda_graph": not (
+                current_platform.is_cuda() or current_platform.is_xpu()
+            ),
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
             "enable_torch_compile": False,
@@ -126,6 +130,18 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             # Note (wilsonzheng0327): Seeded top-k sampling needs the torch sampler.
             "sampling_backend": "pytorch",
         }
+
+    def adjust_overrides(self, overrides: dict[str, object]) -> None:
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
 
     def customize_server_args(self, server_args: ServerArgs) -> None:
         config = resolved_view(server_args)
@@ -155,6 +171,18 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
                 "identify the voice, so a radix hit would reuse another voice's "
                 "prompt KV"
             )
+        elif not current_platform.is_cpu():
+            return
+        elif not cpu_has_amx_support():
+            raise ValueError(
+                "PersonaPlex on CPU requires an Intel Xeon with AMX: its Depformer "
+                "and INT8 weights run on SGLang's AMX kernels."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "PersonaPlex on CPU requires a bfloat16 LM because SGLang's CPU "
+                "RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
         else:
             pass
 
@@ -180,7 +208,7 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
         runner = PersonaPlexModelRunner(model_worker, output_proc)
         server_args = model_worker.server_args
         if (
-            current_platform.is_cuda()
+            (current_platform.is_cuda() or current_platform.is_xpu())
             and not server_args.disable_cuda_graph
             and self.depformer_cuda_graph_batch_sizes
         ):
@@ -194,6 +222,9 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             runner.depformer_cuda_graph = graph_runner
         else:
             pass
+        runner.replays_session_extend_as_decode = (
+            current_platform.is_xpu() and not server_args.disable_cuda_graph
+        )
         return runner
 
     def make_adapters(self, model: PersonaPlexForCausalLM) -> tuple[

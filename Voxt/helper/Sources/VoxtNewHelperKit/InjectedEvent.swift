@@ -14,6 +14,12 @@ public enum InjectedEvent {
     /// Auralink's mark, for tests and diagnostics only: not ours.
     public static let auralinkMarker: Int64 = 0x4155_5241
 
+    /// SGLive's mark, "SGLive" in ASCII (MARKER in examples/sglive/gateway/desktop/macos_input.py).
+    public static let sgliveMarker: Int64 = 0x5347_4C69_7665
+
+    /// Whether the event is no press of the user: a key of SGLive must not fire a shortcut or stop its own task.
+    public static func skipsShortcuts(_ userData: Int64) -> Bool { isOurs(userData) || userData == sgliveMarker }
+
     /// Whether an event's eventSourceUserData marks it as VoxtNew's own.
     public static func isOurs(_ userData: Int64) -> Bool { userData == marker }
 }

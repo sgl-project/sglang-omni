@@ -48,6 +48,7 @@ func (a *app) askDeleteModel(id string) {
 // it go (local.Library.Delete), and says what happened when the files
 // stayed.
 func (a *app) deleteModel(id string, scope fammodels.Scope) {
+	a.dropMeetingANE(id)
 	del := a.models.Delete
 	if a.localLib != nil {
 		del = a.localLib.Delete

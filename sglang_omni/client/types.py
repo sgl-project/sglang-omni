@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, TypedDict
 
-from sglang_omni.scheduling.types import SpecTokensDetailsDict
+from sglang_omni.sampling.seed import validate_request_seed
+from sglang_omni.scheduling.types import SpecTokensDetailsDict, TranscriptWord
 
 
 class TokenUsageDict(TypedDict):
@@ -55,6 +56,7 @@ class TranscriptHypothesis:
     finish_reason: str
     token_ids: list[int] = field(default_factory=list)
     token_logprobs: list[float] = field(default_factory=list)
+    words: list[TranscriptWord] | None = None
 
 
 DiarizationOperation = Literal["open", "append", "finish", "close", "reset"]
@@ -134,6 +136,11 @@ class SamplingParams:
     max_new_tokens: int | None = None
     # note (zheyuan-lin): last, so a positional caller keeps the slots it already had.
     presence_penalty: float | None = None
+    beam_width: int | None = None
+    beam_search_diversity_rate: float | None = None
+    beam_search_diversity_mode: str | None = None
+    beam_search_length_penalty: float | None = None
+    beam_search_early_stopping: bool | str | None = None
 
     def to_dict(self) -> dict[str, object]:
         # note (ratish): a field the caller left unset stays out, so the stage
@@ -145,9 +152,14 @@ class SamplingParams:
             "min_p": self.min_p,
             "epsilon_cutoff": self.epsilon_cutoff,
             "repetition_penalty": self.repetition_penalty,
-            "seed": self.seed,
+            "seed": validate_request_seed(self.seed),
             "max_new_tokens": self.max_new_tokens,
             "presence_penalty": self.presence_penalty,
+            "beam_width": self.beam_width,
+            "beam_search_diversity_rate": self.beam_search_diversity_rate,
+            "beam_search_diversity_mode": self.beam_search_diversity_mode,
+            "beam_search_length_penalty": self.beam_search_length_penalty,
+            "beam_search_early_stopping": self.beam_search_early_stopping,
         }
         return {
             **{name: value for name, value in values.items() if value is not None},
@@ -216,6 +228,8 @@ class GenerateChunk:
     logprobs: list[float] | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    # OpenAI-style per-token entries (token, token_id, logprob, top_logprobs) of a model that reports them in its result.
+    text_logprobs: list[dict[str, object]] | None = None
     finish_reason: str | None = None
     # note (Yucheng Hu): None preserves typed producers; empty marks a synthetic terminal reason.
     model_finish_reason: str | None = None
@@ -383,6 +397,7 @@ class CompletionResult:
     usage: UsageInfo | None = None
     output_token_logprobs: list[list[float | int]] | None = None
     omni_rollout: dict[str, object] | None = None
+    text_logprobs: list[dict[str, object]] | None = None
     weight_version: str | None = None
     spec_tokens_details: SpecTokensDetailsDict | None = None
     language: str | None = None

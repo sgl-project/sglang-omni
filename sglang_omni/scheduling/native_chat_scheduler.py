@@ -618,6 +618,16 @@ def native_chat_server_kwargs(
         raise ValueError("The Omni text result requires native text output")
     else:
         pass
+    if kwargs.get("allowed_media_domains") and not kwargs.get(
+        "allowed_local_media_paths"
+    ):
+        raise ValueError(
+            "engine.allowed_media_domains makes the native chat engine refuse the "
+            "media files Omni hands it. Set --allowed-media-domain on the server "
+            "instead."
+        )
+    else:
+        pass
     kwargs.update(
         model_path=model_path,
         base_gpu_id=gpu_id,
@@ -657,14 +667,9 @@ def create_native_chat_scheduler(
     server_args_overrides: dict[str, object] | None = None,
     total_gpu_memory_fraction: float | None = None,
 ) -> NativeChatScheduler:
-    from sglang_omni.utils.device import resolve_concrete_device
+    from sglang_omni.utils.device import resolve_native_device_index
 
-    concrete_device = resolve_concrete_device(device, gpu_id)
-    if concrete_device.index is None:
-        raise ValueError("The native chat stage requires an indexed accelerator")
-    else:
-        pass
-    gpu_id = concrete_device.index
+    gpu_id = resolve_native_device_index(device, gpu_id)
     if multiprocessing.current_process().daemon:
         raise RuntimeError("Native SRT requires allow_child_processes=true")
     else:

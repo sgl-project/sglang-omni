@@ -51,10 +51,11 @@ func (v *VAD) Hold(ctx context.Context) (func(), error) {
 // Speech finds the speech in a recording (/v1/vad/speech_timestamps, with
 // the tuned threshold, minimum speech and silence, and padding).
 func (v *VAD) Speech(ctx context.Context, pcm []byte, rate int) ([]vad.Segment, error) {
-	return v.speechTimed(ctx, 0, pcm, rate)
+	return v.speechTimed(ctx, 0, pcm, rate, *v.spec.VAD)
 }
 
-func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rate int) ([]vad.Segment, error) {
+// speechTimed is Speech with t as the tuning of the request.
+func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rate int, t VADTuning) ([]vad.Segment, error) {
 	if rate != 0 && rate != sampleRate {
 		return nil, fmt.Errorf("omni: the voice activity model takes 16 kHz, not %d Hz", rate)
 	}
@@ -65,7 +66,6 @@ func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rat
 		return nil, err
 	}
 	defer l.release()
-	t := v.spec.VAD
 	started = time.Now()
 	var b bytes.Buffer
 	w := multipart.NewWriter(&b)
@@ -92,7 +92,7 @@ func (v *VAD) speechTimed(ctx context.Context, requestID uint64, pcm []byte, rat
 	started = time.Now()
 	var raw []byte
 	var segs []vad.Segment
-	defer func() { logRequestStage(v.rt, requestID, "vad", "read_parse", started, len(raw), len(segs)) }()
+	defer func() { logRequestStage(v.rt, requestID, "vad", "read_parse", started, len(raw), len(raw)) }()
 	raw, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return nil, asr.NetError(ctx, Provider, err)

@@ -192,7 +192,7 @@ func TestModelsFromTheFamilyLibrary(t *testing.T) {
 	a.familyFound(a.fam.Discover())
 	a.navigate("/settings/storage")
 	frames(tt)
-	if !has(tt, "Model folder") || has(tt, "Shared by all apps that use this model library") {
+	if !has(tt, "Model library") || has(tt, "Shared by all apps that use this model library") {
 		t.Errorf("Storage: %q", firstTexts(tt))
 	}
 }
@@ -204,6 +204,7 @@ func TestModelDeleteShared(t *testing.T) {
 	useModels(t, a, models.ASRFast)
 	claimFor(t, a, audioSmithID, models.ASRFast)
 	a.navigate(modelsPath)
+	a.modelOpen = models.ASRFast
 	frames(tt)
 	if got := modelRowFamilyText(t, a, models.ASRFast); got != "Shared with AudioSmith" {
 		t.Fatalf("Shared with tooltip %q", got)
@@ -256,12 +257,12 @@ func TestModelDeleteShared(t *testing.T) {
 
 func TestModelDeleteCancelShared(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800) // the retired models under every speech model's card
 	seedModels(t, a, models.LLMTranslate)
 	useModels(t, a, models.LLMTranslate)
 	claimFor(t, a, dictaID, models.LLMTranslate)
 	claimFor(t, a, audioSmithID, models.LLMTranslate)
 	a.navigate(modelsPath)
+	a.modelOpen = models.LLMTranslate
 	frames(tt)
 	scrollSettingsToText(tt, uitext.ModelName(models.LLMTranslate))
 	if got := modelRowFamilyText(t, a, models.LLMTranslate); got != "Shared with AudioSmith and Dicta" {
@@ -290,6 +291,7 @@ func TestModelDeleteBusy(t *testing.T) {
 	}
 	defer lock.Release()
 	a.navigate(modelsPath)
+	a.modelOpen = models.ASRFast
 	frames(tt)
 	drain := queuePosts(a)
 	scrollSettingsToText(tt, "Delete Qwen3-ASR 0.6B (4bit)…")
@@ -323,6 +325,7 @@ func TestModelElsewhere(t *testing.T) {
 	}
 	a.models.Refresh()
 	a.navigate(modelsPath)
+	a.modelOpen = models.ASRAccurate
 	frames(tt)
 	if got := modelRowFamilyText(t, a, models.ASRAccurate); got != "Downloading in AudioSmith…" || a.modelStatus[models.ASRAccurate].Elsewhere != audioSmithID {
 		t.Fatalf("elsewhere: %+v, tooltip %q", a.modelStatus[models.ASRAccurate], got)
@@ -379,6 +382,7 @@ func TestModelWaitingFor(t *testing.T) {
 	}
 	defer lock.Release()
 	a.navigate(modelsPath)
+	a.modelOpen = models.LLMTranslate
 	frames(tt)
 	a.downloadModel(models.LLMTranslate)
 	deadline := time.Now().Add(5 * time.Second)
@@ -406,7 +410,7 @@ func TestModelFamilyText(t *testing.T) {
 		{asr, models.Status{DeletedBy: dictaID}, "Deleted in Dicta"},
 		{asr, models.Status{Installed: true, OnDisk: true, DeletedBy: dictaID}, ""},
 		{qwen, models.Status{OnDisk: true, Users: []string{"Dicta"}}, "Installed by Dicta"},
-		{qwen, models.Status{OnDisk: true}, "Already on this Mac"},
+		{qwen, models.Status{OnDisk: true}, i18n.Platform("Already on this Mac", "Already on this PC")},
 		{qwen, models.Status{OnDisk: true, Installed: true, Mine: true, Users: []string{"Dicta"}}, "Shared with Dicta"},
 	} {
 		if got := modelFamilyTextFor(i18n.CurrentTranslator(), c.m, c.st); got != c.want {
@@ -505,6 +509,7 @@ func TestBorrowedModel(t *testing.T) {
 				t.Fatalf("installed by Dicta: %q", tt.Texts())
 			}
 			drain := queuePosts(a)
+			a.modelOpen = tc.id
 			scrollSettingsToText(tt, "Use "+name)
 			clickControl(t, tt, "Use "+name)
 			drain()

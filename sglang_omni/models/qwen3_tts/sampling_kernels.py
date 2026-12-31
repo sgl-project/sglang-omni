@@ -338,18 +338,16 @@ if has_triton_runtime():
         return scores, token_ids
 
     @triton.jit
-    def pack_scaled_scores(
-        logits, temperatures, row, logits_stride_b: tl.constexpr, vocab_offsets
-    ):
-        scores = tl.load(logits + row * logits_stride_b + vocab_offsets).to(tl.float32)
-        temperature = tl.maximum(tl.load(temperatures + row).to(tl.float32), 1e-5)
-        scores = scores / temperature
-
+    def pack_scores(scores, vocab_offsets):
         # Note (Jun Liu): PyTorch's top-k gather chooses lower input indices at
         # its threshold.
         # The packed order is score descending, then index ascending. We unpack
         # the selected FP32 score exactly rather than reloading it from logits.
-        score_bits = scores.to(tl.uint32, bitcast=True)
+        score_bits = tl.where(
+            scores != scores,
+            0x7FC00000,
+            scores.to(tl.uint32, bitcast=True),
+        )
         one_vocab = tl.full(vocab_offsets.shape, 1, tl.uint32)
         high_bit_vocab = one_vocab << 31
         all_ones_vocab = high_bit_vocab | (high_bit_vocab - one_vocab)
@@ -361,6 +359,16 @@ if has_triton_runtime():
         packed = (ordered_score_bits.to(tl.uint64) << 32) | (
             all_ones_vocab - vocab_offsets.to(tl.uint32)
         ).to(tl.uint64)
+        return ordered_score_bits, packed
+
+    @triton.jit
+    def pack_scaled_scores(
+        logits, temperatures, row, logits_stride_b: tl.constexpr, vocab_offsets
+    ):
+        scores = tl.load(logits + row * logits_stride_b + vocab_offsets).to(tl.float32)
+        temperature = tl.maximum(tl.load(temperatures + row).to(tl.float32), 1e-5)
+        scores = scores / temperature
+        ordered_score_bits, packed = pack_scores(scores, vocab_offsets)
         return scores, ordered_score_bits, packed
 
     @triton.jit
@@ -413,19 +421,30 @@ if has_triton_runtime():
         top_ps,
         seeds,
         positions,
+        vocabulary_mass,
         block_k: tl.constexpr,
         has_top_p: tl.constexpr,
     ):
+        """Draw one of the top-k tokens; vocabulary_mass, the sum of exp(score - top score) over the vocabulary, makes top-p a share of the whole distribution, and 0 a share of the top-k."""
         ranks = tl.arange(0, block_k)
-        keep_top_k = ranks < tl.load(top_ks + row)
+        top_k = tl.load(top_ks + row)
+        first_token_id = tl.max(
+            tl.where(ranks == 0, sorted_token_ids.to(tl.int64), 0),
+            axis=0,
+        )
+        keep_top_k = ranks < top_k
         masked_scores = tl.where(keep_top_k, sorted_scores, -float("inf"))
         max_score = tl.max(masked_scores, axis=0)
         probs = tl.exp(masked_scores - max_score)
-        probs = probs / tl.sum(probs, axis=0)
+        top_k_mass = tl.sum(probs, axis=0)
+        probs = probs / top_k_mass
 
         if has_top_p:
             top_p = tl.load(top_ps + row).to(tl.float32)
             active_top_p = (top_p > 0.0) & (top_p < 1.0)
+            top_p = tl.where(
+                vocabulary_mass > 0.0, top_p * vocabulary_mass / top_k_mass, top_p
+            )
             cdf = tl.cumsum(probs, axis=0)
             remove = (cdf - probs >= top_p) & active_top_p
             remove = remove & (ranks != 0)
@@ -452,7 +471,7 @@ if has_triton_runtime():
         max_sampled_score = tl.max(sampled_scores, axis=0)
         candidates = tl.where(sampled_scores == max_sampled_score, ranks, block_k)
         sampled_rank = tl.min(candidates, axis=0)
-        return tl.max(
+        sampled_token_id = tl.max(
             tl.where(
                 ranks == sampled_rank,
                 sorted_token_ids.to(tl.int64),
@@ -460,6 +479,7 @@ if has_triton_runtime():
             ),
             axis=0,
         )
+        return tl.where(top_k <= 1, first_token_id, sampled_token_id)
 
     @triton.jit
     def seeded_top_k_top_p_sample_kernel(
@@ -470,10 +490,24 @@ if has_triton_runtime():
         seeds,
         positions,
         out,
+        out_stride,
+        embedding_weight,
+        gathered,
+        accumulated,
+        projected_weight,
+        projected,
+        embedding_stride,
+        gathered_stride,
+        accumulated_stride,
+        projected_stride,
         logits_stride_b: tl.constexpr,
         max_top_k: tl.constexpr,
         block_k: tl.constexpr,
         has_top_p: tl.constexpr,
+        hidden_size: tl.constexpr,
+        hidden_block: tl.constexpr,
+        projected_size: tl.constexpr,
+        use_gdc: tl.constexpr,
     ):
         row = tl.program_id(0)
         vocab_offsets = tl.arange(0, 2048)
@@ -547,10 +581,34 @@ if has_triton_runtime():
             top_ps,
             seeds,
             positions,
+            0.0,
             block_k,
             has_top_p,
         )
-        tl.store(out + row, token)
+        tl.store(out + row * out_stride, token)
+        if hidden_size > 0:
+            gather_codec_embedding_row_and_add(
+                token,
+                row,
+                tl.arange(0, hidden_block),
+                embedding_weight,
+                gathered,
+                accumulated,
+                projected_weight,
+                projected,
+                embedding_stride,
+                gathered_stride,
+                accumulated_stride,
+                projected_stride,
+                hidden_size,
+                projected_size,
+            )
+        else:
+            pass
+        if use_gdc:
+            gdc_launch_dependents()
+        else:
+            pass
 
     @triton.jit
     def seeded_top_k_chunk_kernel(
@@ -647,6 +705,7 @@ if has_triton_runtime():
             top_ps,
             seeds,
             positions,
+            0.0,
             block_k,
             has_top_p,
         )
@@ -677,6 +736,148 @@ if has_triton_runtime():
         else:
             pass
 
+    @triton.jit
+    def semantic_frame_sample_kernel(
+        logits,
+        pool_rows,
+        generated_codes,
+        silence_codes,
+        temperatures,
+        top_ps,
+        repetition_penalties,
+        positions,
+        minimum_eos_positions,
+        silence_end_positions,
+        top_ks,
+        seeds,
+        subtalker_temperatures,
+        subtalker_top_ps,
+        subtalker_top_ks,
+        subtalker_seeds,
+        subtalker_do_samples,
+        code_rows,
+        position_rows,
+        subtalker_temperature_rows,
+        subtalker_top_p_rows,
+        subtalker_top_k_rows,
+        subtalker_seed_rows,
+        subtalker_do_sample_rows,
+        vocabulary_size,
+        eos_id,
+        block_k: tl.constexpr,
+    ):
+        """Draw one batch row's semantic code from its request pool row's state, advance that state, and gather the row's subtalker sampling values."""
+        row = tl.program_id(0)
+        pool_row = tl.load(pool_rows + row)
+        position = tl.load(positions + pool_row)
+        vocab_offsets = tl.arange(0, 2048)
+        logits_row = logits + row * vocabulary_size
+        generated_row = generated_codes + pool_row * vocabulary_size
+        scores = tl.load(logits_row + vocab_offsets).to(tl.float32)
+        penalty = tl.load(repetition_penalties + pool_row)
+        scores = tl.where(
+            tl.load(generated_row + vocab_offsets) != 0,
+            tl.where(scores < 0, scores * penalty, scores / penalty),
+            scores,
+        )
+        # note (XXXXRT666): the opening frames of a cold clone draw no silence code, and the first frames no EOS.
+        if position < tl.load(silence_end_positions + pool_row):
+            scores = tl.where(
+                tl.load(silence_codes + vocab_offsets) != 0, -float("inf"), scores
+            )
+        else:
+            pass
+        temperature = tl.maximum(tl.load(temperatures + pool_row), 1e-5)
+        scores = scores / temperature
+        _, packed = pack_scores(scores, vocab_offsets)
+        eos_score = tl.where(
+            position < tl.load(minimum_eos_positions + pool_row),
+            -float("inf"),
+            tl.load(logits_row + eos_id).to(tl.float32) / temperature,
+        )
+        _, eos_packed = pack_scores(
+            tl.full((1,), eos_score, tl.float32), tl.full((1,), eos_id, tl.int32)
+        )
+        max_score = tl.maximum(tl.max(scores, axis=0), eos_score)
+        vocabulary_mass = tl.sum(tl.exp(scores - max_score), axis=0) + tl.exp(
+            eos_score - max_score
+        )
+        # note (XXXXRT666): EOS takes the last selected key's place only when it outranks it, so a top-k of the whole codebook keeps its last code.
+        top_packed = tl.topk(packed, k=block_k)
+        top_packed = tl.where(
+            tl.arange(0, block_k) == block_k - 1,
+            tl.maximum(top_packed, tl.max(eos_packed, axis=0)),
+            top_packed,
+        )
+        sorted_scores, sorted_token_ids = unpack_top_keys(
+            tl.sort(top_packed, descending=True), block_k
+        )
+        code = sample_sorted_top_k(
+            sorted_scores,
+            sorted_token_ids,
+            pool_row,
+            top_ks,
+            top_ps,
+            seeds,
+            positions,
+            vocabulary_mass,
+            block_k,
+            True,
+        )
+        tl.store(code_rows + row, code)
+        tl.store(generated_row + code, 1)
+        tl.store(position_rows + row, position)
+        tl.store(positions + pool_row, position + 1)
+        tl.store(
+            subtalker_temperature_rows + row,
+            tl.load(subtalker_temperatures + pool_row),
+        )
+        tl.store(subtalker_top_p_rows + row, tl.load(subtalker_top_ps + pool_row))
+        tl.store(subtalker_top_k_rows + row, tl.load(subtalker_top_ks + pool_row))
+        tl.store(subtalker_seed_rows + row, tl.load(subtalker_seeds + pool_row))
+        tl.store(
+            subtalker_do_sample_rows + row,
+            tl.load(subtalker_do_samples + pool_row) != 0,
+        )
+
+    @triton.jit
+    def frame_feedback_kernel(
+        frame_embeddings,
+        pad_text_row,
+        pool_rows,
+        position_rows,
+        first_positions,
+        text_row_counts,
+        text_row_addresses,
+        feedback_embeddings,
+        hidden_size,
+        block_size: tl.constexpr,
+    ):
+        """Store a batch row's frame embedding plus its next text row in its request pool row."""
+        row = tl.program_id(0)
+        offsets = tl.program_id(1) * block_size + tl.arange(0, block_size)
+        mask = offsets < hidden_size
+        pool_row = tl.load(pool_rows + row)
+        frame_index = tl.load(position_rows + row) - tl.load(first_positions + pool_row)
+        text = tl.load(pad_text_row + offsets, mask=mask).to(tl.float32)
+        if frame_index < tl.load(text_row_counts + pool_row):
+            text_rows = tl.load(text_row_addresses + pool_row).to(
+                tl.pointer_type(tl.bfloat16)
+            )
+            text = tl.load(
+                text_rows + frame_index * hidden_size + offsets, mask=mask
+            ).to(tl.float32)
+        else:
+            pass
+        frame = tl.load(frame_embeddings + row * hidden_size + offsets, mask=mask).to(
+            tl.float32
+        )
+        tl.store(
+            feedback_embeddings + pool_row * hidden_size + offsets,
+            (frame + text).to(tl.bfloat16),
+            mask=mask,
+        )
+
 else:
     seeded_gumbel_sample_sorted_kernel = None
     bitonic_compare_selected_32_desc = None
@@ -684,6 +885,8 @@ else:
     seeded_top_k_top_p_sample_kernel = None
     seeded_top_k_chunk_kernel = None
     seeded_top_k_merge_sample_kernel = None
+    semantic_frame_sample_kernel = None
+    frame_feedback_kernel = None
 
 
 def next_power_of_2(value: int) -> int:
@@ -960,6 +1163,106 @@ def uses_split_top_k(logits: torch.Tensor, max_top_k: int, block_k: int) -> bool
     )
 
 
+def pack_codec_gather_args(
+    out: torch.Tensor,
+    *,
+    embedding_weight: torch.Tensor | None,
+    gathered: torch.Tensor | None,
+    accumulated: torch.Tensor | None,
+    projected_weight: torch.Tensor | None,
+    projected: torch.Tensor | None,
+) -> tuple[
+    tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        int,
+        int,
+        int,
+        int,
+    ],
+    int,
+    int,
+]:
+    if embedding_weight is None:
+        return (out, out, out, out, out, 0, 0, 0, 0), 0, 0
+    else:
+        assert gathered is not None and accumulated is not None
+        if projected_weight is None:
+            resolved_projected_weight = embedding_weight
+            resolved_projected = gathered
+            projected_size = 0
+        else:
+            assert projected is not None
+            resolved_projected_weight = projected_weight
+            resolved_projected = projected
+            projected_size = projected_weight.shape[1]
+        return (
+            (
+                embedding_weight,
+                gathered,
+                accumulated,
+                resolved_projected_weight,
+                resolved_projected,
+                embedding_weight.stride(0),
+                gathered.stride(0),
+                accumulated.stride(0),
+                resolved_projected.stride(0),
+            ),
+            embedding_weight.shape[1],
+            projected_size,
+        )
+
+
+def launch_single_top_k_sample(
+    logits: torch.Tensor,
+    row_tensors: tuple[torch.Tensor, ...],
+    out: torch.Tensor,
+    *,
+    max_top_k: int,
+    block_k: int,
+    has_top_p: bool,
+    embedding_weight: torch.Tensor | None = None,
+    gathered: torch.Tensor | None = None,
+    accumulated: torch.Tensor | None = None,
+    projected_weight: torch.Tensor | None = None,
+    projected: torch.Tensor | None = None,
+) -> None:
+    """Sample each row's code in a single Triton launch, optionally gathering its codec row."""
+    temperatures, top_ks, top_ps, seeds, positions = row_tensors
+    batch_size = int(logits.shape[0])
+    codec_gather_args, hidden_size, projected_size = pack_codec_gather_args(
+        out,
+        embedding_weight=embedding_weight,
+        gathered=gathered,
+        accumulated=accumulated,
+        projected_weight=projected_weight,
+        projected=projected,
+    )
+    seeded_top_k_top_p_sample_kernel[(batch_size,)](
+        logits,
+        temperatures,
+        top_ks,
+        top_ps,
+        seeds,
+        positions,
+        out,
+        out.stride(0),
+        *codec_gather_args,
+        logits.stride(0),
+        int(max_top_k),
+        int(block_k),
+        bool(has_top_p),
+        hidden_size,
+        next_power_of_2(hidden_size) if hidden_size > 0 else 1,
+        projected_size,
+        hidden_size > 0 and is_arch_support_pdl(),
+        num_warps=8,
+    )
+
+
 def launch_split_top_k_sample(
     logits: torch.Tensor,
     row_tensors: tuple[torch.Tensor, ...],
@@ -993,29 +1296,14 @@ def launch_split_top_k_sample(
         int(block_k),
         num_warps=TOP_K_CHUNK_WARPS,
     )
-    if embedding_weight is None:
-        codec_gather_args = (out,) * 5 + (0,) * 4
-        hidden_size = 0
-        projected_size = 0
-    else:
-        if projected_weight is None:
-            projected_weight = embedding_weight
-            projected = gathered
-            projected_size = 0
-        else:
-            projected_size = projected_weight.shape[1]
-        codec_gather_args = (
-            embedding_weight,
-            gathered,
-            accumulated,
-            projected_weight,
-            projected,
-            embedding_weight.stride(0),
-            gathered.stride(0),
-            accumulated.stride(0),
-            projected.stride(0),
-        )
-        hidden_size = embedding_weight.shape[1]
+    codec_gather_args, hidden_size, projected_size = pack_codec_gather_args(
+        out,
+        embedding_weight=embedding_weight,
+        gathered=gathered,
+        accumulated=accumulated,
+        projected_weight=projected_weight,
+        projected=projected,
+    )
     seeded_top_k_merge_sample_kernel[(batch_size,)](
         chunk_keys,
         top_ks,
@@ -1059,11 +1347,11 @@ def sample_codes_and_gather_codec_embedding(
 ) -> bool:
     """Sample codes as sample_from_logits_with_seed_top_k_top_p does into the int64
     view codes and gather their rows as gather_codec_embedding_and_add does, in the
-    split sampler's last launch. Return False without writes when either does not fit.
+    fused sampler launch. Return False without writes when either does not fit.
     """
     row_tensors = (temperatures, top_ks, top_ps, seeds, positions)
     block_k = fused_sampler_block_k(logits, row_tensors, max_top_k)
-    if block_k is None or not uses_split_top_k(logits, max_top_k, block_k):
+    if block_k is None or max_top_k <= 32:
         return False
     else:
         pass
@@ -1090,18 +1378,33 @@ def sample_codes_and_gather_codec_embedding(
         return False
     else:
         pass
-    launch_split_top_k_sample(
-        logits,
-        row_tensors,
-        codes,
-        block_k=block_k,
-        has_top_p=has_top_p,
-        embedding_weight=embedding_weight,
-        gathered=gathered,
-        accumulated=accumulated,
-        projected_weight=projected_weight,
-        projected=projected,
-    )
+    if uses_split_top_k(logits, max_top_k, block_k):
+        launch_split_top_k_sample(
+            logits,
+            row_tensors,
+            codes,
+            block_k=block_k,
+            has_top_p=has_top_p,
+            embedding_weight=embedding_weight,
+            gathered=gathered,
+            accumulated=accumulated,
+            projected_weight=projected_weight,
+            projected=projected,
+        )
+    else:
+        launch_single_top_k_sample(
+            logits,
+            row_tensors,
+            codes,
+            max_top_k=max_top_k,
+            block_k=block_k,
+            has_top_p=has_top_p,
+            embedding_weight=embedding_weight,
+            gathered=gathered,
+            accumulated=accumulated,
+            projected_weight=projected_weight,
+            projected=projected,
+        )
     return True
 
 
@@ -1142,18 +1445,12 @@ def sample_from_logits_with_seed_top_k_top_p(
             logits, row_tensors, out, block_k=block_k, has_top_p=has_top_p
         )
     else:
-        seeded_top_k_top_p_sample_kernel[(batch_size,)](
+        launch_single_top_k_sample(
             logits,
-            temperatures,
-            top_ks,
-            top_ps,
-            seeds,
-            positions,
+            row_tensors,
             out,
-            logits.stride(0),
-            int(max_top_k),
-            int(block_k),
-            bool(has_top_p),
-            num_warps=8,
+            max_top_k=max_top_k,
+            block_k=block_k,
+            has_top_p=has_top_p,
         )
     return out

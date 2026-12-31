@@ -35,7 +35,22 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 	}
 	stale := ""
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(b))
+		token := o.key
+		var cred Credential
+		if o.tokens != nil {
+			var err error
+			cred, err = o.tokens(ctx, stale)
+			if err != nil {
+				return nil, ctxErr(ctx, o.preset.ID, err, timeout)
+			}
+			token = cred.Token
+			o.remember(token)
+		}
+		targetURL := url
+		if base := strings.TrimRight(strings.TrimSpace(cred.BaseURL), "/"); base != "" && o.preset.BaseURL != "" && strings.HasPrefix(targetURL, o.preset.BaseURL) && !strings.Contains(o.preset.BaseURL, "127.0.0.1") && !strings.Contains(o.preset.BaseURL, "localhost") {
+			targetURL = base + strings.TrimPrefix(targetURL, o.preset.BaseURL)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, targetURL, bytes.NewReader(b))
 		if err != nil {
 			e := newErr(CodeConfig, "provider", o.preset.ID, "field", "baseURL")
 			e.Err = err
@@ -47,18 +62,6 @@ func (o *OpenAI) send(ctx context.Context, url string, body any, model string, t
 		}
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
-		}
-		token := o.key
-		if o.tokens != nil {
-			cred, err := o.tokens(ctx, stale)
-			if err != nil {
-				return nil, ctxErr(ctx, o.preset.ID, err, timeout)
-			}
-			token = cred.Token
-			o.remember(token)
-			if cred.AccountID != "" {
-				req.Header.Set("ChatGPT-Account-ID", cred.AccountID)
-			}
 		}
 		switch {
 		case o.messagesAPI():

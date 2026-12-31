@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
 	"sync"
 	"time"
 
@@ -23,6 +24,8 @@ type Manager struct {
 	// it takes mu again (nil but in tests, which pause or end the meeting
 	// there).
 	modeStarted func()
+
+	micDevices []string // input priority at meeting start
 
 	voice    *voiceRun
 	acoustic acousticSpeakers
@@ -51,15 +54,25 @@ type Manager struct {
 	segIdx     int
 	segWrites  sync.WaitGroup // segments on their way to the store
 	// compressing are the kept recordings being compressed (compressLater).
-	compressing sync.WaitGroup
-	translator  *LiveTranslator
+	compressing      sync.WaitGroup
+	translator       *LiveTranslator
+	captions         chan captionJob
+	captionLimit     time.Duration
+	captionStop      context.CancelFunc // the caption worker and its log
+	captionGen       uint64             // retry unfinished captions after a target change
+	translationCache [2]string          // target and automatic main language, retained while off
+	translationMu    sync.Mutex         // order writes and target changes, before mu
+	diag             captionDiag
+	// speechLang is SetSpeechLang's language, once speechLangSet.
+	speechLang    string
+	speechLangSet bool
 	// translateMain is SetTranslate's main ("" for a target the user picked).
 	translateMain string
 	subs          []func(Snapshot)
 	releaseModels func()
 	problems      problemState
 	// A stored "finishing" row can also be left by a previous app session.
-	finalizing map[string]bool
+	finalizing map[string]finalPass // the final passes that run, by meeting
 	// summarizing holds the meetings whose transcript is being corrected
 	// and summarized after they ended (Summarizing).
 	summarizing map[string]time.Time
@@ -91,7 +104,7 @@ func NewManager(cfg Config) *Manager {
 		cfg.SystemCaptureOK = func() bool { return cfg.System != nil }
 	}
 	m := &Manager{cfg: cfg, tracks: map[Source]*track{}, trackFails: map[Source]int{}}
-	m.finalizing = make(map[string]bool)
+	m.finalizing = make(map[string]finalPass)
 	m.problems = newProblemState(cfg.Now)
 	return m
 }
@@ -120,6 +133,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	id := core.NewID(started)
 	m.id = id
 	m.mode = req.Mode
+	m.micDevices = req.MicDevices
 	m.state = StateStarting
 	m.jobGen = 0
 	m.timeline = newTimeline(m.cfg.Now, started)
@@ -132,7 +146,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 	m.speakers = speakerTracker{}
 	m.voice = nil
 	m.acoustic = acousticSpeakers{}
-	m.initTranslator()
+	m.startCaptionState(req)
 	// Made here so Finish can cancel a start that hangs.
 	runCtx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -165,12 +179,15 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (string, error) {
 		m.notify(s)
 		return "", err
 	}
+	if err := m.startCaptionWork(runCtx, req, id); err != nil {
+		return fail(err)
+	}
 	if err := os.MkdirAll(audioDir, 0o755); err != nil {
 		return fail(err)
 	}
 	mt := store.Meeting{
 		ID: id, CreatedAt: started, Status: store.MeetingRecording,
-		Mode: toStoreMode(req.Mode), Audio: folder,
+		Mode: StoreMode(req.Mode), Audio: folder, Context: req.ownContext(),
 	}
 	row, err := m.cfg.Store.CreateMeeting(ctx, mt)
 	if err != nil {
@@ -235,9 +252,10 @@ func (m *Manager) Pause(_ context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not recording")
 	}
-	// Dropped, not only stopped: a track whose stop timed out must not write
-	// its audio from before the pause into the period Resume starts.
-	m.dropTracksLocked(m.openSourcesLocked())
+	if !m.pauseTracksLocked(id) {
+		m.mu.Unlock()
+		return nil // an End claimed the meeting while the tracks stopped, and ends it
+	}
 	m.timeline.NotePause()
 	m.snap.LiveSpeakers = nil
 	// A pause is not evidence that the system track stayed silent.
@@ -264,6 +282,8 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("meeting: not paused")
 	}
+	// Start the archive period before any new PCM can arrive: startTracks may
+	// deliver audio before it returns.
 	m.timeline.NoteResume()
 	if m.archive != nil {
 		// The tracks from before the pause have stopped: the files line up again here.
@@ -274,14 +294,31 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	m.state = StateRecording
 	m.snap.State = StateRecording
 	sources := m.mode.Sources()
-	runCtx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	m.runCtx = runCtx
+	runCtx := m.resumeContextLocked()
 	m.mu.Unlock()
 	if err := m.startTracks(runCtx, sources); err != nil {
+		// A failed Resume is paused again: startTracks stopped what it opened,
+		// and the clock must not run while no track records.
+		m.mu.Lock()
+		rolledBack := m.id == id && m.state == StateRecording
+		if rolledBack {
+			m.state = StatePaused
+			m.snap.State = StatePaused
+			m.timeline.NotePause()
+			m.snap.Elapsed = m.timeline.Elapsed()
+		}
+		s := m.snap
+		m.mu.Unlock()
+		if rolledBack {
+			m.notify(s)
+		}
 		return err
 	}
 	m.mu.Lock()
+	if m.id != id || m.state != StateRecording {
+		m.mu.Unlock()
+		return fmt.Errorf("meeting: not paused")
+	}
 	m.snap.Elapsed = m.timeline.Elapsed()
 	m.mu.Unlock()
 	m.notify(m.Current())
@@ -344,10 +381,10 @@ func (m *Manager) Finish(ctx context.Context, id string) error {
 	}
 	mt := store.Meeting{
 		Seq: m.seq, ID: m.id, CreatedAt: m.snap.Started, EndedAt: ended,
-		Status: store.MeetingDone, Mode: toStoreMode(m.mode),
+		Status: store.MeetingDone, Mode: StoreMode(m.mode),
 		DurationMS: elapsed.Milliseconds(), Audio: m.id, Speakers: speakerNamesJSON(m.snap.Speakers),
 	}
-	mistake := m.cfg.ASR != nil && elapsed < MistakeWithin && heardWords(m.snap.Segments, m.snap.Live) < MistakeWords
+	mistake := m.mistakeLocked(elapsed)
 	if !keep || mistake {
 		m.state = StateAsking
 		m.snap.State, m.snap.Stage = StateAsking, "" // no longer saving: it asks
@@ -463,24 +500,6 @@ func (m *Manager) nextJob(src Source) string {
 	return fmt.Sprintf("%s/%s/%d", m.id, src, m.jobGen)
 }
 
-// SetTranslate toggles live translation: target is the language ("" =
-// off); main is the user's main language when target is Automatic, so a
-// line already in target goes into main (LiveTranslator.Main).
-func (m *Manager) SetTranslate(id, target, main string) error {
-	m.mu.Lock()
-	if err := m.requireID(id); err != nil {
-		m.mu.Unlock()
-		return err
-	}
-	m.snap.Translate = target
-	m.translateMain = main
-	m.refreshTranslatorTarget()
-	s := m.snap
-	m.mu.Unlock()
-	m.notify(s)
-	return nil
-}
-
 func (m *Manager) requireID(id string) error {
 	if m.id != id {
 		return ErrNoMeeting
@@ -520,6 +539,8 @@ func (m *Manager) resetIdle() {
 	m.trackFails = map[Source]int{}
 	m.segIdx = 0
 	m.translator = nil
+	m.captions = nil
+	m.captionLimit = 0
 	m.runCtx = nil
 }
 
@@ -571,13 +592,4 @@ func (m *Manager) stopTracksLocked(sources []Source) {
 	endMerged(merged, end)
 	m.segWrites.Wait() // the last words are in the store before the meeting ends
 	m.mu.Lock()
-}
-
-// noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
-func (m *Manager) noteSpeech() {
-	m.mu.Lock()
-	if m.timeline != nil {
-		m.heard = m.timeline.Elapsed()
-	}
-	m.mu.Unlock()
 }

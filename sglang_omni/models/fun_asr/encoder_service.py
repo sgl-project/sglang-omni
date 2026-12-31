@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.multimodal.modality import MultimodalInputFormat
 
 from sglang_omni.scheduling.pre_lm_encoder import (
@@ -124,6 +124,9 @@ class FunASRPreLMEncoderService(
             max_size=cache_max_entries,
             max_bytes=cache_max_bytes,
             cache_device="cpu",
+            name="pre_lm_audio_embeddings",
+            counter_source=self.stats,
+            can_clear=self.can_clear_cache,
         )
         self.cache_enabled = cache_max_entries != 0 and cache_max_bytes != 0
         self.namespace = cache_namespace
@@ -240,11 +243,17 @@ class FunASRPreLMEncoderService(
             raise
         finally:
             if leader:
-                with self.lock:
-                    if self.inflight.get(key) is future:
-                        del self.inflight[key]
-                    else:
-                        pass
+                # note (shichangs): A caller timeout does not stop the encoder worker.
+                def clear_inflight(
+                    completed: concurrent.futures.Future[torch.Tensor],
+                ) -> None:
+                    with self.lock:
+                        if self.inflight.get(key) is completed:
+                            self.inflight.pop(key)
+                        else:
+                            pass
+
+                future.add_done_callback(clear_inflight)
             else:
                 pass
         if leader:

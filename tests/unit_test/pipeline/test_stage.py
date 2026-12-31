@@ -8,6 +8,8 @@ import logging
 import pickle
 import threading
 import time
+import weakref
+from typing import Literal
 from unittest.mock import Mock
 
 import pytest
@@ -30,6 +32,7 @@ from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.pipeline.stage.runtime import Stage
 from sglang_omni.pipeline.stage.stream_queue import StreamQueue
 from sglang_omni.pipeline.stage_workers import StageLaunchConfig, construct_stage
+from sglang_omni.pipeline.tp_control import TPWorkMessage
 from sglang_omni.proto import (
     CompleteMessage,
     DataReadyMessage,
@@ -44,6 +47,7 @@ from sglang_omni.proto.session import (
     SessionOperation,
     TimedChunk,
 )
+from sglang_omni.proto.streams import CONTROL, SESSION_CONTROL, YIELD_OUTPUT
 from sglang_omni.scheduling import omni_scheduler as omni_scheduler_module
 from sglang_omni.scheduling.message import IncomingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
@@ -276,6 +280,44 @@ def test_stage_process_accepts_iterable_dynamic_wait_sources() -> None:
 
     assert merged is not None
     assert merged.data["merged_sources"] == ["preprocess", "thinker"]
+
+
+@pytest.mark.parametrize("role", ["single", "follower"])
+def test_idle_stage_releases_processed_payloads(
+    role: Literal["single", "follower"]
+) -> None:
+    """The stage held the last request and result while waiting for more work."""
+
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(role=role, scheduler=scheduler, control_plane=control_plane)
+        running = asyncio.create_task(stage.run())
+        try:
+            payload = make_stage_payload()
+            request_reference = weakref.ref(payload)
+            message_type = TPWorkMessage if role == "follower" else SubmitMessage
+            control_plane.inbox.put_nowait(message_type("req-1", payload))
+            received = await asyncio.to_thread(scheduler.inbox.get, timeout=2)
+            assert received.data is payload
+            del received, payload
+
+            result = make_result_message()
+            result_released = threading.Event()
+            weakref.finalize(result.data, result_released.set)
+            scheduler.outbox.put(result)
+            del result
+            assert await asyncio.to_thread(result_released.wait, 2)
+            assert request_reference() is None
+            assert [message.result for message in control_plane.completions] == (
+                [] if role == "follower" else [{"result": "ok"}]
+            )
+            assert not running.done()
+        finally:
+            control_plane.inbox.put_nowait(ShutdownMessage())
+            await asyncio.wait_for(running, timeout=2)
+
+    asyncio.run(run())
 
 
 def test_stage_run_raises_when_scheduler_thread_crashes() -> None:
@@ -1411,6 +1453,7 @@ def test_stage_sends_same_process_stream_chunk_as_local_object(monkeypatch) -> N
             "stage": "talker",
             "event_name": "stage_stream_chunk_received",
             "metadata": {"from_stage": "thinker", "chunk_id": 0},
+            "sampling_session_identity": None,
         }
     ]
 
@@ -2145,6 +2188,42 @@ def test_a_session_append_reaches_the_next_owner_before_the_stream() -> None:
             "vocoder",
         ]
         assert control_plane.sent_to_stage[1][2].is_done
+
+    asyncio.run(run())
+
+
+def test_invalid_reply_admission_does_not_preempt_requests() -> None:
+    async def run() -> None:
+        control_plane = RecordingStageControlPlane()
+        scheduler = FakeScheduler()
+        stage = make_stage(
+            name="tts",
+            scheduler=scheduler,
+            control_plane=control_plane,
+        )
+        operation = SessionOperation(
+            "reply_admission",
+            SessionIdentity("graph:tts"),
+            ("tts",),
+            TimedChunk(
+                CONTROL,
+                0,
+                0,
+                0,
+                {"type": YIELD_OUTPUT},
+                SESSION_CONTROL,
+                turn=1,
+            ),
+            preempted_request_ids=("append-1",),
+        )
+        payload = make_stage_payload(request_id="admission-1")
+        payload.request.metadata[SESSION_METADATA_KEY] = operation.to_dict()
+
+        await stage.execute(payload)
+
+        assert scheduler.aborted == []
+        assert control_plane.completions[0].success is False
+        assert "invalid reply admission" in control_plane.completions[0].error
 
     asyncio.run(run())
 

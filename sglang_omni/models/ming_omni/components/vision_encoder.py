@@ -22,12 +22,13 @@ from __future__ import annotations
 import logging
 import re
 from functools import partial
-from typing import Iterable, Optional, Tuple
+from typing import Iterable
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from sglang.srt.models.utils import merge_block_positions
 
 from sglang_omni.models.weight_loader import default_weight_loader
 
@@ -83,7 +84,7 @@ def build_qwen3_vision_block_kwargs(
     intermediate_dim: int,
     hidden_act: str,
     norm_layer,
-    quant_config: Optional[object],
+    quant_config: object | None,
     prefix: str,
 ) -> dict:
     return {
@@ -134,7 +135,7 @@ class MingOmniVisionEncoder(nn.Module):
     def __init__(
         self,
         vision_config,
-        quant_config: Optional[object] = None,
+        quant_config: object | None = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -147,10 +148,6 @@ class MingOmniVisionEncoder(nn.Module):
             Qwen3_VisionBlock,
             Qwen3VLVisionPatchEmbed,
         )
-        from sglang.srt.models.utils import RotaryPosMixin
-
-        # Store mixin method as a static helper
-        self.rot_pos_ids = RotaryPosMixin.rot_pos_ids
 
         # --- config ---
         self.hidden_size = vision_config.hidden_size
@@ -252,7 +249,7 @@ class MingOmniVisionEncoder(nn.Module):
         """Compute rotary position embeddings for vision blocks."""
         pos_ids = []
         for t, h, w in grid_thw:
-            base = self.rot_pos_ids(h, w, self.spatial_merge_size)
+            base = merge_block_positions(h, w, self.spatial_merge_size)
             pos_ids.append(base if t == 1 else base.repeat(t, 1))
 
         pos_ids = torch.cat(pos_ids, dim=0).to(self.device, non_blocking=True)
@@ -403,7 +400,7 @@ class MingOmniVisionEncoder(nn.Module):
 
     # --- weight loading ---
 
-    def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> set[str]:
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load weights with Ming -> sglang name remapping."""
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()

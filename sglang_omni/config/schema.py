@@ -87,6 +87,14 @@ PLACEMENT_OWNED_FACTORY_KWARGS = frozenset(
     {"gpu_id", "total_gpu_memory_fraction", "process_total_gpu_memory_fraction"}
 )
 MAX_SPEECH_INPUT_CHARS: int = 4096
+WORKER_ENV_DEFAULTS: dict[str, str] = {
+    # note (ratish): the ring reserves the whole draft window for every running request, tens of GiB on the ASR drafts.
+    "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING": "0",
+    # note (ratish): the second NCCL backend registers a graph segment that two graphs share twice.
+    "TORCH_DIST_USE_NCCL2": "0",
+    # note (ratish): the graph captures expect one cuBLAS workspace per stream, not scratch memory from every matrix product.
+    "TORCH_CUBLAS_WORKSPACE_CACHE": "1",
+}
 
 
 def parse_memory_bytes(field_name: str, value: int | str | None) -> int | None:
@@ -172,6 +180,11 @@ class EngineArgs(BaseModel):
     cpu_offload_gb: int | None = Field(default=None, ge=0)
     quantization: str | None = Field(default=None, min_length=1)
     disable_custom_all_reduce: bool | None = None
+    ep_size: int | None = Field(
+        default=None,
+        ge=1,
+        description="Expert parallel size forwarded to SGLang ServerArgs ep_size; values above 1 require stage tp_size above 1.",
+    )
     kv_cache_bytes: int | None = Field(
         default=None,
         description="Authoritative KV pool size in bytes, per rank; accepts an int or an exact binary-size string such as 2GiB. Consumed by the omni KV configurator, never forwarded to SGLang ServerArgs.",
@@ -321,6 +334,8 @@ class ProcessConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     num_replicas: int = 1
     replica_devices: list[int] | None = None
+    # note (XXXXRT666): new requests fill a replica to this many before the next one gets any, which keeps the batches of a small load whole; None binds them round robin.
+    fill_requests: int | None = Field(default=None, ge=1)
 
     @field_validator("replica_devices", mode="before")
     @classmethod
@@ -549,6 +564,17 @@ class StageConfig(BaseModel):
         else:
             pass
         if (
+            self.engine is not None
+            and self.engine.ep_size is not None
+            and self.engine.ep_size > 1
+            and self.tp_size <= 1
+        ):
+            raise ValueError(
+                f"Stage {self.name!r}: engine.ep_size={self.engine.ep_size} requires tp_size > 1"
+            )
+        else:
+            pass
+        if (
             self.total_reserve_bytes is not None
             and self.gpu_memory_fraction is not None
         ):
@@ -675,6 +701,7 @@ class ResolvedAudioChunking:
     max_concurrent_long_audio_requests: int = DEFAULT_MAX_CONCURRENT_LONG_AUDIO_REQUESTS
     condition_on_previous_text: bool = False
     probe_wav_flac_duration_on_event_loop: bool = False
+    split_search_window_s: float = 2.0
 
     @classmethod
     def disabled(cls) -> "ResolvedAudioChunking":
@@ -796,6 +823,7 @@ class PipelineConfig(BaseModel):
     allow_audio_chunking: ClassVar[bool] = False
     max_native_clip_s: ClassVar[float | None] = None
     min_tail_s: ClassVar[float] = 0.5
+    split_search_window_s: ClassVar[float] = ResolvedAudioChunking.split_search_window_s
     condition_on_previous_text: ClassVar[bool] = False
     probe_wav_flac_duration_on_event_loop: ClassVar[bool] = False
     max_speech_input_chars: ClassVar[int | None] = MAX_SPEECH_INPUT_CHARS
@@ -942,6 +970,7 @@ class PipelineConfig(BaseModel):
             max_native_clip_s=cls.max_native_clip_s,
             max_total_audio_s=policy.max_total_audio_s,
             min_tail_s=cls.min_tail_s,
+            split_search_window_s=cls.split_search_window_s,
             max_concurrent_chunks=policy.max_concurrent_chunks,
             max_concurrent_long_audio_requests=long_audio_requests,
             condition_on_previous_text=cls.condition_on_previous_text,
@@ -1085,6 +1114,18 @@ class PipelineConfig(BaseModel):
         """
         stage = self.stage_named(stage_name)
         env_defaults = {**self.resolved_env_defaults(), **stage.env}
+        process = stage_process_name(stage)
+        process_env = {
+            name
+            for process_stage in self.stages
+            if stage_process_name(process_stage) == process
+            for name in process_stage.env
+        }
+        for name, value in WORKER_ENV_DEFAULTS.items():
+            if name not in process_env:
+                env_defaults.setdefault(name, value)
+            else:
+                pass
         if stage.allow_child_processes and "OMP_NUM_THREADS" not in env_defaults:
             from sglang_omni.utils.cpu import native_worker_intraop_threads
 

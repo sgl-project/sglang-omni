@@ -43,6 +43,10 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 	done := make(chan struct{})
 	tr := &track{src: src, job: job, audio: audio, done: done, settled: make(chan struct{})}
 	m.tracks[src] = tr
+	var params proto.CaptureParams
+	if src == SourceMic {
+		params.Devices = m.micDevices
+	}
 	m.mu.Unlock()
 
 	tx, err := m.newTrackTranscriber(ctx, src, job, tr)
@@ -85,20 +89,23 @@ func (m *Manager) runTrack(ctx context.Context, src Source, audio session.Audio)
 				if mix = m.mix; mix == nil && tx != nil {
 					tx.noteArchive(len(chunk.data), end)
 				}
+				m.diag.track(src).pcm = m.cfg.Now()
 			}
 			m.mu.Unlock()
 			switch {
 			case mix != nil:
 				mix.add(src, chunk.data, end)
 			case tx != nil && tx.mix == nil:
-				_ = tx.onPCM(ctx, chunk.data)
+				if err := tx.onPCM(ctx, chunk.data); err != nil {
+					m.noteTrackError(src, err)
+				}
 			}
 		}
 	}()
 	go func() {
 		var voiceMu sync.Mutex
 		var voiceBytes int64
-		_, err := audio.Record(ctx, job, proto.CaptureParams{}, func(ev session.AudioEvent) {
+		_, err := audio.Record(ctx, job, params, func(ev session.AudioEvent) {
 			if ev.Started != nil {
 				select {
 				case started <- nil:
@@ -275,4 +282,14 @@ func (q *pcmQueue) pop() (pcmChunk, bool) {
 		}
 		<-q.ready
 	}
+}
+
+// noteSpeech is a track's Silero hearing someone now (Snapshot.Quiet).
+func (m *Manager) noteSpeech(src Source) {
+	m.mu.Lock()
+	m.diag.track(src).speech = m.cfg.Now()
+	if m.timeline != nil {
+		m.heard = m.timeline.Elapsed()
+	}
+	m.mu.Unlock()
 }
