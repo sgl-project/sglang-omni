@@ -363,8 +363,7 @@ final class VoxtUITests: XCTestCase {
             }()
 
             // 1. Tap to start -> tap again to finish (mechanically catches Build 158 tap-to-stop deadlock).
-            primaryCoord.tap()
-            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) tap failed to start recording")
+            startAuditRecording(in: kbApp, at: primaryCoord, failureMessage: "\(mode.scene) tap failed to start recording")
             if mode.isFullPad {
                 let finishHint = kbApp.staticTexts["keyboard.finishHint"].firstMatch
                 XCTAssertTrue(finishHint.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.finishHint while recording")
@@ -546,8 +545,7 @@ final class VoxtUITests: XCTestCase {
             let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
             XCTAssertTrue(slot.waitForExistence(timeout: 6), "slowFinish missing audit.keyboardSlot")
             let center = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
-            center.tap()
-            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "slowFinish failed to start")
+            startAuditRecording(in: kbApp, at: center, failureMessage: "slowFinish failed to start")
             center.tap()
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "processing", timeout: 2.0), "slowFinish failed to enter processing")
             // Rapid taps during processing must not crash or freeze.
@@ -662,8 +660,7 @@ final class VoxtUITests: XCTestCase {
             let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
             XCTAssertTrue(slot.waitForExistence(timeout: 6), "polishFail 9b missing audit.keyboardSlot")
             let openPad = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
-            openPad.tap()
-            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "polishFail 9b failed to start")
+            startAuditRecording(in: kbApp, at: openPad, failureMessage: "polishFail 9b failed to start")
             openPad.tap()
 
             let insertRawBtn = kbApp.buttons["keyboard.recovery.insert"].firstMatch
