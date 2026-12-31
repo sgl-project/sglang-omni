@@ -28,6 +28,7 @@ from sglang_omni.models.minicpm_o.components.code2wav import (
     default_reference_audio,
 )
 from sglang_omni.models.minicpm_o.components.image_encoder import MiniCPMOImageEncoder
+from sglang_omni.models.minicpm_o.components.image_processing import CUDAImageProcessor
 from sglang_omni.models.minicpm_o.components.streaming_perception import (
     SAMPLE_RATE,
     UNIT_SAMPLES,
@@ -59,6 +60,7 @@ from sglang_omni.models.minicpm_o.native_config import (
     MiniCPMODuplexWindow,
 )
 from sglang_omni.models.weight_loader import resolve_model_path
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.npu import validate_npu_graph_environment
 from sglang_omni.preprocessing.audio import AudioMediaIO
 from sglang_omni.preprocessing.cache_key import hash_bytes
@@ -574,6 +576,20 @@ def create_perception_scheduler(
         model_path, device=device, dtype=dtype, downsample_mode=downsample_mode
     )
     processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+    canvas_token_grid = bool(getattr(image_encoder, "emits_canvas_grid", False))
+    if (
+        canvas_token_grid
+        and image_encoder.device.type == "cuda"
+        and current_platform.is_cuda()
+    ):
+        processor.process_image = CUDAImageProcessor(
+            processor.image_processor, image_encoder.device
+        )
+        # note (YzXiao101): The audio warmup skips images. Downsample both axes before the first video frame arrives.
+        warmup_edge = 2 * processor.image_processor.scale_resolution
+        processor.process_image(Image.new("RGB", (warmup_edge, warmup_edge)))
+    else:
+        pass
     resolved_reference_audio = (
         reference_audio
         if reference_audio is not None
@@ -597,7 +613,7 @@ def create_perception_scheduler(
         ),
         reference_cache_capacity=max_open_sessions,
         downsample_mode=downsample_mode,
-        canvas_token_grid=bool(getattr(image_encoder, "emits_canvas_grid", False)),
+        canvas_token_grid=canvas_token_grid,
     )
     # note (Junnan Li): The scheduler hands one call every ready session, so batches go up to the session limit.
     hooks.warm_up(max_open_sessions)
