@@ -32,11 +32,35 @@ func installerFixture(t *testing.T, version string) ghRelease {
 	return r
 }
 
+func TestPreviewBuildInformation(t *testing.T) {
+	const version = "2.2.1-beta.20261231.1"
+	const date = "2026-12-31"
+	revision := strings.Repeat("ac90", 10)
+	state := updatesViewState{}
+	state.setPreviewBuild(version, revision, date)
+	if state.PreviewCopy != "" || state.PreviewRelease != "" {
+		t.Fatal("regular builds must not show Preview links")
+	}
+	state.Preview = true
+	state.setPreviewBuild(version, "", "")
+	if state.PreviewRelease != "" {
+		t.Fatal("unstamped development build has a release link")
+	}
+	state.setPreviewBuild(version, revision, date)
+	if state.PreviewCopy != "Voxt Preview "+version+"\nWindows x64\n"+date+" UTC\n"+revision ||
+		state.PreviewSummary != "Windows Preview · x64 · "+date+" UTC · "+revision[:9] ||
+		state.PreviewRelease != projectWeb+"/releases/tag/voxt-win-preview-v"+version {
+		t.Fatalf("inconsistent Preview build metadata: %+v", state)
+	}
+}
+
 func TestWindowsReleaseChannel(t *testing.T) {
 	stable := installerFixture(t, "2.2.0")
 	beta := installerFixture(t, "2.2.1-beta.20261224.4")
 	mac := ghRelease{Tag: "voxt-v8.1.0", Page: projectWeb + "/releases/tag/voxt-v8.1.0"}
-	list := []ghRelease{mac, stable, beta}
+	preview := installerFixture(t, "9.9.9-beta.20261231.1")
+	preview.Tag = "voxt-win-preview-v9.9.9-beta.20261231.1"
+	list := []ghRelease{mac, stable, beta, preview}
 	for _, tc := range []struct {
 		platform string
 		beta     bool

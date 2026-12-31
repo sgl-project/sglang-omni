@@ -101,7 +101,9 @@ var (
 // release; other forms are not Voxt's versions.
 func TestParseVersion(t *testing.T) {
 	order := []string{"1.16.3", "2.0.3", "2.0.4-beta.1", "2.0.4-beta.2", "2.0.4-beta.10",
-		"2.0.4-beta.20261111.9", "2.0.4-beta.20261111.10", "2.0.4-beta.20261112.1", "2.0.4", "2.0.9", "2.0.10", "2.1.0", "10.0.0"}
+		"2.0.4-beta.20261111", "2.0.4-beta.20261111.1", "2.0.4-beta.20261111.2", "2.0.4-beta.20261111.9",
+		"2.0.4-beta.20261111.10", "2.0.4-beta.20261111.23", "2.0.4-beta.20261111.24", "2.0.4-beta.20261112",
+		"2.0.4-beta.20261231.2", "2.0.4-beta.20270101", "2.0.4", "2.0.9", "2.0.10", "2.1.0", "10.0.0"}
 	for i := 1; i < len(order); i++ {
 		a, _ := parseVersion(order[i-1])
 		b, ok := parseVersion(order[i])

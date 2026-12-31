@@ -1,11 +1,12 @@
-# Build Voxt Preview 2.2.1-beta.20261231 for Windows x64
+# Build Voxt Preview for Windows x64
 
-The [release tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) still points to the original revision. GitHub’s automatic source ZIP and tar.gz contain that older source. Use the [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) and the explicit release tag below to reproduce the replacement installer.
+Use the full 40-character build commit from the intended Preview release or the reviewed PR head for a new candidate. Set `VP_COMMIT` in PowerShell. Keep the checkout clean and stage tools and runtimes outside it. For the historical December 31 build without a counter, follow the [archived instructions](https://github.com/sgl-project/sglang-omni/blob/030f60fef95585b85a528fd3936a64d4921f8514/windows-preview/BUILD.md).
 
 Use a disposable checkout with LF endings. This build reuses the previous beta’s verified runtime dependencies, originally staged for 725.3. A rebuild of those dependencies from scratch remains untested. Toolchains, timestamps and paths can affect binary hashes.
 
 ```powershell
-$revision = '372402b07a821ad965c8594d68f1d812274831ce'
+$revision = $env:VP_COMMIT
+if ($revision -cnotmatch '^[0-9a-f]{40}$') { throw 'Set VP_COMMIT to the reviewed Git commit' }
 if (Test-Path -LiteralPath voxt-preview-beta) { throw 'Use a new checkout directory' }
 git init -q voxt-preview-beta
 if ($LASTEXITCODE) { throw 'Could not initialize the checkout' }
@@ -19,13 +20,15 @@ if ($LASTEXITCODE -or (git rev-parse HEAD) -cne $revision) { throw 'Wrong build 
 
 ## Release names
 
-Use `voxt-win-vX.Y.Z-beta.YYYYMMDD` with a valid calendar date. For another release that day, append the two-digit hour, for example `voxt-win-v2.2.1-beta.20261231.03`. The packager accepts `--tag`, a Windows release tag on HEAD, GitHub Actions tag references or `CI_COMMIT_TAG`. All supplied sources must agree. A missing, malformed or ambiguous tag stops packaging. Supplying a tag only sets the release name. It never creates or moves a Git tag.
+Use `voxt-win-preview-vX.Y.Z-beta.YYYYMMDD[.N]`. The first release of a UTC day has no counter. A new installer gets the highest occupied counter plus one. The first two revisions end in `.1` and `.2`. Never add zero padding. The old `2.2.1-beta.20261231` already occupies the first slot. Ordinary Windows releases use a separate tag prefix and update channel.
 
-Setup, About, the helper, the installer receipt, Windows file version strings and DisplayVersion use the tag without `voxt-win-v`. The fixed four-number Windows resource uses `X.Y.Z.0`, matching MyGo. The date and optional hour are preserved in the text fields. The two assets are `<tag>.exe` and `<tag>.exe.sha256`. The checksum record uses a lowercase SHA-256, two spaces, the exact installer name and one LF.
+Run `python -B scripts/package-preview.py --next-tag` in `Voxt` with GitHub CLI authenticated to GitHub.com as a maintainer who can see draft releases. It reads tags and releases, including drafts, and uses the next patch after the version in `mygo.json`. For an offline reproduction pass the original Preview tag with `--tag`. Git or CI tags must agree. Packaging never creates a remote tag.
+
+Setup, About, the helper, the installer receipt, Windows version strings and `DisplayVersion` use the tag without `voxt-win-preview-v`. The four numeric fields remain `X.Y.Z.0` for MyGo compatibility. Compare the full version numerically. The release title equals its tag. The two public assets are `<tag>.exe` and `<tag>.exe.sha256`. The checksum contains the lowercase digest, two spaces, the exact filename and one LF.
 
 ## Source and dependencies
 
-- Build commit `372402b07a821ad965c8594d68f1d812274831ce`, tree `603523ccb83b1680d67f418f65a580df08089a7f` before the compression patch. The Preview app ID, library, credential namespace and URL scheme remain separate from regular Voxt.
+- The Preview app ID, library, credential namespace and URL scheme remain separate from regular Voxt.
 - MLX 0.32.5 at `fc344c986c4169d99f76b5d95ae6b4a58a359a63` uses seven patches across the [shared](../sglang_omni_mlx/native/scripts/mlx-patches) and [Windows](../sglang_omni_mlx/native/scripts/mlx-patches-windows) directories. The latter includes `wddm-retain-budget.patch` for [MLX #4867](https://github.com/ml-explore/mlx/pull/4867). The packaged `mlx.dll` has SHA-256 `f9d605411589acdea1a34e815e00d0874dca9fce6c64cf4aaf89fb4b3ee4eabd` and contains compiler source paths.
 - The reused native runtime was built on Windows x64 using Visual Studio 2022, MSVC 14.44.35211.0, CUDA 13.5.1 (nvcc 13.5.79), cuDNN 9.23.2.1 at build time and ONNX Runtime 1.28.2.
 - Install Git Bash, CMake, Ninja, Go 1.27.5, Python 3, MyGo v0.5.5 and NSIS 3.13.
@@ -88,15 +91,7 @@ if ($LASTEXITCODE) { throw 'Gateway preflight failed' }
 
 ## Package the preview
 
-From the checkout root in PowerShell, apply the [quick compression patch](quick-compression.patch) once. It switches the [NSIS script](../Voxt/scripts/preview-installer/windows.nsi) from solid LZMA to zlib for this preview. Compression changes the installer size and checksum.
-
-~~~powershell
-if ((Get-FileHash -LiteralPath windows-preview/quick-compression.patch).Hash -ne 'cbbc5cef5d3691977560d6f2020a6d701a168175218e19debf128193f16203be') { throw 'Compression patch mismatch. Use a fresh LF checkout.' }
-git apply --check windows-preview/quick-compression.patch
-if ($LASTEXITCODE) { throw "Patch check failed" }
-git apply windows-preview/quick-compression.patch
-if ($LASTEXITCODE) { throw "Could not apply patch" }
-~~~
+The Preview installer uses zlib directly in its tracked NSIS script. Do not apply an external patch.
 
 Open PowerShell in `Voxt` in the same copy. Keep `$env:VP_OUT` set to the staged directory and set `$env:MYGO_SQLITE_LIBRARY` to the absolute path of the verified SQLite file. Make NSIS, Go and Python available on PATH. Use an isolated user profile and build cache without personal settings, accounts or private keys. The [MyGo build tool](../Voxt/third_party/mygo/cmd/mygo/natives.go) looks inside its own cache even when the runtime variable is set. The steps below populate that cache using your verified DLL.
 
@@ -119,7 +114,8 @@ if (-not (Test-Path -LiteralPath $cachedDll)) {
 if ((Get-FileHash -LiteralPath $cachedDll).Hash -ne $sqliteHash) { throw 'Cached SQLite mismatch' }
 go mod verify
 if ($LASTEXITCODE) { throw 'Go module verification failed' }
-$tag = 'voxt-win-v2.2.1-beta.20261231'
+$tag = python -B scripts/package-preview.py --next-tag
+if ($LASTEXITCODE -or !$tag) { throw 'Could not determine the next tag' }
 python -B scripts/package-preview.py --tag $tag --omni "$base\omni" --sglive "$base\sglive" --nsis $nsis --work "$base\b" --out "$base\result"
 if ($LASTEXITCODE) { throw 'Preview build failed' }
 Get-FileHash -Algorithm SHA256 -LiteralPath "$base\result\$tag.exe"
@@ -127,9 +123,18 @@ Get-FileHash -Algorithm SHA256 -LiteralPath "$base\result\$tag.exe"
 
 Distribute only the installer and matching checksum created by [package-preview.py](../Voxt/scripts/package-preview.py) in `result`. It checks the manifest and uses Preview's separate identity. Discard the intermediate MyGo installer. The released build is unsigned and uses no additional chime library. It includes Silero for voice activity detection. Download recognition weights separately.
 
+## Publication checks
+
+After Windows testing, run `python -B scripts/package-preview.py --verify-candidate --tag $tag --out "$base\result"`. Stop on failure. This rechecks the Git checkout, local `<tag>.build.json`, installer size and digest, exact checksum bytes and available number. Keep the build record private. Only the two checked files go into the release.
+
+1. Create a new tag at the exact tested commit in `sgl-project/sglang-omni` using a create-only operation. Stop on collisions. Check the remote tag resolves to the build commit.
+2. Prepare a draft prerelease with the tag as its title, without marking it latest. Include the full build SHA, test scope, limitations and digest. Upload the tested files once, verify both server digests and publish. Never rebuild between testing and upload.
+3. Download both files anonymously from the published links. Check sizes, filenames and SHA-256 against the tested files. Repeat for the previous release. Update [PR #7052](https://github.com/sgl-project/sglang-omni/pull/7052) and [feedback #7231](https://github.com/sgl-project/sglang-omni/issues/7231) only after both versions pass.
+4. Never move a public tag or replace a public binary. Use a new number for any changed installer. For a faulty release, keep the previous verified links in the PR and feedback thread and describe the problem in the affected release notes.
+
 ## Check the result
 
-Run `python -B scripts/test_package_preview.py`, `go vet ./scripts/preview-installer`, `go test -tags voxt_preview -count=3 -run 'TestDictionaryOpensWithOneClick|TestSmoke|TestSettings(Search|Find|GlobalSearch|ReopenSelectedSection|NavKeyboard|BackReturnsToTheDirectory)|TestGlobalResult|TestProfileNamespacesMatch|TestOtherEditionLinksRejected|TestReleaseAbout|TestParseVersion' ./app` and `go test -count=5 ./scripts/preview-installer` from `Voxt`. For an isolated rehearsal, use `/S /SANDBOX` with `/D=` and the absolute temporary destination as the last argument. Its final directory must be `Voxt Preview`. Check the Version field in the receipt, each manifest hash, the Preview markers on the app and helper, and the gateway files. In that same test installation, run `app\Uninstall.exe /S /SANDBOX` and wait for the child process to exit. Use these switches only in a temporary directory.
+Run `python -B scripts/test_package_preview.py`, `go vet ./scripts/preview-installer`, `go test -tags voxt_preview -count=3 -run 'TestDictionaryOpensWithOneClick|TestSmoke|TestSettings(Search|Find|GlobalSearch|ReopenSelectedSection|NavKeyboard|BackReturnsToTheDirectory)|TestGlobalResult|TestProfileNamespacesMatch|TestOtherEditionLinksRejected|TestReleaseAbout|TestParseVersion|TestPreviewBuildInformation|TestWindowsReleaseChannel' ./app` and `go test -count=5 ./scripts/preview-installer` from `Voxt`. For an isolated rehearsal, use `/S /SANDBOX` with `/D=` and the absolute temporary destination as the last argument. Its final directory must be `Voxt Preview`. Check the Version field in the receipt, each manifest hash, the Preview markers on the app and helper, and the gateway files. In that same test installation, run `app\Uninstall.exe /S /SANDBOX` and wait for the child process to exit. Use these switches only in a temporary directory.
 
 ### Verify launch behavior
 

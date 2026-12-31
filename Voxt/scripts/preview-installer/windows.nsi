@@ -10,8 +10,7 @@ ManifestDPIAware true
 Name "Voxt Preview ${VERSION}"
 OutFile "${RESULT}"
 InstallDir "$LOCALAPPDATA\Programs\Voxt Preview"
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor zlib
 SetDatablockOptimize on
 ShowInstDetails show
 ShowUninstDetails show

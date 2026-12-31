@@ -12,7 +12,7 @@ import stat
 import subprocess
 import tempfile
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
@@ -21,10 +21,12 @@ TARGET = "windows-amd64"
 NAME = "Voxt Preview"
 IDENTIFIER = "dev.hehehai.voxtnew.localpreview"
 APP = NAME + ".exe"
-TAG_PREFIX = "voxt-win-v"
+TAG_PREFIX = "voxt-win-preview-v"
+REPO = "sgl-project/sglang-omni"
+LEGACY_PREVIEW = "2.2.1-beta.20261231"
 BETA_VERSION = re.compile(
     r"((?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2})"
-    r"-beta\.([0-9]{8})(?:\.(?:[01][0-9]|2[0-3]))?"
+    r"-beta\.([0-9]{8})(?:\.([1-9][0-9]{0,8}))?"
 )
 
 
@@ -55,7 +57,7 @@ def release_tag(explicit: list[str], env: Mapping[str, str], checkout: Path) -> 
     if (checkout / ".git").exists():
         tags.update(
             subprocess.check_output(
-                ["git", "tag", "--points-at", "HEAD", "--list", "voxt-win-*"],
+                ["git", "tag", "--points-at", "HEAD", "--list", TAG_PREFIX + "*"],
                 cwd=checkout,
                 text=True,
             ).splitlines()
@@ -63,12 +65,92 @@ def release_tag(explicit: list[str], env: Mapping[str, str], checkout: Path) -> 
     require(tags, "no Windows release tag found, pass --tag")
     require(len(tags) == 1, "conflicting Windows release tags")
     tag = tags.pop()
+    validate_tag(tag)
+    return tag
+
+
+def validate_tag(tag):
     match = BETA_VERSION.fullmatch(tag.removeprefix(TAG_PREFIX))
     if not tag.startswith(TAG_PREFIX) or not match:
-        raise ValueError("expected voxt-win-vX.Y.Z-beta.YYYYMMDD[.HH]")
+        raise ValueError("expected voxt-win-preview-vX.Y.Z-beta.YYYYMMDD[.N]")
     datetime.strptime(match[2], "%Y%m%d")
     require(all(int(n) < 65536 for n in match[1].split(".")), "version too large")
-    return tag
+
+
+def next_tag(base, day, occupied):
+    stem = f"{TAG_PREFIX}{base}-beta.{day}"
+    validate_tag(stem)
+    high = 0 if stem == TAG_PREFIX + LEGACY_PREVIEW else -1
+    for name in occupied:
+        if name == stem:
+            high = max(high, 0)
+        elif name.startswith(stem + "."):
+            match = BETA_VERSION.fullmatch(name.removeprefix(TAG_PREFIX))
+            require(match, f"malformed Preview sequence: {name}")
+            high = max(high, int(match[3]))
+    require(high < 999_999_999, "daily Preview counter exhausted")
+    return stem if high < 0 else f"{stem}.{high + 1}"
+
+
+def available_tag():
+    config_version = json.loads((ROOT / "mygo.json").read_text("utf-8-sig"))["version"]
+    major, minor, patch = config_version.split(".")
+    base = f"{major}.{minor}.{int(patch) + 1}"
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    names = set()
+    for endpoint, query in (
+        ("releases?per_page=100", ".[].tag_name"),
+        (f"git/matching-refs/tags/{TAG_PREFIX}{base}-beta.{day}", ".[].ref"),
+    ):
+        rows = subprocess.check_output(
+            [
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "--paginate",
+                f"repos/{REPO}/{endpoint}",
+                "--jq",
+                query,
+            ],
+            text=True,
+        )
+        names.update(name.removeprefix("refs/tags/") for name in rows.splitlines())
+    return next_tag(base, day, names)
+
+
+def source_revision(checkout, tag, env):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=checkout, text=True).strip()
+
+    revision = git("rev-parse", "--verify", "HEAD")
+    require(re.fullmatch("[0-9a-f]{40}", revision), "missing Git commit")
+    require(
+        not git("status", "--porcelain", "--untracked-files=all"),
+        "use a clean checkout",
+    )
+    for key in ("GITHUB_SHA", "CI_COMMIT_SHA"):
+        require(env.get(key, revision) == revision, f"{key} differs from HEAD")
+    if git("tag", "--list", tag):
+        target = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
+        require(target == revision, "tag points to another commit")
+    return revision
+
+
+def verify_candidate(folder, tag, revision):
+    installer = folder / f"{tag}.exe"
+    receipt = json.loads((folder / f"{tag}.build.json").read_text("utf-8"))
+    require(
+        receipt["tag"] == tag and receipt["commit"] == revision, "wrong build source"
+    )
+    require(receipt["size"] == installer.stat().st_size, "installer size changed")
+    digest = sha(installer)
+    require(digest == receipt["sha256"], "installer digest changed")
+    checksum = folder / f"{installer.name}.sha256"
+    require(
+        checksum.read_bytes() == f"{digest}  {installer.name}\n".encode("ascii"),
+        "wrong checksum file",
+    )
 
 
 def config(version):
@@ -125,9 +207,14 @@ def env_for(nsis):
     return env
 
 
-def compile_app(work, version, env):
+def compile_app(work, version, env, revision, build_date):
     source = work / "Voxt"
     copy_source(source, version)
+    with (source / "app/preview_stamp_windows.go").open("x", encoding="ascii") as stamp:
+        stamp.write(
+            "package main\n\nfunc init() {\n"
+            f'\tpreviewRevision = "{revision}"\n\tpreviewBuildDate = "{build_date}"\n}}\n'
+        )
     nested = source / "resources" / TARGET
     nested.mkdir(parents=True, exist_ok=True)
     subprocess.run(
@@ -291,6 +378,13 @@ def assemble(args, work, stage, generic, env):
 def build(args):
     tag = release_tag(args.tag, os.environ, ROOT.parent)
     version = tag.removeprefix(TAG_PREFIX)
+    revision = source_revision(ROOT.parent, tag, os.environ)
+    if args.verify_candidate:
+        verify_candidate(args.out, tag, revision)
+        require(tag == available_tag(), "tag occupied or no longer next in sequence")
+        print(tag, revision)
+        return
+    build_date = datetime.now(timezone.utc).date().isoformat()
     require(os.name == "nt", "use a native Windows amd64 build machine")
     private = Path(args.work or tempfile.gettempdir()).resolve()
     private.mkdir(parents=True, exist_ok=True)
@@ -305,10 +399,14 @@ def build(args):
     filename = f"{tag}.exe"
     dest = args.out / filename
     checksum = dest.with_suffix(".exe.sha256")
-    require(not dest.exists() and not checksum.exists(), "use a fresh release folder")
+    receipt = args.out / f"{tag}.build.json"
+    require(
+        not any(path.exists() for path in (dest, checksum, receipt)),
+        "use a fresh release folder",
+    )
     with tempfile.TemporaryDirectory(prefix="vp-", dir=private) as tmp:
         work = Path(tmp)
-        stage, generic = compile_app(work, version, env)
+        stage, generic = compile_app(work, version, env, revision, build_date)
         payload, size = assemble(args, work, stage, generic, env)
         guard = work / "guard.exe"
         subprocess.run(
@@ -328,7 +426,7 @@ def build(args):
         result = work / "preview.exe"
         defines = dict(
             VERSION=version,
-            # Match MyGo's four 16-bit fields. The strings retain the date and hour.
+            # Match MyGo's four 16-bit fields. The strings retain the date and optional counter.
             FILEVERSION=version.split("-")[0] + ".0",
             GUARD=guard,
             PAYLOAD=payload,
@@ -359,7 +457,23 @@ def build(args):
         require(sha(dest) == digest, "installer copy failed verification")
         with checksum.open("x", encoding="ascii", newline="\n") as out:
             out.write(f"{digest}  {filename}\n")
-        print(dest, dest.stat().st_size, digest)
+        require(
+            source_revision(ROOT.parent, tag, os.environ) == revision, "source changed"
+        )
+        record = dict(
+            tag=tag,
+            commit=revision,
+            date=build_date,
+            target=TARGET,
+            size=dest.stat().st_size,
+            sha256=digest,
+            nsis_sha256=sha(nsis),
+            go=subprocess.check_output(["go", "version"], env=env, text=True).strip(),
+        )
+        with receipt.open("x", encoding="utf-8", newline="\n") as out:
+            out.write(json.dumps(record, indent=2) + "\n")
+        verify_candidate(args.out, tag, revision)
+        print(dest, dest.stat().st_size, digest, revision)
 
 
 def main():
@@ -368,7 +482,18 @@ def main():
         "--tag",
         action="append",
         default=[],
-        help="voxt-win-vX.Y.Z-beta.YYYYMMDD[.HH] (defaults to the Git or CI tag)",
+        help="voxt-win-preview-vX.Y.Z-beta.YYYYMMDD[.N] (defaults to the Git or CI tag)",
+    )
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--next-tag",
+        action="store_true",
+        help="Print the next free UTC Preview tag using gh",
+    )
+    mode.add_argument(
+        "--verify-candidate",
+        action="store_true",
+        help="Check source, files and tag availability before publication",
     )
     p.add_argument("--omni", type=Path, default=ROOT / "resources" / TARGET / "omni")
     p.add_argument(
@@ -381,6 +506,11 @@ def main():
     p.add_argument("--out", type=Path, default=ROOT / "build" / "preview")
     p.add_argument("--work", type=Path, help="short temporary parent for Windows paths")
     args = p.parse_args()
+    if args.next_tag:
+        if args.tag:
+            p.error("--next-tag does not accept --tag")
+        print(available_tag())
+        return
     args.omni, args.sglive, args.out = (
         p.resolve() for p in (args.omni, args.sglive, args.out)
     )

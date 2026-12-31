@@ -61,6 +61,17 @@ func updateSettingsSection(c *ui.Context, state updatesViewState, version string
 		caption(c, i18n.Platform("Voxt does not install updates itself: install a new version from its disk image, or with brew upgrade --cask voxt.", "Voxt checks for Windows installers on GitHub. You choose when to install."))
 	}
 	if state.Preview {
+		if state.PreviewRelease != "" {
+			t := c.Theme()
+			caption(c, state.PreviewSummary)
+			ui.Row(c.Key("preview-build")).Gap(px(t, sp3)).AlignItems(ui.Center).Wrap().Children(func() {
+				if ui.Button(c.Key("preview-copy"), i18n.T("Copy build information")).Clicked() {
+					actions.copyHistoryText(state.PreviewCopy)
+				}
+				ui.Link(c.Key("preview-release"), i18n.T("Release notes"), state.PreviewRelease).FontSize(px(t, fsCaption))
+				ui.Link(c.Key("preview-feedback"), i18n.T("Report an issue"), "https://github.com/sgl-project/sglang-omni/issues/7231").FontSize(px(t, fsCaption))
+			})
+		}
 		caption(c, i18n.T("Local preview with its own library and credentials. Quit the other Voxt before using global shortcuts."))
 	}
 	projectActivitySection(c, state.Activity, state.BundledMLX, actions)

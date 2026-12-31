@@ -1,6 +1,7 @@
 package main
 
 type updatesActions interface {
+	copyHistoryText(text string)
 	showProjectActivity(on bool)
 	refreshProjectActivity()
 	checkForUpdates()

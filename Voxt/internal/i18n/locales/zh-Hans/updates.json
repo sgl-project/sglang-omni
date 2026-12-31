@@ -1,4 +1,7 @@
 {
+  "Copy build information": "复制构建信息",
+  "Release notes": "更新说明",
+  "Report an issue": "反馈问题",
   "MLX in this installation": "此安装包中的 MLX",
   "%s · %s · Supports %d models (%d for transcription, %d for speech detection).": "%s · %s · 支持 %d 个模型（%d 个语音识别，%d 个语音检测）",
   "Betas and releases, whichever is newer.": "接收 beta 版和正式版，哪个新用哪个",

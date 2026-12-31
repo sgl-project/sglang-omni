@@ -24,6 +24,9 @@ type updatesViewStateInput struct {
 type updatesViewState struct {
 	BundledMLX           string                    `json:"-"`
 	Preview              bool                      `json:"-"`
+	PreviewSummary       string                    `json:"-"`
+	PreviewCopy          string                    `json:"-"`
+	PreviewRelease       string                    `json:"-"`
 	Activity             *projectActivityViewState `json:"activity,omitempty"`
 	Available            bool                      `json:"available"`
 	Known                bool                      `json:"known"`

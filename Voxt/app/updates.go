@@ -186,6 +186,18 @@ func (a *app) sidebarUpdateModel() *sidebarUpdateViewState {
 	return buildSidebarUpdateViewState(i18n.CurrentTranslator(), a.bundleUpdated, a.updPrefs.InstalledVersion, a.availableUpdateVersion())
 }
 
+// Set only in the disposable source copy made by the Windows Preview packager.
+var previewRevision, previewBuildDate string
+
+func (state *updatesViewState) setPreviewBuild(version, revision, date string) {
+	if !state.Preview || len(revision) != 40 || date == "" || version == "" {
+		return
+	}
+	state.PreviewSummary = "Windows Preview · x64 · " + date + " UTC · " + revision[:9]
+	state.PreviewCopy = "Voxt Preview " + version + "\nWindows x64\n" + date + " UTC\n" + revision
+	state.PreviewRelease = projectWeb + "/releases/tag/voxt-win-preview-v" + version
+}
+
 func (a *app) updatesSettingsModel(now time.Time) updatesViewState {
 	a.loadUpdates()
 	beta := false
@@ -197,6 +209,7 @@ func (a *app) updatesSettingsModel(now time.Time) updatesViewState {
 		BundleUpdated: a.bundleUpdated, Beta: beta, RunningVersion: a.version, Now: now,
 	})
 	state.Preview = edition.Preview
+	state.setPreviewBuild(a.version, previewRevision, previewBuildDate)
 	state.Activity = a.projectWatch.view(i18n.CurrentTranslator(), now)
 	state.BundledMLX = bundledMLX().detail(i18n.CurrentTranslator())
 	a.updUI.autoCheck, a.updUI.autoInstall, a.updUI.beta = state.AutoCheck, state.AutoInstall, state.Beta
