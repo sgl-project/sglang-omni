@@ -153,10 +153,36 @@ async def use_screen() -> None:
                 tabs.follow()
                 await asyncio.sleep(0.02)
         assert (await client.wait_for("page"))["active"] == 1
+        opened = tabs.page
+        async with context.expect_page() as popup:
+            await opened.evaluate("void window.open('about:blank')")
+        child = await popup.value
+        async with asyncio.timeout(10):
+            while child not in tabs.pages:
+                tabs.follow()
+                await asyncio.sleep(0.02)
+        client.inbox.put_nowait({"type": "close_tab", "index": 1})
+        async with asyncio.timeout(10):
+            while len(tabs.pages) > 2:
+                await asyncio.sleep(0.02)
+        assert opened.is_closed() and tabs.page is child
+        await child.close()
+        tabs.follow()
+        assert tabs.pages == [page]
+
+        client.inbox.put_nowait({"type": "new_tab"})
+        async with asyncio.timeout(10):
+            while len(tabs.pages) < 2:
+                tabs.follow()
+                await asyncio.sleep(0.02)
         client.inbox.put_nowait({"type": "tab", "index": 0})
-        assert (await client.wait_for("page"))["active"] == 0
+        async with asyncio.timeout(10):
+            while tabs.page is not page:
+                await asyncio.sleep(0.02)
         client.inbox.put_nowait({"type": "close_tab", "index": 0})
-        assert len((await client.wait_for("page"))["tabs"]) == 1
+        async with asyncio.timeout(10):
+            while len(tabs.pages) > 1:
+                await asyncio.sleep(0.02)
         assert page.is_closed() and tabs.page.url == HOME
 
         link.cancel()

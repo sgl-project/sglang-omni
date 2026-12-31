@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -55,6 +56,24 @@ def test_each_client_has_its_own_page(client: TestClient) -> None:
     page = client.get("/xpu")
     assert page.url.path == "/xpu/"
     assert page.content == (CLIENT / "index.html").read_bytes()
+
+
+def test_only_browser_mode_has_the_client() -> None:
+    code = (
+        "import sys\n"
+        "from gateway import config\n"
+        "config.settings = config.from_command_line(sys.argv[1:])\n"
+        "from gateway.server import app\n"
+        "print(any(r.path.startswith('/xpu') for r in app.routes if hasattr(r, 'path')))\n"
+    )
+    for arguments, expected in (([], "True"), (["--client-screen"], "False")):
+        shown = subprocess.run(
+            [sys.executable, "-c", code, *arguments],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert shown.stdout.strip() == expected, shown.stderr
 
 
 def test_every_asset_loads(client: TestClient) -> None:

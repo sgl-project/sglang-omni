@@ -324,7 +324,7 @@ def local_client(socket: WebSocket) -> bool:
 DUPLICATE_PAGE = 4001
 
 
-if not NATIVE_CLIENT:
+if not DESKTOP:
     add_xpu_client(app, gateway, own_page, START_URL.split(",")[0])
 
 

@@ -277,30 +277,16 @@ class ScreenLink:
             elif kind == "tab" and 0 <= int(event["index"]) < len(tabs.pages):
                 tabs.select(int(event["index"]))
                 await tabs.page.bring_to_front()
-            elif kind == "close_tab" and len(tabs.pages) > 1:
-                await self.close_tab(int(event["index"]))
+            elif kind == "close_tab" and 0 <= int(event["index"]) < len(tabs.pages) > 1:
+                await tabs.pages[int(event["index"])].close()
+                tabs.follow()
+                await tabs.page.bring_to_front()
         except ValueError as exc:
             notice = str(exc)
         except PlaywrightError as exc:
             reason = exc.message.splitlines()[0].removeprefix("Page.goto: ")
             notice = f"The page did not open: {reason}"
         await self.tell(type="opened", problem=notice)
-
-    async def close_tab(self, index: int) -> None:
-        tabs = self.gateway.tabs
-        if not 0 <= index < len(tabs.pages):
-            return
-        closing = tabs.pages[index]
-        front = tabs.page
-        if closing is front:
-            front = tabs.pages[index - 1 if index else 1]
-        # The tab must be out of the list first: the preview and the agent both read the one in front.
-        tabs.pages.remove(closing)
-        tabs.index = tabs.pages.index(front)
-        tabs.generation += 1
-        tabs.openers.pop(closing, None)
-        await closing.close()
-        await front.bring_to_front()
 
 
 def screen_handler(gateway: Gateway, home: str, own_page: OwnPage) -> ScreenHandler:
