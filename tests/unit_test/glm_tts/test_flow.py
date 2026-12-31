@@ -10,7 +10,7 @@ import torch.nn.functional as F
 
 from sglang_omni.models.glm_tts import dit
 from sglang_omni.models.glm_tts.constants import SPEECH_TOKEN_COUNT
-from sglang_omni.models.glm_tts.flow import FLOW_STEPS, GlmTtsFlow
+from sglang_omni.models.glm_tts.flow import FLOW_STEPS, FlowInput, GlmTtsFlow
 from sglang_omni.modules.hift.generator import HiFTGenerator
 
 
@@ -133,3 +133,19 @@ def test_cfg_uses_one_paired_forward_per_step(flow: GlmTtsFlow) -> None:
         assert features[1, :, 80:160].eq(0).all()
         assert speakers[0].norm().isclose(torch.tensor(1.0))
         assert speakers[1].eq(0).all()
+
+
+def test_ragged_cfg_matches_individual_rows(flow: GlmTtsFlow) -> None:
+    items = [
+        FlowInput(
+            torch.arange(n), torch.arange(4), torch.randn(7, 80), torch.randn(192)
+        )
+        for n in (8, 2, 5)
+    ]
+    with patch.object(flow, "estimator", dit.DiffusionTransformer().eval()):
+        flow.noise_generator.manual_seed(11)
+        separate = [flow.predict_mel(*item) for item in items]
+        flow.noise_generator.manual_seed(11)
+        together = flow.predict_batch(items)
+    for actual, expected in zip(together, separate, strict=True):
+        torch.testing.assert_close(actual, expected, rtol=1e-4, atol=1e-5)

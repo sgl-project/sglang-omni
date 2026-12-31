@@ -9,7 +9,7 @@ import torch
 
 from sglang_omni.models.glm_tts.constants import SAMPLE_RATE
 from sglang_omni.models.glm_tts.engine import GlmTtsEngineBuilder, GlmTtsRequest
-from sglang_omni.models.glm_tts.flow import GlmTtsFlow
+from sglang_omni.models.glm_tts.flow import FlowInput, GlmTtsFlow
 from sglang_omni.models.glm_tts.preprocessing import GlmTtsState, preprocess
 from sglang_omni.models.glm_tts.reference import GlmTtsReference
 from sglang_omni.models.glm_tts.tokenizer import load_text_tokenizer
@@ -55,8 +55,7 @@ def create_engine_executor(
     )
 
 
-def synthesize(payload: StagePayload, flow: GlmTtsFlow) -> StagePayload:
-    state = load_state(payload, GlmTtsState)
+def flow_input(state: GlmTtsState) -> FlowInput:
     if (
         state.prompt_codes is None
         or state.prompt_mel is None
@@ -64,18 +63,41 @@ def synthesize(payload: StagePayload, flow: GlmTtsFlow) -> StagePayload:
     ):
         raise ValueError("GLM-TTS vocoder requires the original voice reference")
     else:
-        waveform = flow.synthesize(
+        return FlowInput(
             torch.tensor(state.speech_codes, dtype=torch.long),
             state.prompt_codes,
             state.prompt_mel,
             state.speaker_embedding,
         )
+
+
+def audio_result(
+    payload: StagePayload, state: GlmTtsState, waveform: torch.Tensor
+) -> StagePayload:
     payload.data = {
         **audio_waveform_payload(waveform, sample_rate=SAMPLE_RATE, modality="audio"),
         "usage": build_usage(state),
         "finish_reason": state.finish_reason,
     }
     return payload
+
+
+def synthesize(payload: StagePayload, flow: GlmTtsFlow) -> StagePayload:
+    state = load_state(payload, GlmTtsState)
+    return audio_result(payload, state, flow.synthesize(*flow_input(state)))
+
+
+@torch.inference_mode()
+def synthesize_batch(
+    payloads: list[StagePayload], flow: GlmTtsFlow
+) -> list[StagePayload]:
+    states = [load_state(payload, GlmTtsState) for payload in payloads]
+    mels = flow.predict_batch([flow_input(state) for state in states])
+    results = []
+    for payload, state, mel in zip(payloads, states, mels, strict=True):
+        waveform, _ = flow.vocoder(mel)
+        results.append(audio_result(payload, state, waveform.squeeze(0)))
+    return results
 
 
 def create_vocoder_executor(
@@ -88,4 +110,7 @@ def create_vocoder_executor(
     def vocode(payload: StagePayload) -> StagePayload:
         return synthesize(payload, flow)
 
-    return SimpleScheduler(vocode)
+    def vocode_batch(payloads: list[StagePayload]) -> list[StagePayload]:
+        return synthesize_batch(payloads, flow)
+
+    return SimpleScheduler(vocode, batch_compute_fn=vocode_batch, max_batch_size=4)

@@ -132,7 +132,11 @@ class Attention(nn.Module):
         self.to_out: nn.Sequential = nn.Sequential(nn.Linear(HIDDEN_SIZE, HIDDEN_SIZE))
 
     def forward(
-        self, x: torch.Tensor, cosine: torch.Tensor, sine: torch.Tensor
+        self,
+        x: torch.Tensor,
+        cosine: torch.Tensor,
+        sine: torch.Tensor,
+        valid: torch.Tensor | None,
     ) -> torch.Tensor:
         q = rotate_projection(self.to_q(x), cosine, sine)
         k = rotate_projection(self.to_k(x), cosine, sine)
@@ -140,7 +144,8 @@ class Attention(nn.Module):
             projection.unflatten(-1, (-1, HEAD_SIZE)).transpose(1, 2)
             for projection in (q, k, self.to_v(x))
         )
-        attended = F.scaled_dot_product_attention(q, k, v)
+        mask = valid[:, None, None, :] if valid is not None else None
+        attended = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         return self.to_out(attended.transpose(1, 2).flatten(2))
 
 
@@ -175,11 +180,12 @@ class DiffusionBlock(nn.Module):
         timestep_embedding: torch.Tensor,
         cosine: torch.Tensor,
         sine: torch.Tensor,
+        valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
         shift, scale, gate, linear_shift, linear_scale, linear_gate = (
             self.attn_norm(timestep_embedding).unsqueeze(1).chunk(6, dim=-1)
         )
-        x = x + gate * self.attn(modulate(x, scale, shift), cosine, sine)
+        x = x + gate * self.attn(modulate(x, scale, shift), cosine, sine, valid)
         return x + linear_gate * self.ff(modulate(x, linear_scale, linear_shift))
 
 
@@ -198,11 +204,21 @@ class InputEmbedding(nn.Module):
             )
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, valid: torch.Tensor | None) -> torch.Tensor:
         projected = self.proj(x)
-        return projected + self.conv_pos_embed(projected.transpose(1, 2)).transpose(
-            1, 2
-        )
+        features = projected.transpose(1, 2)
+        if valid is None:
+            features = self.conv_pos_embed(features)
+        else:
+            # note (Haoyang Ping): A biased convolution can leak padded frames back into the last valid frames of the next convolution.
+            padding = ~valid[:, None, :]
+            for layer in self.conv_pos_embed.conv1d:
+                if isinstance(layer, nn.Conv1d):
+                    features = features.masked_fill(padding, 0)
+                else:
+                    pass
+                features = layer(features)
+        return projected + features.transpose(1, 2)
 
 
 class DiffusionTransformer(nn.Module):
@@ -235,6 +251,7 @@ class DiffusionTransformer(nn.Module):
         speaker_embedding: torch.Tensor,
         cosine: torch.Tensor,
         sine: torch.Tensor,
+        valid: torch.Tensor | None = None,
     ) -> torch.Tensor:
         frequencies = torch.arange(TIME_FREQUENCIES, device=timestep.device).float()
         frequencies = torch.exp(
@@ -247,8 +264,10 @@ class DiffusionTransformer(nn.Module):
         timestep_embedding = F.silu(
             torch.cat((timestep_embedding, speaker_embedding), dim=-1)
         )
-        hidden_states = self.emb_concator(mel_and_tokens)
+        hidden_states = self.emb_concator(mel_and_tokens, valid)
         for block in self.transformer_blocks:
-            hidden_states = block(hidden_states, timestep_embedding, cosine, sine)
+            hidden_states = block(
+                hidden_states, timestep_embedding, cosine, sine, valid
+            )
         scale, shift = self.norm_out(timestep_embedding).unsqueeze(1).chunk(2, dim=-1)
         return self.proj_out(modulate(hidden_states, scale, shift))

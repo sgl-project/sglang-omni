@@ -16,6 +16,7 @@
 """Non-streaming flow matching adapted for the GLM-TTS speech pipeline."""
 
 from pathlib import Path
+from typing import NamedTuple
 
 import torch
 import torch.nn.functional as F
@@ -32,6 +33,13 @@ FRAMES_PER_TOKEN = MEL_RATE // TOKEN_RATE
 FLOW_STEPS = 10
 GUIDANCE = 0.7
 FLOW_NOISE_SEED = 42
+
+
+class FlowInput(NamedTuple):
+    speech_tokens: torch.Tensor
+    prompt_tokens: torch.Tensor
+    prompt_mel: torch.Tensor
+    speaker_embedding: torch.Tensor
 
 
 class GlmTtsFlow:
@@ -81,6 +89,12 @@ class GlmTtsFlow:
         prompt_mel: torch.Tensor,
         speaker_embedding: torch.Tensor,
     ) -> torch.Tensor:
+        return self.predict_batch(
+            [FlowInput(speech_tokens, prompt_tokens, prompt_mel, speaker_embedding)]
+        )[0]
+
+    def prepare_tokens(self, item: FlowInput) -> torch.Tensor:
+        speech_tokens, prompt_tokens, prompt_mel, speaker_embedding = item
         if (
             speech_tokens.ndim != 1
             or speech_tokens.numel() == 0
@@ -110,29 +124,44 @@ class GlmTtsFlow:
         elif ((tokens < 0) | (tokens >= SPEECH_TOKEN_COUNT)).any():
             raise ValueError("GLM-TTS requires relative speech token IDs")
         else:
-            # note (Haoyang Ping): Preserve GLM-TTS's floating-point truncation. For example, 29 tokens produce 57 frames.
-            frame_count = int(tokens.numel() / TOKEN_RATE * MEL_RATE)
-            x = torch.randn(
-                1,
-                frame_count,
-                MEL_BINS,
-                device=self.device,
-                dtype=torch.float32,
-                generator=self.noise_generator,
-            )
+            return tokens
 
-        # note (Haoyang Ping): Both guidance branches retain speech tokens. Only the conditional branch receives the reference mel and voice.
-        mel_conditioning = torch.zeros_like(x)
-        mel_conditioning[0, :prompt_frames] = prompt_mel
-        speaker = F.normalize(speaker_embedding.to(x).unsqueeze(0), dim=1)
-        speakers = torch.cat((speaker, torch.zeros_like(speaker)))
-        features = self.estimator.text_emb_layer(tokens.unsqueeze(0), frame_count)
-        conditioned_features = torch.cat((mel_conditioning, features), dim=-1)
-        unconditioned_features = torch.cat(
-            (torch.zeros_like(mel_conditioning), features), dim=-1
+    @torch.inference_mode()
+    def predict_batch(self, items: list[FlowInput]) -> list[torch.Tensor]:
+        tokens = [self.prepare_tokens(item) for item in items]
+        # note (Haoyang Ping): Preserve the original truncation for each utterance before padding (29 tokens yield 57 frames).
+        lengths = [int(row.numel() / TOKEN_RATE * MEL_RATE) for row in tokens]
+        width = max(lengths)
+        x = torch.zeros(
+            len(items), width, MEL_BINS, device=self.device, dtype=torch.float32
         )
-        conditioning = torch.cat((conditioned_features, unconditioned_features))
-        cosine, sine = self.estimator.rotary_embed(frame_count)
+        mel = torch.zeros_like(x)
+        features = []
+        for i, (item, row, length) in enumerate(
+            zip(items, tokens, lengths, strict=True)
+        ):
+            x[i, :length].normal_(generator=self.noise_generator)
+            mel[i, : item.prompt_mel.size(0)] = item.prompt_mel
+            # note (Haoyang Ping): Token interpolation and ConvNeXt response normalization depend on the unpadded length.
+            features.append(
+                self.estimator.text_emb_layer(row.unsqueeze(0), length).squeeze(0)
+            )
+        text = torch.nn.utils.rnn.pad_sequence(features, batch_first=True)
+        speaker = F.normalize(
+            torch.stack([item.speaker_embedding.to(x) for item in items]), dim=1
+        )
+        speakers = torch.cat((speaker, torch.zeros_like(speaker)))
+        conditioning = torch.cat(
+            (torch.cat((mel, torch.zeros_like(mel))), text.repeat(2, 1, 1)), dim=-1
+        )
+        valid = None
+        if min(lengths) != width:
+            sizes = torch.tensor(lengths, device=self.device)
+            valid = torch.arange(width, device=self.device)[None, :] < sizes[:, None]
+            valid = valid.repeat(2, 1)
+        else:
+            pass
+        cosine, sine = self.estimator.rotary_embed(width)
         times = torch.linspace(0, 1, FLOW_STEPS + 1, device=self.device, dtype=x.dtype)
         times = 1 - torch.cos(times * 0.5 * torch.pi)
         for timestep, dt in zip(times[:-1], times.diff()):
@@ -142,9 +171,13 @@ class GlmTtsFlow:
                 speakers,
                 cosine,
                 sine,
+                valid,
             ).chunk(2)
             x = x + dt * ((1 + GUIDANCE) * conditioned - GUIDANCE * unconditioned)
-        return x[:, prompt_frames:].transpose(1, 2)
+        return [
+            x[i : i + 1, item.prompt_mel.size(0) : length].transpose(1, 2)
+            for i, (item, length) in enumerate(zip(items, lengths, strict=True))
+        ]
 
     @torch.inference_mode()
     def synthesize(
