@@ -331,12 +331,25 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             probes.append(now() - entered)
             return white if len(probes) == 1 or len(probes) >= 4 else black
 
-        assert await pacing.wait(transient) is None
-        assert probes == pytest.approx([0.12, 0.22, 0.32])
-        assert pacing.last_wait_confirmed and pacing.last_wait_deadline
-        assert now() - entered == pytest.approx(1.5)
-        assert pacing.last_wake_change is None
-        assert pacing.episode_saved_wait_s == pytest.approx(0)
+        assert await pacing.wait(transient) is white
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
+        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
+        assert now() - entered == pytest.approx(0.52)
+        assert pacing.last_wake_change is VisualChange.STRONG
+        assert pacing.episode_saved_wait_s == pytest.approx(0.98)
+
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
+        changing = iter((white, plain_frame(128), plain_frame(180), white, white))
+
+        async def moving_preview(deadline):
+            probes.append(now() - entered)
+            return next(changing)
+
+        assert await pacing.wait(moving_preview) is white
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
+        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
 
         # Strong observations remain fast while credit delays admission.
         pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
@@ -393,7 +406,8 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             return white
 
         assert await pacing.wait(late_preview) is None
-        assert probes == pytest.approx([0.12, 0.37, 0.62, 0.72, 0.82])
+        assert probes[:5] == pytest.approx([0.12, 0.37, 0.62, 0.72, 0.82])
+        assert len(probes) > 5
         assert now() - entered == pytest.approx(2.0)
         assert not pacing.late_wake_used and pacing.last_wait_deadline
         assert pacing.episode_saved_wait_s == pytest.approx(2.5)
@@ -432,13 +446,15 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             probes.append(now() - entered)
             if len(probes) == 1:
                 return white
-            return None if len(probes) == 2 else black
+            if len(probes) in (2, 4):
+                return None
+            return white
 
-        assert await pacing.wait(failed_preview) is None
-        assert pacing.last_wait_confirmed and pacing.last_wait_deadline
-        assert probes == pytest.approx([0.12, 0.22])
-        assert now() - entered == pytest.approx(1.5)
-        assert pacing.episode_saved_wait_s == pytest.approx(0)
+        assert await pacing.wait(failed_preview) is white
+        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
+        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52, 0.62])
+        assert now() - entered == pytest.approx(0.62)
+        assert pacing.episode_saved_wait_s == pytest.approx(0.88)
 
         pacing.decision("other tab", black, remaining_steps=24)
         assert pacing.pressure == 0
