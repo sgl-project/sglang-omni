@@ -113,13 +113,13 @@ else:
     pass
 
 PredictorGraphSignature: TypeAlias = tuple[
-    Literal["argmax", "sampled"], int, bool, bool, bool
+    Literal["argmax", "sampled"], int, bool, bool, bool, bool
 ]
 PredictorGraphKey: TypeAlias = tuple[
-    int, Literal["argmax", "sampled"], int, bool, bool, bool
+    int, Literal["argmax", "sampled"], int, bool, bool, bool, bool
 ]
 FrameGraphKey: TypeAlias = tuple[
-    int, Literal["argmax", "sampled"], int, bool, bool, bool, int
+    int, Literal["argmax", "sampled"], int, bool, bool, bool, bool, int
 ]
 
 QTTS_PREDICTOR_GRAPH_ENV = "SGLANG_OMNI_QTTS_PREDICTOR_GRAPH"
@@ -250,7 +250,8 @@ class PredictorDecodeGraph:
 
     One graph per (bucket, sampling signature): the signature pins the host
     branches of the sampling path (argmax vs sampled, top-k bound, top-p
-    presence), so replay reproduces the bits of the eager pass.
+    presence, logprob recording), so replay reproduces the bits of the eager
+    pass.
     Per-step inputs reach the captured region through persistent device
     buffers written with device-side copies before replay. Holds no reference
     to the talker: a cycle would put the graph's finalizer behind the
@@ -1227,6 +1228,13 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         self.output_embeds = torch.zeros(
             max_batch_size, hidden_size, device=device, dtype=dtype
         )
+        # note (luojiaxuan): the logprobs of the predictor's codes, written only while sub_records_logprobs is set.
+        self.subtalker_logprobs = torch.zeros(
+            max_batch_size,
+            config.num_code_groups - 1,
+            dtype=torch.float32,
+            device=device,
+        )
         self.predictor_embedding_buffer = torch.empty(
             max_batch_size, hidden_size, device=device, dtype=dtype
         )
@@ -1274,6 +1282,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         self.sub_sampled_has_top_p = False
         self.sub_sampled_max_top_k = 0
         self.sub_sampled_has_unbounded_top_k = False
+        self.sub_records_logprobs = False
         self.decode_prep_rids: list[tuple[str, int]] | None = None
         self.decode_prep_epoch = 0
         self.predictor_graph_batch_sizes = self.normalize_predictor_graph_batch_sizes(
@@ -1389,6 +1398,9 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         self.sub_sampled_has_top_p = has_top_p
         self.sub_sampled_max_top_k = max_top_k
         self.sub_sampled_has_unbounded_top_k = has_unbounded_top_k
+        self.sub_records_logprobs = any(
+            sched_req.data.return_logprob for sched_req in requests
+        )
 
         if batch_size == 0:
             self.decode_prep_rids = rids
@@ -1562,7 +1574,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
         else:
             pass
         if not self.sub_has_sampled_rows:
-            return ("argmax", 0, False, False, False)
+            return ("argmax", 0, False, False, False, self.sub_records_logprobs)
         else:
             pass
         if semantic_positions is None:
@@ -1575,6 +1587,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             bool(self.sub_sampled_has_top_p),
             bool(self.sub_sampled_has_unbounded_top_k),
             bool(self.sub_has_argmax_rows),
+            self.sub_records_logprobs,
         )
 
     @contextmanager
@@ -1588,6 +1601,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
             self.sub_sampled_has_top_p,
             self.sub_sampled_has_unbounded_top_k,
             self.sub_has_argmax_rows,
+            self.sub_records_logprobs,
         )
         try:
             self.sub_batch_size = bucket_size
@@ -1598,6 +1612,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                 self.sub_sampled_has_top_p,
                 self.sub_sampled_has_unbounded_top_k,
                 self.sub_has_argmax_rows,
+                self.sub_records_logprobs,
             ) = signature
             yield
         finally:
@@ -1608,6 +1623,7 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                 self.sub_sampled_has_top_p,
                 self.sub_sampled_has_unbounded_top_k,
                 self.sub_has_argmax_rows,
+                self.sub_records_logprobs,
             ) = saved
 
     def predictor_graph_memory_pool(self):
@@ -1672,11 +1688,18 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                 int(self.config.code_predictor_config.vocab_size),
             )
             signatures = [
-                ("sampled", max_top_k, has_top_p, has_unbounded_top_k, has_argmax_rows)
+                (
+                    "sampled",
+                    max_top_k,
+                    has_top_p,
+                    has_unbounded_top_k,
+                    has_argmax_rows,
+                    False,
+                )
                 for has_argmax_rows in (False, True)
             ]
         else:
-            signatures = [("argmax", 0, False, False, False)]
+            signatures = [("argmax", 0, False, False, False, False)]
         started = time.perf_counter()
         captured_before = len(self.predictor_graphs)
         for signature in signatures:
@@ -1910,9 +1933,10 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                     int(self.config.code_predictor_config.vocab_size),
                 ),
                 len(sampled_kinds) < len(sampling_kinds),
+                False,
             )
         else:
-            signature = ("argmax", 0, False, False, False)
+            signature = ("argmax", 0, False, False, False, False)
         return (
             signature,
             semantic_candidate_count(max(kind[3] for kind in sampling_kinds)),
@@ -2130,6 +2154,12 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                     projected_buffer if should_gather_projection else None,
                     layer_sub_positions,
                 )
+                if self.sub_records_logprobs:
+                    self.record_subtalker_logprobs(
+                        logits[:, -1, :], pos_codes[:, layer_idx + 1], layer_idx
+                    )
+                else:
+                    pass
                 if has_next_step:
                     if projected_tables is None:
                         new_predictor_embed = self.code_predictor.project_input(
@@ -2146,6 +2176,15 @@ class Qwen3TTSTalker(Qwen3TTSPromptBuilderMixin, nn.Module):
                 else:
                     pass
         return result_codes, summed_embeddings
+
+    def record_subtalker_logprobs(
+        self, logits: torch.Tensor, codes: torch.Tensor, layer_idx: int
+    ) -> None:
+        """Write the full-vocabulary logprob of each row's drawn code; a greedy row's temperature is staged as 1."""
+        batch_size = codes.shape[0]
+        scores = logits.float() / self.sub_temperature_tensor[:batch_size, None]
+        selected = torch.log_softmax(scores, dim=-1).gather(1, codes[:, None])
+        self.subtalker_logprobs[:batch_size, layer_idx].copy_(selected[:, 0])
 
     def sample_subtalker_embedding(
         self,

@@ -121,6 +121,50 @@ Streamed CustomVoice output on validated voice/language pairs (currently Ryan/En
 
 By default the [first-audio chunk ramp](tuning.md#first-audio-chunk-ramp) starts decoding after one generated codec frame. When an utterance ends before the first chunk fills, its audio arrives in a single final flush.
 
+## Rollouts for reinforcement learning
+
+`POST /generate` with `return_omni_rollout: true` returns the sampled codes, their logprobs and an action mask in `meta_info.omni_rollout`, next to the audio. It needs the host sampling path, so launch the server with asynchronous decode off; a server that samples on the GPU answers rollout requests with HTTP 400.
+
+```bash
+sgl-omni serve \
+  --model-path Qwen/Qwen3-TTS-12Hz-1.7B-Base \
+  --config examples/configs/qwen3_tts_1_7b.yaml \
+  --tts_engine.factory.async_decode false \
+  --port 8000
+```
+
+```python
+import requests
+
+resp = requests.post(
+    "http://localhost:8000/generate",
+    json={
+        "prompt": "Get the trust fund to the bank early.",
+        "metadata": {
+            "tts_params": {"ref_audio": "reference.wav", "ref_text": "Its transcript."}
+        },
+        "sampling_params": {"seed": 0},
+        "output_modalities": ["audio"],
+        "return_omni_rollout": True,
+    },
+)
+resp.raise_for_status()
+(stream,) = resp.json()["meta_info"]["omni_rollout"]["action_streams"]
+steps, codebooks = stream["shape"]
+```
+
+`actions`, `logprobs` and `action_mask` are lists of `[steps, 16]`, one row per talker step:
+
+- Codebook 0 is the talker's draw. Its vocabulary is `vocab_size`: 2048 codes followed by the control ids, of which only the codec EOS is ever drawn. Codebooks 1 to 15 are the Subtalker's draws from 2048 codes.
+- The step that draws the codec EOS ends the utterance and is the last row. Only its codebook 0 is an action: codebooks 1 to 15 hold 0 with mask 0. A rollout that stops at `max_new_tokens` has no such row.
+- Reference codes are part of the prompt and are not returned.
+
+A logprob is `log_softmax(logits / temperature)` over the full vocabulary at the drawn code, or `log_softmax(logits)` for a greedy draw. Codebook 0 includes the repetition penalty and the engine's masks: control ids other than the EOS are always excluded, and the EOS is excluded on the first two frames. Send `return_logprob: false` to get the actions without logprobs.
+
+To recompute the logprobs in a trainer, build the prompt the way the server does: the whole text comes before the codec rows, which `qwen-tts` calls `non_streaming_mode=True`. Its voice-clone default is the other layout.
+
+Rollouts default to `temperature` 1.0, `top_p` 1.0, `top_k` -1 and `repetition_penalty` 1.0 for both the talker and the Subtalker, and the [x-vector leading-silence mask](#leading-silence-in-x-vector-mode) is off, so each logprob is the probability the code was drawn with. `sampling_params` sets the talker's values and `stage_params.tts_engine` the Subtalker's (`subtalker_temperature`, `subtalker_top_p`, `subtalker_top_k`). A `top_k` or `top_p` that filters changes what is drawn while the logprobs stay over the full vocabulary.
+
 ## Finish reasons
 
 Non-streaming responses include `X-Finish-Reason: stop` after codec EOS or `X-Finish-Reason: length` when generation reaches `max_new_tokens`. A `length` response still contains decodable audio, but the utterance may be incomplete. Models that do not report how generation ended send `X-Finish-Reason: unknown`. Batch responses expose the same value as each item's `finish_reason`.

@@ -7,18 +7,12 @@ Carried between stages via sglang_omni.proto.StagePayload.data.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import numpy.typing as npt
 import torch
 
+from sglang_omni.scheduling.omni_rollout import OmniRolloutTrace
 from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
-
-if TYPE_CHECKING:
-
-    from sglang_omni.models.higgs_tts.rollout_trace import HiggsRolloutTrace
-else:
-    pass
 
 
 @dataclass
@@ -55,7 +49,7 @@ class HiggsTtsState(DeclarativeStateBase):
 
     # tts_engine
     output_codes_delayed: list[list[int]] | None = None
-    omni_rollout: HiggsRolloutTrace | dict[str, object] | None = None
+    omni_rollout: OmniRolloutTrace | dict[str, object] | None = None
 
     # vocoder
     audio_samples: torch.Tensor | npt.ArrayLike | None = None

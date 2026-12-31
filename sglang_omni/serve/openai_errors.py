@@ -120,6 +120,7 @@ _BAD_REQUEST_PATTERNS = (
         r"(?:ref_audio|reference audio|non-empty ref_text|instructions)\b"
     ),
     re.compile(r"^Qwen3-TTS task_type must be one of "),
+    re.compile(r"^Qwen3-TTS rollouts need "),
     re.compile(r"^Unsupported Qwen3-TTS CustomVoice speaker "),
     re.compile(
         r"^voxcpm2? (?:ref_text requires reference audio|accepts at most one reference audio)$"

@@ -6,40 +6,13 @@ discrete action stream with actions, logprobs, and the trainable-action mask.
 
 from __future__ import annotations
 
-from typing import Literal, TypedDict
-
 import torch
-from typing_extensions import Never
 
 from sglang_omni.models.higgs_tts.utils import delay_pattern_action_mask
-
-OMNI_ROLLOUT_VERSION = 1
-
-
-class HiggsActionStream(TypedDict):
-    name: str
-    stage: str
-    modality: Literal["audio"]
-    action_type: Literal["discrete"]
-    layout: Literal["codebook_2d"]
-    flatten_order: Literal["time_major"]
-    shape: list[int]
-    vocab_size: int
-    actions: list[list[int]]
-    logprobs: list[list[float]] | None
-    action_mask: list[list[int]]
-    deterministic_mask: None
-    channel_ids: list[int]
-    channel_roles: list[str]
-
-
-class HiggsRolloutTrace(TypedDict):
-    version: int
-    model_family: str
-    stages: list[str]
-    total_action_count: int
-    action_streams: list[HiggsActionStream]
-    non_action_outputs: list[Never]
+from sglang_omni.scheduling.omni_rollout import (
+    OmniRolloutTrace,
+    build_codebook_rollout_trace,
+)
 
 
 def build_omni_rollout_trace(
@@ -51,7 +24,7 @@ def build_omni_rollout_trace(
     model_family: str = "higgs_tts",
     stage: str = "tts_engine",
     stream_name: str = "higgs_codes",
-) -> HiggsRolloutTrace:
+) -> OmniRolloutTrace:
     """Build the meta_info.omni_rollout dict from a delayed [L, N] code
     matrix and aligned [L, N] selected-action logprobs (None if not
     requested).
@@ -86,48 +59,18 @@ def build_omni_rollout_trace(
             )
         else:
             pass
-        # Every trainable action must carry a finite logprob.
-        action_logprobs = delayed_logprobs[action_mask]
-        if action_logprobs.numel() and not bool(torch.isfinite(action_logprobs).all()):
-            raise ValueError(
-                "non-finite logprob at a trainable action position; "
-                "rollout logprob capture is inconsistent with the action mask"
-            )
-        else:
-            pass
     else:
         pass
 
-    stream: HiggsActionStream = {
-        "name": stream_name,
-        "stage": stage,
-        "modality": "audio",
-        "action_type": "discrete",
-        "layout": "codebook_2d",
-        "flatten_order": "time_major",
-        "shape": [int(L), int(N)],
-        "vocab_size": int(codebook_vocab_size),
-        "actions": delayed_codes.to(torch.long).tolist(),
-        "logprobs": (
-            delayed_logprobs.to(torch.float32).tolist()
-            if delayed_logprobs is not None
-            else None
-        ),
-        "action_mask": action_mask.to(torch.int64).tolist(),
-        # Omitted: action_mask==0 already marks every non-trainable position.
-        "deterministic_mask": None,
-        "channel_ids": list(range(N)),
-        "channel_roles": [f"codebook_{c}" for c in range(N)],
-    }
-
-    return {
-        "version": OMNI_ROLLOUT_VERSION,
-        "model_family": model_family,
-        "stages": [stage],
-        "total_action_count": int(action_mask.sum().item()),
-        "action_streams": [stream],
-        "non_action_outputs": [],
-    }
+    return build_codebook_rollout_trace(
+        delayed_codes,
+        action_mask=action_mask,
+        logprobs=delayed_logprobs,
+        vocab_size=int(codebook_vocab_size),
+        model_family=model_family,
+        stage=stage,
+        stream_name=stream_name,
+    )
 
 
-__all__ = ["OMNI_ROLLOUT_VERSION", "build_omni_rollout_trace"]
+__all__ = ["build_omni_rollout_trace"]

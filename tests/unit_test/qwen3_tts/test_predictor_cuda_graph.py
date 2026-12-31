@@ -177,6 +177,9 @@ def build_talker(device: torch.device) -> Qwen3TTSTalker:
     talker.predictor_projected_embeddings = None
     talker.predictor_projected_buffer = None
     talker.sampled_token_ids = torch.zeros(MAX_BS, dtype=torch.long, device=device)
+    talker.subtalker_logprobs = torch.zeros(
+        MAX_BS, NUM_CODE_GROUPS - 1, dtype=torch.float32, device=device
+    )
 
     talker.sub_batch_size = 0
     talker.sub_temperature_tensor = torch.full(
@@ -201,6 +204,7 @@ def build_talker(device: torch.device) -> Qwen3TTSTalker:
     talker.sub_sampled_has_top_p = False
     talker.sub_sampled_max_top_k = 0
     talker.sub_sampled_has_unbounded_top_k = False
+    talker.sub_records_logprobs = False
 
     layer = SimpleNamespace(
         input_layernorm=RMSNorm(HIDDEN, eps=1e-6).to(device, DTYPE),
@@ -266,9 +270,11 @@ def make_request(
     top_k: int = 5,
     sub_seed: int = 1234,
     semantic_seed: int = 99,
+    return_logprob: bool = False,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         data=SimpleNamespace(
+            return_logprob=return_logprob,
             semantic_sampling_seed=semantic_seed,
             subtalker_dosample=dosample,
             subtalker_temperature=temperature,
@@ -1078,9 +1084,9 @@ def test_all_sampled_and_mixed_batches_capture_separate_graphs():
 
     keys = sorted(talker.predictor_graphs)
     assert len(keys) == 2
-    assert len({key[:-1] for key in keys}) == 1
+    assert len({key[:-2] for key in keys}) == 1
     assert {key[1] for key in keys} == {"sampled"}
-    assert {key[-1] for key in keys} == {False, True}
+    assert {key[-2:] for key in keys} == {(False, False), (True, False)}
 
 
 @pytest.mark.accelerator
@@ -1631,6 +1637,72 @@ def test_top_p_removed_ranks_never_sampled():
         ), f"seed={seed} sampled a nucleus-removed rank: {token.item()}"
 
 
+def record_layer_logits(talker: Qwen3TTSTalker) -> list[torch.Tensor]:
+    layer_logits: list[torch.Tensor] = []
+
+    def record(module, inputs, outputs):
+        del module, inputs
+        layer_logits.append(outputs[0][:, -1, :].detach().clone())
+
+    for head in talker.code_predictor.lm_head:
+        head.register_forward_hook(record)
+    return layer_logits
+
+
+ROLLOUT_BATCH = (
+    {"temperature": 1.0, "top_k": -1, "sub_seed": 1, "return_logprob": True},
+    {"temperature": 0.7, "top_k": 5, "sub_seed": 2, "return_logprob": True},
+    {"dosample": False, "temperature": 0.5, "return_logprob": True},
+    {"temperature": 0.9, "top_k": 5, "sub_seed": 3},
+)
+ROLLOUT_LOGPROB_TEMPERATURES = (1.0, 0.7, 1.0, 0.9)
+
+
+@pytest.mark.accelerator
+def test_recorded_logprobs_are_the_full_vocabulary_softmax_of_each_layer():
+    """A sampled row divides by its temperature, a greedy row reads the raw logits, and top-k filters neither."""
+    device = torch.device("cuda")
+    talker = build_talker(device)
+    layer_logits = record_layer_logits(talker)
+    layer0, hidden, positions = step_inputs(4, device)
+
+    talker.prepare_decode_buffers([make_request(**row) for row in ROLLOUT_BATCH])
+    codes, _ = run_eager(talker, layer0, hidden, positions)
+
+    logits = torch.stack(layer_logits, dim=1).float()
+    temperatures = torch.tensor(ROLLOUT_LOGPROB_TEMPERATURES, device=device)
+    scores = logits / temperatures[:, None, None]
+    expected = torch.log_softmax(scores, dim=-1).gather(2, codes[:, 1:])
+    torch.testing.assert_close(talker.subtalker_logprobs[:4], expected[..., 0])
+
+
+@pytest.mark.accelerator
+def test_rollouts_replay_their_own_graph_with_the_eager_logprobs():
+    device = torch.device("cuda")
+    talker = build_talker(device)
+    layer0, hidden, positions = step_inputs(4, device)
+    talker.prepare_decode_buffers([make_request(**row) for row in ROLLOUT_BATCH])
+    eager_codes, _ = run_eager(talker, layer0, hidden, positions)
+    eager_logprobs = talker.subtalker_logprobs[:4].clone()
+    talker.subtalker_logprobs.zero_()
+
+    graph_codes, _ = run_forward(talker, layer0, hidden, positions)
+
+    assert talker.predictor_graph_replay_count == 1
+    assert torch.equal(graph_codes, eager_codes)
+    assert torch.equal(talker.subtalker_logprobs[:4], eager_logprobs)
+
+    talker.subtalker_logprobs.zero_()
+    talker.prepare_decode_buffers(
+        [make_request(**{**row, "return_logprob": False}) for row in ROLLOUT_BATCH]
+    )
+    ordinary_codes, _ = run_forward(talker, layer0, hidden, positions)
+
+    assert len(talker.predictor_graphs) == 2
+    assert torch.equal(ordinary_codes, eager_codes)
+    assert not talker.subtalker_logprobs.any()
+
+
 def test_capture_state_body_failure_restores_state():
     """An exception inside capture must restore the live sampling state."""
     device = torch.device("cpu")
@@ -1643,16 +1715,20 @@ def test_capture_state_body_failure_restores_state():
         talker.sub_sampled_has_top_p,
         talker.sub_sampled_max_top_k,
         talker.sub_sampled_has_unbounded_top_k,
+        talker.sub_records_logprobs,
     )
 
     with pytest.raises(RuntimeError, match="simulated capture failure"):
-        with talker.predictor_graph_capture_state(4, ("sampled", 8, True, False, True)):
+        with talker.predictor_graph_capture_state(
+            4, ("sampled", 8, True, False, True, True)
+        ):
             assert talker.sub_batch_size == 4
             assert talker.sub_has_sampled_rows is True
             assert talker.sub_has_argmax_rows is True
             assert talker.sub_sampled_has_top_p is True
             assert talker.sub_sampled_max_top_k == 8
             assert talker.sub_sampled_has_unbounded_top_k is False
+            assert talker.sub_records_logprobs is True
             raise RuntimeError("simulated capture failure")
 
     assert (
@@ -1662,6 +1738,7 @@ def test_capture_state_body_failure_restores_state():
         talker.sub_sampled_has_top_p,
         talker.sub_sampled_max_top_k,
         talker.sub_sampled_has_unbounded_top_k,
+        talker.sub_records_logprobs,
     ) == saved
 
 
@@ -1768,8 +1845,8 @@ def test_failed_capture_restores_the_current_stream(monkeypatch: pytest.MonkeyPa
 def test_startup_capture_builds_the_ladder_for_both_sampled_signatures():
     device = torch.device("cuda")
     talker = build_talker(device)
-    all_sampled = ("sampled", 8, False, False, False)
-    mixed = ("sampled", 8, False, False, True)
+    all_sampled = ("sampled", 8, False, False, False, False)
+    mixed = ("sampled", 8, False, False, True, False)
     expected_keys = {(bucket, *all_sampled) for bucket in BUCKETS} | {
         (bucket, *mixed) for bucket in BUCKETS if bucket >= 2
     }
@@ -1899,9 +1976,9 @@ def test_signature_rule_is_shared_by_batch_and_startup_paths(
                 talker.sub_sampled_has_top_p,
                 talker.sub_sampled_has_unbounded_top_k,
             )
-            expected = {batch_terms + (mixed,) for mixed in (False, True)}
+            expected = {batch_terms + (mixed, False) for mixed in (False, True)}
         else:
-            expected = {("argmax", 0, False, False, False)}
+            expected = {("argmax", 0, False, False, False, False)}
         talker.predictor_graphs.clear()
         startup_keys.clear()
         talker.capture_predictor_graphs(
