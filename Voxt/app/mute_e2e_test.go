@@ -53,7 +53,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			}, &fakeLocal{ASRP: fakeStreamer{final: "你好，VoxtNew"}}
 		}, events: []string{hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(600, "transcribe/0", proto.PhaseTrigger)}, end: session.Done},
 		{name: "translate by voice", events: []string{hotkeyLine(0, "translate/0", proto.PhaseTrigger), hotkeyLine(500, "translate/0", proto.PhaseTrigger)}, end: session.Done},
-		{name: "rewrite", opts: "readonly", events: []string{hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger)}, end: session.Done},
+		{name: "rewrite", opts: "readonly", events: []string{hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger)}, end: session.Done},
 		{name: "cancelled", events: []string{hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(400, proto.HotkeyCancel, proto.PhaseTrigger)}, end: session.Cancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			a.pump("the follow-up muted", func() bool { return a.sess.State == session.Recording && muted() })
 			time.Sleep(300 * time.Millisecond)
-			a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+			a.boxSend()
 			a.pump("the follow-up's end", func() bool { return a.sess.State.Ended() })
 			a.mute.Wait()
 			if muted() {

@@ -141,6 +141,9 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	}
 	a.notice = nil
 	req.Composer = inAsk
+	if req.Box && req.Text == nil {
+		a.boxShare.takeSend() // an earlier recording's
+	}
 	if req.Task {
 		// A delayed synthetic Copy can land in chat as the user changes windows.
 		req.SelectionWithoutCopy = a.protectChat() || meetingApp(req.Target.BundleID)

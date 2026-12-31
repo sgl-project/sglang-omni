@@ -18,6 +18,18 @@ import (
 
 // boxVoiceLine is the recognised instruction, live or kept for a resend.
 func (a *app) boxVoiceLine() string {
+	if a.box.held == "" {
+		return a.boxLiveLine()
+	}
+	live := ""
+	if a.boxHearing() {
+		live = a.boxLiveLine()
+	}
+	return strings.TrimSpace(a.box.held + "\n" + live)
+}
+
+// boxLiveLine is boxVoiceLine without what was said before (box.held).
+func (a *app) boxLiveLine() string {
 	b := &a.box
 	if a.sess.ID != "" && (a.sess.ID == b.session || a.sess.ID == a.boxDictationID) && a.sess.State.Live() {
 		switch {
@@ -34,7 +46,10 @@ func (a *app) boxVoiceLine() string {
 
 // boxVoiceLive says whether the composer shows what is being said: the
 // card's recording, until what was heard is recognised and polished.
-func (a *app) boxVoiceLive() bool {
+func (a *app) boxVoiceLive() bool { return a.box.held != "" || a.boxHearing() }
+
+// boxHearing is boxVoiceLive without what was said before (box.held).
+func (a *app) boxHearing() bool {
 	b := &a.box
 	if a.sess.ID == "" || (a.sess.ID != b.session && a.sess.ID != a.boxDictationID) || !a.sess.State.Live() {
 		return false
@@ -77,8 +92,8 @@ func (a *app) boxViewState() rewriteBoxViewState {
 		Sessions:  a.taskSessionChips(false),
 		Selection: selection, Conversation: a.boxConversing(), SelectionBlock: newBoxTextSegment(selection, selectionSource, true), Text: box.text, TextSegments: slices.Clone(box.textSegments),
 		Thumbnails: thumbnails, ImageInfo: imageInfo, ManualImages: len(box.images), VoiceLine: a.boxVoiceLine(), EditorPlaceholder: boxPlaceholder(box.quiet, selection), Subtitle: a.boxSubtitle(), VoiceLive: a.boxVoiceLive(), SubtitleError: box.err != "",
-		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0) || box.session == "" && box.instruction != ""),
-		Limit:   box.limit, FocusText: box.focusText, ShowTip: box.showTip,
+		CanSend: resendReview || box.sending == "" && (box.session != "" && a.sess.ID == box.session && (a.sess.State == session.Recording || a.sess.State == session.Recognizing) || box.session == "" && box.instruction != ""),
+		Limit:   box.limit, FocusText: box.focusText, TakeClipboard: box.clip.wanted && !(a.sess.State.Live() && a.sess.ReadingSelection), ShowTip: box.showTip,
 		cardVoiceState: a.cardVoice(recording), EnterSends: !recording || a.prefs.Features.ReturnFinishes,
 		Radius: faceRadius(a.prefs.Overlay, ovAnswer, boxWinH), Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Palette: a.prefs.Appearance.Palette, CardTint: a.prefs.Appearance.CardTint, ReadingFont: settings.ResolveFont(a.prefs.Appearance.Font), DarkFace: a.prefs.Overlay.Dark, BlackFace: a.prefs.Appearance.Theme == settings.ThemeBlack,
 		scale: a.prefs.Appearance.Scale,
@@ -87,14 +102,22 @@ func (a *app) boxViewState() rewriteBoxViewState {
 	state.TurnsMax = float32(max(layout.CardLimit(a.box.area.Height)-layout.CardChrome, cardBodyLeast))
 	id := a.boxSessionID()
 	state.Stoppable = id != "" && a.sess.ID == id && a.sess.State == session.Composing
+	state.CanInterrupt = a.boxCanInterrupt() || recording && a.boxSent()
+	state.CanSend = state.CanSend || box.held != ""
 	state.CanSwitch = id != "" && a.sess.ID == id && a.modeHotkeyGeneration() != 0
 	state.CanRetry = a.box.failed && a.box.instruction != "" && !a.sess.State.Live()
 	state.SelectionAppName = cmp.Or(a.box.source.Name, a.box.target.Name)
 	if state.Conversation {
 		state.Card, state.CardSessionID, state.CardWidth = a.boxCardView(), a.ov.projection.view.SessionID, state.FaceWidth
 	}
+	if a.boxTurnSent() {
+		state.Thumbnails, state.ImageInfo, state.ManualImages = slices.Clone(box.next.thumbs), slices.Clone(box.next.info), len(box.next.images)
+	}
 	if a.boxSent() { // the sent turn shows them: the composer is empty again
-		state.Thumbnails, state.ImageInfo, state.Selection, state.SelectionBlock, state.VoiceLine = nil, nil, "", boxTextSegment{}, ""
+		state.Selection, state.SelectionBlock = "", boxTextSegment{}
+		if !state.VoiceLive { // else the next instruction is being said (boxAskNext)
+			state.VoiceLine = ""
+		}
 		if !box.typedFollowUp { // a typed follow-up took its text; what is there now is new
 			state.Text, state.TextSegments = "", nil
 		}
@@ -141,8 +164,8 @@ func (a *app) boxActions() rewriteBoxActions {
 	return rewriteBoxActions{
 		current:   func() bool { return a.box.open && a.slot == slot && a.box.last == last },
 		viewState: a.boxViewState,
-		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
-		paste: a.boxPaste, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
+		close:     a.boxCloseCard, escape: a.boxEscape, card: boxCardActions{a}, cardLocal: func() sessionOverlayLocal { return sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui} }, cardMeasured: a.postSessionOverlayMeasurements, resize: a.resizeBox, endResize: a.endBoxResize, send: a.boxSendNow, stop: a.boxStop, micOff: a.boxMicOff, switchMode: a.switchNext, speak: a.boxSpeak, drop: a.boxDrop, chooseImages: a.boxChooseImages, chooseFile: a.boxChooseFile,
+		paste: a.boxPaste, takeClipboard: func(svc uiServices) { a.post(func() { a.boxTakeClipboard(svc) }) }, pasteText: a.boxPasteTextAt, pasteClipboard: a.boxPasteClipboard,
 		remove: a.boxRemoveImage, removeText: a.boxRemoveText, removeSelection: a.boxRemoveSelection, resetPlace: a.resetVoicePlace, removeAutoImage: a.boxRemoveAutoImage, segmentChanged: a.boxSegmentChanged,
 		dismissTip: a.dismissBoxTip, fit: a.boxFit, drawn: a.syncBoxMaterial,
 		textChanged: func(text string) {
@@ -440,11 +463,11 @@ func (a *app) boxSpeak() {
 // boxSendNow is Send: what is typed in an idle card is its first
 // instruction.
 func (a *app) boxSendNow() {
-	if a.sess.ID != "" && a.sess.ID == a.boxDictationID && a.sess.State == session.Recording {
+	if a.sess.ID != "" && a.sess.ID == a.boxDictationID && !a.boxDictationAsk && a.sess.State == session.Recording {
 		a.stopSession()
 		return
 	}
-	if typed := strings.TrimSpace(a.boxTextContent()); a.boxIdle() && typed != "" {
+	if typed := strings.TrimSpace(a.boxTextContent()); a.boxIdle() && a.box.held == "" && typed != "" {
 		a.box.instruction, a.box.text, a.box.textSegments = typed, "", nil
 	}
 	a.boxSend()

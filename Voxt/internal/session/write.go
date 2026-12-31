@@ -62,6 +62,25 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 	return in
 }
 
+// rewriteSaid polishes the words said to Rewrite. In the Rewrite card they
+// then wait for the user's send (Config.BoxSent); else they are written now.
+func (r *run) rewriteSaid(text, sel string) {
+	if sent := r.m.cfg.BoxSent; sent != nil && r.boxed() {
+		text = strings.TrimSpace(r.req.Said + "\n" + r.polishInstruction(text))
+		r.polished = true
+		switch {
+		case r.cancelled.Load() || r.ctx.Err() != nil:
+			r.endCancelled(nil)
+			return
+		case !sent():
+			r.m.end(r, Cancelled, func(s *Snapshot) { s.Held, s.Raw, s.Selection = true, text, sel }, nil)
+			return
+		}
+		r.m.update(r, func(s *Snapshot) { s.Raw = text })
+	}
+	r.write(text, sel)
+}
+
 // write is Translate's and Rewrite's language-model step: raw is what
 // was said (Translate's speech, Rewrite's instruction; "" when Translate
 // translates a selection), selection the selected text. The answer
@@ -153,7 +172,7 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 	}
-	if kind == store.KindRewrite && r.req.Text == nil {
+	if kind == store.KindRewrite && r.req.Text == nil && !r.polished {
 		// A spoken instruction, after the window's review: a user who
 		// cancels there has sent nothing. A send again carries the
 		// instruction the first run polished.

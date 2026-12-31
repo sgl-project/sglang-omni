@@ -24,6 +24,7 @@ type boxTextSegment struct {
 	Source string
 	Pasted bool
 	File   bool
+	Copied bool // from the clipboard as the card opened
 	Chars  int
 	Lines  int
 }
@@ -174,6 +175,7 @@ func boxImageCaption(bitmap *boxBitmap, source string) boxImageInfo {
 // Do not mix in hidden segments of the message already sent.
 func (a *app) beginNextBoxInput() {
 	if a.boxSent() && !a.box.typedFollowUp {
+		a.box.sentText = a.boxTextContent()
 		a.box.textSegmentsDirty = true
 		a.box.text, a.box.textSegments, a.box.typedFollowUp = "", nil, true
 	}

@@ -200,7 +200,7 @@ With `slides` (bundle ids of Keynote and PowerPoint, sent while captions are off
 | — | `mic.watch`; `mic.changed` (11-23) | Detect meetings: the apps recording from the microphone, read from Core Audio's process list without recording anything; the app decides which is a meeting and asks before it records |
 | — | `output.playing` (11-30; 12-01: a call only, input and output) | Told Transcribe to point to Meetings while another app is in a call; the app has not asked since 12-23 |
 | — | `permissions.request`'s `systemAudio` (11-14; 12-03: the self-test and its `systemAudio` answer) | Settings → Permissions asks for system audio recording, so Voxt appears in System Settings' list before any meeting (#3948), and shows whether it is allowed (#4953); an older helper answers `bad_request`, or without `systemAudio`, which the row shows as asked |
-| — | `clipboard.image` (11-12) | The composer's ⌘V paste path reads an image the user pastes; opening Rewrite never calls it (#3846 introduced the old automatic path) |
+| — | `clipboard.image` (11-12) | The Rewrite card reads a copied picture as it opens, and on ⌘V |
 | — | `screen.window`; `permissions.*`'s `screenRecording` (11-11) | Legacy automatic capture (#3846), disabled for every feature; opening a shortcut never calls it, with or without a selection |
 | — | `screen.look` (12-23) | The picture and the controls that SGLive's Python driver reads on a Mac today, read by the helper instead, under Voxt's permissions |
 | — | `presses` of `screen.target` (12-23) | The buttons of a web page with its address, so that the app can ask first on a checkout page |

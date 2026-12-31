@@ -242,7 +242,7 @@ func (a *app) boxConvertedLanding(gen, seq int, landing boxLanding) {
 				a.boxAddFileText(land.text, land.source)
 			}
 			if land.totalPages > 0 {
-				take := min(len(land.jpegs), max(0, boxMaxImages-len(a.box.images)))
+				take := min(len(land.jpegs), max(0, boxMaxImages-a.boxImageCount()))
 				for _, jpeg := range land.jpegs[:take] {
 					a.boxAttach(jpeg, land.source)
 				}

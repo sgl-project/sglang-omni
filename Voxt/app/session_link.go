@@ -63,6 +63,8 @@ type sessionState struct {
 	// Detached answers finish into history without taking over the voice panel.
 	detachedAnswers map[string]bool
 	boxDictationID  string
+	boxDictationAsk bool // the dictation into the box is the next instruction (boxAskNext)
+	boxAskSend      bool // and the user has sent it: it goes when all of it is heard
 	// answer is the answer card: open while a result waits there.
 	answer answerCard
 	// box is Rewrite's card with the input box (rewrite_box.go): the
@@ -234,6 +236,7 @@ func (a *app) openSessions() {
 		BoxInput:          a.boxShare.load,
 		BoxAutoSuppressed: func() (bool, bool) { return a.boxShare.automaticSuppressed() },
 		BoxReview:         a.boxShare.waitForReview,
+		BoxSent:           a.boxShare.takeSend,
 		Resolve:           resolve,
 		ResolveASR:        resolveASR,
 		ResolveLLM:        resolveLLM,
@@ -320,6 +323,9 @@ func (a *app) sessionChanged(s session.Snapshot) {
 				a.box.selection = s.Selection
 			}
 			if s.Spoken != "" {
+				if a.box.instruction == "" {
+					a.box.held = "" // it is on its way
+				}
 				a.box.instruction = s.Spoken
 			}
 		}
@@ -363,8 +369,13 @@ func (a *app) sessionEnded(s session.Snapshot) {
 	if s.ID != "" && s.ID == a.boxDictationID {
 		a.boxDictationID = ""
 		if s.State == session.Done && s.Result != "" && a.box.open {
-			a.insertBoxDictation(s.Result)
+			if a.boxDictationAsk {
+				a.boxAskHeard(s.Result, a.boxAskSend)
+			} else {
+				a.insertBoxDictation(s.Result)
+			}
 		}
+		a.boxDictationAsk, a.boxAskSend = false, false
 	}
 	if !s.Task {
 		a.titleSession(s)

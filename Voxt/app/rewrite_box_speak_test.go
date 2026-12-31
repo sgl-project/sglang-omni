@@ -172,8 +172,8 @@ func TestRewriteCardFirstAnswerIsAChat(t *testing.T) {
 }
 
 // TestRewriteCardHeardTextKeepsTheFooter: a long instruction heard after
-// Tab switched to Rewrite grows the field; it never covers + and the end
-// key, which still take a click.
+// Tab switched to Rewrite grows the voice preview; it never covers + and
+// the end key, which still take a click.
 func TestRewriteCardHeardTextKeepsTheFooter(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "v1"}

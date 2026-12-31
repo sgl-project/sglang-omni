@@ -23,7 +23,6 @@ type boxBitmap = ui.Bitmap
 // rewriteBoxLocalUI owns widget state that is not part of the box's content.
 type rewriteBoxLocalUI struct {
 	text         string
-	heardLines   int // the composer's field is at least this many lines: what is heard shows in it
 	segmentText  map[int]*string
 	paste        *boxPasteUI
 	pasteFocusID int
@@ -46,6 +45,7 @@ type rewriteBoxLocalUI struct {
 	turnStreaming bool
 	textScroll    ui.ScrollState
 	previewScroll ui.ScrollState
+	heardScroll   ui.ScrollState // the voice preview's
 }
 
 type boxPasteUI struct {
@@ -111,6 +111,9 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 		} else {
 			actions.escape()
 		}
+	}
+	if state.TakeClipboard && actions.takeClipboard != nil {
+		actions.takeClipboard(context.Services())
 	}
 	local.fit.begin()
 	var moving bool
@@ -229,7 +232,7 @@ func rewriteBoxView(context *ui.Context, state rewriteBoxViewState, actions rewr
 						boxQuoteView(context, key, segment, state.ReadingFont, one, float32(state.FaceWidth), appName, local, removeLabel, remove)
 					}
 					if state.Selection != "" {
-						quote("selection", state.SelectionBlock, state.SelectionAppName, "", nil) // taken out from the header's ⋯
+						quote("selection", state.SelectionBlock, state.SelectionAppName, i18n.T("Remove selected text"), actions.removeSelection)
 					}
 					defer func() {
 						if folded > 0 {
@@ -359,7 +362,7 @@ func boxTextEditor(context *ui.Context, index int, text *string, state rewriteBo
 		Lines(1, 4).FontSize(layout.CardTextSize).TextColor(ovCardText(context)), state.ReadingFont)
 	if index == -1 {
 		// The composer's field (boxComposer draws its face).
-		textArea.Lines(max(2, local.heardLines), boxHeardMax).Padding(6, 8, 6, 8)
+		textArea.Lines(2, boxHeardMax).Padding(6, 8, 6, 8)
 	}
 	changed := func() {
 		if index == -1 {

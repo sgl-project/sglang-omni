@@ -14,9 +14,8 @@ import (
 
 const rewriteBoxTipText = "Speak or type what to do. Paste or drop images to go with it."
 
-// TestRewriteBoxSubtitle: while it listens the card has no line saying
-// so: the composer's field says what to do, its bottom edge moves
-// with the voice; the line under the header is only for an error.
+// TestRewriteBoxSubtitle: while it listens, the voice preview under the
+// composer's field says so and its bottom edge moves with the voice; the line under the header is only for an error.
 func TestRewriteBoxSubtitle(t *testing.T) {
 	for _, test := range []struct {
 		name      string
@@ -35,8 +34,8 @@ func TestRewriteBoxSubtitle(t *testing.T) {
 			if v := a.boxViewState(); v.EditorPlaceholder != test.want || v.Subtitle != "" {
 				t.Fatalf("placeholder %q, subtitle %q", v.EditorPlaceholder, v.Subtitle)
 			}
-			if has(tt, "Listening") {
-				t.Fatalf("a listening line in %q", firstTexts(tt))
+			if !has(tt, "Listening") {
+				t.Fatalf("no voice preview in %q", firstTexts(tt))
 			}
 			if !has(tt, "Input level") {
 				t.Fatalf("the recording level is missing from %q", firstTexts(tt))

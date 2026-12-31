@@ -48,7 +48,8 @@ const boxMaxImages = 4
 
 // rewriteBox is the input box's state (rewrite_box_view.go draws it).
 type rewriteBox struct {
-	open, shown bool           // shown: the window shows
+	open, shown bool // shown: the window shows
+	clip        boxClip
 	area        mygo.Rectangle // the screen the window opened on
 	frame       mygo.Rectangle
 	scale       float64
@@ -70,6 +71,11 @@ type rewriteBox struct {
 	// typedFollowUp marks a session that cleared the editor when its
 	// typed follow-up started, so boxKeep keeps only edits after that.
 	typedFollowUp bool
+	// sentText is the text of the turn being answered, once the editor
+	// holds the next one; interrupting says that the next one waits for
+	// this turn to stop (boxInterrupt).
+	sentText     string
+	interrupting bool
 	// selection is the text selected when the shortcut fired (the
 	// session reads it; the box shows it).
 	selection string
@@ -91,6 +97,9 @@ type rewriteBox struct {
 	images    [][]byte
 	thumbs    []*boxBitmap
 	imageInfo []boxImageInfo
+	held      string      // said and polished, waiting to be sent
+	sayMore   bool        // the shortcut was pressed while it was being polished
+	next      boxPictures // added while the turn that took images is answered
 	limit     bool
 	// autoImage caches the clipboard/window preview's decoded bitmap.
 	autoImage                []byte
@@ -137,6 +146,7 @@ type rewriteBoxViewState struct {
 	FaceHeight    int
 	TurnsMax      float32 // the turns' height at most: past it they scroll
 	Stoppable     bool    // the card's send is answered: the stop square (boxStop)
+	CanInterrupt  bool    // text waits while an answer is written: Send stops it first
 	CanSwitch     bool    // its recording can switch feature: the header's icon is Tab
 	CanRetry      bool    // the last send failed: the header's Try again
 	// SelectionAppName is the app the selection is from ("": not known,
@@ -149,7 +159,7 @@ type rewriteBoxViewState struct {
 	ImageInfo                       []boxImageInfo
 	ManualImages                    int
 	VoiceLine                       string
-	VoiceLive                       bool // VoiceLine is what is being said: it shows in the composer's field
+	VoiceLive                       bool // VoiceLine is what is being said: it shows under the composer's field
 	EditorPlaceholder               string
 	Subtitle                        string
 	SubtitleError                   bool
@@ -158,6 +168,7 @@ type rewriteBoxViewState struct {
 	EnterSends                      bool // Enter sends: not while it records with Settings › Shortcuts' Return switch off
 	Limit                           bool
 	FocusText                       bool
+	TakeClipboard                   bool // the card has just opened: what was copied goes in (boxTakeClipboard)
 	ShowTip                         bool
 	Radius                          float32
 	Alpha                           float32
@@ -181,6 +192,7 @@ type rewriteBoxActions struct {
 
 	send            func()
 	stop            func() // the stop square (boxStop)
+	micOff          func() // ends the recording, and sends nothing
 	switchMode      func() // the header's icon: Tab (switchNext)
 	speak           func()
 	drawn           func() // after each drawing
@@ -188,6 +200,7 @@ type rewriteBoxActions struct {
 	chooseImages    func()
 	chooseFile      func()
 	paste           func(uiServices) bool
+	takeClipboard   func(uiServices)
 	pasteText       func(int, string, int, int) bool
 	pasteClipboard  func(uiServices, int, int, int)
 	remove          func(int)
@@ -243,6 +256,7 @@ func (a *app) openBox(target proto.App, req session.StartRequest) bool {
 func (a *app) showBox(target proto.App, id string) {
 	if !a.box.open {
 		a.box = rewriteBox{showTip: !a.prefs.Setup.RewriteBoxTipDismissed && a.prefs.Setup.RewriteBoxOpens < 3}
+		a.box.clip.wanted = true
 		a.restoreAskDraft()
 		if a.prefs.Setup.RewriteBoxOpens < 3 {
 			a.updateSettings(func(s *settings.Settings) {
@@ -299,14 +313,14 @@ func (a *app) boxCloseCard() {
 // (stopLLM); before a word the request is withdrawn and the card comes
 // back as it was sent, to change and send again (boxEnded).
 func (a *app) boxStop() {
-	id := a.boxSessionID()
+	id, s := a.boxSessionID(), a.cardSnapshot() // a dictation into the card puts its answer in the background
 	switch {
-	case id == "" || a.sess.ID != id || a.sess.State != session.Composing:
-	case a.sess.CanStop():
+	case id == "" || s.ID != id || s.State != session.Composing:
+	case s.CanStop():
 		a.stopLLM()
 	default:
 		a.box.unsent = id
-		a.cancelSession()
+		a.cancelCardSession()
 	}
 }
 
@@ -333,18 +347,23 @@ func (a *app) boxAnswered() bool {
 func (a *app) boxKeep() {
 	keepText := a.box.typedFollowUp
 	text, textSegments, nextTextID := a.box.text, a.box.textSegments, a.box.nextTextID
+	held := a.box.held
+	next, converting := a.box.next, keepText && a.boxPending > 0
 	win, winShown, panel, style, area, frame, ui := a.box.win, a.box.winShown, a.box.panel, a.box.style, a.box.area, a.box.frame, a.box.ui
 	target, front, looked := a.box.target, a.box.front, a.box.looked
 	ui.segmentText = nil // Segment IDs restart with the emptied input.
-	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, front: front, looked: looked, ui: ui, last: a.box.last}
+	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true, win: win, winShown: winShown, panel: panel, style: style, area: area, frame: frame, front: front, looked: looked, ui: ui, last: a.box.last,
+		images: next.images, thumbs: next.thumbs, imageInfo: next.info}
 	if keepText {
 		a.box.text, a.box.textSegments, a.box.nextTextID = text, textSegments, nextTextID
-		a.box.textSegmentsDirty = true
+		a.box.textSegmentsDirty, a.box.held = true, held
 	}
 	a.boxShare.reset()
 	a.boxShare.suppressAutomatic(false, false)
-	a.boxGen++
-	a.boxSendQueued = false
+	if !converting { // else a picture for the next turn is on its way
+		a.boxGen++
+		a.boxSendQueued = false
+	}
 }
 
 // dropBox drops the box's state, closing the window first: zeroing win
@@ -362,24 +381,35 @@ func (a *app) dropBox() {
 	a.boxSendQueued = false
 }
 
-// boxShortcutSend is the Rewrite shortcut pressed again, or its hold let
-// go, while the card records: like a click on the card, it brings the
-// card in front of the windows over it; then it sends (boxSend).
-func (a *app) boxShortcutSend(front proto.App) {
+// boxShortcutStop is the Rewrite shortcut pressed again while the card
+// records: like a click on the card, it brings the card in front of the
+// windows over it; the recording ends, and what was said waits to be sent.
+func (a *app) boxShortcutStop(front proto.App) {
 	a.box.raise = true
-	if a.boxPending == 0 && !a.box.selectionSuppressed && !isSelf(front) && a.sess.State == session.Recording {
-		a.boxShare.clearError()
-		a.boxShare.approveReview()
+	if !a.box.selectionSuppressed && !isSelf(front) {
 		a.closeLangMenu()
 		a.mgr.StopIn(a.sess.ID, front) // what is selected there now goes along
-		a.boxSync()
-		return
+	} else {
+		a.stopSession()
 	}
 	a.boxSync()
-	a.boxSend()
 }
 
-// boxSend is Enter or the shortcut's stop in the box: while it records,
+// boxSayMore is the shortcut once more, before what was said is sent: what
+// is said now goes after it.
+func (a *app) boxSayMore(hold string) {
+	req := session.StartRequest{Kind: store.KindRewrite, Box: true, Target: a.box.target, HoldBinding: hold, Said: a.box.held, Selection: a.box.selection}
+	if a.boxAnswered() {
+		a.followUp = a.answer.id
+		req.Previous, req.Conversation, req.Images = a.answer.turns, a.answer.conv, a.answer.images
+	}
+	if id, n := a.startSessionID(req); n == nil && id != "" {
+		a.box.session, a.box.quiet, a.box.raise = id, false, true
+		a.boxSync()
+	}
+}
+
+// boxSend is Enter or Send in the box: while it records,
 // it finishes the recording and the session sends, the window picture
 // with it; a resend's new window picture waits for one more
 // confirmation. After a send failed, it sends
@@ -395,13 +425,25 @@ func (a *app) boxSend() {
 		return
 	}
 	a.boxShare.clearError() // a failed conversion is confirmed by this send
+	if a.boxDictationAsk {
+		a.boxAskSend = true // once all of it is heard (boxAskHeard)
+		a.stopSession()
+		return
+	}
+	if a.boxInterrupt() {
+		return
+	}
 	if a.box.session != "" && a.sess.ID == a.box.session {
 		if a.sess.State == session.Recording {
 			// The stop is the send (VX-141): the window picture taken
 			// next goes without waiting for another Enter.
 			a.boxShare.approveReview()
+			a.boxShare.approveSend()
 			a.stopSession()
 			return
+		}
+		if a.sess.State == session.Recognizing {
+			a.boxShare.approveSend() // it goes once it is polished
 		}
 		if a.sess.State == session.Recognizing && a.sess.ImagePreviewKind == "window" && len(a.sess.ImagePreview) > 0 {
 			a.boxShare.approveReview()
@@ -414,6 +456,12 @@ func (a *app) boxSend() {
 			a.boxSync()
 		}
 		return
+	}
+	if a.box.held != "" && !a.sess.State.Live() {
+		a.box.instruction, a.box.held = a.box.held, ""
+		if a.boxAnswered() {
+			a.followUp, a.answer.conversation, a.answer.msg = a.answer.id, true, ""
+		}
 	}
 	if a.box.instruction == "" && !a.sess.State.Live() && a.boxAnswered() {
 		// The card holds an answer: what is typed is the follow-up.
@@ -462,7 +510,7 @@ func (a *app) boxAttach(jpeg []byte, source ...string) {
 	if len(jpeg) == 0 || !a.box.open {
 		return
 	}
-	if len(a.box.images) >= boxMaxImages {
+	if a.boxImageCount() >= boxMaxImages {
 		a.box.limit = true
 		a.boxSync()
 		return
@@ -472,22 +520,26 @@ func (a *app) boxAttach(jpeg []byte, source ...string) {
 		name = source[0]
 	}
 	bmp, _ := decodeBoxBitmap(jpeg)
-	a.box.images = append(a.box.images, jpeg)
-	a.box.thumbs = append(a.box.thumbs, bmp)
-	a.box.imageInfo = append(a.box.imageInfo, boxImageCaption(bmp, name))
+	a.boxEditPictures(func(p *boxPictures) {
+		p.images = append(p.images, jpeg)
+		p.thumbs = append(p.thumbs, bmp)
+		p.info = append(p.info, boxImageCaption(bmp, name))
+	})
 	a.boxSync()
 }
 
 // boxRemoveImage takes the picture i out of the box.
 func (a *app) boxRemoveImage(i int) {
-	if i < 0 || i >= len(a.box.images) {
+	if i < 0 || i >= a.boxImageCount() {
 		return
 	}
-	a.box.images = slices.Delete(a.box.images, i, i+1)
-	a.box.thumbs = slices.Delete(a.box.thumbs, i, i+1)
-	if i < len(a.box.imageInfo) {
-		a.box.imageInfo = slices.Delete(a.box.imageInfo, i, i+1)
-	}
+	a.boxEditPictures(func(p *boxPictures) {
+		p.images = slices.Delete(p.images, i, i+1)
+		p.thumbs = slices.Delete(p.thumbs, i, i+1)
+		if i < len(p.info) {
+			p.info = slices.Delete(p.info, i, i+1)
+		}
+	})
 	a.box.limit = false
 	a.boxSync()
 }
