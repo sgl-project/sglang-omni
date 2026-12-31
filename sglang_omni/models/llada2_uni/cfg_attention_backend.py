@@ -17,13 +17,13 @@ from sglang.srt.mem_cache.memory_pool import KVWriteLoc, window_write_locs
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
 
+from sglang_omni.models.llada2_uni.config import CFG_ATTENTION_BACKEND
+
 if find_spec("flashinfer") is not None:
     from flashinfer.cascade import merge_state
     from flashinfer.prefill import BatchPrefillWithRaggedKVCacheWrapper
 else:
     pass
-
-CFG_ATTENTION_BACKEND = "llada2_uni_cfg_flashinfer"
 
 
 class LLaDA2CFGFlashInferAttnBackend(FlashInferAttnBackend):

@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import importlib
+
 import torch
 from sglang.srt.arg_groups.model_override_base import (
     attention_backends_of,
@@ -15,13 +17,13 @@ from sglang.srt.hf_transformers import get_tokenizer
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
 from sglang.srt.server_args import ServerArgs
 
-from sglang_omni.models.llada2_uni.cfg_attention_backend import (
-    CFG_ATTENTION_BACKEND,
-    register_llada2_cfg_flashinfer_backend,
+from sglang_omni.models.llada2_uni.cfg_attention_backend_cpu import (
+    CFG_CPU_ATTENTION_BACKEND,
+    register_llada2_cfg_torch_native_backend,
 )
-from sglang_omni.models.llada2_uni.cfg_attention_backend_triton import (
+from sglang_omni.models.llada2_uni.config import (
+    CFG_ATTENTION_BACKEND,
     TRITON_CFG_ATTENTION_BACKEND,
-    register_llada2_cfg_triton_backend,
 )
 from sglang_omni.models.llada2_uni.low_confidence_cfg import LowConfidenceCFG
 from sglang_omni.models.llada2_uni.offload_scheduler import SerialOffloadDllmScheduler
@@ -33,14 +35,27 @@ from sglang_omni.scheduling.dllm_scheduler import DllmScheduler
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 
-def register_llada2_uni_cfg() -> None:
+def register_llada2_uni_cfg(device_type: str) -> None:
     """Call before build_server_args for the omni LowConfidenceCFG variant.
 
     The text-only LowConfidence variant does not need this registration.
     """
     algo_name_to_cls["LowConfidenceCFG"] = LowConfidenceCFG
-    register_llada2_cfg_flashinfer_backend()
-    register_llada2_cfg_triton_backend()
+    register_llada2_cfg_torch_native_backend()
+    if device_type == "cpu":
+        pass
+    else:
+        triton_backend = importlib.import_module(
+            "sglang_omni.models.llada2_uni.cfg_attention_backend_triton"
+        )
+        triton_backend.register_llada2_cfg_triton_backend()
+    if device_type not in ("cpu", "xpu"):
+        flashinfer_backend = importlib.import_module(
+            "sglang_omni.models.llada2_uni.cfg_attention_backend"
+        )
+        flashinfer_backend.register_llada2_cfg_flashinfer_backend()
+    else:
+        pass
 
 
 def validate_cfg(server_args: ServerArgs) -> None:
@@ -49,14 +64,26 @@ def validate_cfg(server_args: ServerArgs) -> None:
         return
     else:
         pass
-    register_llada2_uni_cfg()
+    register_llada2_uni_cfg(cfg.device)
+    if cfg.device == "cpu":
+        supported_attention_backends = (CFG_CPU_ATTENTION_BACKEND,)
+    elif cfg.device == "xpu":
+        supported_attention_backends = (
+            TRITON_CFG_ATTENTION_BACKEND,
+            CFG_CPU_ATTENTION_BACKEND,
+        )
+    else:
+        supported_attention_backends = (
+            CFG_ATTENTION_BACKEND,
+            TRITON_CFG_ATTENTION_BACKEND,
+            CFG_CPU_ATTENTION_BACKEND,
+        )
     if any(
-        backend not in (CFG_ATTENTION_BACKEND, TRITON_CFG_ATTENTION_BACKEND)
+        backend not in supported_attention_backends
         for backend in attention_backends_of(cfg)
     ):
         raise ValueError(
-            f"LowConfidenceCFG requires {CFG_ATTENTION_BACKEND} or "
-            f"{TRITON_CFG_ATTENTION_BACKEND}"
+            f"LowConfidenceCFG requires {' or '.join(supported_attention_backends)}"
         )
     else:
         pass
@@ -71,6 +98,16 @@ def validate_cfg(server_args: ServerArgs) -> None:
         raise ValueError(
             f"{TRITON_CFG_ATTENTION_BACKEND} masks CFG padding only in eager "
             "mode; set disable_cuda_graph=true"
+        )
+    else:
+        pass
+    if (
+        CFG_CPU_ATTENTION_BACKEND in attention_backends_of(cfg)
+        and cfg.cuda_graph_config.decode.backend != CudaGraphBackend.DISABLED
+    ):
+        raise ValueError(
+            f"{CFG_CPU_ATTENTION_BACKEND} does not support decode CUDA graphs; "
+            "set disable_cuda_graph=true"
         )
     else:
         pass

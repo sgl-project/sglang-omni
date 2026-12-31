@@ -12,7 +12,7 @@ from sglang.srt.layers.attention.attention_registry import ATTENTION_BACKENDS
 from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 
-TRITON_CFG_ATTENTION_BACKEND = "llada2_uni_cfg_triton"
+from sglang_omni.models.llada2_uni.config import TRITON_CFG_ATTENTION_BACKEND
 
 
 class LLaDA2CFGTritonAttnBackend(TritonAttnBackend):
