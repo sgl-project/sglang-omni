@@ -64,7 +64,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <meta name="docsearch:language" content="en"/>
   <meta name="docsearch:version" content="0.3.0" />
-    <meta name="docbuild:last-update" content="Dec 30, 2026"/>
+    <meta name="docbuild:last-update" content="Dec 31, 2026"/>
   
     
     <script src="../_static/searchtools.js"></script>
@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6373 at commit 723edd518b8e. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6373 at commit ecadd05cbb41. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -681,6 +681,7 @@
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-delegated-tasks">Realtime-Venus delegated tasks</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#audio-encoder-cuda-graphs">Audio encoder CUDA graphs</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talker-speculative-decoding">Talker speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known limitations</a></li>
@@ -833,6 +834,14 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <p>A client may declare the function in <code class="docutils literal notranslate"><span class="pre">session.tools</span></code> along with its other settings, as OpenAI Realtime clients do: <code class="docutils literal notranslate"><span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;function&quot;,</span> <span class="pre">&quot;name&quot;:</span> <span class="pre">&quot;delegate&quot;,</span> <span class="pre">&quot;parameters&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;object&quot;,</span> <span class="pre">&quot;properties&quot;:</span> <span class="pre">{&quot;task&quot;:</span> <span class="pre">{&quot;type&quot;:</span> <span class="pre">&quot;string&quot;}},</span> <span class="pre">&quot;required&quot;:</span> <span class="pre">[&quot;task&quot;]}}</span></code>. The session calls <code class="docutils literal notranslate"><span class="pre">delegate</span></code> whether the client declares it or not, and refuses any other function and any <code class="docutils literal notranslate"><span class="pre">tool_choice</span></code> but <code class="docutils literal notranslate"><span class="pre">auto</span></code>, since the model alone decides when it hands off a task.</p>
 </section>
 </section>
+<section id="audio-encoder-cuda-graphs">
+<h2>Audio encoder CUDA graphs<a class="headerlink" href="#audio-encoder-cuda-graphs" title="Link to this heading">#</a></h2>
+<p>On CUDA, the text and speech variants capture the audio encoder as CUDA graphs at startup and replay them for each batch. The default batch limit gives 24 graphs, about 0.5 GiB of GPU memory and 3 to 4 seconds of startup. A batch without a matching graph runs the eager encoder. The full-duplex session variant does not use these graphs. To run the encoder eagerly:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>openbmb/MiniCPM-o-4_5<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--audio_encoder.factory.enable_encoder_cuda_graph<span class="w"> </span><span class="nb">false</span>
+</pre></div>
+</div>
+</section>
 <section id="speculative-decoding">
 <h2>Speculative decoding<a class="headerlink" href="#speculative-decoding" title="Link to this heading">#</a></h2>
 <p>On one CUDA GPU, the Thinker serves with its multimodal <a class="reference external" href="https://huggingface.co/Qun1023/MiniCPM-o-4_5-thinker-DSpark-mm">DSpark draft</a> by default, at the revision <code class="docutils literal notranslate"><span class="pre">sglang_omni/speculative/draft_registry.py</span></code> pins, in the text and speech variants launched from <code class="docutils literal notranslate"><span class="pre">openbmb/MiniCPM-o-4_5</span></code>. The full-duplex session variant serves no draft. To serve without it:</p>
@@ -930,6 +939,7 @@ python<span class="w"> </span>download_models.py<span class="w"> </span>--model<
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#realtime-venus-delegated-tasks">Realtime-Venus delegated tasks</a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#audio-encoder-cuda-graphs">Audio encoder CUDA graphs</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#speculative-decoding">Speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talker-speculative-decoding">Talker speculative decoding</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#known-limitations">Known limitations</a></li>
@@ -967,7 +977,7 @@ By SGLang-Omni Team
   
   <div class="footer-item">
     <p class="last-updated">
-  Last updated on Dec 30, 2026.
+  Last updated on Dec 31, 2026.
   <br/>
 </p>
   </div>
