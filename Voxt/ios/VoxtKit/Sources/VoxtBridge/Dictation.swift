@@ -1630,6 +1630,8 @@ public final class DictationChannel: @unchecked Sendable {
     private var lastLiveActivityCommandID = 0
     private let spoolQueue = DispatchQueue(label: "voxt.dictation.activeSpool", qos: .utility)
     private var activeSpoolHandle: FileHandle?
+    private var cachedLanguageStat: FileStatKey?
+    private var cachedLanguagePref: LanguagePreference?
     private var diagEnabledCache: (mtime: Date?, enabled: Bool)?
     public static let minimumRescuablePCMBytes = 16_000 // 0.5 s @ 16 kHz mono PCM16
 
@@ -1674,8 +1676,16 @@ public final class DictationChannel: @unchecked Sendable {
         var resultID: Int
     }
 
+    private struct FileStatKey: Equatable {
+        var inode: UInt64
+        var mtimeSec: Int
+        var mtimeNsec: Int
+        var size: Int64
+    }
+
     private struct LanguagePreference: Codable {
         var language: String
+        var resolved: String?
     }
 
     private struct DiagnosticsFlag: Codable {
@@ -1769,16 +1779,72 @@ public final class DictationChannel: @unchecked Sendable {
         read(ResultAck.self, from: ackURL)?.resultID ?? 0
     }
 
-    /// Stores the app's UI language preference ("", "en", "zh-Hans") so the
-    /// keyboard extension follows it immediately, even when dictation is off.
-    public func setLanguage(_ tag: String) throws {
-        try write(LanguagePreference(language: tag), to: languageURL)
+    private func fileStatKey(at url: URL) -> FileStatKey? {
+        #if canImport(Darwin)
+        var st = stat()
+        guard url.withUnsafeFileSystemRepresentation({ ptr -> Int32 in
+            guard let ptr else { return -1 }
+            return lstat(ptr, &st)
+        }) == 0 else {
+            return nil
+        }
+        return FileStatKey(
+            inode: UInt64(st.st_ino),
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: Int64(st.st_size)
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    private func readLanguagePreference() -> LanguagePreference? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let statKey = fileStatKey(at: languageURL) else {
+            return nil
+        }
+        if statKey == cachedLanguageStat, let cached = cachedLanguagePref {
+            return cached
+        }
+        guard let data = try? Data(contentsOf: languageURL),
+              let pref = try? decoder.decode(LanguagePreference.self, from: data) else {
+            return nil
+        }
+        cachedLanguageStat = statKey
+        cachedLanguagePref = pref
+        return pref
+    }
+
+    /// Stores the app's UI language preference ("", "en", "zh-Hans", ...) and optional
+    /// Main App resolved fallback so Keyboard and Live Activity share one language SSOT.
+    public func setLanguage(_ tag: String, resolved: String? = nil) throws {
+        let explicit = AppLocalization.match(tag)
+        let effectiveResolved = explicit ?? resolved.flatMap(AppLocalization.match)
+        let pref = LanguagePreference(language: tag, resolved: effectiveResolved)
+        try write(pref, to: languageURL)
+        lock.lock()
+        cachedLanguagePref = pref
+        cachedLanguageStat = fileStatKey(at: languageURL)
+        lock.unlock()
         post(.state)
     }
 
     /// Reads the app's UI language preference, or "" when unset.
     public func language() -> String {
-        read(LanguagePreference.self, from: languageURL)?.language ?? ""
+        readLanguagePreference()?.language ?? ""
+    }
+
+    /// Returns the authoritative SSOT UI language tag ("zh-Hans", "en", ...),
+    /// falling back to the Main App's resolved locale when preference is "" (Follow System).
+    /// Returns `nil` when `language.json` is missing or transiently unreadable so callers
+    /// keep their last valid language instead of flashing back to English.
+    public func resolvedLanguage() -> String? {
+        guard let pref = readLanguagePreference() else { return nil }
+        if let explicit = AppLocalization.match(pref.language) { return explicit }
+        if let resolved = pref.resolved.flatMap(AppLocalization.match) { return resolved }
+        return ""
     }
 
     /// Stores private UI Lab experiment switches shared between Main App and Keyboard Extension.

@@ -64,3 +64,6 @@
 "Connection dropped. Tap Retry." = "Connexion interrompue. Touchez Réessayer.";
 "Couldn't reach server. Tap Retry." = "Serveur inaccessible. Touchez Réessayer.";
 "Request timed out. Tap Retry." = "Délai dépassé. Touchez Réessayer.";
+"No speech was heard." = "Aucune voix détectée.";
+"Transcription failed." = "Échec de la transcription.";
+"Add the API key in Settings → Language models." = "Ajoutez la clé API dans Réglages → Modèles de langage.";

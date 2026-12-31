@@ -736,10 +736,13 @@ struct KeyboardFullPadView: View {
 
     private var currentIdleWarning: String? {
         if case .warning(let alert, _) = model.caption {
+            let isSavedFailure: Bool
             if case .failed = model.status, model.saved != nil {
-                return alert + " " + K("Your recording is saved.")
+                isSavedFailure = true
+            } else {
+                isSavedFailure = false
             }
-            return alert
+            return KeyboardModel.formattedSavedAlert(alert, saved: isSavedFailure, language: model.language)
         }
         return nil
     }

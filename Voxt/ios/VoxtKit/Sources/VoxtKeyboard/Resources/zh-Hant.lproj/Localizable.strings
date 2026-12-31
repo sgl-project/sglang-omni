@@ -64,3 +64,6 @@
 "Connection dropped. Tap Retry." = "網路中途斷開，請點重試";
 "Couldn't reach server. Tap Retry." = "暫時連不上伺服器，請點重試";
 "Request timed out. Tap Retry." = "請求逾時，請點重試";
+"No speech was heard." = "沒有偵測到語音。";
+"Transcription failed." = "轉錄失敗。";
+"Add the API key in Settings → Language models." = "請在「設定 → 語言模型」中填寫 API 金鑰。";

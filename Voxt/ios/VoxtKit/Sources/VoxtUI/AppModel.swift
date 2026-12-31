@@ -123,7 +123,7 @@ public final class AppModel: ObservableObject {
             if settings.speech.localCleanupModel != oldValue.speech.localCleanupModel { cleanupModelChanged() }
             if settings.speech != oldValue.speech { LocalEngines.preload(preparedSpeech, busy: dictating) }
             if settings.general.language != oldValue.general.language {
-                try? channel?.setLanguage(settings.general.language)
+                try? channel?.setLanguage(settings.general.language, resolved: AppLocalization.resolve(settings.general.language))
                 let chinese = showsChinese
                 languages.sort { $0.displayName(chinese: chinese) < $1.displayName(chinese: chinese) }
             }
@@ -591,7 +591,7 @@ public final class AppModel: ObservableObject {
         if let killedBG = VoxtCrashRecorder.shared.consumeInterruptedBackgroundResidency() {
             TelemetryAnalytics.recordInterruptedBackgroundRun(killedBG)
         }
-        try? channel?.setLanguage(loaded.general.language)
+        try? channel?.setLanguage(loaded.general.language, resolved: AppLocalization.resolve(loaded.general.language))
         if let channel {
             isLoadingUILab = true
             uiLab = channel.uiLabConfig()
