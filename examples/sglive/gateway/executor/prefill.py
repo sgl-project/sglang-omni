@@ -346,7 +346,7 @@ class FramePrefill:
                     return
             else:
                 pass
-            # Streamed, so closing the connection aborts a cancelled prefill on the server.
+            # Closing the stream cancels the client request; server computation may continue.
             async with (
                 screen_upload(self.emit),
                 (

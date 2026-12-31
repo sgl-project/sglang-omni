@@ -17,8 +17,13 @@ from typing import Literal
 
 import httpx
 from gateway.config import settings
+from gateway.executor.browser import NativeObservationInvalidated
 from gateway.executor.checks import CAREFUL_WAIT_S, SpeechCheck
-from gateway.executor.executor import NATIVE_LISTEN_BUDGET, Executor, ScreenPrefill
+from gateway.executor.executor import (
+    NATIVE_LISTEN_LOAD_ATTEMPTS,
+    Executor,
+    ScreenPrefill,
+)
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
 from gateway.executor.requests import is_own_server, model_call, start_turn
 from gateway.model_profiles import model_profile
@@ -77,6 +82,8 @@ LISTEN_PREFILL = os.environ.get("LISTEN_PREFILL") == "1"
 # Note (Jiaxin Deng): per utterance, so an animated page or a failing server cannot keep the GPU busy.
 LISTEN_PREFILL_SENDS = 12
 LISTEN_PREFILL_PERIOD_S = 0.125
+LISTEN_STABLE_DWELL_S = 0.350
+LISTEN_STREAM_FRESHNESS_S = 0.100
 
 
 def trace(line: str) -> None:
@@ -162,6 +169,11 @@ class Heard:
 
     def cutoff_listen(self) -> None:
         self.listen_cutoff = True
+        if self.listen_screen and self.listen_screen.sent:
+            return
+        self.cancel_listen()
+
+    def cancel_listen(self) -> None:
         if self.listen_job:
             self.listen_job.cancel()
             self.listen_job = None
@@ -170,7 +182,8 @@ class Heard:
             self.listen_screen = None
 
     def release_listen(self) -> None:
-        self.cutoff_listen()
+        self.listen_cutoff = True
+        self.cancel_listen()
         lease, self.listen_lease = self.listen_lease, None
         if lease:
             page, generation = lease
@@ -795,23 +808,64 @@ class Speech:
 
     async def prefill_native(self, part: Heard, screen: ScreenPrefill) -> None:
         previous = None
-        bodies = []
+        previous_target = identity = None
+        candidate_at = None
+        body = None
+        allow_existing = True
         try:
-            while self.speech and self.clients and self.native_listen_eligible(part):
-                if screen.admissions >= NATIVE_LISTEN_BUDGET or screen.failed:
+            while self.speech and self.clients and not part.listen_cutoff:
+                if screen.sent or screen.failed:
                     return
+                if self.silence_s != 0 or not self.native_listen_eligible(part):
+                    await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                    continue
                 if not part.listen_lease:
                     return
                 page, generation = part.listen_lease
                 if page.screen_stream.generation != generation:
                     return
-                target = page.foreground()
-                sample = await page.capture_sample(target, time.monotonic() + 2)
-                if page.screen_stream.generation != generation:
-                    return
-                page.check(target)
-                if previous is None or not sample.same_image(previous):
-                    previous = sample
+                try:
+                    target = page.foreground()
+                    sample = await page.capture_sample(target, time.monotonic() + 2)
+                    if page.screen_stream.generation != generation:
+                        return
+                    page.check(target)
+                except (NativeObservationInvalidated, PlaywrightError, TimeoutError):
+                    previous = identity = candidate_at = body = None
+                    allow_existing = False
+                    await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                    continue
+                evidence = sample.stream_evidence
+                now = time.monotonic()
+                if sample.timestamp_kind == "screen_frame":
+                    if (
+                        evidence is None
+                        or now - evidence.confirmed_at > LISTEN_STREAM_FRESHNESS_S
+                    ):
+                        previous = identity = candidate_at = body = None
+                        allow_existing = False
+                        await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
+                        continue
+                    source = ("stream", evidence.identity)
+                    confirmed_at = evidence.confirmed_at
+                else:
+                    source = ("one_shot", sample.capture_identity)
+                    confirmed_at = sample.acquired_at
+                if (
+                    previous is None
+                    or target != previous_target
+                    or source != identity
+                    or not sample.same_image(previous)
+                ):
+                    candidate_at = sample.acquired_at if allow_existing else now
+                    body = None
+                allow_existing = False
+                previous, previous_target, identity = sample, target, source
+                if (
+                    confirmed_at - candidate_at >= LISTEN_STABLE_DWELL_S
+                    and self.silence_s == 0
+                    and self.native_listen_eligible(part)
+                ):
                     screen.camera.image_size = target.image_size
                     typed, current = self.typed_target, self.input_target
                     same_window = (
@@ -822,21 +876,29 @@ class Speech:
                     alone = self.may_stand_alone(part.listen_mode) and not (
                         same_window and is_dictating(self.memory.recent_lines())
                     )
-                    screen.head = self.look_head([] if alone else None)
-                    bodies = await screen.native_bodies(sample.data)
-                for body in bodies:
-                    if not self.speech or not self.native_listen_eligible(part):
+                    head = self.look_head([] if alone else None)
+                    if screen.head != head:
+                        body = None
+                        screen.head = head
+                    if body is None:
+                        body = await screen.native_body(sample.data)
+                    if body is None or not self.speech or part.listen_cutoff:
                         return
-                    busy = await screen.warm_native(
+                    if self.silence_s != 0 or not self.native_listen_eligible(part):
+                        continue
+                    await screen.warm_native(
                         body,
                         lambda: bool(self.speech)
+                        and self.silence_s == 0
                         and page.screen_stream.generation == generation
                         and self.native_listen_eligible(part),
                     )
-                    if screen.admissions >= NATIVE_LISTEN_BUDGET or screen.failed:
+                    if (
+                        screen.sent
+                        or screen.failed
+                        or screen.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
+                    ):
                         return
-                    if busy:
-                        break
                 await asyncio.sleep(LISTEN_PREFILL_PERIOD_S)
         except (PlaywrightError, TimeoutError, httpx.HTTPError):
             return
@@ -1052,7 +1114,7 @@ class Speech:
             and self.hearing
             and self.hearing.listen_mode == "prefill"
         ):
-            self.hearing.cutoff_listen()
+            self.hearing.release_listen()
         seconds = len(pcm) / 2 / MIC_RATE
         rms = level(pcm)
         self.quiet_s = 0.0 if rms >= VAD_RMS else self.quiet_s + seconds
@@ -1182,6 +1244,15 @@ class Speech:
                     if continued:
                         self.hearing.listen_mode = continued.listen_mode
                         self.hearing.listen_cutoff = continued.listen_cutoff
+                        if continued.listen_screen and continued.listen_screen.sent:
+                            self.hearing.listen_screen, continued.listen_screen = (
+                                continued.listen_screen,
+                                None,
+                            )
+                            self.hearing.listen_job, continued.listen_job = (
+                                continued.listen_job,
+                                None,
+                            )
                         continued.release_listen()
                     elif native_idle:
                         if self.listen_ahead:
@@ -1303,8 +1374,6 @@ class Speech:
                 or bool(self.task and not self.task.done())
                 or self.consumed_speech_reason is not None
             )
-            if self.silence_s >= VAD_EARLY_S and self.hearing.listen_mode == "prefill":
-                self.hearing.cutoff_listen()
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.hooks.hears_user:
                 # The front heard the words itself: no transcript and no routing.

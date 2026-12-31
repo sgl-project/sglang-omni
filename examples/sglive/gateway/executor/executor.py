@@ -194,7 +194,7 @@ class Ignored:
 IGNORED = Ignored()
 
 
-NATIVE_LISTEN_BUDGET = 4
+NATIVE_LISTEN_LOAD_ATTEMPTS = 4
 
 
 @dataclass
@@ -209,62 +209,51 @@ class ScreenPrefill(FramePrefill):
     # in between, and the step then still shares what comes before that line.
     head: str = ""
 
-    admissions: int = 0
+    load_attempts: int = 0
     failed: bool = False
-    attempted: set[bytes] = field(default_factory=set)
-    busy_seen: set[bytes] = field(default_factory=set)
 
-    async def native_bodies(self, shot: bytes) -> list[dict]:
+    async def native_body(self, shot: bytes) -> dict | None:
         """Build the shared prefix with the same request builder as step zero."""
         body = await self.camera.step_request(self.head, [], shot, controls=[])
         content = body["messages"][-1]["content"]
         text = content[-1]["text"]
         prefix = REQUEST + self.head
         if not text.startswith(prefix):
-            return []
-        return [
-            {
-                **body,
-                "messages": [
-                    *body["messages"][:-1],
-                    {
-                        **body["messages"][-1],
-                        "content": [
-                            *content[:-1],
-                            {"type": "text", "text": prefix + ending},
-                        ],
-                    },
-                ],
-            }
-            for ending in ("", "-")
-        ]
+            return None
+        return {
+            **body,
+            "messages": [
+                *body["messages"][:-1],
+                {
+                    **body["messages"][-1],
+                    "content": [*content[:-1], {"type": "text", "text": prefix}],
+                },
+            ],
+        }
 
     async def warm_native(self, body: dict, eligible: Callable[[], bool]) -> bool:
         key = request_key(body)
         if (
             self.failed
-            or self.admissions >= NATIVE_LISTEN_BUDGET
-            or key in self.attempted
+            or self.sent
+            or self.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
             or not eligible()
         ):
             return False
-        self.admissions += 1
+        self.load_attempts += 1
         try:
             busy = await self.load_busy(0.2, no_retry=True, strict=True)
         except (httpx.HTTPError, TimeoutError):
             self.failed = True
             return False
         if not eligible():
+            self.load_attempts -= 1
             return False
         if busy is None:
             self.failed = True
             return False
         if busy:
-            if key in self.busy_seen:
-                self.attempted.add(key)
-            self.busy_seen.add(key)
-            return key not in self.attempted
-        self.attempted.add(key)
+            return True
         reply = DraftReply()
         await self.send(
             key,
@@ -275,7 +264,9 @@ class ScreenPrefill(FramePrefill):
             admitted=True,
             eligible=eligible,
         )
-        if reply.error or not reply.is_sent or reply.outcome != "completed":
+        if not reply.is_sent and not reply.error:
+            self.load_attempts -= 1
+        elif reply.error or reply.outcome != "completed":
             self.failed = True
         return False
 

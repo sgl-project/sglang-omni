@@ -24,6 +24,12 @@ ACTION_TO_BACKGROUND_RATIO = 2.0
 NormalizedRegion = tuple[float, float, float, float]
 
 
+@dataclass(frozen=True)
+class StreamEvidence:
+    identity: tuple
+    confirmed_at: float
+
+
 class VisualChange(Enum):
     UNCHANGED = auto()
     WEAK = auto()

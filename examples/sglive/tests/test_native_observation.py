@@ -13,7 +13,7 @@ import pytest
 from gateway.desktop.observation import NativeCapture
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.screen import ScreenSample, comparable_previous
+from gateway.executor.screen import ScreenSample, StreamEvidence, comparable_previous
 from gateway.executor.tabs import Tabs
 from PIL import Image
 
@@ -83,6 +83,9 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     assert timings["materialization_count"] == 1
     assert timings["stream_frame_hit"] == 1
     assert timings["stream_initializations"] == 1
+    output.latest_idle_at = time.monotonic()
+    evidence = capture.frame((1,), discover, 0, deadline, generation)[2]
+    assert evidence.confirmed_at == output.latest_idle_at
     assert capture.frame((1,), discover, 0, deadline, generation)[0] is owned
     assert len(materializations) == 1
     waits = []
@@ -113,6 +116,15 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
             (1,), discover, fence + 1, time.monotonic() + 0.005, generation, timings
         )
     assert len(waits) > count and timings["stream_outcome"] == "miss_waited"
+    output.latest = native.StreamFrame(time.monotonic(), Buffer())
+
+    def replace_during_materialization(buffer):
+        output.latest = native.StreamFrame(time.monotonic(), Buffer())
+        output.latest_idle_at = time.monotonic()
+        return owned
+
+    capture.cgimage = replace_during_materialization
+    assert capture.frame((1,), discover, 0, deadline, generation)[2] is None
     expired = capture.invalidate()
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
     capture.close(expired)
@@ -737,6 +749,115 @@ def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode, continua
 
 
 @pytest.mark.parametrize(
+    ("frames", "submission"),
+    [
+        ([(10, 9, 10, 1, "a")], 1),
+        ([(10 + i / 8, 10, 10 + i / 8, 1, "a") for i in range(4)], 4),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1, "a" if i < 2 else "b")
+                for i in range(6)
+            ],
+            6,
+        ),
+        ([(10 + i / 8, 10, 10, 1, "a") for i in range(5)], None),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1 if i < 2 else 2, "a")
+                for i in range(6)
+            ],
+            6,
+        ),
+        ([(10 + i / 8, 10 + i / 8, 10 + i / 8, "one_shot", "a") for i in range(4)], 4),
+        (
+            [
+                (10 + i / 8, 10 + i / 8, 10 + i / 8, 1 if i < 2 else "one_shot", "a")
+                for i in range(6)
+            ],
+            6,
+        ),
+    ],
+    ids=[
+        "fresh_idle",
+        "cold",
+        "changing",
+        "stale",
+        "discontinuity",
+        "one_shot",
+        "source_change",
+    ],
+)
+def test_native_listen_stability(monkeypatch, frames, submission):
+    from gateway.session import speech
+
+    clock, captured, submitted = [0.0], [], []
+    monkeypatch.setattr(speech, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(speech, "LISTEN_PREFILL_PERIOD_S", 0)
+
+    async def run():
+        page = Mock(screen_stream=SimpleNamespace(generation=1))
+        page.foreground.return_value = SimpleNamespace(image_size=(10, 10))
+        target = page.foreground.return_value
+
+        async def capture(target, deadline):
+            if len(captured) == len(frames):
+                session.speech = []
+                raise TimeoutError
+            now, acquired, confirmed, identity, image = frames[len(captured)]
+            clock[0] = now
+            captured.append(image)
+            return SimpleNamespace(
+                acquired_at=acquired,
+                timestamp_kind=(
+                    "capture_started" if identity == "one_shot" else "screen_frame"
+                ),
+                stream_evidence=StreamEvidence((identity,), confirmed),
+                capture_identity=(identity,),
+                data=b"image",
+                image=image,
+                same_image=lambda other: other.image == image,
+            )
+
+        page.capture_sample = capture
+        page.check = Mock()
+        session = SimpleNamespace(
+            speech=[b"speech"],
+            clients=True,
+            silence_s=0,
+            native_listen_eligible=lambda part: True,
+            typed_target=None,
+            input_target=None,
+            may_stand_alone=lambda mode: True,
+            look_head=lambda lines: "",
+        )
+        part = SimpleNamespace(
+            listen_lease=(page, 1), listen_mode="prefill", listen_cutoff=False
+        )
+        screen = SimpleNamespace(
+            camera=SimpleNamespace(),
+            head="",
+            sent=0,
+            failed=False,
+            load_attempts=0,
+            native_body=AsyncMock(return_value={}),
+        )
+
+        async def warm(body, eligible):
+            assert eligible()
+            submitted.append(len(captured))
+            screen.sent = 1
+
+        screen.warm_native = warm
+        await speech.Speech.prefill_native(session, part, screen)
+        assert submitted == ([] if submission is None else [submission])
+        assert screen.native_body.await_count == len(submitted)
+        if submitted:
+            assert screen.camera.image_size == target.image_size
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     "outcome",
     [
         "final",
@@ -747,6 +868,8 @@ def test_listen_prefill_scheduling(monkeypatch, supported, ahead, mode, continua
         "new_generation",
         "before_routing",
         "carried",
+        "cutoff_unsent",
+        "cutoff_sent",
     ],
 )
 def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
@@ -806,7 +929,25 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
         part = session.hearing
         await started.wait()
         assert part.listen_lease == (page, 1)
-        if outcome == "handoff":
+        if outcome in ("cutoff_unsent", "cutoff_sent"):
+            job, screen = part.listen_job, part.listen_screen
+            if outcome == "cutoff_sent":
+                screen.sent = 1
+                part.cutoff_listen()
+                await asyncio.sleep(0)
+                assert not cancelled.is_set() and part.listen_job is job
+                assert part.take_listen_capture(page) == 1
+                part.release_listen()
+                assert not stopped
+                await asyncio.gather(job, return_exceptions=True)
+                assert cancelled.is_set()
+            else:
+                part.cutoff_listen()
+                await asyncio.gather(job, return_exceptions=True)
+                assert cancelled.is_set()
+                part.release_listen()
+                assert stopped == [1]
+        elif outcome == "handoff":
             executor = Executor("", "test", Tabs([page]), AsyncMock(), AsyncMock())
             executor.listen_capture_owner = part
             monkeypatch.setattr("gateway.executor.browser.MACOS", True)
@@ -850,7 +991,7 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
                 stream.generation = 2
                 await speech.Speech.prefill_native(session, part, part.listen_screen)
                 page.foreground.assert_not_called()
-            for _ in range(8 if outcome == "front" else 4):
+            for _ in range(8 if outcome == "front" else 5):
                 await session.on_mic(bytes(4096))
             await asyncio.wait_for(cancelled.wait(), 2)
             if outcome == "resume":

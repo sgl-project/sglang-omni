@@ -15,6 +15,7 @@ import libdispatch
 import objc
 import Quartz as Q
 import ScreenCaptureKit as SC
+from gateway.executor.screen import StreamEvidence
 
 FRAME_WAIT_S = 0.05
 STREAM_FPS = 30
@@ -264,7 +265,15 @@ class ScreenStream:
                 self.missed_fence = None
                 if timings is not None:
                     timings["stream_frame_hit"] = 1
-            return frame.owned_image, frame.acquired_at
+                confirmed_at = frame.acquired_at
+                if output.latest is frame and output.latest_idle_at is not None:
+                    confirmed_at = max(confirmed_at, output.latest_idle_at)
+                evidence = (
+                    StreamEvidence((generation, key, discontinuities), confirmed_at)
+                    if output.latest is frame
+                    else None
+                )
+            return frame.owned_image, frame.acquired_at, evidence
         finally:
             self.lock.release()
 

@@ -634,8 +634,6 @@ def test_native_listen_pause_and_admission_deduplicate() -> None:
                             ]
                         },
                     )
-                if len(loads) == 4:
-                    return httpx.Response(200, json={"loads": []})
                 return httpx.Response(200, json=idle)
             posts.append(request)
             return httpx.Response(
@@ -652,7 +650,54 @@ def test_native_listen_pause_and_admission_deduplicate() -> None:
             await owner.warm_native(body(1), lambda: True)
             await owner.warm_native(body(2), lambda: True)
             await owner.warm_native(body(3), lambda: True)
-            assert len(loads) == 4 and len(posts) == 2 and owner.failed
+            assert len(loads) == 2 and len(posts) == 1 and not owner.failed
+
+    asyncio.run(run())
+
+
+def test_native_listen_rechecks_speech_after_load() -> None:
+    async def run() -> None:
+        probing, idle = asyncio.Event(), asyncio.Event()
+        speaking = True
+        posts = []
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                probing.set()
+                await idle.wait()
+                return httpx.Response(
+                    200,
+                    json={
+                        "loads": [
+                            {
+                                "num_running_reqs": 0,
+                                "num_waiting_reqs": 0,
+                                "num_total_tokens": 0,
+                            }
+                        ]
+                    },
+                )
+            posts.append(request)
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"x"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+            )
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            owner = executor.ScreenPrefill(
+                "http://localhost/v1", client, AsyncMock(), native_listen=True
+            )
+            admission = asyncio.create_task(
+                owner.warm_native(body(1), lambda: speaking)
+            )
+            await probing.wait()
+            speaking = False
+            idle.set()
+            await admission
+            assert not posts and not owner.sent
+            speaking = True
+            await owner.warm_native(body(1), lambda: speaking)
+            assert len(posts) == owner.sent == 1
 
     asyncio.run(run())
 
@@ -685,7 +730,7 @@ def test_native_listen_prefix_matches_production_request() -> None:
                 native_listen=True,
                 head=session.look_head([]),
             )
-            prefixes = await owner.native_bodies(jpeg(10))
+            prefix = await owner.native_body(jpeg(10))
             actual_camera = Executor(
                 "http://localhost/v1",
                 "vision",
@@ -702,25 +747,16 @@ def test_native_listen_prefix_matches_production_request() -> None:
             )
             task = session.look_task("open settings", alone=True, from_text=True)
             actual = await actual_camera.step_request(task, [], jpeg(10), controls=[])
-            assert len(prefixes) == 2
-            for prefix in prefixes:
-                assert {k: v for k, v in prefix.items() if k != "messages"} == {
-                    k: v for k, v in actual.items() if k != "messages"
-                }
-                assert prefix["messages"][:-1] == actual["messages"][:-1]
-                assert (
-                    prefix["messages"][-1]["content"][:-1]
-                    == actual["messages"][-1]["content"][:-1]
-                )
-                assert (
-                    actual["messages"][-1]["content"][-1]["text"].startswith(
-                        prefix["messages"][-1]["content"][-1]["text"]
-                    )
-                    or prefix is prefixes[1]
-                )
+            assert {k: v for k, v in prefix.items() if k != "messages"} == {
+                k: v for k, v in actual.items() if k != "messages"
+            }
+            assert prefix["messages"][:-1] == actual["messages"][:-1]
             assert (
-                prefixes[0]["messages"][-1]["content"][-1]["text"] + "-"
-                == prefixes[1]["messages"][-1]["content"][-1]["text"]
+                prefix["messages"][-1]["content"][:-1]
+                == actual["messages"][-1]["content"][:-1]
+            )
+            assert actual["messages"][-1]["content"][-1]["text"].startswith(
+                prefix["messages"][-1]["content"][-1]["text"]
             )
         finally:
             await session.http.aclose()
