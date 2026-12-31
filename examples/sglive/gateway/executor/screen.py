@@ -69,6 +69,32 @@ class ScreenSample:
         return self.data == other.data
 
     @cached_property
+    def reduced_observation(
+        self,
+    ) -> tuple[tuple[int, int], tuple[int, int], Image.Image, Image.Image] | None:
+        try:
+            with Image.open(io.BytesIO(self.data)) as image:
+                original_size = image.size
+                if image.format != "JPEG" or image.mode != "RGB":
+                    return None
+                target = (
+                    max(128, (image.width + 7) // 8),
+                    max(80, (image.height + 7) // 8),
+                )
+                image.draft("RGB", target)
+                if image.mode != "RGB" or image.size == original_size:
+                    return None
+                image.load()
+                return (
+                    original_size,
+                    image.size,
+                    image.convert("L").resize((128, 80)),
+                    image.resize((128, 80)),
+                )
+        except (OSError, ValueError):
+            return None
+
+    @cached_property
     def gray_image(self) -> Image.Image:
         return self._original_image().convert("L")
 
@@ -243,6 +269,23 @@ def rgb_mean_difference(difference: Image.Image) -> float:
 def strong_rgb_change(before: ScreenSample, after: ScreenSample) -> bool:
     difference = ImageChops.difference(before.pacing_thumbnail, after.pacing_thumbnail)
     return rgb_mean_difference(difference) >= STRONG_RGB_CHANGE
+
+
+def classify_wait_observation(
+    before: ScreenSample, after: ScreenSample
+) -> VisualChange:
+    """Screen clearly unchanged eligible observations before exact classification."""
+    if type(before) is not ScreenSample or type(after) is not ScreenSample:
+        return classify_wait_change(before, after, strong_only=True)
+    if before.same_image(after):
+        return VisualChange.UNCHANGED
+    first, second = before.reduced_observation, after.reduced_observation
+    if first is not None and second is not None and first[:2] == second[:2]:
+        gray = ImageStat.Stat(ImageChops.difference(first[2], second[2])).mean[0]
+        rgb = rgb_mean_difference(ImageChops.difference(first[3], second[3]))
+        if max(gray, rgb) < 0.45:
+            return VisualChange.UNCHANGED
+    return classify_wait_change(before, after, strong_only=True)
 
 
 def classify_wait_change(

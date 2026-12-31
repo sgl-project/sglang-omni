@@ -115,7 +115,7 @@ from gateway.executor.task_speech import (
     can_continue,
     remaining_clicks,
 )
-from gateway.executor.wait import WaitPace
+from gateway.executor.wait import WaitPace, confirm_preview
 from gateway.model_profiles import model_profile
 from gateway.remote import ClientLook, TakenOver, client_click_target, client_result
 from playwright.async_api import Error as PlaywrightError
@@ -780,6 +780,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             logger.warning("Adaptive WAIT is unavailable outside browser line mode")
         pending_frame = None
         pending_pure_wait = False
+        pending_wait_owner = None
         settle_origin: ScreenSample | None = None
         settle_region = None
         settle_surface = None
@@ -1214,6 +1215,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pending, pending_frame = pending_frame, None
                     from_pure_wait, pending_pure_wait = pending_pure_wait, False
+                    wait_owner, pending_wait_owner = pending_wait_owner, None
                     if pending is not None and not (
                         self.may_act.is_set()
                         and not self.stopped.is_set()
@@ -1288,6 +1290,55 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             )
                         observed_at = monotonic() if wait_pace is not None else None
                         shot = await self.screenshot()
+                        if (
+                            from_pure_wait
+                            and decision_capture is not None
+                            and wait_pace is not None
+                            and wait_pace.last_wait_eligible
+                            and wait_pace.last_wait_deadline
+                            and not wait_pace.last_wait_confirmed
+                            and wait_pace.baseline is not None
+                            and wait_owner
+                            == (
+                                self.page,
+                                self.tabs.generation,
+                                self.may_act.generation,
+                                0,
+                            )
+                            and decision_capture.revision == 0
+                            and self.may_act.is_set()
+                            and not self.stopped.is_set()
+                            and classify_wait_change(
+                                wait_pace.baseline, ScreenSample(shot), strong_only=True
+                            )
+                            is VisualChange.STRONG
+                        ):
+                            initial = ScreenSample(shot)
+                            decision_capture.started_at = observed_at
+                            decision_capture.capture_revision = (
+                                decision_capture.revision
+                            )
+                            decision_capture.browser_zoom = self.browser_zoom
+                            confirmed = await confirm_preview(
+                                initial,
+                                decision_capture.capture,
+                            )
+                            if (
+                                confirmed is not None
+                                and self.may_act.is_set()
+                                and not self.stopped.is_set()
+                                and decision_capture.reusable(
+                                    self.page,
+                                    self.tabs.generation,
+                                    self.may_act.generation,
+                                )
+                            ):
+                                shot = confirmed.data
+                                observed_at = decision_capture.started_at
+                                self.browser_zoom = decision_capture.browser_zoom
+                            else:
+                                observed_at = monotonic()
+                                shot = await self.screenshot()
                 # Drawing and later actions in the same reply can refresh the screenshot before dispatch.
                 planned_zoom = self.browser_zoom
                 # What judging this look changes, for a new look at the same step.
@@ -3233,6 +3284,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             and not DESKTOP
                                             and not CLIENT
                                         )
+                                        if pending_pure_wait and not MACOS:
+                                            pending_wait_owner = (
+                                                capture.page,
+                                                capture.tab_generation,
+                                                capture.permission,
+                                                capture.revision,
+                                            )
+                                        else:
+                                            pending_wait_owner = None
                                         if released is not None:
                                             pending_frame = capture, released
                                         else:

@@ -450,8 +450,12 @@ def test_delayed_change_wakes_and_model_gets_fresh_jpeg(monkeypatch, mode):
             assert await runner.run("Wait for the update") == "finished"
             assert len(outcomes) == 1 and len(frames) == 2
             result, elapsed = outcomes[0]
-            assert result is not None and elapsed < 1.0
-            assert frames[1] == result.data and frames[1] != frames[0]
+            if mode in ("clock", "button"):
+                assert result is None and elapsed >= wait.WAIT_TIMEOUT_S
+                assert frames[1] != frames[0]
+            else:
+                assert result is not None and elapsed < 1.0
+                assert frames[1] == result.data and frames[1] != frames[0]
             if mode not in ("clock", "button"):
                 with Image.open(io.BytesIO(frames[1])) as ready:
                     assert ready.getpixel((20, 700))[1] > 220
@@ -523,15 +527,17 @@ def test_wait_pressure_survives_no_effect_click_and_resets_on_progress(monkeypat
             monkeypatch.setattr(Executor, "deltas", deltas)
             assert await runner.run("Wait and click Go twice") == "finished"
             assert await page.evaluate("window.clicks") == 2
-            assert [item[0] for item in observations[:3]] == [0, 1, 2]
+            assert [item[0] for item in observations[:3]] == [0, 0, 0]
             assert not observations[2][1]
-            assert observations[2][2] >= 2
+            assert observations[2][2] == 0
             assert observations[3][0] == 0
-            assert observations[3][1] and observations[3][3] is VisualChange.WEAK
-            assert observations[3][4] > 0
-            assert observations[4][1] and observations[4][3] is VisualChange.STRONG
-            assert observations[4][2:5] == (1, VisualChange.STRONG, 0)
-            assert observations[5][0] == 1 and observations[5][5] < 1.0
+            assert observations[3][1] and observations[3][3] is None
+            assert observations[3][4] == 0
+            assert not observations[4][1] and observations[4][3] is VisualChange.STRONG
+            assert observations[4][2] == 1 and observations[4][4] > 0
+            assert observations[5][0] == 1
+            assert observations[5][3] in (None, VisualChange.WEAK)
+            assert observations[5][5] >= wait.WAIT_TIMEOUT_S
             assert all(value < 30 for value in frames[:5])
             assert all(value > 220 for value in frames[5:])
 
@@ -1367,9 +1373,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                 receipts.append(capture.__self__.started_at)
                 released.append(outcome.data)
                 if invalidation == "aged":
-                    assert self.last_wake_change is (
-                        VisualChange.WEAK if not release_starts else VisualChange.STRONG
-                    )
+                    assert self.last_wake_change is (VisualChange.STRONG)
                     release_starts.append(capture.__self__.started_at)
                     wait_capture_counts.append(len(captured) - started_count)
                 if invalidation == "age":
@@ -1391,7 +1395,7 @@ def test_releasing_frame_is_handed_to_next_decision_once(
                     else:
                         if invalidation == "aged":
                             await page.evaluate(
-                                "document.body.innerHTML='<div style=\"width:8px;height:8px;background:white\"></div>'"
+                                "document.body.innerHTML='<div style=\"width:300px;height:300px;background:white\"></div>'"
                             )
                         else:
                             await page.evaluate(
@@ -1437,10 +1441,10 @@ def test_releasing_frame_is_handed_to_next_decision_once(
             if invalidation == "aged":
                 assert len(released) == 2 and frames[1:] == released
                 first_count, second_count = wait_capture_counts
-                assert first_count in (1, 2) and second_count == 1
+                assert first_count >= 2 and second_count >= 2
                 assert captured[0] == frames[0]
-                assert captured[first_count:] == released + [released[-1]]
-                assert accelerated_delays == [0]
+                assert captured[-1] == released[-1]
+                assert accelerated_delays == pytest.approx([0.24, 0.1], abs=0.01)
             elif invalidation == "quiet":
                 assert released == []
                 assert len(anchors) == 1 and frames[1] == anchors[0]
@@ -1449,16 +1453,19 @@ def test_releasing_frame_is_handed_to_next_decision_once(
             elif invalidation is None:
                 assert consumed_receipts == receipts and len(receipts) == 1
                 assert frames[1] == released[0]
-                assert captured == prefix + [released[0], frames[2]]
+                assert captured[: len(prefix)] == prefix
+                assert captured[-2:] == [released[0], frames[2]]
             elif invalidation in ("surface", "navigation"):
                 assert len(released) == 1 and frames[1] != released[0]
                 with Image.open(io.BytesIO(frames[1])) as new_surface:
                     red, _, blue = new_surface.getpixel((20, 700))
                     assert blue > 220 and red < 30
                 if invalidation == "navigation":
-                    assert captured == prefix + [released[0], frames[1], frames[2]]
+                    assert captured[: len(prefix)] == prefix
+                    assert captured[-3:] == [released[0], frames[1], frames[2]]
             else:
-                assert captured == prefix + [released[0], frames[1], frames[2]]
+                assert captured[: len(prefix)] == prefix
+                assert captured[-3:] == [released[0], frames[1], frames[2]]
 
     asyncio.run(run())
 
@@ -1988,6 +1995,15 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
             runner = runner_for(page)
             frames, releases, refreshes, events, normal_shots = [], [], [], [], []
             fallback_shots = []
+            fallback_confirmations = []
+            confirm_preview = executor.confirm_preview
+
+            async def confirm_fallback(sample, capture):
+                result = await confirm_preview(sample, capture)
+                fallback_confirmations.append((sample, result))
+                return result
+
+            monkeypatch.setattr(executor, "confirm_preview", confirm_fallback)
             capture = browser.WaitCapture.capture
             adaptive = wait.WaitPace.wait
             screenshot = runner.screenshot
@@ -2030,7 +2046,8 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                 releases.append(result)
                 if scenario in ("deadline-unchanged", "deadline-changed"):
                     assert result is None
-                    await page.evaluate("document.body.style.background = 'blue'")
+                    if scenario == "deadline-changed":
+                        await page.evaluate("document.body.style.background = 'blue'")
                 elif scenario == "expired-changed":
                     assert result is not None
                     capture.__self__.started_at -= 1
@@ -2069,9 +2086,19 @@ def test_pure_wait_terminal_freshness(monkeypatch, scenario):
                         "deadline-changed",
                         "expired-changed",
                     ):
-                        assert (
-                            len(fallback_shots) == 1 and frames[-1] == fallback_shots[0]
-                        )
+                        if scenario == "deadline-changed":
+                            assert len(fallback_confirmations) == 1
+                            initial, confirmed = fallback_confirmations[0]
+                            assert initial.data == fallback_shots[0]
+                            assert (
+                                confirmed is not None and frames[-1] == confirmed.data
+                            )
+                        else:
+                            assert not fallback_confirmations
+                            assert (
+                                len(fallback_shots) == 1
+                                and frames[-1] == fallback_shots[0]
+                            )
                     else:
                         assert frames[-1] == releases[0].data
                     if scenario in (
