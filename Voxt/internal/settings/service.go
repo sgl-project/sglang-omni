@@ -37,6 +37,7 @@ const (
 	ThemeSystem      = "system"
 	ThemeLight       = "light"
 	ThemeDark        = "dark"
+	ThemeBlack       = "black"
 	ThemeTransparent = "transparent"
 	DefaultPalette   = "#0d9384"
 
@@ -47,7 +48,7 @@ const (
 )
 
 // Themes are the choices in the appearance picker.
-var Themes = []string{ThemeSystem, ThemeDark, ThemeLight, ThemeTransparent}
+var Themes = []string{ThemeSystem, ThemeDark, ThemeBlack, ThemeLight, ThemeTransparent}
 
 // Sidebar width bounds, DIPs at 100 %.
 const (
@@ -140,6 +141,7 @@ func (s *Store) Update(ctx context.Context, fn func(*Settings)) error {
 // clone copies s deeply (its slices), so callers never share state.
 func clone(s Settings) Settings {
 	s.General.OtherLanguages = slices.Clone(s.General.OtherLanguages)
+	s.Appearance.SidebarHidden = slices.Clone(s.Appearance.SidebarHidden)
 	s.Audio.Devices = slices.Clone(s.Audio.Devices)
 	s.Audio.DeviceNames = maps.Clone(s.Audio.DeviceNames)
 	if p := s.Audio.MuteOutput; p != nil {
@@ -173,6 +175,12 @@ func normalize(s Settings) Settings {
 	ap.Palette = strings.ToLower(strings.TrimSpace(ap.Palette))
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
+	}
+	ap.CardTint = strings.ToLower(strings.TrimSpace(ap.CardTint))
+	if len(ap.CardTint) != 7 || ap.CardTint[0] != '#' {
+		ap.CardTint = ""
+	} else if _, err := strconv.ParseUint(ap.CardTint[1:], 16, 24); err != nil {
+		ap.CardTint = ""
 	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
@@ -247,6 +255,13 @@ func normalize(s Settings) Settings {
 	if f.SGLive.Shortcut.Keys != "" {
 		f.SGLive.Shortcut = normalizeHotkey(f.SGLive.Shortcut)
 		f.SGLive.Shortcut.Trigger = TriggerTap
+	}
+	if !slices.Contains(SGLiveSteps, f.SGLive.MaxSteps) {
+		f.SGLive.MaxSteps = 0
+	}
+	if f.SGLive.StopShortcut.Keys != "" {
+		f.SGLive.StopShortcut = normalizeHotkey(f.SGLive.StopShortcut)
+		f.SGLive.StopShortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

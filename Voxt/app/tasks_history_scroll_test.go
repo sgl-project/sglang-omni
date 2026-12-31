@@ -18,14 +18,14 @@ func TestTasksHistoryScrollsUnderToolbar(t *testing.T) {
 		}})
 	}
 	frames(tt)
-	start, ok := tt.Find("Task settings")
+	start, ok := tt.Find("Vocode settings")
 	if !ok {
 		t.Fatal("missing toolbar")
 	}
 	scroll := func(dy float32) {
 		tt.Scroll(windowWidth*3/4, height-60, 0, dy)
 		frames(tt)
-		if r, ok := tt.Find("Task settings"); !ok || r != start {
+		if r, ok := tt.Find("Vocode settings"); !ok || r != start {
 			t.Fatalf("toolbar moved: %v to %v", start, r)
 		}
 	}

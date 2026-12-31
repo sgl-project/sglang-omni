@@ -141,7 +141,7 @@ class SenseNovaU1PipelineConfig(PipelineConfig):
     supports_cfg_parallel: bool = False
 
     def get_supported_task_types(self) -> tuple[ModelTaskType, ...]:
-        if current_platform.is_xpu():
+        if current_platform.is_xpu() or current_platform.is_cpu():
             return (ModelTaskType.T2I,)
         else:
             return super().get_supported_task_types()

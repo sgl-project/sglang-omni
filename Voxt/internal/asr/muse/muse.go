@@ -35,7 +35,11 @@ const (
 // Client uses one Model API key for both endpoints.
 type Client struct {
 	realtime, upload, model, key string
+	stream                       *bool
 	http, ws                     *http.Client
+	// finalTimeout bounds the wait for a normal close after Finish
+	// (asr.FinalTimeout); tests shorten it.
+	finalTimeout time.Duration
 }
 
 // New accepts the realtime URL. Both routes must use the configured host,
@@ -60,11 +64,11 @@ func New(cfg asr.Config) (*Client, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	ws.CheckRedirect = client.CheckRedirect
 	return &Client{realtime: realtime, upload: u.String(), model: cmp.Or(strings.TrimSpace(cfg.Model), DefaultModel),
-		key: key, http: &client, ws: ws}, nil
+		key: key, stream: cfg.Stream, http: &client, ws: ws, finalTimeout: asr.FinalTimeout}, nil
 }
 
 func (c *Client) Caps() asr.Caps {
-	return asr.Caps{Stream: true, File: true, Hints: true, MaxDuration: maxRecording}
+	return asr.Caps{Stream: c.stream == nil || *c.stream, File: true, Hints: true, MaxDuration: maxRecording}
 }
 
 type request struct {

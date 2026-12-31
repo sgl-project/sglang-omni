@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from gateway.child_process import child_options
 from gateway.config import settings
+from gateway.native_playback import Playback
 from websockets.exceptions import ConnectionClosed
 from websockets.legacy.client import WebSocketClientProtocol, connect
 
@@ -58,6 +59,7 @@ class NativeDesktopClient:
         self.closing = False
         self.helper_protocol = False
         self.capture_started = False
+        self.playback = Playback()
 
     async def report_mic(self, active: bool, message: str = "") -> None:
         if self.socket is not None:
@@ -305,7 +307,7 @@ class NativeDesktopClient:
         if self.ready is not None and not self.ready.done():
             self.ready.set_exception(RuntimeError(message))
 
-    async def start_capture(self) -> None:
+    async def start_capture(self, raw: bool = False) -> None:
         self.capture_error = None
         executable = await self.microphone_executable()
         self.stopping = False
@@ -320,7 +322,7 @@ class NativeDesktopClient:
                 str(Path(__file__).with_name("native_mic_windows.py")),
                 *(["--chinese"] if self.chinese else []),
             ]
-        elif NATIVE_MIC_VOICE_PROCESSING:
+        elif NATIVE_MIC_VOICE_PROCESSING and not raw:
             arguments = []
         else:
             arguments = ["--no-voice-processing"]
@@ -466,12 +468,14 @@ class NativeDesktopClient:
             await self.cancel_failure_cleanup()
             await self.tear_down_capture()
 
-    async def set_microphone(self, active: bool) -> None:
+    async def set_microphone(self, active: bool, raw: bool = False) -> None:
+        # Note (Jiaxin Deng): macOS applies voice processing to the whole input device, so a meeting that records it
+        # at the same time got 35 dB quieter. raw opens the microphone without it.
         async with self.capture_lock:
             try:
                 await self.tear_down_capture()
                 if active:
-                    await self.start_capture()
+                    await self.start_capture(raw)
                     self.mic_active = True
                     await self.report_mic(True)
                     self.audio_ready.set()
@@ -509,6 +513,11 @@ class NativeDesktopClient:
                             "The native desktop session could not connect"
                         )
                     await asyncio.sleep(0.1)
+            if settings.front_ws:
+                # The front sees the screen, but the capsule shows no preview of it.
+                await self.socket.send(json.dumps({"type": "hello", "frames": False}))
+            else:
+                pass
             async for message in self.socket:
                 if not isinstance(message, str):
                     continue
@@ -525,7 +534,9 @@ class NativeDesktopClient:
                             if current is not None and current.cancelling():
                                 raise
                     self.transition = asyncio.create_task(
-                        self.set_microphone(event.get("active") is True)
+                        self.set_microphone(
+                            event.get("active") is True, event.get("raw") is True
+                        )
                     )
                 elif event.get("type") == "session_end" or (
                     event.get("type") == "session_state"
@@ -533,13 +544,14 @@ class NativeDesktopClient:
                 ):
                     break
                 else:
-                    pass
+                    self.playback.handle(event)
         except ConnectionClosed:
             # Note (Jinyan): Normal disconnects use the same final capture cleanup.
             pass
         finally:
             self.closing = True
             self.stopping = True
+            self.playback.close()
             if self.failure_cleanup is not None and not self.failure_cleanup.done():
                 self.failure_cleanup.cancel()
             if self.transition is not None:

@@ -11,6 +11,7 @@ import logging
 import queue
 import threading
 import time
+import traceback
 from collections.abc import Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeGuard
@@ -375,11 +376,17 @@ class WhisperPreLMEncoderService(
             raise
         finally:
             if leader:
-                with self.lock:
-                    if self.inflight.get(key) is future:
-                        del self.inflight[key]
-                    else:
-                        pass
+                # note (shichangs): The worker can outlive the caller's timeout.
+                def clear_inflight(
+                    completed: concurrent.futures.Future[torch.Tensor],
+                ) -> None:
+                    with self.lock:
+                        if self.inflight.get(key) is completed:
+                            self.inflight.pop(key)
+                        else:
+                            pass
+
+                future.add_done_callback(clear_inflight)
             else:
                 pass
         if leader:
@@ -721,6 +728,11 @@ class WhisperPreLMEncoderService(
                     batch, shutdown = self.drain_queued_batch()
                 launched = self.launch_batch(batch) if batch else None
                 batch = []
+                if launched is not None and launched.error is not None:
+                    # note (shichangs): The next batch can launch before the failed one is retried.
+                    traceback.clear_frames(launched.error.__traceback__)
+                else:
+                    pass
                 if in_flight is not None:
                     self.finish_batch(in_flight)
                 else:

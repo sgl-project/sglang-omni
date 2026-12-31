@@ -208,6 +208,14 @@ class ModelWorker:
     def apply_arch_override(model_config: ModelConfig, arch: str) -> None:
         """Override model config for a sub-model architecture."""
         model_config.hf_config.architectures = [arch]
+        if arch == "MossSpeechForCausalLM":
+            config = model_config.hf_config
+            model_config.num_attention_layers = int(config.num_shared_layers) + 2 * int(
+                config.num_modality_layers
+            )
+            return
+        else:
+            pass
         if arch == "WhisperForConditionalGeneration":
             cfg = model_config.hf_config
             model_config.hf_text_config = cfg
@@ -501,10 +509,13 @@ class ModelWorker:
             "tp_rank": self.tp_rank,
             "tp_size": get_parallel().tp_size,
             "model_arch_override": self.model_arch_override,
-            "supports_weight_update": True,
+            "supports_weight_update": self.weight_update_blocked_reason() is None,
             "supports_weight_checker": True,
             "prefill_cuda_graph": self.prefill_cuda_graph_info(),
         }
+
+    def weight_update_blocked_reason(self) -> str | None:
+        return self.model_runner.weight_update_blocked_reason()
 
     def update_weights_from_disk(
         self, payload: Mapping[str, object]
