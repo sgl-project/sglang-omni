@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -205,8 +206,30 @@ func TestInterfaceSizeShortcuts(t *testing.T) {
 	tt.KeyAt(ui.Cmd|ui.Shift, ui.KeyEqual)
 	check(1.1)
 	a.navigate("/settings/appearance")
-	tt.SetSize(windowWidth, 1700)
 	frames(tt)
+	const tip = "Changes the interface size for the main window, Transcribe, Translate and Rewrite, and scales meeting text"
+	theme, hasTheme := tt.Find("Theme")
+	size, hasSize := tt.Find("Global font size")
+	accent, hasAccent := tt.Find("Accent colour")
+	if !hasTheme || !hasSize || !hasAccent || !(theme.Y < size.Y && size.Y < accent.Y) {
+		t.Fatal("Global font size should be between Theme and Accent colour")
+	}
+	info, ok := tt.Find(tip)
+	if !ok || countText(tt, tip) != 1 { // only the info button's accessible label
+		t.Fatal("expected the scope on the info button")
+	}
+	tt.Move(info.X+info.W/2, info.Y+info.H/2)
+	frames(tt)
+	tt.Advance(time.Second)
+	frames(tt)
+	if countText(tt, tip) != 2 {
+		t.Fatal("hovering did not show the scope of Global font size")
+	}
+	tt.Move(0, 0)
+	frames(tt)
+	if countText(tt, tip) != 1 {
+		t.Fatal("the scope stayed visible after the pointer left")
+	}
 	for _, want := range []float64{1.15, 1.2, 1.25, 1.25} {
 		tt.Key(ui.Cmd, ui.KeyEqual)
 		check(want)
@@ -220,7 +243,7 @@ func TestInterfaceSizeShortcuts(t *testing.T) {
 		tt.Key(ui.Cmd, ui.KeyMinus)
 		check(want)
 	}
-	clickControl(t, tt, "Interface size")
+	clickControl(t, tt, "Global font size")
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyEnter)
 	check(0.95)
@@ -292,7 +315,6 @@ func TestInterfaceSizeSaveOrder(t *testing.T) {
 
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 1700)
 	a.navigate("/settings/appearance")
 	before := a.settings.Get()
 	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {

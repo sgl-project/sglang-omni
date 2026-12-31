@@ -139,7 +139,7 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `appearance.cardTint` | string | absent | Optional `#rrggbb` tint for floating recording, transcript, translation, rewrite and task cards | Card tint |
 | `appearance.palette` | string | `#0d9384` | `#rrggbb` (else the default) | Accent colour |
 | `appearance.windowTransparency` | integer | `8` | 5–15 percent (clamped), used by `transparent` | In this file only; Theme → Translucent keeps it |
-| `appearance.scale` | number | `1` | `0.9` to `1.25` in steps of `0.05` (snapped to the nearest) | Interface size for the main window and cards. The main window shortcuts use ⌘ on macOS and Ctrl on Windows by default. A feature shortcut takes priority. |
+| `appearance.scale` | number | `1` | `0.9` to `1.25` in steps of `0.05` (snapped to the nearest) | Global font size scales the main window, Transcribe and Translate cards, the Rewrite box and meeting text. The main window shortcuts use ⌘ on macOS and Ctrl on Windows by default. A feature shortcut takes priority. |
 | `appearance.font` | string | `serif` | `""` (`default`/`sans`, system font), `serif` (`Charter, Songti SC`), `mono` (`monospace`) (else `""`); applies to the main window and reading surfaces (live text, answer cards, history details, notes, meeting captions and transcripts). Existing documents with an empty value keep sans | Reading font |
 | `appearance.reduceMotion` | bool | `false` | | Reduce motion |
 | `appearance.opening` | bool | `true` | In this file only: Settings → How it works lists it once changed, and puts it back. The opening plays at the first start and at the first start of each major version, never while Reduce motion is on |
