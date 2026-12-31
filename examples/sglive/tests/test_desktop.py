@@ -55,7 +55,7 @@ if sys.platform == "darwin":
     from gateway.desktop import accessibility as ax
     from gateway.desktop import macos, macos_input, macos_volume, page_answer
 elif sys.platform == "win32":
-    from gateway.desktop import uia
+    from gateway.desktop import browser_touch, uia, win_digitizer
     from gateway.desktop import windows as windows_desktop
     from gateway.desktop import windows_volume
     from gateway.desktop.windows import on_physical_input
@@ -1272,12 +1272,14 @@ def test_windows_touch_and_pen_taps_count_as_the_user(
         (77, "KeyDown", 77, True, True),
         (77, "KeyDown", 78, False, False),
         (77, "Escape", 77, False, False),
+        (77, "Tap", 78, True, True),
+        (None, "Tap", 77, False, True),
         (None, "LeftMouseDown", 77, False, True),
         ("77", "LeftMouseDown", 77, False, True),
     ],
 )
 @pytest.mark.parametrize("asks", ["confirm_request", "assistant_message"])
-def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
+def test_windows_input_during_client_prompts(
     monkeypatch: pytest.MonkeyPatch,
     asks: str,
     pid: int | str | None,
@@ -1286,7 +1288,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
     confirm_acts: bool,
     question_acts: bool,
 ) -> None:
-    """When a Windows client names its process in hello, only input on its windows is exempt during prompts."""
+    """For clients with a PID, native input has a target but a Raw Input tap may land on a non-activating prompt."""
     acts = confirm_acts if asks == "confirm_request" else question_acts
     user32 = Mock()
     user32.GetForegroundWindow.return_value = 500
@@ -1357,7 +1359,25 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         send(type="hello", pid=pid)
         send(type="text", text="delete the file for good")
         await asyncio.wait_for(asked.wait(), 1)
-        if kind in ("KeyDown", "Escape"):
+        assert listeners.client_process_id == (pid if type(pid) is int else None)
+        generation = gateway.stop_generation
+        if kind == "Tap":
+            monkeypatch.setattr(win_digitizer, "start_receiver", win_digitizer.Receiver)
+            monkeypatch.setattr(win_digitizer, "foreground", user32.GetForegroundWindow)
+            monkeypatch.setattr(
+                win_digitizer,
+                "browser_window",
+                lambda window, allowed: "chrome.exe" in allowed,
+            )
+            inputs = browser_touch.BrowserInput(gateway, asyncio.get_running_loop())
+            receiver = inputs.start(listeners)
+            assert receiver is not None
+            # The reply may arrive before the receiver finishes reading the tap.
+            task = receiver.current()
+            assert task is (None if acts else gateway.task)
+            if task is not None:
+                receiver.contact(task, 500)
+        elif kind in ("KeyDown", "Escape"):
             key_filter(
                 windows_desktop.WM_KEYDOWN,
                 Mock(flags=0, vkCode=0x1B if kind == "Escape" else 0x41),
@@ -1379,7 +1399,8 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
             send(type="question_response", id=gateway.question_id, text="press_key")
         await asyncio.wait_for(finished.wait(), 1)
         assert page.actions == (["press_key"] if acts else [])
-        assert getattr(listeners, "client_process_id", None) is None
+        assert gateway.stop_generation - generation == int(not acts)
+        assert listeners.client_process_id is None
         inbox.put_nowait({"type": "websocket.disconnect"})
         await client
         assert gateway.client_process_id is None
