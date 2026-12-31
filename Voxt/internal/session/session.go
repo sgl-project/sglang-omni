@@ -456,7 +456,8 @@ func (q StartRequest) aside() bool { return q.Note || q.Task }
 
 // StartRequest starts a session.
 type StartRequest struct {
-	Kind Kind
+	WebSearch bool // Isolated speech input for the search panel. Never clean up, insert or persist.
+	Kind      Kind
 	// Target is the app in front (hotkey.event's front, else the last
 	// app.activated).
 	Target proto.App
