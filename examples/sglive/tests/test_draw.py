@@ -571,7 +571,8 @@ def test_the_commands_are_offered_only_where_they_are_needed(
         assert (executor_prompts.MOUSE_HOLD_HELP in prompt) == hold
         assert prompt.count(WAIT_INSTRUCTION) == 1
         plain = prompt.replace(WAIT_INSTRUCTION + "\n", "")
-        assert (plain == executor_prompts.SYSTEM_PROMPT) == (not draw and not hold)
+        always = executor_prompts.SYSTEM_PROMPT + executor_prompts.WHOLE_PAGE_RULES
+        assert (plain == always) == (not draw and not hold)
 
     on_page(check)
 
@@ -791,6 +792,27 @@ def test_the_rest_is_not_drawn_on_a_page_that_moved(
         await run
         assert await page.evaluate("strokes.length") == 1
         assert "the page moved, so the rest is missing" in prompts[-1]
+
+    on_page(check)
+
+
+def test_scrolling_between_strokes_in_one_reply_stops_the_pen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second line used to land on the wrong part of the canvas and count as a success."""
+    requests = script(
+        monkeypatch, "draw 500 450 lines", "M100 100H300 M100 200H300", "done"
+    )
+
+    async def check(page: Page, gateway: Gateway) -> None:
+        gateway.executor.reasoning = "low"
+        await page.evaluate(
+            """document.body.style.height = '1400px';
+            addEventListener('pointerup', () => scrollBy(0, 60), {once: true})"""
+        )
+        await gateway.executor.run("Draw two lines")
+        assert await page.evaluate("[strokes.length, presses.length]") == [1, 1]
+        assert "the page moved, so the rest is missing" in requests[-1][1]
 
     on_page(check)
 

@@ -82,6 +82,33 @@ def open_client(browser: Browser, locale: str) -> Page:
     return page
 
 
+def test_new_task_starts_at_the_top_of_a_scrolled_subtitle() -> None:
+    """Reading the last emails hid the first ones in the next task's answer."""
+    with client_browser() as browser:
+        page = open_client(browser, "en-US")
+        page.set_viewport_size({"width": 390, "height": 700})
+        page.wait_for_function("ws.readyState === WebSocket.OPEN")
+        emit = "event => ws.onmessage({data: JSON.stringify(event)})"
+        subtitle = page.locator("#subtitle")
+        lines = [f"{i}. Meeting notes for project {i}" for i in range(1, 10)]
+        page.evaluate(emit, {"type": "task", "text": "Summarize my emails"})
+        progress = {"type": "assistant_message", "kind": "progress"}
+        page.evaluate(emit, {**progress, "text": " ".join(lines[:-1])})
+        subtitle.evaluate("e => e.scrollTop = e.scrollHeight")
+        offset = subtitle.evaluate("e => e.scrollTop")
+        assert offset > 0
+        page.evaluate(emit, {**progress, "text": " ".join(lines)})
+        assert subtitle.evaluate("e => e.scrollTop") == offset
+        page.evaluate(emit, {"type": "done", "answer": "\n".join(lines)})
+        assert subtitle.evaluate("e => e.scrollTop") == offset
+
+        page.evaluate(emit, {"type": "task", "text": "List them in reverse order"})
+        answer = "\n".join(reversed(lines))
+        page.evaluate(emit, {"type": "done", "answer": answer})
+        assert page.inner_text("#subtitleText") == answer
+        assert subtitle.evaluate("e => e.scrollTop") == 0
+
+
 @pytest.mark.parametrize("button_id,use_mouse", [("yes", True), ("no", False)])
 def test_releasing_a_button_cannot_answer_the_next_confirmation(
     button_id: str, use_mouse: bool

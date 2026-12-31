@@ -23,6 +23,8 @@ class FrontHooks:
     hears_user = False
     # A stop cancels the front's reply (a front that decided to stop says so itself, so it keeps its reply).
     cancel_on_stop = True
+    # Set to have the front see the screen as it is now, also when it has not changed.
+    wants_frame = False
 
     def __init__(self, gateway) -> None:
         self.gateway = gateway
@@ -66,6 +68,9 @@ class FrontHooks:
 
     async def on_confirm_request(self, action: dict) -> None:
         """The executor asks to confirm action, before the page is asked."""
+
+    async def on_question(self, text: str) -> None:
+        """The executor asks the user something, after the page is asked."""
 
     async def on_stop(self, reason: str) -> None:
         """The gateway stopped the task (reason as in the stopped event), before the page is told."""

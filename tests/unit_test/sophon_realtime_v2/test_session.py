@@ -2,6 +2,7 @@
 """A Sophon-Realtime v2 session on /v1/realtime: the model takes the turn and the reply's events go out in order; speech over a reply stops it; the history keeps what was said."""
 
 import asyncio
+import time
 
 import numpy as np
 
@@ -111,7 +112,8 @@ def test_the_model_takes_the_turn_and_the_reply_goes_out_in_order() -> None:
     assert [exchange.assistant for exchange in session.history] == [finished[0].text]
     # The session's instructions are the speaker's.
     assert brain.conversations[0].instructions.startswith("You are Ada.")
-    assert brain.questions[0] == ("en", "", 1)
+    # The turn question is asked in Chinese by default, whatever the conversation's language.
+    assert brain.questions[0] == ("zh", "", 1)
 
 
 def test_speech_over_a_playing_reply_stops_it() -> None:
@@ -192,6 +194,41 @@ def test_a_given_text_is_said_verbatim_and_the_user_stops_it() -> None:
     finished = [event for event in events if isinstance(event, ResponseFinished)]
     # The user's voice stopped it.
     assert finished[0].status == "cancelled"
+
+
+def test_a_say_after_response_cancel_does_not_wait_for_the_cancelled_audio() -> None:
+    class AheadBrain(FakeBrain):
+        async def say(self, text, voice, language):
+            # Three seconds of speech, sent at once: far ahead of playback.
+            yield np.full(72000, 0.1, np.float32)
+
+    async def run():
+        events = []
+
+        async def emit(event) -> None:
+            events.append((time.monotonic(), event))
+
+        session = SophonV2Session(
+            AheadBrain("Stopping now."), SophonV2Options(), SophonV2Prompts()
+        )
+        await session.open("s", {"instructions": ""}, emit)
+        await stream(session, np.concatenate([quiet(0.3), voice(1.0), quiet(0.8)]))
+        await asyncio.sleep(0.2)
+        cancelled_at = time.monotonic()
+        await session.cancel()
+        await session.say("OK, I've stopped.")
+        await asyncio.sleep(0.6)
+        await session.close()
+        return cancelled_at, events
+
+    cancelled_at, events = asyncio.run(run())
+    said = [
+        at
+        for at, event in events
+        if isinstance(event, TextDelta) and event.text == "OK, I've stopped."
+    ]
+    # The cancelled reply had three seconds of audio out: the client dropped them, so the say starts at once.
+    assert said and said[0] - cancelled_at < 0.5
 
 
 def test_a_short_sound_does_not_stop_a_say_and_its_reply_waits_for_it() -> None:

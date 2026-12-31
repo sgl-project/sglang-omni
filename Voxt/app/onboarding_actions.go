@@ -21,7 +21,7 @@ type onboardingActions interface {
 	askRequired()
 	askPermission(which string, then func())
 	checkPermissionsAgain()
-	onboardingOpenPrivacy(url string)
+	openVoxtPrivacy(url string)
 	importLegacy()
 	completeOnboardingLegacyTodo(kind, id string)
 	applyShortcutPreset(preset string)

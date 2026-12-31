@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -478,13 +479,11 @@ def test_process_pull_request_waits_on_stale_approval_and_blocks_sticky_change_r
         ),
         (
             ["Voxt/app/main.go", "sglang_omni_mlx/runtime/asr.py"],
-            frozenset({"run-mac-metal-ci"}),
+            frozenset({"run-mac-ci"}),
             [
                 make_check("lint", check_run_id=1),
                 make_check("description", check_run_id=2),
                 make_check("mac-ci-gate", check_run_id=3),
-                make_check("mac-metal-ci-gate", check_run_id=4),
-                make_check("native MLX Metal (API + golden)", check_run_id=5),
             ],
             (
                 "go (rest)",
@@ -676,39 +675,6 @@ def test_process_pull_request_enforces_description_docs_and_markdown_workflow_ga
     assert decision.status == "blocked"
     assert decision.failed_checks == expected_failed
     assert client.merge_calls == []
-
-
-def test_process_pull_request_enforces_mlx_metal_suite_when_labeled() -> None:
-    mlx_pull = make_pull_request(
-        pull_number=6601,
-        labels=frozenset({"run-mac-ci", "run-mac-metal-ci"}),
-        reported_changed_files=1,
-    )
-    mlx_client = RecordingGitHubClient(
-        pull_request=mlx_pull,
-        changed_files=[ChangedFile(filename="sglang_omni_mlx/native/src/runtime.cpp")],
-        reviews=[make_review("cosekii", "APPROVED", commit_id=HEAD_SHA)],
-        check_runs=[
-            make_check("lint", check_run_id=1),
-            make_check("description", check_run_id=2),
-            make_check("mac-ci-gate", check_run_id=3),
-            make_check("native runtime (build + protocol)", check_run_id=4),
-            make_check("mac-metal-ci-gate", check_run_id=5),
-            make_check(
-                "native MLX Metal (API + golden)",
-                check_run_id=6,
-                status="in_progress",
-                conclusion=None,
-            ),
-        ],
-        permissions={"cosekii": "write"},
-    )
-
-    mlx_decision = AUTO_MERGE.process_pull_request(6601, mlx_client)
-
-    assert mlx_decision.status == "waiting"
-    assert mlx_decision.pending_checks == ("native MLX Metal (API + golden)",)
-    assert mlx_client.merge_calls == []
 
 
 @pytest.mark.parametrize(
@@ -920,7 +886,6 @@ def test_auto_merge_workflows_enforce_trusted_default_branch_boundary() -> None:
         "PR description",
         "Voxt CI",
         "Mac CI",
-        "Mac Metal CI",
         "Playground Test",
         "Docs Check",
     }
@@ -1025,6 +990,42 @@ def test_playground_test_workflow_runs_chromium_browser_guards_for_sglive_change
     assert "tests/test_release_on_stop.py" in guard_run_blocks
     assert "no Chromium for Playwright" in guard_run_blocks
     assert "exit 1" in guard_run_blocks
+
+
+@pytest.mark.parametrize("sglive_changed", [False, True])
+def test_playground_discovers_cpu_executor_tests(
+    tmp_path: Path, sglive_changed: bool
+) -> None:
+    """Playground skipped executor tests even when SGLive changed."""
+    workflow = load_yaml_mapping(PLAYGROUND_WORKFLOW_PATH)
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, Mapping)
+    step = next(
+        step
+        for step in jobs["playback-test"]["steps"]
+        if step.get("working-directory") == "examples/sglive"
+    )
+    script = step["run"].replace(
+        "${{ steps.browser_scope.outputs.run_browser_guards }}",
+        str(sglive_changed).lower(),
+    )
+    (tmp_path / "tests").mkdir()
+    for suite in ("check", "lines", "new"):
+        (tmp_path / f"tests/test_executor_{suite}.py").touch()
+
+    # Capture the paths after Bash expands the workflow's globs.
+    capture = 'pip() { :; }\npython() { printf "%s\\n" "$@"; }\n'
+    selected = subprocess.run(
+        ["bash", "-ec", capture + script],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    executor_tests = [
+        path for path in selected if path.startswith("tests/test_executor_")
+    ]
+    assert executor_tests == (["tests/test_executor_new.py"] if sglive_changed else [])
 
 
 def test_process_pull_request_blocks_when_latest_sglive_browser_guards_run_is_skipped() -> (

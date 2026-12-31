@@ -7,6 +7,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from transformers import PretrainedConfig
 
 from sglang_omni.model_runner.model_worker import ModelWorker
@@ -26,6 +27,7 @@ from sglang_omni.scheduling.generation_batch_policy import (
     build_default_prefill_cuda_graph_bs,
     get_decode_cuda_graph_bs,
 )
+from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 
 if TYPE_CHECKING:
     from sglang.srt.server_args import ServerArgs
@@ -212,6 +214,29 @@ class MingTtsEngineBuilder(TtsEngineBuilder["MingTTSSGLangRequestData"]):
         overrides["chunked_prefill_size"] = 0
         if is_truthy(overrides.get("enable_torch_compile", False)):
             raise ValueError("Ming-Omni-TTS torch.compile is not currently supported")
+        else:
+            pass
+        if (
+            current_platform.is_cpu()
+            and overrides.get("max_total_tokens") is None
+            and peek_stage_kv_cache_bytes() is None
+        ):
+            overrides["max_total_tokens"] = (
+                int(overrides["max_running_requests"]) * self.context_length
+            )
+        else:
+            pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        super().validate_before_infrastructure(server_args)
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "Ming-Omni-TTS on CPU requires a bfloat16 tts_engine because "
+                "SGLang's CPU RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
         else:
             pass
 

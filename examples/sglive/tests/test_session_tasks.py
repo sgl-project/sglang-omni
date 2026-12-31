@@ -140,9 +140,11 @@ def script_models(
 ) -> None:
     """The executor's model answers with reply(prompt, step); the router looks at the screen unless routes says otherwise."""
 
-    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
-        self.turns = getattr(self, "turns", 0) + 1
-        yield await reply(text, self.turns)
+    async def deltas(
+        self, client, image: str, text: str, system: str = ""
+    ) -> AsyncIterator[str]:
+        self.scripted_steps = getattr(self, "scripted_steps", 0) + 1
+        yield await reply(text, self.scripted_steps)
 
     async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
@@ -740,6 +742,88 @@ def test_a_page_cannot_approve_what_it_asks_for(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    "active, timing", [(1, "before"), (2, "before"), (2, "speaking"), (1, "finishing")]
+)
+def test_switch_to_tab_after_a_detail_closes_before_the_next_preview(
+    monkeypatch: pytest.MonkeyPatch, active: int, timing: str
+) -> None:
+    """A numbered switch still targeted a closed tab until the next preview."""
+
+    async def run() -> None:
+        content = '<a target="_blank" href="about:blank">Details</a>'
+        async with session(content) as (gateway, client, page):
+            tabs = gateway.tabs
+            tabs.watch(page.context)
+            for _ in range(2):
+                await ask(gateway, "switch to tab 1")
+                async with page.expect_popup() as opening:
+                    await page.locator("a").click()
+                detail = await opening.value
+                await detail.set_content("<title>Details</title>")
+                async with asyncio.timeout(5):
+                    while detail not in tabs.opened:
+                        await asyncio.sleep(0)
+                tabs.follow()
+            first, second = tabs.pages[1:]
+            await ask(gateway, f"switch to tab {active}")
+            if timing == "finishing":
+                switch = None
+
+                def on_answer(event: dict) -> None:
+                    nonlocal switch
+                    if event["type"] == "done" and switch is None:
+                        gateway.start_text("switch to tab 2", 0)
+                        switch = gateway.pending
+                    else:
+                        pass
+
+                async def judge(*args) -> str:
+                    await first.close()
+                    await original
+                    return "other"
+
+                async def route(http, url, model, text, *args, **kwargs) -> dict:
+                    return router.instant(text) or {"action": "look"}
+
+                script_models(monkeypatch, AsyncMock(return_value="done Catalog"))
+                monkeypatch.setattr(routing, "route_request", route)
+                monkeypatch.setattr(routing, "judge_for_task", judge)
+                gateway.observer = on_answer
+                gateway.start_text("Read the catalog title", 0)
+                original = gateway.pending
+                await asyncio.wait_for(original, timeout=5)
+                await asyncio.wait_for(switch, timeout=5)
+                assert first.is_closed()
+            elif timing == "speaking":
+                routed = asyncio.Event()
+
+                def observe(event: dict) -> None:
+                    if event["type"] == "routing_timing":
+                        routed.set()
+                    else:
+                        pass
+
+                gateway.observer = observe
+                gateway.transcribe = AsyncMock(return_value="切换到第二个标签页")
+                await gateway.on_mic(array("h", [2000] * 2048).tobytes())
+                for _ in range(2):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(routed.wait(), timeout=5)
+                await first.close()
+                pending = gateway.pending
+                for _ in range(4):
+                    await gateway.on_mic(bytes(4096))
+                await asyncio.wait_for(pending, timeout=5)
+            else:
+                await first.close()
+                await ask(gateway, "switch to tab 2")
+            assert client.of("error") == []
+            assert tabs.index == 1 and tabs.page is second
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("index", [0, 3])
 def test_a_switch_to_a_missing_tab_is_answered_from_the_screen(
     monkeypatch: pytest.MonkeyPatch, index: int
@@ -795,6 +879,45 @@ def script_shortcut(monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str) 
         monkeypatch.setattr(routing, "route_request", route)
     else:
         script_models(monkeypatch, reply)
+
+
+@pytest.mark.parametrize(
+    "fast,shortcut,focus,change",
+    [
+        (True, "Space", "#pay", "other.focus()"),
+        (False, "Enter", "#pay", "pay.textContent = 'Pay $2000'"),
+        (True, "Enter", "input", "pay.replaceWith(pay.cloneNode(true))"),
+    ],
+)
+def test_a_confirmed_key_cannot_activate_a_different_payment(
+    monkeypatch: pytest.MonkeyPatch, fast: bool, shortcut: str, focus: str, change: str
+) -> None:
+    """Approving a payment let the key reach another button or pay a different amount."""
+    script_shortcut(monkeypatch, fast, shortcut)
+
+    async def run() -> None:
+        content = """
+        <form onsubmit="return false"><input><button id=pay>Pay $20</button></form>
+        <button id=other>Delete account</button>
+        <script>window.presses=[];document.onclick=e=>presses.push(e.target.textContent)</script>"""
+        async with session(content, answers=[True]) as (gateway, client, page):
+            await page.focus(focus)
+            send = client.send_text
+
+            async def change_before_approval(text: str) -> None:
+                if json.loads(text)["type"] == "confirm_request":
+                    await page.evaluate(change)
+                else:
+                    pass
+                await send(text)
+
+            monkeypatch.setattr(client, "send_text", change_before_approval)
+            await ask(gateway, f"Press {shortcut}")
+            assert client.of("confirm_request")[0]["action"]["target"] == "Pay $20"
+            assert await page.evaluate("presses") == []
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("fast", [True, False], ids=["router", "executor"])
@@ -2163,20 +2286,86 @@ def test_dictation_keeps_the_minus_in_number_and_text_fields() -> None:
     asyncio.run(run())
 
 
-def test_dictation_rejects_a_comma_only_in_a_number_field() -> None:
-    """Dictating 12,50 into a number field entered 1250 without reporting a failure."""
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("12。", "12"),
+        ("$12", "12"),
+        ("50%", "50"),
+        ("12 元", "12"),
+        ("￥−．５元", "-.5"),
+        ("-$12", "-12"),
+        ("1.2e−3 kg", "1.2e-3"),
+    ],
+)
+def test_dictation_keeps_the_number_in_a_number_field(text: str, value: str) -> None:
+    """A unit or final punctuation from the transcript kept the number out of the field."""
+
+    async def run() -> None:
+        async with session("<input type=number step=any>") as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, f"Start dictation. {text}")
+            assert await page.input_value("input") == value
+            assert client.of("action")[-1]["status"] == "succeeded"
+
+    asyncio.run(run())
+
+
+def test_dictation_does_not_join_a_decorated_number_to_other_digits() -> None:
+    """Dropping the final punctuation before an existing 50 changed the amount to 1250."""
+
+    async def run() -> None:
+        async with session("<input type=number value=50>") as (gateway, client, page):
+            await page.focus("input")
+            await page.keyboard.press("Home")
+            await ask(gateway, "Start dictation. 12。")
+            assert await page.input_value("input") == "50"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "$12")
+            assert await page.input_value("input") == "12"
+            await ask(gateway, "。50")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+            await page.keyboard.press("ControlOrMeta+a")
+            await ask(gateway, "12½")
+            assert await page.input_value("input") == "12"
+            assert client.of("action")[-1]["status"] == "failed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["12,50", "12，50", "12。50", "12٫50"])
+def test_dictation_rejects_a_separator_only_in_a_number_field(text: str) -> None:
+    """A dictated separator disappeared in a number field and joined the digits."""
 
     async def run() -> None:
         content = '<iframe srcdoc="<input type=number>"></iframe><input id=note>'
         async with session(content) as (gateway, client, page):
             amount = page.frame_locator("iframe").locator("input")
             await amount.focus()
-            await ask(gateway, "Start dictation. 12,50")
+            await ask(gateway, f"Start dictation. {text}")
             assert await amount.input_value() == ""
             assert client.of("action")[-1]["status"] == "failed"
             await page.focus("#note")
-            await ask(gateway, "12,50")
-            assert await page.input_value("#note") == "12,50"
+            await ask(gateway, text)
+            assert await page.input_value("#note") == text
+
+    asyncio.run(run())
+
+
+def test_dictation_checks_the_number_after_a_page_changes_it() -> None:
+    """A page rewrote the dictated amount, but dictation reported success."""
+
+    async def run() -> None:
+        content = (
+            """<input type=number oninput="if(this.value==='12')this.value='99'">"""
+        )
+        async with session(content) as (gateway, client, page):
+            await page.focus("input")
+            await ask(gateway, "Start dictation. 12")
+            assert await page.input_value("input") == "99"
+            assert client.of("action")[-1]["status"] == "failed"
 
     asyncio.run(run())
 
@@ -2363,6 +2552,67 @@ def test_dictation_inserts_crlf_as_one_line_break() -> None:
             await ask(gateway, ", 10 AM\r\nTuesday, 2 PM. Stop dictation.")
             assert await page.input_value("textarea") == "Monday, 10 AM\nTuesday, 2 PM."
             assert not gateway.dictating
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "ended"),
+    [
+        ("换行，结束听写。", "\n", True),
+        ("New line, stop dictation.", "\n", True),
+        ("这里需要换行，结束听写。", "这里需要换行，", True),
+        ("“换行”，结束听写。", "“换行”，", True),
+        ("换行？结束听写。", "换行？", True),
+        ("Undo,", "Undo,", False),
+        ("换行，", "换行，", False),
+    ],
+)
+def test_dictation_newline_before_stop(
+    utterance: str, expected: str, ended: bool
+) -> None:
+    """A comma before the stop command made the browser type the newline command literally."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，正文。")
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert await page.input_value("textarea") == "正文。" + expected
+            assert gateway.dictating is not ended
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("utterance", "expected", "selected"),
+    [
+        ("撤销，结束听写。", "明天见。", ""),
+        ("Undo, stop dictation.", "明天见。", ""),
+        ("全选，结束听写。", "明天见面。", "明天见面。"),
+        ("Select all, stop dictation.", "明天见面。", "明天见面。"),
+    ],
+)
+def test_dictation_edit_before_stop(
+    utterance: str, expected: str, selected: str
+) -> None:
+    """The browser typed the last edit command instead of applying it before leaving dictation."""
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, _, page):
+            await page.focus("textarea")
+            await ask(gateway, "开始听写，明天见。")
+            await page.keyboard.press("ArrowLeft")
+            await page.keyboard.type("面")
+            assert await page.input_value("textarea") == "明天见面。"
+            gateway.transcribe = AsyncMock(return_value=utterance)
+            await hear(gateway)
+            await asyncio.wait_for(gateway.pending, timeout=5)
+            assert not gateway.dictating
+            assert await page.input_value("textarea") == expected
+            assert await page.evaluate("getSelection().toString()") == selected
 
     asyncio.run(run())
 
@@ -2737,6 +2987,292 @@ def test_a_desktop_session_is_logged_only_with_dump_dir(
     assert not dump or "白天模式" in log.read_text(encoding="utf-8")
 
 
+def route_browser_typing(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    monkeypatch.setattr(routing, "SPECULATE", False)
+    monkeypatch.setattr(
+        routing,
+        "route_request",
+        AsyncMock(return_value={"action": "type_text", "text": text}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "initial", "text", "expected", "status"),
+    [
+        ("date", "", "2026-03-05", "2026-03-05", "succeeded"),
+        ("date", "2026-01-01", "2026-02-30", "2026-01-01", "failed"),
+        ("datetime-local", "", "2026-03-05T14:30", "2026-03-05T14:30", "succeeded"),
+    ],
+)
+def test_routed_typing_sets_a_date_in_a_focused_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    initial: str,
+    text: str,
+    expected: str,
+    status: str,
+) -> None:
+    """Typing a date at the cursor reported success with year 60305, even overwriting an existing date on invalid input."""
+    route_browser_typing(monkeypatch, text)
+
+    async def run() -> None:
+        content = (
+            f"""<iframe srcdoc="<input type={kind} value='{initial}'>"></iframe>"""
+        )
+        async with session(content) as (gateway, client, page):
+            field = page.frame_locator("iframe").locator("input")
+            await field.focus()
+            await ask(gateway, f"Type {text}")
+            assert await field.input_value() == expected
+            assert client.of("action")[-1]["status"] == status
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
+def test_routed_typing_sets_a_date_only_while_the_field_keeps_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Filling a date must not refocus the previous field if the target changes during the format check."""
+    route_browser_typing(monkeypatch, "2026-03-05")
+
+    async def run() -> None:
+        content = """<input id=first type=date><input id=second type=date>
+        <script>
+        const format = Intl.DateTimeFormat.prototype.formatToParts
+        Intl.DateTimeFormat.prototype.formatToParts = function(date) {
+            second.focus()
+            return format.call(this, date)
+        }
+        </script>"""
+        async with session(content) as (gateway, client, page):
+            await page.focus("#first")
+            await ask(gateway, "Type 2026-03-05")
+            assert await page.evaluate("document.activeElement.id") == "second"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert await page.input_value("#first") == ""
+            assert await page.input_value("#second") == ""
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<textarea></textarea>",
+        "<input type=search><button>New draft</button>",
+        "<input><textarea></textarea>",
+        "<textarea readonly></textarea>",
+        "<div contenteditable></div>",
+        "<input><pre id=log></pre>",
+        "<button autofocus>Save</button>",
+    ],
+)
+def test_routed_typing_needs_a_focused_field(
+    monkeypatch: pytest.MonkeyPatch, content: str
+) -> None:
+    """A successful keyboard call need not have typed anything."""
+    route_browser_typing(monkeypatch, "Blue Sky")
+
+    async def run() -> None:
+        page_body = (
+            content
+            + "<script>let events=0;onkeydown=onclick=oninput=()=>events++</script>"
+        )
+        async with session(page_body) as (gateway, client, page):
+            await ask(gateway, "In the draft, type Blue Sky")
+            assert await page.evaluate("events") == 0
+            assert client.of("action")[-1]["status"] == "failed"
+            assert client.of("done")[-1]["status"] == "stuck"
+            assert "focus" in client.of("done")[-1]["answer"].lower()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("target", ["input", "button"])
+def test_routed_typing_releases_frame_handles(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    route_browser_typing(monkeypatch, "−50")
+
+    async def run() -> None:
+        html = '<iframe srcdoc="<input type=number><button>Save</button>"></iframe>'
+        async with session(html) as (gateway, client, page):
+            frame = page.frame_locator("iframe")
+            await frame.locator(target).focus()
+            await ask(gateway, "Type −50")
+            assert not gateway.executor.handles
+            expected = "-50" if target == "input" else ""
+            assert await frame.locator("input").input_value() == expected
+            assert client.of("done")[-1]["status"] == (
+                "completed" if expected else "stuck"
+            )
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("delay", [0, 170])
+def test_routed_typing_keeps_autofocus(
+    monkeypatch: pytest.MonkeyPatch, delay: int
+) -> None:
+    text = "  Blue Sky\nAgain"
+    route_browser_typing(monkeypatch, text)
+
+    async def run() -> None:
+        async with session("<input><textarea></textarea>") as (gateway, client, page):
+            await page.evaluate(
+                "ms => setTimeout(() => document.querySelector('textarea').focus(), ms)",
+                delay,
+            )
+            await ask(gateway, "Type in the draft")
+            assert await page.input_value("input") == ""
+            assert await page.input_value("textarea") == text
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "target", ["body", "toolbar", "frame", "canvas", "silent", "scroll", "loading"]
+)
+def test_routed_typing_keeps_page_keys(
+    monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """Scrolling or a loading indicator beside an unchanged canvas used to count as typed text."""
+    text = "  Blue Sky"
+    route_browser_typing(monkeypatch, text)
+
+    async def run() -> None:
+        content = "<pre>Prefix</pre>"
+        if target == "toolbar":
+            content = "<button>New draft</button>" + content
+        elif target == "frame":
+            content = f'<input><iframe srcdoc="{content}"></iframe>'
+        elif target in ("canvas", "silent"):
+            content = "<canvas></canvas>"
+        elif target == "scroll":
+            content = "<canvas></canvas><div style='height:300vh'>First line</div><p>Last line</p>"
+        elif target == "loading":
+            content = """<canvas></canvas><progress></progress>
+                <style>progress{animation:pulse 1s infinite alternate}@keyframes pulse{from{opacity:0}to{opacity:1}}</style>"""
+        else:
+            pass
+        async with session(content) as (gateway, client, page):
+            frame = page.frames[-1]
+            await frame.evaluate(
+                """target=>{
+                  window.focus();
+                  window.keys='';
+                  onkeydown=e=>{
+                    keys+=e.key;
+                    if(target==='canvas')document.querySelector('canvas').getContext('2d').fillText(keys,10,20);
+                    else setTimeout(()=>document.querySelector('pre')?.append(e.key),target==='toolbar'?200:0);
+                  };
+                }""",
+                target,
+            )
+            await ask(gateway, "Type the phrase")
+            assert await frame.evaluate("keys") == text
+            if target == "scroll":
+                assert await frame.evaluate("scrollY") > 0
+            else:
+                pass
+            if target in ("silent", "scroll", "loading"):
+                assert gateway.memory.events[-1].kind is EventKind.INTERRUPTION
+                assert client.of("action")[-1]["status"] == "uncertain"
+                assert client.of("done")[-1]["status"] == "stuck"
+            else:
+                assert client.of("done")[-1]["status"] == "completed"
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "interrupt", ["stop", "tab", "reload", "tab_during_route", "reload_during_route"]
+)
+def test_routed_typing_cannot_move_to_another_page(
+    monkeypatch: pytest.MonkeyPatch, interrupt: str
+) -> None:
+    route_browser_typing(monkeypatch, "Blue Sky")
+
+    async def run() -> None:
+        async with session("<textarea></textarea>") as (gateway, client, page):
+            if interrupt.startswith("reload"):
+                gateway.tabs.watch(page.context)
+                await page.goto("data:text/html,<textarea autofocus></textarea>")
+            other = await page.context.browser.new_page()
+            await other.set_content("<textarea autofocus></textarea>")
+            gateway.tabs.pages.append(other)
+            reading = asyncio.Event()
+            resume = asyncio.Event()
+            read = Executor.read_pressed
+
+            async def route(*args, **kwargs) -> dict:
+                reading.set()
+                await resume.wait()
+                return {"action": "type_text", "text": "Blue Sky"}
+
+            async def paused(self: Executor, script: str) -> list:
+                reading.set()
+                await resume.wait()
+                return await read(self, script)
+
+            if interrupt.endswith("_during_route"):
+                monkeypatch.setattr(routing, "route_request", route)
+            else:
+                monkeypatch.setattr(Executor, "read_pressed", paused)
+            gateway.start_text("Type Blue Sky", 0)
+            task = gateway.pending
+            await asyncio.wait_for(reading.wait(), 3)
+            if interrupt == "stop":
+                await gateway.stop("user")
+            elif interrupt.startswith("reload"):
+                await page.reload()
+                await page.focus("textarea")
+            else:
+                gateway.tabs.select(1)
+            resume.set()
+            await asyncio.gather(task, return_exceptions=True)
+            if interrupt == "stop":
+                assert not client.of("done")
+            else:
+                assert client.of("action")[-1]["status"] == "failed"
+                assert client.of("done")[-1]["status"] == "stuck"
+            assert await page.input_value("textarea") == ""
+            assert await other.input_value("textarea") == ""
+
+    asyncio.run(run())
+
+
+def test_routed_typing_waits_for_the_user_to_choose_a_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    route_browser_typing(monkeypatch, "Blue Sky")
+    content = """<button>New draft</button><textarea id=note></textarea>
+    <script>
+        let clicks=0;
+        onclick=()=>clicks++;
+        note.onfocus=()=>note.value='North Amber South';
+    </script>"""
+
+    async def run() -> None:
+        async with session(content) as (gateway, client, page):
+            await ask(gateway, "Type Blue Sky")
+            assert await page.evaluate("[clicks,note.value]") == [0, ""]
+            assert client.of("done")[-1]["status"] == "stuck"
+            assert "click" in client.of("done")[-1]["answer"].lower()
+            assert gateway.typed_target is None
+            await page.focus("textarea")
+            await page.evaluate("note.setSelectionRange(6,11)")
+            await ask(gateway, "Type Blue Sky")
+            assert await page.input_value("textarea") == "North Blue Sky South"
+            assert client.of("done")[-1]["status"] == "completed"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("tag", ["body", "canvas", "date", "time"])
 def test_browser_dictation_keeps_non_text_keyboard_targets(tag: str) -> None:
     async def run() -> None:
@@ -3018,6 +3554,51 @@ def test_browser_dictation_retries_focus_after_navigation(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("typed_request", [True, False])
+def test_waiting_request_keeps_its_input_source(
+    monkeypatch: pytest.MonkeyPatch, typed_request: bool
+) -> None:
+    """A spoken yes labeled typed names as misheard, and a typed yes hid speech guidance."""
+    request = "Read the status of sGLive-CoreX"
+
+    async def run() -> None:
+        async with session(STEPS_PAGE) as (gateway, client, page):
+
+            async def submit(words: str, typed: bool) -> None:
+                if typed:
+                    await ask(gateway, words)
+                else:
+                    gateway.transcribe = AsyncMock(return_value=words)
+                    await hear(gateway)
+                    await gateway.pending
+
+            async def reply(prompt: str, step: int) -> str:
+                if 'now says: "Read the clock"' in prompt:
+                    await submit(request, typed_request)
+                    return "done 14:25"
+                else:
+                    assert f'The user now says: "{request}"' in prompt
+                    return (
+                        "done speech"
+                        if "(Speech transcript;" in prompt
+                        else "done text"
+                    )
+
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="other")
+            )
+            await ask(gateway, "Read the clock")
+            assert request in client.of("done")[-1]["answer"]
+            await submit("yes", not typed_request)
+            assert client.of("task")[-1]["text"] == request
+            assert client.of("done")[-1]["answer"] == (
+                "text" if typed_request else "speech"
+            )
+
+    asyncio.run(run())
+
+
 def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -> None:
     """Starting the first one used to drop the others."""
 
@@ -3026,7 +3607,10 @@ def test_every_waiting_request_is_asked_about(monkeypatch: pytest.MonkeyPatch) -
 
             async def reply(prompt: str, step: int) -> str:
                 if 'now says: "press"' in prompt and step == 1:
-                    gateway.waiting.extend(["放首歌", "截个屏", "查天气"])
+                    gateway.waiting.extend(
+                        routing.WaitingRequest(text, from_text=False)
+                        for text in ("放首歌", "截个屏", "查天气")
+                    )
                 else:
                     pass
                 return "done ok"
@@ -3061,7 +3645,7 @@ def test_a_yes_said_before_the_question_starts_nothing(
                 return "好的"
 
             gateway.transcribe = transcribe
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             await hear(gateway)
             gateway.with_offer("Done.")
             asked.set()
@@ -3199,11 +3783,13 @@ def test_every_change_keeps_the_first_request(monkeypatch: pytest.MonkeyPatch) -
 def test_a_stop_forgets_the_requests_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with session(STEPS_PAGE) as (gateway, client, page):
-            gateway.waiting.append("放首歌")
+            gateway.waiting.append(routing.WaitingRequest("放首歌", from_text=False))
             assert "放首歌" in gateway.with_offer("Done.")
-            gateway.waiting.append("截个屏")
+            gateway.waiting.append(routing.WaitingRequest("截个屏", from_text=False))
             gateway.speech_offer = gateway.offer
-            assert gateway.accepted_offer("确认") == "放首歌"
+            assert gateway.accepted_offer("确认") == routing.WaitingRequest(
+                "放首歌", from_text=False
+            )
             await gateway.stop("voice")
             assert not gateway.waiting and gateway.accepted_offer("确认") is None
 
@@ -3261,6 +3847,8 @@ def test_browser_tells_the_model_what_a_dialog_of_the_page_said(
             assert note not in prompts[0]
             assert note in prompts[1]
             assert gateway.tabs.dialogs == []
+
+    asyncio.run(run())
 
 
 LIST_PAGE = (
@@ -3325,7 +3913,7 @@ async def finish_talking(gateway: Gateway) -> None:
 def test_an_order_waits_until_the_user_has_been_heard(
     monkeypatch: pytest.MonkeyPatch, heard: str
 ) -> None:
-    """The words may be a stop, so nothing is sent, deleted or asked over them."""
+    """The words may be a stop, so nothing is sent, deleted or asked over them before they had the time to be heard."""
 
     async def run() -> None:
         async with session(ORDER_PAGE, [True]) as (gateway, client, page):
@@ -3345,7 +3933,7 @@ def test_an_order_waits_until_the_user_has_been_heard(
             script_models(monkeypatch, reply, {"what is for dinner": "ignore"})
             gateway.start_text("submit the order", 0)
             task = gateway.pending
-            await asyncio.wait([task], timeout=2)
+            await asyncio.wait([task], timeout=0.8)
             assert not task.done() and not client.of("confirm_request")
             await finish_talking(gateway)
             await asyncio.wait([task], timeout=10)
@@ -3413,7 +4001,7 @@ async def keep_talking(gateway: Gateway, seconds: float = 0.7) -> None:
 def test_a_slow_verdict_holds_only_what_cannot_be_undone(
     monkeypatch: pytest.MonkeyPatch, words: str
 ) -> None:
-    """A model that thinks for 20 s about each remark kept the task waiting for as long."""
+    """A model that thinks for 20 s about each remark kept the task waiting for as long. A verdict that is lost holds nothing."""
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -3454,8 +4042,7 @@ def test_a_slow_verdict_holds_only_what_cannot_be_undone(
                 lambda: any(client.of(end) for end in ("done", "stopped", "error"))
             )
             await asyncio.sleep(0.5)
-            is_side_talk = words == "what is for dinner"
-            assert bool(await page.evaluate("presses")) == is_side_talk
+            assert bool(await page.evaluate("presses")) == (words != "please end it")
 
     asyncio.run(run())
 
@@ -3463,10 +4050,10 @@ def test_a_slow_verdict_holds_only_what_cannot_be_undone(
 @pytest.mark.parametrize(
     ("words", "verdict", "is_held"),
     [
-        ("the soup is hot, stop, stop", None, True),
-        ("SGLive stop. what is for dinner", None, True),
+        ("stop", None, True),
+        ("the soup is hot, stop, stop", "stop", True),
         ("please end it", "stop", True),
-        ("only the first two", "change", True),
+        ("only the first two", "change", False),
         ("what is for dinner", "ignore", False),
         ("", None, False),
         ("lost", None, False),
@@ -3504,18 +4091,20 @@ def test_words_heard_so_far_can_hold_the_task(
             gateway.start_text("check all", 0)
             await asyncio.wait_for(held.wait(), 15)
             await asyncio.sleep(1.5)
-            assert gateway.speech and await page.evaluate("presses") == []
+            # Without a verdict that holds the task, the sound alone does not keep the button from being pressed.
+            assert gateway.speech
+            assert set(await page.evaluate("presses")) == (
+                set() if is_held else {"clear"}
+            )
             assert await ticked(page) == ([1, 2] if is_held else [1, 2, 3, 4, 5])
             if is_held:
-                # What is heard later lets nothing go on: only the verdict on all the words does.
-                words_later = AsyncMock(return_value="what is for dinner")
-                gateway.transcribe = words_later
+                # More of the same part that is judged as side talk lets the task go on.
+                gateway.transcribe = AsyncMock(return_value="what is for dinner")
                 monkeypatch.setattr(
                     first_words, "judge_for_task", AsyncMock(return_value="ignore")
                 )
                 await keep_talking(gateway)
-                await asyncio.sleep(0.5)
-                assert words_later.await_count and await ticked(page) == [1, 2]
+                await until(gateway.executor.may_act.is_set)
             else:
                 pass
 
@@ -3556,10 +4145,10 @@ def test_a_verdict_on_the_first_words_outlives_a_pause_but_not_the_whole_verdict
             gateway.start_text("check all", 0)
             await until(lambda: client.of("action"))
             may_act = gateway.executor.may_act
-            assert may_act.is_set() and not may_act.understood.is_set()
+            assert may_act.is_set() and gateway.pending is not None
             if is_final_first:
                 final.set()
-                await until(may_act.understood.is_set)
+                await until(lambda: gateway.pending is None)
                 early.set()
                 await asyncio.sleep(0.1)
                 assert may_act.is_set()
@@ -3639,6 +4228,8 @@ def test_long_talk_is_not_transcribed_from_its_start_every_time(
             gateway.transcribe = transcribe
             script_models(monkeypatch, reply)
             monkeypatch.setattr(first_words, "judge_for_task", judge)
+            # The speech is not cut into parts here: each part begins anew.
+            patch_all(monkeypatch, "session", "SEGMENT_S", 60)
             gateway.start_text("check all", 0)
             await until(lambda: gateway.locked_task() is not None)
             for _ in range(12):
@@ -3684,6 +4275,8 @@ def test_browser_leaves_out_a_dialog_from_before_the_request(
             assert await page.text_content("#answer") == "pressed"
             assert len(prompts) == 2
             assert not any("Your session ends soon" in prompt for prompt in prompts)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("is_one_reply", [False, True], ids=["replies", "one_reply"])
@@ -3949,11 +4542,12 @@ def test_a_click_on_the_windows_desktop_waits_for_the_words(
         page.foreground = Mock(return_value=1)
         runner = Executor("", "", Tabs([page]), AsyncMock(), AsyncMock())
         runner.may_act.set()
-        runner.may_act.user_speaks()
+        heard = asyncio.Event()
+        runner.hear_out = lambda sensitive: heard.wait()
         permission = asyncio.create_task(runner.allowed(action, 1))
         await asyncio.sleep(0.05)
         assert permission.done() is not waits
-        runner.may_act.set()
+        heard.set()
         assert await asyncio.wait_for(permission, 5)
 
     asyncio.run(run())
@@ -4005,10 +4599,10 @@ def test_a_task_reports_its_end_after_typed_words_are_judged(
     asyncio.run(run())
 
 
-def test_a_progress_message_waits_for_the_words_but_not_the_steps(
+def test_a_progress_message_does_not_wait_for_side_talk(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sent while the user spoke, it was never read aloud; held back, it stopped the task for the whole of side talk."""
+    """Held back while somebody spoke, it was never said during talk that went on beside the task."""
 
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, client, page):
@@ -4030,17 +4624,16 @@ def test_a_progress_message_waits_for_the_words_but_not_the_steps(
             async with asyncio.timeout(10):
                 while await ticked(page) != [1, 2, 3]:
                     await asyncio.sleep(0.02)
-            assert not client.of("assistant_message")
-            await finish_talking(gateway)
-            await until(lambda: client.of("done"))
             messages = client.of("assistant_message")
             assert [message["text"] for message in messages] == [
                 "Item 1",
                 "Item 2",
                 "Item 3",
             ]
-            kinds = [event["type"] for event in client.events]
-            assert kinds.index("done") > kinds.index("assistant_message")
+            assert gateway.speech and not client.of("done")
+            await finish_talking(gateway)
+            await until(lambda: client.of("done"))
+            assert len(client.of("assistant_message")) == 3
 
     asyncio.run(run())
 
@@ -4123,16 +4716,16 @@ def test_a_stop_over_a_button_leaves_it_unpressed(
     asyncio.run(run())
 
 
-def test_words_that_begin_right_before_a_press_hold_it() -> None:
+def test_words_are_heard_out_before_a_press_that_cannot_be_undone() -> None:
     async def run() -> None:
         async with session(LIST_PAGE) as (gateway, _, page):
-            for x, is_held in ((300, True), (100, False)):
+            for x, is_heard_out in ((300, True), (100, False)):
                 runner = Executor("", "", gateway.tabs, AsyncMock(), AsyncMock())
                 runner.may_act.set()
-                y = 600 if is_held else 300
+                runner.hear_out = AsyncMock()
+                y = 600 if is_heard_out else 300
                 assert await runner.allowed({"action": "click", "x": x, "y": y}, None)
-                runner.may_act.user_speaks()
-                assert runner.may_act.is_set() is not is_held
+                assert runner.hear_out.await_count == is_heard_out
 
     asyncio.run(run())
 
