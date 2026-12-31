@@ -131,7 +131,13 @@ class PersonaPlexModelRunner(ModelRunner):
                 and given_speech.pieces
                 and not inputs.get("silences_agent", False)
             ):
-                next_token_ids[row] = given_speech.next_token(int(next_token_ids[row]))
+                sampled_token = int(next_token_ids[row])
+                token = given_speech.next_token(sampled_token)
+                if token != sampled_token:
+                    next_token_ids[row] = token
+                    self.penalize_replaced_token(request.data.req, token)
+                else:
+                    pass
             else:
                 pass
         return next_token_ids

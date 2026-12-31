@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 
 from sglang_omni.model_runner.base import ModelRunner
 from sglang_omni.models.personaplex.architecture import TEXT_EPAD_ID, TEXT_PAD_ID
@@ -97,6 +99,41 @@ def test_the_runner_speaks_each_sessions_own_text(
 
     assert token_ids.tolist() == [OWN_WORD, OWN_WORD, HELLO, OWN_WORD]
     assert list(given_speech.pieces) == GIVEN
+
+
+def test_a_session_is_penalized_for_the_text_it_speaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Later tokens are penalized for the given piece, not for the word it took the place of."""
+    vocab_size = 32000
+    monkeypatch.setattr(
+        ModelRunner,
+        "sample_next_token_ids",
+        lambda *arguments: torch.tensor([OWN_WORD]),
+    )
+    runner = make_runner(FakeModel())
+    request = make_request(5, params={"repetition_penalty": 2.0})
+    request.data.req.kv.req_pool_idx = 0
+    given_speech = GivenSpeech(quiet_frames=SENTENCE_PAUSE_FRAMES)
+    given_speech.add(GIVEN)
+    request.data.talker_model_inputs["given_speech"] = given_speech
+    slots = torch.tensor([0])
+    logits = torch.ones(1, vocab_size)
+
+    with get_context().override_server_args():
+        params_pool = SamplingParamsPool(1, vocab_size, "cpu")
+        params_pool.admit([request.data.req])
+        params_pool.gather(slots, slots).penalties.commit(torch.tensor([OWN_WORD]))
+        runner.tp_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(sampling_params_pool=params_pool)
+        )
+        token_ids = runner.sample_next_token_ids(
+            SimpleNamespace(), None, None, [request]
+        )
+        params_pool.gather(slots, slots).penalties.apply(logits)
+
+    assert token_ids.tolist() == [HELLO]
+    assert logits[0, [OWN_WORD, HELLO]].tolist() == [1.0, 0.5]
 
 
 def test_dropped_text_is_not_spoken_and_a_later_text_is() -> None:
