@@ -235,6 +235,21 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
     )
     is_realtime_only: ClassVar[bool] = True
 
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        # note (YzXiao101): Config loading works without SGLang. Only worker launch needs the platform.
+        from sglang_omni.platforms import current_platform
+
+        defaults = super().resolved_stage_env_defaults(stage_name)
+        if (
+            stage_name == "thinker"
+            and self.sampling.duplex_protocol == "fc"
+            and current_platform.is_cuda()
+        ):
+            defaults.setdefault("SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND", "1")
+        else:
+            pass
+        return defaults
+
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, JsonValue]:
         request_slots = (
             self.max_sessions + REQUEST_TO_TOKEN_SLOTS_RESERVED_FOR_RETAINED_KV
