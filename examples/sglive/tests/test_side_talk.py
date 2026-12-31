@@ -833,6 +833,95 @@ def test_side_talk_does_not_answer_a_confirmation(
 
 
 @pytest.mark.parametrize(
+    ("partials", "words", "has_older_doubt", "result", "is_sent"),
+    [
+        (["好的，"], "好的，确认。", False, True, True),
+        (["Yes."], "Yes. Go ahead.", False, True, True),
+        (["OK", "OK, con"], "OK, confirm.", False, True, True),
+        (["Go"], "Go ahead.", False, True, True),
+        # Words that are no beginning of the yes may be a real no.
+        (["先别"], "好的，确认。", False, True, False),
+        (["别发", "别发"], "好的，确认。", False, True, False),
+        (["No,"], "OK, confirm.", False, True, False),
+        (["好的，", "别发"], "好的，确认。", False, True, False),
+        (["停。"], "好的，确认。", False, True, False),
+        (["好的，", "停"], "好的，确认。", False, True, False),
+        (["停", "好的，"], "好的，确认。", False, True, False),
+        (["好的，"], "好的，确认。", True, True, False),
+        (["不"], "不要，先别提交。", False, False, False),
+    ],
+)
+def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
+    monkeypatch: pytest.MonkeyPatch,
+    partials: list[str],
+    words: str,
+    has_older_doubt: bool,
+    result: bool,
+    is_sent: bool,
+) -> None:
+    """The router took the first words of a yes for a stop, and the step that the yes confirmed was held."""
+
+    async def run() -> None:
+        async with session(ORDER_PAGE) as (gateway, client, page):
+            orders = []
+            await page.route(
+                "http://shop.test/order", lambda route: orders.append(route)
+            )
+
+            async def transcribe(audio: bytes, **options: str) -> str:
+                loud_s = sum(map(bool, array("h", audio))) / speech.MIC_RATE
+                heard = int((loud_s + 0.05) / first_words.FIRST_WORDS_EVERY_S)
+                return ["", *partials, words][heard]
+
+            async def judge_first(http, url, model, text, *context, **options) -> str:
+                return "stop"
+
+            async def reply(prompt: str, step: int) -> str:
+                return "click 300 300 Submit order" if step == 1 else "done"
+
+            async def keep(text: str) -> None:
+                client.events.append(json.loads(text))
+
+            client.send_text = keep
+            gateway.transcribe = transcribe
+            script_models(monkeypatch, reply)
+            monkeypatch.setattr(
+                routing, "judge_for_task", AsyncMock(return_value="change")
+            )
+            monkeypatch.setattr(first_words, "judge_for_task", judge_first)
+            gateway.start_text("submit the order", 0)
+            await until(lambda: client.of("confirm_request"))
+            pending = gateway.pending_confirm
+            if has_older_doubt:
+                gateway.doubt(
+                    speech.Heard(
+                        progress=None,
+                        confirmation_id=0,
+                        question_id=None,
+                        conversation_generation=0,
+                        lead=0,
+                        caption=None,
+                        before=None,
+                    )
+                )
+            else:
+                pass
+            said_s = first_words.FIRST_WORDS_EVERY_S * (len(partials) + 1)
+            await feed(gateway, LOUD, said_s, CHUNK_S)
+            await feed(gateway, QUIET, 1.0, CHUNK_S)
+            await until(pending.done)
+            assert pending.result() is result
+            if result and not is_sent:
+                await until(lambda: asked_to_resume(client))
+            else:
+                await asyncio.sleep(0.7)
+                assert not asked_to_resume(client)
+            assert len(orders) == is_sent
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
     ("verdict", "is_answer"),
     [("change", True), ("ignore", False), ("other", False), (None, False)],
 )

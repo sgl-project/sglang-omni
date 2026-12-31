@@ -88,6 +88,7 @@ class FirstWords(AsrPartials):
             return
         else:
             gateway.hearing.partial = text
+            gateway.hearing.readings.add(text)
         if gateway.locked_task() is None or not gateway.may_go_on():
             return
         elif is_stop(text):
