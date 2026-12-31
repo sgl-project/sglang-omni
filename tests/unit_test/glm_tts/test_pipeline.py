@@ -128,7 +128,7 @@ def test_speech_request_roundtrip(
     assert encoder.encode.call_args.args[1] == 16000
     generation = build_request(StagePayload.from_dict(payload.to_dict()))
     assert generation.req is not None
-    assert generation.req.origin_input_ids == [
+    assert generation.req.origin_input_ids.tolist() == [
         *b"are you ready? go.",
         BEGIN_OF_AUDIO,
         61498,
@@ -279,7 +279,7 @@ def test_segments_preserve_budget_and_usage() -> None:
     output = collect_speech(request)
     assert next_segment("test", output) == "tts_engine"
     second = build_request(StagePayload.from_dict(output.to_dict()))
-    assert second.req.origin_input_ids == [3, 4, 5]
+    assert second.req.origin_input_ids.tolist() == [3, 4, 5]
     assert second.max_new_tokens == 3
     second.output_ids.extend([SPEECH_TOKEN_START + 1] * 3)
     output = collect_speech(second)

@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
@@ -52,7 +54,7 @@ def build_request(payload: StagePayload) -> GlmTtsRequest:
     request = Req(
         rid=payload.request_id,
         origin_input_text="",
-        origin_input_ids=state.input_ids,
+        origin_input_ids=array("q", state.input_ids),
         sampling_params=sampling_params,
         eos_token_ids={END_OF_AUDIO},
         vocab_size=VOCAB_SIZE,
