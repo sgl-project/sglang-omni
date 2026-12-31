@@ -377,7 +377,7 @@ def test_engines_start_as_specified(engine_runs: GraphEngineRuns) -> None:
         assert eager_facts.prefill_runner == "EagerRunner", name
         assert eager_facts.prefill_capture_token_counts is None, name
         if pair.graph.kind == "prefill_graph":
-            assert graph_facts.prefill_runner == "RequestIdPrefillCudaGraphRunner", name
+            assert graph_facts.prefill_runner == "PrefillCudaGraphRunner", name
             assert (
                 graph_facts.prefill_capture_token_counts
                 == PREFILL_CUDA_GRAPH_TOKEN_COUNTS

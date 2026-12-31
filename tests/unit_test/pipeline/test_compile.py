@@ -10,7 +10,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from sglang_omni.config.schema import EndpointsConfig, PipelineConfig, ProcessConfig
+from sglang_omni.config.schema import (
+    WORKER_ENV_DEFAULTS,
+    EndpointsConfig,
+    PipelineConfig,
+    ProcessConfig,
+)
 from sglang_omni.pipeline.mp_runner import (
     apply_cpu_thread_plan,
     build_stage_groups,
@@ -131,6 +136,58 @@ def test_bound_process_caps_only_a_derived_thread_default(
         assert os.environ["OMP_NUM_THREADS"] == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        ("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "derived", "0"),
+        ("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "pipeline", "1"),
+        ("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "stage", "1"),
+        ("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING", "process", "1"),
+        ("TORCH_DIST_USE_NCCL2", "derived", "0"),
+        ("TORCH_CUBLAS_WORKSPACE_CACHE", "derived", "1"),
+    ],
+)
+def test_a_worker_environment_default_yields_to_the_operator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    source: str,
+    expected: str,
+) -> None:
+    """The draft KV ring reserves tens of GiB on a default launch, and a value written on one stage must reach the process it shares with another."""
+    written = {name: "1"}
+    config = PipelineConfig(
+        model_path="model",
+        endpoints=EndpointsConfig(base_path=str(tmp_path)),
+        env_defaults=written if source == "pipeline" else {},
+        stages=[
+            stage("preprocessing", next="asr"),
+            stage("asr", terminal=True, env=written if source == "stage" else {}),
+        ],
+    )
+    prep = prepare_pipeline_runtime(config)
+    try:
+        groups = build_stage_groups(
+            config,
+            ctx=FakeMpContext(),
+            stages_cfg=prep.stages_cfg,
+            endpoints=prep.endpoints,
+            placement_plan=prep.placement_plan,
+            process_plan=prep.process_plan,
+        )
+    finally:
+        prep.runtime_dir.close()
+    (spec,) = [spec for group in groups for spec in group.process_specs]
+    monkeypatch.delenv(name, raising=False)
+    if source == "process":
+        monkeypatch.setenv(name, "1")
+    else:
+        pass
+
+    with patched_spawn_env(spec):
+        assert os.environ[name] == expected
+
+
 @pytest.mark.usefixtures("generic_thread_plan_platform")
 def test_cpu_thread_plan_counts_final_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -182,6 +239,7 @@ def test_cpu_thread_plan_counts_final_workers(
                 assert stage_spec.env_defaults == {
                     "OMP_NUM_THREADS": "6" if logical_name == "thinker" else "12",
                     "PIPELINE_TEST_ENV": "1",
+                    **WORKER_ENV_DEFAULTS,
                 }
 
 
@@ -624,8 +682,9 @@ def test_mp_runner_preserves_tp_rank_and_visible_device_contracts(
     assert leader.factory_kwargs["tp_rank"] == 0
     assert follower.factory_kwargs["tp_rank"] == 1
     assert leader.factory_kwargs["nccl_port"] == follower.factory_kwargs["nccl_port"]
-    assert leader.env_defaults == {"SGLANG_TEST_STAGE_ENV": "1"}
-    assert follower.env_defaults == {"SGLANG_TEST_STAGE_ENV": "1"}
+    expected_env_defaults = {"SGLANG_TEST_STAGE_ENV": "1", **WORKER_ENV_DEFAULTS}
+    assert leader.env_defaults == expected_env_defaults
+    assert follower.env_defaults == expected_env_defaults
     assert env["CUDA_VISIBLE_DEVICES"] == "7"
 
 

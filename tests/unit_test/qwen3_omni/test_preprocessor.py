@@ -6,13 +6,27 @@ from __future__ import annotations
 import asyncio
 import io
 import wave
+from pathlib import Path
 from unittest.mock import Mock
 
+import av
+import librosa
 import numpy as np
 import pytest
+import soundfile
 import torch
+from qwen_vl_utils.vision_process import fetch_video
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
 from tokenizers.normalizers import NFC
-from transformers import PreTrainedTokenizerBase
+from tokenizers.pre_tokenizers import Whitespace
+from transformers import (
+    PreTrainedTokenizerBase,
+    PreTrainedTokenizerFast,
+    Qwen2VLImageProcessor,
+    Qwen2VLVideoProcessor,
+    WhisperFeatureExtractor,
+)
 from transformers.models.qwen3_omni_moe.processing_qwen3_omni_moe import (
     Qwen3OmniMoeProcessor,
 )
@@ -170,3 +184,104 @@ def test_oversized_transcription_context_is_rejected_before_decoding_audio(
     ):
         asyncio.run(audio_preprocessor(payload))
     audio_preprocessor.processor.assert_not_called()
+
+
+@pytest.fixture
+def released_processor() -> Qwen3OmniMoeProcessor:
+    """The released processor's media settings around a one-word tokenizer."""
+    special_tokens = {
+        "image_token": "<|image_pad|>",
+        "audio_token": "<|audio_pad|>",
+        "video_token": "<|video_pad|>",
+        "vision_bos_token": "<|vision_start|>",
+        "vision_eos_token": "<|vision_end|>",
+        "audio_bos_token": "<|audio_start|>",
+        "audio_eos_token": "<|audio_end|>",
+    }
+    vocabulary = ["<unk>", *special_tokens.values()]
+    backend = Tokenizer(
+        WordLevel({token: index for index, token in enumerate(vocabulary)}, "<unk>")
+    )
+    backend.normalizer = NFC()
+    backend.pre_tokenizer = Whitespace()
+    patches = {
+        "patch_size": 16,
+        "temporal_patch_size": 2,
+        "merge_size": 2,
+        "image_mean": [0.5] * 3,
+        "image_std": [0.5] * 3,
+    }
+    return Qwen3OmniMoeProcessor(
+        image_processor=Qwen2VLImageProcessor(**patches),
+        video_processor=Qwen2VLVideoProcessor(**patches),
+        feature_extractor=WhisperFeatureExtractor(feature_size=128),
+        tokenizer=PreTrainedTokenizerFast(
+            tokenizer_object=backend,
+            unk_token="<unk>",
+            extra_special_tokens=special_tokens,
+        ),
+        chat_template=CHAT_TEMPLATE,
+    )
+
+
+def write_media(video_path: Path, audio_path: Path) -> None:
+    """Five seconds of noisy 640x360 frames, and a second of a 440 Hz tone."""
+    random = np.random.default_rng(0)
+    with av.open(str(video_path), mode="w") as container:
+        stream = container.add_stream("mpeg4", rate=4)
+        stream.width, stream.height, stream.pix_fmt = 640, 360, "yuv420p"
+        for _ in range(20):
+            pixels = random.integers(0, 256, (360, 640, 3), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    seconds = np.arange(16_000, dtype=np.float32) / 16_000
+    soundfile.write(audio_path, 0.2 * np.sin(2 * np.pi * 440 * seconds), 16_000)
+
+
+def test_media_reach_the_encoders_as_the_released_recipe_prepares_them(
+    tmp_path: Path, released_processor: Qwen3OmniMoeProcessor
+) -> None:
+    """Frames sized by another rule than the released one cost the model right answers."""
+    video_path, audio_path = tmp_path / "clip.mp4", tmp_path / "question.wav"
+    write_media(video_path, audio_path)
+    released_processor.save_pretrained(tmp_path / "checkpoint")
+    preprocessor = Qwen3OmniPreprocessor(
+        str(tmp_path / "checkpoint"), max_seq_len=65536, video_decode_threads=1
+    )
+    payload = StagePayload(
+        request_id="reference",
+        request=OmniRequest(
+            inputs={
+                "messages": [{"role": "user", "content": ""}],
+                "videos": [str(video_path)],
+                "audios": [str(audio_path)],
+                "video_fps": 2.0,
+            }
+        ),
+        data=None,
+    )
+
+    state = Qwen3OmniPipelineState.from_dict(
+        asyncio.run(preprocessor.call_impl(payload)).data
+    )
+
+    frames, frames_per_second = fetch_video(
+        {"video": str(video_path), "fps": 2.0}, return_video_sample_fps=True
+    )
+    waveform, _ = librosa.load(audio_path, sr=16_000)
+    reference = released_processor(
+        text=state.prompt["prompt_text"],
+        videos=[frames],
+        audio=[waveform],
+        videos_kwargs={"fps": frames_per_second},
+        return_tensors="pt",
+    )
+    video_inputs = state.encoder_inputs["image_encoder"]
+    audio_inputs = state.encoder_inputs["audio_encoder"]
+    assert torch.equal(state.prompt["input_ids"], reference["input_ids"][0])
+    assert torch.equal(video_inputs["video_grid_thw"], reference["video_grid_thw"])
+    assert torch.equal(
+        video_inputs["pixel_values_videos"], reference["pixel_values_videos"]
+    )
+    assert torch.equal(audio_inputs["input_features"], reference["input_features"])

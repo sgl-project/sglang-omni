@@ -25,7 +25,7 @@ permissions:
   statuses: read
 
 env:
-  NPU_CI_IMAGE: swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.1.0-910b
+  NPU_CI_IMAGE: swr.cn-southwest-2.myhuaweicloud.com/base_image/dockerhub/lmsysorg/sglang-omni:main-cann9.2.0-910b
 
 jobs:
   check-changes:
@@ -197,20 +197,20 @@ jobs:
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
           - model: qwen3-tts
             suite: tests/test_model/test_npu_tts.py
-            config: &tts_config examples/configs/qwen3_tts_0_6b_customvoice_npu.yaml
+            config: &tts_config examples/configs/qwen3_tts_1_7b_npu.yaml
             timeout_minutes: 240
           - model: qwen3-asr
             suite: tests/test_model/test_npu_asr.py
             config: &asr_config examples/configs/qwen3_asr_ascend910.yaml
             timeout_minutes: 60
-    # The runner pool shares devices; different PRs must not use them together.
+    # Let TTS and ASR run in parallel while queuing runs of the same model.
     concurrency:
-      group: omni-npu-model-linux-aarch64-a2-sglang-omni-fed-2
+      group: omni-npu-model-${{ matrix.model }}
       queue: max
       cancel-in-progress: false
     env:
@@ -218,9 +218,10 @@ jobs:
       OMNI_RUN_NPU_TESTS: '1'
       OMP_NUM_THREADS: '8'
       HF_HUB_OFFLINE: '1'
+      HF_HUB_CACHE: /root/.cache/huggingface/hub
       HF_MODULES_CACHE: /tmp/hf_modules
       HF_DATASETS_CACHE: /tmp/hf_datasets
-      OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+      OMNI_NPU_TTS_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-TTS-12Hz-1.7B-Base
       OMNI_NPU_TTS_CONFIG: *tts_config
       OMNI_NPU_TTS_OUTPUT: ${{ github.workspace }}/npu-ci-results/tts
       OMNI_NPU_ASR_MODEL: /root/.cache/modelscope/hub/models/Qwen/Qwen3-ASR-1.7B
@@ -269,12 +270,6 @@ jobs:
           source "${ASCEND_HOME_PATH:-/usr/local/Ascend/ascend-toolkit}/set_env.sh"
           npu-smi info > npu-ci-results/npu-smi.txt
           bash scripts/npu/install_npu.sh --check 2>&1 | tee npu-ci-results/environment-check.log
-
-      - name: Prepare full SeedTTS dataset
-        timeout-minutes: 20
-        env:
-          HF_HUB_OFFLINE: '0'
-        run: python -m benchmarks.dataset.prepare --dataset seedtts
 
       - name: Run model tests
         env:

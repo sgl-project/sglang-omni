@@ -58,6 +58,7 @@ def qwen3_omni_engine_config():
         swa_attention_layer_ids=None,
         head_dim=thinker_text.head_dim,
         vocab_size=thinker_text.vocab_size,
+        token_id_vocab_size=thinker_text.vocab_size,
     )
 
 
@@ -82,3 +83,4 @@ def test_talker_engine_reads_the_codec_vocabulary() -> None:
     config = qwen3_omni_engine_config()
     ModelWorker.apply_arch_override(config, "Qwen3OmniTalker")
     assert config.vocab_size == 3072
+    assert config.token_id_vocab_size == 3072

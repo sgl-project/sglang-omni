@@ -22,6 +22,10 @@ class ModelProfile:
     # Whether it still works well with thinking off. Kimi K3 has only effort levels: without thinking it writes its
     # reasoning into the reply, often in place of the commands.
     thinking_switch: bool = True
+    # The most tokens of a thought, for a model whose server has a switch for thinking and no effort levels.
+    thinking_budget: int = 0
+    # Whether its server takes sound in a chat request, so that what the microphone heard can be put to it apart from the call.
+    takes_sound: bool = False
     # How many earlier screenshots a desktop request keeps, in one conversation that only grows; 0 sends every step as a
     # new request with the newest screenshot.
     kept_screens: int = 0
@@ -87,6 +91,10 @@ PROFILES = (
     ),
     # The models OpenAI hosts; gpt-oss has open weights and is commonly served by sglang.
     (r"(?i)\s*(.*/)?gpt-(?!oss)[^/]*$", ModelProfile(sglang_extensions=False)),
+    (
+        r"(?i).*minicpm(-?o)?[-_]?5[._]?5",
+        ModelProfile(thinking_budget=400, takes_sound=True),
+    ),
     # Note (Jiaxin Deng): Qwen3-ASR takes the names as a prompt; without it "Slay the Spire 2" came out as "state despire".
     # Other ASR models reject a prompt or take it as the instruction.
     (r"(?i).*qwen3-asr", ModelProfile(vocabulary_prompt=True)),

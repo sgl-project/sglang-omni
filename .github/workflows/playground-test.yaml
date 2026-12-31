@@ -81,11 +81,19 @@ jobs:
               tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
               tests/test_router_*.py tests/test_dictation_*.py
             )
+            # The check and lines suites launch Chromium, which this job does not install.
+            for executor_test in tests/test_executor_*.py; do
+              case "$executor_test" in
+                tests/test_executor_check.py|tests/test_executor_lines.py) continue ;;
+              esac
+              gateway_tests+=("$executor_test")
+            done
           fi
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \
             tests/test_shipped_packages.py tests/test_turn_timeline.py \
-            tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py
+            tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py \
+            tests/test_endings.py
 
   sglive-browser-guards:
     needs: [playback-test]
@@ -131,7 +139,10 @@ jobs:
           set -o pipefail
           log_file="${RUNNER_TEMP}/sglive-browser-guards.log"
           python -m pytest -rs tests/test_confirm_guards.py tests/test_release_on_stop.py tests/test_notes.py \
-            tests/test_executor_check.py tests/test_step_draft.py tests/test_speculate.py | tee "${log_file}"
+            tests/test_executor_check.py tests/test_step_draft.py tests/test_speculate.py \
+            tests/test_page_list.py tests/test_interrupt_run.py | tee "${log_file}"
+          python -m pytest -rs tests/test_browser_observation.py -k zoom | tee -a "${log_file}"
+          python -m pytest -rs tests/test_side_talk.py -k send_is_held_when_the_router_never_answers | tee -a "${log_file}"
           if grep -Fq "no Chromium for Playwright" "${log_file}"; then
             echo "::error::Playwright Chromium failed to launch during SGLive browser guard tests."
             exit 1

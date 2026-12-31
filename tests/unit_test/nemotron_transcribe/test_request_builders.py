@@ -85,7 +85,7 @@ def test_audio_placeholders_and_offsets_match_encoded_duration() -> None:
     audio = request.req.multimodal_inputs.mm_items[0]
     assert audio.offsets == [(1, 13)]
     assert request.input_ids.numel() == 15
-    assert request.req.origin_input_ids[1:14] == [audio.pad_value] * 13
+    assert list(request.req.origin_input_ids[1:14]) == [audio.pad_value] * 13
     assert request.audio_duration_s == 1.0
     assert audio.feature is not None
     assert audio.num_audio_tokens == 13

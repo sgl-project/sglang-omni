@@ -15,6 +15,7 @@ from sglang.srt.model_executor.forward_batch_info import (
 )
 from sglang.srt.model_executor.forward_context import ForwardContext, forward_context
 from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.sampling.logit_bias import LogitBiasRows
 from transformers import WhisperConfig
 
 from sglang_omni.models.whisper_asr.timestamp_logit_processor import (
@@ -153,7 +154,7 @@ class DraftDecodeGraph:
         self,
         batch: ScheduleBatch,
         first_draft_token_ids: torch.Tensor,
-        logit_bias: torch.Tensor | None,
+        logit_bias: LogitBiasRows | None,
     ) -> None:
         round_size = len(batch.reqs)
         self.request_pool_indices[:round_size].copy_(batch.req_pool_indices)
@@ -163,10 +164,11 @@ class DraftDecodeGraph:
         # note (Haoling Pu): the round's chain forward wrote the previous and newest tokens, so the first decode step attends two more.
         self.first_step_sequence_lengths[:round_size].copy_(batch.seq_lens + 2)
         self.first_draft_token_ids[:round_size].copy_(first_draft_token_ids)
-        if logit_bias is None:
-            self.logit_bias.zero_()
+        self.logit_bias.zero_()
+        if logit_bias is not None:
+            logit_bias.apply(self.logit_bias[:round_size], 1)
         else:
-            self.logit_bias[:round_size].copy_(logit_bias)
+            pass
 
     def load_timestamp_state(
         self,

@@ -64,7 +64,7 @@ func newBoxApp(t *testing.T, ev string, chat *fakeChat) *sessionApp {
 func boxScript(t *testing.T) string {
 	return script(t,
 		hotkeyLine(0, "rewrite/0", proto.PhaseTrigger),
-		hotkeyLine(500, "rewrite/0", proto.PhaseTrigger),
+		hotkeyLine(500, "finish", proto.PhaseTrigger), // Return sends
 	)
 }
 
@@ -92,17 +92,13 @@ func TestRewriteBoxEndToEnd(t *testing.T) {
 	}
 	a.pump("the selection in the card", func() bool { return a.box.selection == "the selected text" })
 
-	// Typed text and five pictures while it records: four go in, the
-	// fifth is refused.
+	// Typed text and five pictures while it records.
 	a.postQueue(func() { a.box.text = "and the tickets"; a.boxSync() })
 	jpeg := boxJPEG(t)
 	for range 5 {
 		a.postQueue(func() { a.boxAttach(jpeg) })
 	}
-	a.pump("the fifth refused", func() bool { return a.box.limit })
-	if len(a.box.images) != boxMaxImages {
-		t.Errorf("%d images", len(a.box.images))
-	}
+	a.pump("the pictures", func() bool { return len(a.box.images) == 5 })
 
 	a.pump("the answer", func() bool { return a.answer.open })
 	if v := a.boxViewState(); !a.box.open || !v.Conversation || len(a.box.images) != 0 {
@@ -117,10 +113,10 @@ func TestRewriteBoxEndToEnd(t *testing.T) {
 		t.Errorf("the request's order:\n%s", got)
 	}
 	imgs, _ := reqs[0]["images"].([][]byte)
-	if len(imgs) != boxMaxImages {
+	if len(imgs) != 5 {
 		t.Errorf("%d images sent", len(imgs))
 	}
-	if a.answer.attach != "box" || len(a.answer.ui.thumbs) != boxMaxImages {
+	if a.answer.attach != "box" || len(a.answer.ui.thumbs) != 5 {
 		t.Errorf("the card's attach %q, %d thumbs", a.answer.attach, len(a.answer.ui.thumbs))
 	}
 	if entries := a.history(); len(entries) != 1 || entries[0].Kind != store.KindRewrite {
@@ -373,7 +369,7 @@ func TestReopenBoxTypedAfterRestart(t *testing.T) {
 
 // TestRewriteBoxView: the box's states as its view shows them: the
 // selection, typing, Enter (taken; Shift+Enter is a new line), the
-// pictures and their limit, the voice line, Esc.
+// pictures, the voice line, Esc.
 func TestRewriteBoxView(t *testing.T) {
 	a, fs, _ := newTestApp(t)
 	fs.handlers[proto.MethodClipboardImage] = func(json.RawMessage) (any, error) {
@@ -405,17 +401,13 @@ func TestRewriteBoxView(t *testing.T) {
 	if len(a.box.images) != 1 {
 		t.Fatalf("%d images after paste", len(a.box.images))
 	}
-	// The cap and its note.
-	for range boxMaxImages {
+	for range 4 {
 		a.boxAttach(boxJPEG(t))
 	}
 	frames(tt)
-	if len(a.box.images) != boxMaxImages || !a.box.limit || !has(tt, "At most 4 images") {
-		t.Errorf("cap: %d images, limit %v", len(a.box.images), a.box.limit)
-	}
 	// A thumbnail's remove button.
 	click(t, tt, "Remove this image")
-	if len(a.box.images) != boxMaxImages-1 {
+	if len(a.box.images) != 4 {
 		t.Errorf("%d images after remove", len(a.box.images))
 	}
 	// The voice line: the live instruction, then the recognised one
@@ -536,7 +528,7 @@ func TestRewriteBoxStaleConversionDropped(t *testing.T) {
 	seq := a.boxReserve()
 	a.closeBox()
 	a.box.open = true // the shortcut again
-	a.boxConverted(gen, seq, boxJPEG(t), "")
+	a.boxConvertedLanding(gen, seq, boxLanding{picture: testBoxPicture(boxJPEG(t), "")})
 	if len(a.box.images) != 0 || a.boxPending != 0 {
 		t.Errorf("%d images, %d pending", len(a.box.images), a.boxPending)
 	}
@@ -578,7 +570,7 @@ func TestRewriteBoxQueuedSendDiesWithTheBox(t *testing.T) {
 		return a.box.open && a.box.session != "" && a.sess.ID == a.box.session && a.sess.State == session.Recording
 	})
 	// The old life's conversion lands: no send may come of it.
-	a.postQueue(func() { a.boxConverted(gen, seq, boxJPEG(t), "") })
+	a.postQueue(func() { a.boxConvertedLanding(gen, seq, boxLanding{picture: testBoxPicture(boxJPEG(t), "")}) })
 	a.drain(500 * time.Millisecond)
 	if a.sess.State != session.Recording {
 		t.Fatalf("a stale conversion's queued send stopped the new recording (%s)", a.sess.State)
@@ -595,8 +587,8 @@ func TestRewriteBoxQueuedSendDiesWithTheBox(t *testing.T) {
 }
 
 // TestRewriteBoxSendWaitsForConversion: Enter while a pasted picture
-// still converts sends when it lands, with the picture; the accepted
-// picture is never left behind.
+// still converts ends the recording at once and sends when it lands, with the
+// picture; the accepted picture is never left behind.
 func TestRewriteBoxSendWaitsForConversion(t *testing.T) {
 	chat := &fakeChat{text: "A shorter text."}
 	a := newBoxApp(t, script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger)), chat)
@@ -606,10 +598,10 @@ func TestRewriteBoxSendWaitsForConversion(t *testing.T) {
 		gen := a.boxGen
 		seq := a.boxReserve()
 		a.boxSend() // Enter with the conversion still running
-		if !a.boxSendQueued || a.sess.State != session.Recording {
+		if a.boxSendQueued || !a.boxShare.sent {
 			t.Errorf("queued %v, session %s", a.boxSendQueued, a.sess.State)
 		}
-		a.boxConverted(gen, seq, boxJPEG(t), "")
+		a.boxConvertedLanding(gen, seq, boxLanding{picture: testBoxPicture(boxJPEG(t), "")})
 	})
 	a.pump("the answer", func() bool { return a.answer.open })
 	reqs := chat.requests()
@@ -622,23 +614,21 @@ func TestRewriteBoxSendWaitsForConversion(t *testing.T) {
 }
 
 // TestRewriteBoxConversionFailureNeedsConfirmation: a failed conversion
-// cancels a queued send but keeps the box and its error. Enter confirms
+// cancels the send that waits for it but keeps the box and its error. Enter confirms
 // the remaining content instead of sending it unseen.
 func TestRewriteBoxConversionFailureNeedsConfirmation(t *testing.T) {
 	chat := &fakeChat{text: "A shorter text."}
 	a := newBoxApp(t, script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger)), chat)
 	a.pump("the recording", func() bool { return a.box.open && a.sess.State == session.Recording })
+	a.speak()
 	a.postQueue(func() {
 		gen := a.boxGen
 		seq := a.boxReserve()
 		a.boxSend()
-		if !a.boxSendQueued {
-			t.Error("the send did not wait for the conversion")
-		}
-		a.boxConverted(gen, seq, nil, "This image could not be read.")
+		a.boxConvertedLanding(gen, seq, boxLanding{errText: "This image could not be read."})
 	})
-	a.drain(100 * time.Millisecond)
-	if !a.box.open || !a.box.shown || a.box.err == "" || a.boxSendQueued || a.sess.State != session.Recording {
+	a.pump("the recording's end", func() bool { return a.sess.State.Ended() })
+	if !a.box.open || !a.box.shown || a.box.err != "This image could not be read." || a.boxSendQueued {
 		t.Fatalf("box %+v, session %s", a.box, a.sess.State)
 	}
 	if n := len(chat.requests()); n != 0 {
@@ -668,13 +658,10 @@ func TestRewriteBoxClipboardFailureNeedsConfirmation(t *testing.T) {
 	}
 	tt.SetClipboardData(data)
 	tt.Command("paste")
-	a.boxSend()
-	if !a.boxSendQueued {
-		t.Fatal("the send did not wait for clipboard.image")
-	}
 	frames(tt)
-	a.drain(100 * time.Millisecond)
-	if !a.box.open || !a.box.shown || a.box.err == "" || a.boxSendQueued || a.sess.State != session.Recording {
+	a.boxSend()
+	a.pump("the recording's end", func() bool { return a.sess.State.Ended() })
+	if !a.box.open || !a.box.shown || a.box.err == "" || a.boxSendQueued {
 		t.Fatalf("box %+v, session %s", a.box, a.sess.State)
 	}
 	if n := len(chat.requests()); n != 0 {
@@ -682,8 +669,9 @@ func TestRewriteBoxClipboardFailureNeedsConfirmation(t *testing.T) {
 	}
 }
 
-// TestRewriteBoxHotkeyStopWaitsForConversion: the Rewrite shortcut and a
-// hold's release use the same conversion wait as Enter in the box.
+// TestRewriteBoxHotkeyStopWaitsForConversion: the Rewrite shortcut and
+// a hold's release end the recording only; the send after them waits for a
+// conversion.
 func TestRewriteBoxHotkeyStopWaitsForConversion(t *testing.T) {
 	for _, tc := range []struct{ name, startPhase, stopPhase string }{
 		{"tap", proto.PhaseTrigger, proto.PhaseTrigger},
@@ -699,10 +687,14 @@ func TestRewriteBoxHotkeyStopWaitsForConversion(t *testing.T) {
 				gen := a.boxGen
 				seq := a.boxReserve()
 				a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: tc.stopPhase, Behavior: proto.BehaviorTap, Front: &front})
-				if !a.boxSendQueued || a.sess.State != session.Recording {
-					t.Errorf("queued %v, session %s", a.boxSendQueued, a.sess.State)
+				if a.boxSendQueued {
+					t.Error("the end of the recording sends")
 				}
-				a.boxConverted(gen, seq, boxJPEG(t), "")
+				a.boxSend()
+				if !a.boxSendQueued && !a.boxShare.sent {
+					t.Errorf("not sent, session %s", a.sess.State)
+				}
+				a.boxConvertedLanding(gen, seq, boxLanding{picture: testBoxPicture(boxJPEG(t), "")})
 			})
 			a.pump("the answer", func() bool { return a.answer.open })
 			reqs := chat.requests()
