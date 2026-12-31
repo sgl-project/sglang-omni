@@ -1,0 +1,6 @@
+config_cls: MossSpeechPipelineConfig
+model_path: ./weights/MOSS-Speech
+stages:
+  ar_engine:
+    engine:
+      max_running_requests: 16

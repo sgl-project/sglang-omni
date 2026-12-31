@@ -459,18 +459,18 @@ class Speech:
         ]
 
     def trust_answer(self, answer: str) -> None:
-        """All of the part is a plain yes, so what the router made of its first words no longer keeps the step back."""
+        """All of the part is a plain yes: an early order in its first words holds the step only if they were no yes."""
         part = self.routed
         answer = norm(in_simplified(answer))
-        if (
-            part is not None
-            and part.job is asyncio.current_task()
-            and part.has_early_stop
-            # note (Buffett Liu): "先别" or "No" that became a yes later may be what was said, so the user is still asked.
-            and all(
-                answer.startswith(norm(in_simplified(words))) for words in part.readings
-            )
+        if part is None or part.job is not asyncio.current_task() or part.early is None:
+            return
+        elif not all(
+            answer.startswith(norm(in_simplified(words))) for words in part.readings
         ):
+            # note (Buffett Liu): "先别" or "No" that became a yes later may be what was said, so the user is still asked.
+            # An early change of them held nothing, and the step was sent.
+            self.doubt(part)
+        elif part.has_early_stop:
             self.doubted = [
                 doubted for doubted in self.doubted if doubted[0] is not part
             ]
