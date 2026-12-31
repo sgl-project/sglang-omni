@@ -1266,6 +1266,15 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
     [
         ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
         (
+            "李雷，你把那边改成只看第一条吧。",
+            "retain none\ndone Checked",
+            [200, 500, 800],
+        ),
+        ("Lunch is ready.", "retain none\ndone Checked", [200, 500, 800]),
+        ("Lunch is ready.", "done Checked", [200]),
+        ("等等，不对。", "retain none\ndone Checked", [200]),
+        ("Skip the next item instead.", "retain none\nclick 500 800 Like", [200, 800]),
+        (
             "等下，点两条就够了。",
             'retain ["点两条就够了"] total 2\ndone Liked both',
             [200, 500],
@@ -1306,6 +1315,8 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
 def test_speech_after_first_click_in_a_plan(
     monkeypatch: pytest.MonkeyPatch, words: str, decision: str, expected: list[int]
 ) -> None:
+    """Dismissing a remark could end the sequence after just one click."""
+
     async def scenario() -> None:
         router = AsyncMock()
         desktop = Desktop()

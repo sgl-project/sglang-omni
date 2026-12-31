@@ -284,12 +284,13 @@ class TaskSpeech:
             same_action(action, item) and button_label(action) == button_label(item)
             for item, _ in plan
         )
-        if dismissed and not revised and matches:
+        done = action["action"] == "done"
+        if dismissed and (done or (not revised and matches)):
             return plan
         elif (
             self.total is not None
             and self.clicks < self.total <= self.clicks + len(plan)
-            and (matches or action["action"] == "done")
+            and (matches or done)
         ):
             return plan[:1]
         else:
