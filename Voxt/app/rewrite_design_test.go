@@ -19,7 +19,8 @@ import (
 )
 
 // The design of the Rewrite window, approved by the project lead on
-// 2026-12-30. Ask the lead before changing any of these.
+// 2026-12-30, its layout (a low composer under empty room) on 2026-12-31.
+// Ask the lead before changing any of these.
 
 const (
 	dSelected = "各位好，原定周五下午的评审改到下周二，地点不变。"
@@ -109,6 +110,27 @@ func designFace(t *testing.T, a *app, width, height int) {
 	}
 }
 
+// designRoom checks the window's size and the empty room under its header,
+// down to top.
+func designRoom(t *testing.T, a *app, tt *ui.Tester, top string, width, height int, room float32) {
+	t.Helper()
+	designFace(t, a, width, height)
+	head, _ := tt.Find("关闭")
+	if r, ok := tt.Find(top); !ok || r.Y-head.Y-head.H < room {
+		t.Errorf("%q starts at %v (%v), want %v under the header's %v", top, r.Y, ok, room, head.Y+head.H)
+	}
+}
+
+// designAbove checks that label is right above the composer.
+func designAbove(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	r, _ := tt.Find(label)
+	field, _ := tt.Find(dField)
+	if gap := field.Y - r.Y - r.H; gap < 0 || gap > 45 {
+		t.Errorf("%q at %+v is %v over the field %+v", label, r, gap, field)
+	}
+}
+
 // designScrolls checks that the wheel over label brings to into the space
 // above below, and moves nothing else.
 func designScrolls(t *testing.T, tt *ui.Tester, over, to, below string) {
@@ -177,7 +199,8 @@ func rewriteDesign() []designState {
 	}
 
 	return []designState{
-		{name: "A1 nothing selected, nothing copied", s: rec(""), rows: rows(dHead, dField, said("正在听"), dStop)},
+		{name: "A1 nothing selected, nothing copied", s: rec(""), rows: rows(dHead, dField, said("正在听"), dStop),
+			check: func(t *testing.T, a *app, tt *ui.Tester) { designRoom(t, a, tt, dField, 508, 400, 230) }},
 		{name: "A2 selected text above, with its cross", selection: dSelected, s: rec(dShort), rows: rows(dHead, quote, dField, said(dShort), dStop)},
 		{name: "A3 copied text above, with its cross", s: rec(dShort), do: designCopy,
 			rows: rows(dHead, dCopied+"|删除粘贴的文字", "剪贴板，13 个词", dField, said(dShort), dSend)},
@@ -187,17 +210,13 @@ func rewriteDesign() []designState {
 			rows: rows(dHead, "预览 剪贴板|移除这张图片|剪贴板里的图片|点一下看原图", dField, said(dShort), dSend),
 			check: func(t *testing.T, _ *app, tt *ui.Tester) {
 				designBox(t, tt, "预览 剪贴板", 36, 72*900./560, 72)
-				if picture, _ := tt.Find("预览 剪贴板"); abs32(picture.Y-70.6) > .5 {
-					t.Errorf("the picture is at %+v", picture)
-				}
+				designAbove(t, tt, "预览 剪贴板")
 			}},
 		{name: "A6 a copied file above the field", s: rec(dShort), do: file("季度报告.pdf", 12, true),
 			rows: rows(dHead, "预览 季度报告.pdf"+dPDF+"|剪贴板里的文件|点一下看内容", dField, said(dShort), dSend),
 			check: func(t *testing.T, _ *app, tt *ui.Tester) {
 				designBox(t, tt, "预览 季度报告.pdf", 36, 206, 72)
-				if card, _ := tt.Find("预览 季度报告.pdf"); abs32(card.Y-74.6) > .5 {
-					t.Errorf("the card is at %+v", card)
-				}
+				designAbove(t, tt, "预览 季度报告.pdf")
 			}},
 
 		{name: "B1 typing while speaking", field: dTyped, s: rec(dShort), rows: rows(dHead, dField, said(dShort), dSend)},
@@ -309,18 +328,27 @@ func rewriteDesign() []designState {
 		}, rows: rows(dHead, "粘贴的图片|会议室.jpg|PDF|季度报告.pdf|PDF，12 页", dShort, dSelected, dDraft, dField, "停止")},
 
 		{name: "H1 the usual size", selection: dSelected, field: dTyped, s: rec(dShort), rows: rows(dHead, quote, dField, said(dShort), dSend),
-			check: func(t *testing.T, a *app, _ *ui.Tester) {
-				if w, h := a.boxFace(); w != 508 || h > 260 {
-					t.Errorf("the window is %d by %d", w, h)
-				}
+			check: func(t *testing.T, a *app, tt *ui.Tester) {
+				designRoom(t, a, tt, dSelected, 508, 400, 170)
+				designAbove(t, tt, dSelected)
 			}},
-		{name: "H2 dragged larger, the field takes the room", selection: dSelected, field: dTyped, s: rec(dShort), do: func(_ *testing.T, a *app) { designSize(a) },
+		{name: "H1 the field grows with the text, the window stays", field: "通知\n时间：下周二 15:00\n地点：三楼 301\n语气正式", s: rec(""), rows: rows(dHead, dField, said("正在听"), dSend),
+			check: func(t *testing.T, a *app, tt *ui.Tester) {
+				designRoom(t, a, tt, dField, 508, 400, 190)
+				designLines(t, a, tt, dField, 4)
+			}},
+		{name: "H2 dragged larger, long text takes a third and scrolls", field: dNote + "\n" + dNote, s: rec(""), do: func(_ *testing.T, a *app) { designSize(a) },
+			rows: rows(dHead, dField, said("正在听"), dSend),
+			check: func(t *testing.T, a *app, tt *ui.Tester) {
+				designRoom(t, a, tt, dField, 720, 520, 200)
+				designLines(t, a, tt, dField, 9)
+			}},
+		{name: "H2 dragged larger, the room stays empty", selection: dSelected, field: dTyped, s: rec(dShort), do: func(_ *testing.T, a *app) { designSize(a) },
 			rows: rows(dHead, quote, dField, said(dShort), dSend),
 			check: func(t *testing.T, a *app, tt *ui.Tester) {
-				designFace(t, a, 720, 520)
-				if field, _ := tt.Find(dField); field.H < 300 {
-					t.Errorf("the field is %+v", field)
-				}
+				designRoom(t, a, tt, dSelected, 720, 520, 290)
+				designAbove(t, tt, dSelected)
+				designLines(t, a, tt, dField, 2)
 			}},
 		{name: "H3 dragged larger, Copy and Insert under the answer", answered: true, off: true, do: func(_ *testing.T, a *app) { designSize(a) },
 			rows: rows(bubble, dAnswer, "复制|插入", dField, "添加|就此提问|发送|KEYS"),
