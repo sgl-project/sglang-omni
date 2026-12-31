@@ -1142,6 +1142,8 @@ async def ask_about_task(
     else:
         pass
     said = "\n".join(f'- "{words}"' for words in task_words)
+    # The steps are read on one line, so a typed text of several lines must not start a new one.
+    steps = "; ".join(" ".join(step.splitlines()) for step in actions[-4:])
     body = {
         "model": model,
         "max_tokens": 300,
@@ -1154,7 +1156,7 @@ async def ask_about_task(
             {
                 "role": "user",
                 "content": f"The current task, in the user's words, oldest first:\n{said}\n"
-                f"Steps so far: {len(actions)}; the last ones: {'; '.join(actions[-4:]) or '(none)'}\n"
+                f"Steps so far: {len(actions)}; the last ones: {steps or '(none)'}\n"
                 f"{screen}\n{heard}",
             },
         ],
