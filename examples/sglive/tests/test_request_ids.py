@@ -21,7 +21,7 @@ from gateway.executor.prefill import FramePrefill
 from gateway.executor.requests import model_call, start_turn
 from gateway.executor.tabs import Tabs
 from gateway.router import route_request
-from gateway.session import first_words
+from gateway.session import first_words, routing
 from gateway.session.front import REQUEST_ID
 from gateway.session.gateway import Gateway
 from gateway.session.routing import WaitingRequest
@@ -979,13 +979,24 @@ def test_the_oldest_conversation_is_forgotten_first(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("is_native", [False, True])
 def test_a_change_that_failed_is_told_in_the_language_of_the_task(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, is_native: bool
 ) -> None:
-    """A page never sets the language of the bar, so a task that was asked for in Chinese was paused in English."""
+    """A page never sets the language of the bar, so a task that was asked for in Chinese was paused in English.
+
+    is_native: the native client names the reason in a sentence of its own, which takes the same language.
+    """
 
     async def run() -> None:
         async with connected(monkeypatch, tmp_path) as (session, socket):
+            if is_native:
+                native = routing.settings.model_copy(
+                    update={"supervised": True, "native_client": True}
+                )
+                monkeypatch.setattr(routing, "settings", native)
+            else:
+                pass
             session.failure = httpx.ReadTimeout("The change timed out")
             socket.send(text("work 这份表格", "original"))
             await until(lambda: socket.of("task"))
@@ -993,7 +1004,11 @@ def test_a_change_that_failed_is_told_in_the_language_of_the_task(
             await until(lambda: session.acted == ["work"])
             socket.send(text("fail", "change"))
             await until(lambda: socket.ended() == ["change"])
-            assert "指令未能确认。原任务已暂停。" in socket.of("error")[-1]["message"]
+            message = socket.of("error")[-1]["message"]
+            assert "指令未能确认。原任务已暂停。" in message
+            assert not is_native or message.endswith(
+                "（模型响应超时，请稍后重试，或检查网络。）"
+            )
             question = [
                 event
                 for event in socket.of("assistant_message")
