@@ -698,8 +698,8 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 						t.Fatalf("old tab parked draft = %q, want %q", oldDraft, draftBefore)
 					}
 				} else if isRewrite { // Send takes what is typed along with what was said
-					if a.boxTextContent() != "" || !strings.Contains(a.answer.turns[turnsBefore].Instruction, draftBefore) {
-						t.Fatalf("draft not sent with the follow-up: %q left, instruction %q", a.boxTextContent(), a.answer.turns[turnsBefore].Instruction)
+					if a.boxTextContent() != "" || a.answer.turns[turnsBefore].Typed != draftBefore {
+						t.Fatalf("draft not sent with the follow-up: %q left, turn %+v", a.boxTextContent(), a.answer.turns[turnsBefore])
 					}
 				} else if a.boxTextContent() != draftBefore {
 					t.Fatalf("draft lost: %q, want %q", a.boxTextContent(), draftBefore)
