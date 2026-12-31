@@ -25,7 +25,10 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe_triton_config impor
 )
 from sglang.srt.layers.moe.topk import StandardTopKOutput, TopK, TopKOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
+from sglang.srt.layers.quantization.unquant import (
+    UnquantizedFusedMoEMethod,
+    UnquantizedLinearMethod,
+)
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -40,6 +43,7 @@ from transformers import PretrainedConfig
 from sglang_omni.models.qwen3_omni.components.thinker_fused_rope import (
     install_thinker_fused_rope,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import get_weight_preprocessor
 from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
@@ -101,6 +105,29 @@ class PaddedRowsTopK(nn.Module):
         return self.topk.empty_topk_output(device, layer_id=layer_id)
 
 
+class FP32OutputLinearMethod(UnquantizedLinearMethod):
+    """A product of bf16 tensors that keeps its fp32 output."""
+
+    def apply(
+        self,
+        layer: nn.Module,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        assert bias is None, "a router gate has no bias"
+        return torch.mm(x, layer.weight.t(), out_dtype=torch.float32)
+
+
+def sparse_moe_blocks(model: Qwen3MoeLLMModel) -> list[Qwen3MoeSparseMoeBlock]:
+    """The routed feed forwards of the text model, in layer order."""
+    return [
+        layer.mlp
+        for layer in model.layers
+        if isinstance(layer, Qwen3MoeDecoderLayer)
+        and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
+    ]
+
+
 class Qwen3OmniThinkerForCausalLM(nn.Module):
     """Qwen3-Omni thinker text model without duplicated audio/vision towers."""
 
@@ -142,19 +169,20 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             )
         self.logits_processor = LogitsProcessor(self.config)
         install_thinker_fused_rope(self.model)
+        moe_blocks = sparse_moe_blocks(self.model)
+        if current_platform.is_cuda():
+            # note (ratish): rounded to bf16, close expert scores swap or tie and a token goes to other experts.
+            for moe_block in moe_blocks:
+                moe_block.gate.quant_method = FP32OutputLinearMethod()
+        else:
+            pass
         # note (ratish): a quantized MoE can share one activation scale across rows,
         # so a padded row's experts could change the live rows' rounding.
         self.decode_live_rows: DecodeLiveRows | None = None
-        if quant_config is None:
-            live_rows = DecodeLiveRows()
-            for layer in self.model.layers:
-                if isinstance(layer, Qwen3MoeDecoderLayer) and isinstance(
-                    layer.mlp, Qwen3MoeSparseMoeBlock
-                ):
-                    layer.mlp.topk = PaddedRowsTopK(layer.mlp.topk, live_rows)
-                    self.decode_live_rows = live_rows
-                else:
-                    pass
+        if quant_config is None and moe_blocks:
+            self.decode_live_rows = DecodeLiveRows()
+            for moe_block in moe_blocks:
+                moe_block.topk = PaddedRowsTopK(moe_block.topk, self.decode_live_rows)
         else:
             pass
 
@@ -318,12 +346,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 ),
             )
         )
-        moe = next(
-            layer.mlp
-            for layer in self.model.layers
-            if isinstance(layer, Qwen3MoeDecoderLayer)
-            and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
-        )
+        moe = sparse_moe_blocks(self.model)[0]
         experts = moe.experts
         if not (
             isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
@@ -377,6 +400,12 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             f"counts in {time.perf_counter() - start:.1f} s"
         )
 
+    @staticmethod
+    def is_unused_checkpoint_weight(name: str) -> bool:
+        return name.removeprefix("thinker.").startswith(
+            ("audio_tower.", "code2wav.", "talker.", "visual.")
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load only thinker text/LM-head weights from the Omni checkpoint."""
         stacked_params_mapping = [
@@ -417,16 +446,13 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         )
 
         for name, loaded_weight in weights:
-            name = name.replace("model.language_model.", "model.")
-            if name.startswith("thinker."):
-                name = name[len("thinker.") :]
-            elif name.startswith(("talker.", "code2wav.")):
+            if self.is_unused_checkpoint_weight(name):
                 continue
             else:
                 pass
-
-            if name.startswith(("audio_tower.", "visual.")):
-                continue
+            name = name.replace("model.language_model.", "model.")
+            if name.startswith("thinker."):
+                name = name[len("thinker.") :]
             else:
                 pass
 

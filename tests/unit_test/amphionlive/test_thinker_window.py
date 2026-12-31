@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
+from sglang.srt.managers.req import Req, ReqKvInfo
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.models.amphionlive.config import AmphionLiveWindow

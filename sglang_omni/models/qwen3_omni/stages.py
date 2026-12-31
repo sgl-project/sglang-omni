@@ -1280,6 +1280,8 @@ def create_sglang_thinker_executor_from_config(
         chunked_prefill_size=8192,
         sampling_backend="flashinfer" if current_platform.is_cuda() else "pytorch",
         cuda_graph_backend_prefill=prefill_graph_backend,
+        # note (ratish): bf16 logits lie an eighth apart, so the two best tokens tie on 1 in 50 greedy steps and the lower id wins; other platforms would cast the head's weight in every step.
+        enable_fp32_lm_head=current_platform.is_cuda(),
     )
     overrides["tp_size"] = tp_size
     if execution_mode == "session":

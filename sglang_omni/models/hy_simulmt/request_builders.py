@@ -2,17 +2,15 @@
 """Audio request and text response adapters for Hy-SimulMT."""
 
 import time
+from array import array
 from dataclasses import dataclass
 from typing import Literal
 
 import torch
 from pydantic import TypeAdapter
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import PreTrainedTokenizerBase, WhisperFeatureExtractor
 
@@ -198,7 +196,7 @@ class HySimulMTRequestBuilder:
         request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling,
             vocab_size=len(self.tokenizer),
             extra_key=prepared.fingerprint,

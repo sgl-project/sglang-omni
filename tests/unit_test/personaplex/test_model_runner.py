@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 
 from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
@@ -628,6 +630,31 @@ def test_a_silenced_unit_pads_the_text_and_forces_silent_codes_for_its_row_only(
 
     assert forced == [list(SILENCE_CODES), runner.free_codes().tolist()]
     assert result.next_token_ids.tolist() == [TEXT_PAD_ID, 91]
+
+
+def test_a_silenced_unit_is_penalized_for_the_pad_it_emits() -> None:
+    """Later tokens of a silenced unit are penalized for the pad it emitted, not for the sampled token the pad replaced."""
+    vocab_size, sampled_token = 32000, 90
+    runner = make_runner(FakeModel())
+    request = make_request(5, params={"repetition_penalty": 2.0})
+    request.data.req.kv.req_pool_idx = 0
+    request.data.talker_model_inputs["silences_agent"] = True
+    request.data.talker_model_inputs["prefill_forced"] = torch.tensor(SILENCE_CODES)
+    slots = torch.tensor([0])
+    logits = torch.ones(1, vocab_size)
+
+    with get_context().override_server_args():
+        params_pool = SamplingParamsPool(1, vocab_size, "cpu")
+        params_pool.admit([request.data.req])
+        params_pool.gather(slots, slots).penalties.commit(torch.tensor([sampled_token]))
+        runner.tp_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(sampling_params_pool=params_pool)
+        )
+        result = SimpleNamespace(next_token_ids=torch.tensor([sampled_token]))
+        runner.post_prefill(result, None, SimpleNamespace(reqs=[]), [request])
+        params_pool.gather(slots, slots).penalties.apply(logits)
+
+    assert logits[0, [sampled_token, TEXT_PAD_ID]].tolist() == [1.0, 0.5]
 
 
 def test_a_session_extend_run_as_a_decode_reads_the_row_an_extend_would() -> None:

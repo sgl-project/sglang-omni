@@ -184,7 +184,7 @@ def test_graph_disabled_infrastructure_still_initializes_the_eager_runner(
             self.model_runner = FakeRunner()
 
         def get_memory_pool(self):
-            return "req", "kv"
+            return "req", "kv", "sampling"
 
     monkeypatch.setattr(bootstrap, "get_context", lambda: FakeContext())
     monkeypatch.setattr(bootstrap, "get_schedule", lambda: SimpleNamespace(page_size=1))

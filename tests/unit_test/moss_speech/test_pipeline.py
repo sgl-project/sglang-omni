@@ -411,7 +411,9 @@ def test_full_context_survives_scheduler_admission(
     scheduler = object.__new__(OmniScheduler)
     scheduler.disaggregation_mode = DisaggregationMode.NULL
     scheduler.tree_cache = SimpleNamespace(
-        supports_prefix_sharing=lambda: False, window_checkpoint_interval=lambda: 0
+        supports_prefix_sharing=lambda: False,
+        window_checkpoint_interval=lambda: 0,
+        window_reprefill_tail_tokens=lambda: 0,
     )
     scheduler.model_config = SimpleNamespace(context_len=40960)
     scheduler.max_total_num_tokens = 40962
@@ -419,7 +421,7 @@ def test_full_context_survives_scheduler_admission(
     scheduler.kv_shard_widening = scheduler.page_size = 1
     scheduler.max_new_tokens_limit = scheduler.sliding_window_size = (
         scheduler.draft_worker
-    ) = None
+    ) = scheduler.truncation_align_size = None
     scheduler.chunked_prefill_size = -1
     scheduler.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
         size=40962, dtype=torch.bfloat16, device="cpu", kvcache=None, need_sort=False

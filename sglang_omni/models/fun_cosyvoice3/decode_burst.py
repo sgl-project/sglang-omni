@@ -29,6 +29,7 @@ from sglang.srt.mem_cache import allocation_sizing
 from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
     DecodeCudaGraphRunner,
 )
+from sglang.srt.runtime_context import max_speculative_num_draft_tokens
 from sglang.srt.speculative.draft_worker_common import make_draft_input_v2
 
 from sglang_omni.models.fun_cosyvoice3.dspark_draft import (
@@ -60,22 +61,16 @@ PADDING_SLOT = 0
 LOADED, STARTED, RESTARTED = 0, 1, 2
 
 
+def burst_write_tokens() -> int:
+    """The most tokens a decode step writes to a request's KV: a verify block per round."""
+    return max_speculative_num_draft_tokens() * DECODE_BURST_ROUNDS
+
+
 def reserve_burst_kv() -> None:
     """Have SGLang keep KV allocated for whole bursts past a request's committed tokens.
-    Call before it sizes the pools and before OmniScheduler is imported: its admission
-    checks take the reserve by name."""
-    round_reserve = allocation_sizing.get_decode_reserve
-    if hasattr(round_reserve, "burst_rounds"):
-        return
-    else:
-        pass
-
-    def burst_reserve() -> int:
-        # SGLang's own reserve is for one round and one the host has not read.
-        return round_reserve() * DECODE_BURST_ROUNDS
-
-    burst_reserve.burst_rounds = DECODE_BURST_ROUNDS
-    allocation_sizing.get_decode_reserve = burst_reserve
+    Call before it sizes the pools."""
+    # note (ratish): get_decode_ahead reads this name at every call, so the modules that imported get_decode_ahead follow it too.
+    allocation_sizing.max_speculative_num_draft_tokens = burst_write_tokens
 
 
 class SamplingKind(NamedTuple):

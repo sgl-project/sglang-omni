@@ -14,9 +14,10 @@ import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
 from sglang.srt.dllm.config import DllmConfig
+from sglang.srt.managers.req import ReqKvInfo
 from sglang.srt.managers.req_types import BaseFinishReason
-from sglang.srt.managers.schedule_batch import ReqKvInfo, ScheduleBatch
-from sglang.srt.managers.scheduler import GenerationBatchResult
+from sglang.srt.managers.schedule_batch import ScheduleBatch
+from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache.allocator.token import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
@@ -428,7 +429,9 @@ def test_unschedulable_single_request_does_not_block_the_queue() -> None:
     """A single request too large for an empty pool used to block all later requests."""
     # note (shichangs): The adder needs more than the prompt, one mask block, generation reserve and one page.
     scheduler = make_chunked_scheduler(193)
-    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=256, token_id_vocab_size=256, is_encoder_decoder=False
+    )
     oversized, fitting = scheduler.waiting_queue
     fitting.sampling_params.max_new_tokens -= 1
     scheduler.outbox = queue.Queue()
@@ -484,7 +487,9 @@ def test_dllm_releases_finished_step_before_idle(
 ) -> None:
     """Completed steps kept tensors alive during offload and requests alive while idle."""
     scheduler = chunked_scheduler
-    scheduler.model_config = SimpleNamespace(vocab_size=256, is_encoder_decoder=False)
+    scheduler.model_config = SimpleNamespace(
+        vocab_size=256, token_id_vocab_size=256, is_encoder_decoder=False
+    )
     scheduler.waiting_queue.pop()
     request = weakref.ref(scheduler.waiting_queue[0])
     tensors: list[weakref.ReferenceType[torch.Tensor]] = []
@@ -568,10 +573,11 @@ def test_abort_between_blocks_releases_cached_tokens(
     req.kv.kv_allocated_len = req.kv.kv_committed_len = 32
     pool.req_to_token[req.kv.req_pool_idx, :32] = allocator.alloc(32).int()
     req.extend_end = 32
-    scheduler.post_step(SimpleNamespace(reqs=[req], filter_batch=lambda **kwargs: None))
-    scheduler.aborted_request_ids = {req.rid}
-
     with get_context().override_server_args(page_size=1):
+        scheduler.post_step(
+            SimpleNamespace(reqs=[req], filter_batch=lambda **kwargs: None)
+        )
+        scheduler.aborted_request_ids = {req.rid}
         scheduler.drain_and_purge()
 
     assert scheduler.staging_queue == []
