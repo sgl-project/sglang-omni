@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Triton kernels of the Zonos3 sampler tail: the code draw per (request, codebook) row and the frame embedding sum."""
+"""Triton kernels of the Zonos3 sampler tail: the code draw per (request, codebook) row and the frame embedding sum. CPU tensors take the same draw in torch."""
 
 from __future__ import annotations
 
@@ -16,6 +16,15 @@ EMBEDDING_BLOCK = 256
 NO_CODE = -1
 # The smallest normal float32; libdevice tanh flushes a subnormal input to zero, where torch's tanh returns it.
 SMALLEST_NORMAL_FLOAT32 = tl.constexpr(2.0**-126)
+# Philox-4x32 with ten rounds, the generator behind tl.rand.
+PHILOX_ROUNDS = 10
+PHILOX_ROUND_A = 0xD2511F53
+PHILOX_ROUND_B = 0xCD9E8D57
+PHILOX_KEY_A = 0x9E3779B9
+PHILOX_KEY_B = 0xBB67AE85
+UINT32_MASK = 0xFFFFFFFF
+# The largest scale that keeps a 31-bit integer times it below one.
+UNIFORM_SCALE = 4.6566127342e-10
 
 
 @triton.jit
@@ -376,6 +385,122 @@ def condition_embedding_kernel(
     )
 
 
+def philox_uniform(seeds: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
+    """Float32 uniforms in [0, 1) of tl.rand's stream for int64 seeds and nonnegative int64 offsets, which broadcast."""
+    counters = [offsets & UINT32_MASK, offsets >> 32, None, None]
+    counters[2] = counters[3] = torch.zeros_like(counters[0])
+    key_low, key_high = seeds & UINT32_MASK, (seeds >> 32) & UINT32_MASK
+
+    def multiply(factor: int, value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """High and low 32 bits of a 32-bit product, from 16-bit limbs that fit int64."""
+        low = (factor & 0xFFFF) * value
+        high = (factor >> 16) * value + (low >> 16)
+        return high >> 16, ((high & 0xFFFF) << 16) | (low & 0xFFFF)
+
+    for _ in range(PHILOX_ROUNDS):
+        high_b, low_b = multiply(PHILOX_ROUND_B, counters[2])
+        high_a, low_a = multiply(PHILOX_ROUND_A, counters[0])
+        counters = [
+            high_b ^ counters[1] ^ key_low,
+            low_b,
+            high_a ^ counters[3] ^ key_high,
+            low_a,
+        ]
+        key_low = (key_low + PHILOX_KEY_A) & UINT32_MASK
+        key_high = (key_high + PHILOX_KEY_B) & UINT32_MASK
+    # Bit 31 set is a negative int32 x, which the stream maps to -x - 1.
+    bits = counters[0]
+    return torch.where(bits >> 31 > 0, UINT32_MASK - bits, bits).float() * UNIFORM_SCALE
+
+
+def sample_code_rows_on_host(
+    logits: torch.Tensor,
+    slots: torch.Tensor,
+    knobs: torch.Tensor,
+    top_k: torch.Tensor,
+    seeds: torch.Tensor,
+    steps: torch.Tensor,
+    windows: torch.Tensor,
+    window_counts: torch.Tensor,
+    *,
+    candidate_count: int,
+    pad_id: int,
+    codebook_size: int,
+    softcap: float | None,
+) -> torch.Tensor:
+    """sample_code_rows_kernel's draw and window update over whole CPU tensors."""
+    request_count, codebook_count, vocabulary_size = logits.shape
+    penalized_codebooks, window_rows = windows.shape[1:]
+    temperature, top_p, repetition_penalty = knobs[:, slots, None, None]
+    scores = logits.float()
+    if softcap is None:
+        scores = scores.clone()
+    else:
+        scores = softcap * torch.tanh(scores * (1.0 / softcap))
+    scores[:, :, pad_id] = float("-inf")
+    penalized = scores[:, :penalized_codebooks, :codebook_size]
+    penalized.copy_(
+        torch.where(
+            window_counts[slots] > 0,
+            torch.where(
+                penalized > 0,
+                penalized / repetition_penalty,
+                penalized * repetition_penalty,
+            ),
+            penalized,
+        )
+    )
+    scores = torch.where(temperature > 0, scores / temperature, scores)
+    # A stable sort keeps the lower code first on ties, as the kernel's keys do.
+    candidate_values, candidate_codes = torch.sort(
+        scores, dim=2, descending=True, stable=True
+    )
+    candidate_values = candidate_values[:, :, :candidate_count]
+    candidate_index = torch.arange(candidate_values.shape[2])
+    candidate_values = candidate_values.masked_fill(
+        candidate_index >= top_k[slots, None, None], float("-inf")
+    )
+    probabilities = torch.softmax(candidate_values, dim=2)
+    mass_before = torch.cumsum(probabilities, dim=2) - probabilities
+    probabilities = probabilities.masked_fill(mass_before > top_p, 0.0)
+    slot_steps = steps[slots]
+    noise = -torch.log(
+        1.0
+        - philox_uniform(
+            seeds[slots, None, None],
+            (
+                slot_steps[:, None, None] * codebook_count
+                + torch.arange(codebook_count)[:, None]
+            )
+            * triton.next_power_of_2(vocabulary_size)
+            + candidate_index,
+        )
+    )
+    choices = torch.where(probabilities > 0, probabilities / noise, -1.0).argmax(
+        dim=2, keepdim=True
+    )
+    codes = candidate_codes.gather(2, torch.where(temperature > 0, choices, 0)).squeeze(
+        2
+    )
+    ring_rows = (slot_steps % window_rows)[:, None, None].expand(
+        request_count, penalized_codebooks, 1
+    )
+    slot_windows = windows[slots]
+    evicted = slot_windows.gather(2, ring_rows)
+    entered = codes[:, :penalized_codebooks, None]
+    entered = torch.where(entered < codebook_size, entered, NO_CODE)
+    slot_counts = window_counts[slots]
+    for changed, change in ((evicted, -1), (entered, 1)):
+        slot_counts.scatter_add_(
+            2,
+            changed.clamp(min=0),
+            (changed != NO_CODE).to(slot_counts.dtype) * change,
+        )
+    window_counts[slots] = slot_counts
+    windows[slots] = slot_windows.scatter(2, ring_rows, entered)
+    return codes
+
+
 def sample_code_rows(
     logits: torch.Tensor,
     slots: torch.Tensor,
@@ -399,6 +524,23 @@ def sample_code_rows(
     assert logits.stride(2) == 1, logits.stride()
     request_count, codebook_count, vocabulary_size = logits.shape
     candidate_count = max(MIN_CANDIDATE_COUNT, triton.next_power_of_2(max_top_k))
+    if logits.is_cpu:
+        return sample_code_rows_on_host(
+            logits,
+            slots,
+            knobs,
+            top_k,
+            seeds,
+            steps,
+            windows,
+            window_counts,
+            candidate_count=candidate_count,
+            pad_id=pad_id,
+            codebook_size=codebook_size,
+            softcap=softcap,
+        )
+    else:
+        pass
     vocabulary_block = triton.next_power_of_2(vocabulary_size)
     # A power-of-two codebook ranks alone and the special ids past it merge in, which halves the ranked block.
     is_split = (

@@ -64,7 +64,8 @@ from sglang_omni.speculative.dflash_draft import (
 )
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
-ATTENTION_BACKEND = "triton"
+# The Triton attention backend has no CPU build; intel_amx falls back to torch_native without AMX.
+ATTENTION_BACKEND = "intel_amx" if current_platform.is_cpu() else "triton"
 PAGE_SIZE = 1
 # note (zhaochenyang20): A 60 s voice reference is about 900 prompt rows at 15 frames per second; larger prefills run eagerly. SeedTTS EN prompts (sheared reference, three condition rows, three silence rows) are 69-178 rows, and at concurrency 16 every prefill batch, at most 1275 rows, replayed a captured bucket on one H100.
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048

@@ -1087,10 +1087,7 @@ class Zonos3SGLangModel(nn.Module):
     def prepare_for_inference(self) -> None:
         """Build the packed and aligned weights once loading finishes; the original parameters become views of them."""
         for layer in self.model.layers:
-            if isinstance(layer.attention, Zonos3Attention):
-                layer.attention.prepare_for_inference()
-            else:
-                pass
+            layer.attention.prepare_for_inference()
         # note (XXXXRT666): ZONOS3-Mini's audio head has 40980 rows (4 mod 16), which fell back to an SM80 align2 CUTLASS GEMM on H200; padding 12 zero rows to 40992 enables SM90 Hopper GEMM (1.3-1.9x faster) with zero-copy strided logits read by sample_code_rows.
         remainder = self.multi_output.out_features % MULTI_OUTPUT_ALIGNMENT
         if self.multi_output.weight.is_cuda and remainder != 0:
