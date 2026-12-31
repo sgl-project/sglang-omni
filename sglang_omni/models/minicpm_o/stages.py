@@ -484,7 +484,8 @@ def create_sglang_talker_executor_from_config(
             nccl_port=nccl_port,
             total_gpu_memory_fraction=total_gpu_memory_fraction,
             session_mode=session_mode,
-            enable_async_decode=enable_async_decode,
+            # Async decode overlaps a device-to-host copy a CPU engine does not have.
+            enable_async_decode=enable_async_decode and not current_platform.is_cpu(),
             operator_selected_prefill_backend=operator_selected_prefill_backend(
                 server_args_overrides
             ),

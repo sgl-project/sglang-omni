@@ -129,6 +129,38 @@ def test_the_thinker_pool_holds_its_running_requests(
     assert built[0].get("max_total_tokens") == expected
 
 
+@pytest.mark.parametrize("is_cpu", [True, False])
+@pytest.mark.parametrize(
+    ("create", "scheduler_factory"),
+    [
+        (
+            stages.create_sglang_thinker_executor_from_config,
+            "create_thinker_scheduler",
+        ),
+        (stages.create_sglang_talker_executor_from_config, "create_talker_scheduler"),
+    ],
+)
+def test_engines_decode_async_only_off_the_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+    create: EngineFactory,
+    scheduler_factory: str,
+    is_cpu: bool,
+) -> None:
+    build = MagicMock(side_effect=Built)
+    monkeypatch.setattr(stages.current_platform, "is_cpu", lambda: is_cpu)
+    monkeypatch.setattr(stages, "checkpoint_uses_hybrid_backbone", lambda path: False)
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
+    monkeypatch.setattr(stages, "validate_generation_batch_policy", MagicMock())
+    monkeypatch.setattr(stages, "resolved_view", MagicMock())
+    monkeypatch.setattr(stages, "avail_gpu_mem", lambda gpu_id: 0)
+    monkeypatch.setattr(stages, scheduler_factory, build)
+
+    with pytest.raises(Built):
+        create("unused", server_args_overrides={})
+
+    assert build.call_args.kwargs["enable_async_decode"] is not is_cpu
+
+
 @pytest.mark.parametrize(
     "create",
     [
