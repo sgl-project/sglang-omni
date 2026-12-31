@@ -186,14 +186,6 @@ HAS_STOPPED = {
     "en": "Stopped. If the user asked for something else instead, call computer with those words now. Otherwise say in two or three words, in English, that it has stopped.",
     "zh": "已经停下。如果用户改要别的，现在就调用 computer，把那句话的原话写进去；否则用几个字的中文说已经停下。",
 }
-REMIND = {
-    "en": "Paused: the user said more after this call. Call computer again now with the whole request, word for word, and with what the user said last. If the last words mean stop, call stop. If they have nothing to do with the request, do nothing.",
-    "zh": "已暂停：这次调用之后用户又说了话。现在再调用一次 computer，把整个要求连同用户最后说的那句话一字不差地写进去。如果最后那句是叫停，就调用 stop；如果和要求无关，就什么都不做。",
-}
-REMIND_ANSWER = {
-    "en": "SGLive still waits for the answer: nothing is confirmed or cancelled yet. The user has just spoken. Call answer now with exactly what the user said.",
-    "zh": "还在等回答：现在既没有确认，也没有取消。用户刚才说了话，现在就调用 answer，把用户的原话写进去。",
-}
 ASK = {
     "en": 'Not finished. SGLive needs an answer from the user: "{question}" Ask the user this out loud, in English, wait for the answer, then call answer with exactly what the user said.',
     "zh": "还没有完成，需要用户回答：“{question}”用中文把这个问题说给用户听，等用户回答，再调用 answer，把用户的原话写进去。",
@@ -364,8 +356,10 @@ class MiniCPMFront(SophonFront):
         # The gateway's speech_generation of the words last asked about
         self.asked_about = 0
         self.last_words = b""
+        self.last_transcript = ""
         # Set when another call comes
         self.next_call = asyncio.Event()
+        self.interrupted_task: asyncio.Task[None] | None = None
         self.is_new_utterance = True
         self.unanswered: asyncio.TimerHandle | None = None
 
@@ -374,6 +368,7 @@ class MiniCPMFront(SophonFront):
 
     def session_update(self) -> dict:
         self.open_call = None
+        self.interrupted_task = None
         return {
             "type": "session.update",
             "event_id": "gw-cfg",
@@ -412,15 +407,15 @@ class MiniCPMFront(SophonFront):
         self.gateway.release()
 
     async def tell(self, output: str) -> None:
-        """Answers the open call without closing it: the server takes several results for one call."""
-        if self.open_call is not None:
-            await super().send(sophon.tool_result(self.open_call, output))
+        """Each call takes one result, including a question for the user."""
+        call, self.open_call = self.open_call, None
+        if call is not None:
+            await super().send(sophon.tool_result(call, output))
 
     async def close_call(self, output: str) -> None:
         # What it says now answers this, not the talk before it.
         self.forget_talk()
         await self.tell(output)
-        self.open_call = None
 
     async def send(self, event: dict) -> None:
         """Turns what Sophon is told into results of the model's calls."""
@@ -447,6 +442,7 @@ class MiniCPMFront(SophonFront):
             await super().send(event)
 
     def on_speech_start(self) -> None:
+        self.interrupted_task = self.gateway.task
         ended = self.gateway.last_speech_end or self.last_speech_end or 0.0
         longest = SAME_TALK_ASKED_S if self.is_asking() else SAME_TALK_S
         if time.perf_counter() - ended > longest:
@@ -454,6 +450,7 @@ class MiniCPMFront(SophonFront):
         self.is_new_utterance, self.has_said_yes = True, False
         # A sound too short to be asked about must not stand for the words before it.
         self.last_words = b""
+        self.last_transcript = ""
         self.show_again()
         super().on_speech_start()
 
@@ -475,6 +472,7 @@ class MiniCPMFront(SophonFront):
             self.talk.pop()
         self.is_new_utterance = False
         self.last_words = b"".join(gateway.speech)
+        self.last_transcript = ""
         self.talk.append(self.last_words)
         if self.whom is not None:
             self.whom.cancel()
@@ -482,6 +480,8 @@ class MiniCPMFront(SophonFront):
 
     def forget_talk(self) -> None:
         """What is said next is judged by itself."""
+        if self.whom is not None:
+            self.whom.cancel()
         self.talk, self.whom = [], None
 
     async def whom_for(self, pcm: bytes) -> str:
@@ -495,9 +495,18 @@ class MiniCPMFront(SophonFront):
             if self.running():
                 asks = ASKS[self.task_lang].format(self.question)
                 task = self.request[-300:] + (asks if self.is_asking() else "")
-                question = f"{task} | {await written}"
+                transcript = await written
+                if pcm == self.last_words and asyncio.current_task() is self.whom:
+                    self.last_transcript = transcript
+                if not transcript or is_stop(transcript):
+                    return UNKNOWN
+                question = f"{task} | {transcript}"
                 answer = await self.ask_chat(IS_FOR_TASK_PROMPT, question)
-                return SGLIVE if "task" in answer else OTHERS
+                if answer == "task":
+                    return SGLIVE
+                if answer in ("person", "phone", "audience", "nobody"):
+                    return OTHERS
+                return UNKNOWN
             question = f"{before}\n{WHOM.format(' in the recording')}"
             heard = await self.ask_chat(WHOM_PROMPT, sound, question)
             if SGLIVE in heard:
@@ -580,6 +589,8 @@ class MiniCPMFront(SophonFront):
             )
 
     async def on_front_event(self, event: dict) -> bool:
+        if sophon.call_of(event) is not None:
+            self.interrupted_task = None
         if event.get("type", "").startswith(
             ("response.output", "response.function_call")
         ):
@@ -604,42 +615,69 @@ class MiniCPMFront(SophonFront):
             self.decide_timer = asyncio.get_running_loop().call_later(
                 REMIND_AFTER_S, self.decide_timeout
             )
+            if self.whom is not None and self.last_words and self.open_call is not None:
+                self.whom.add_done_callback(self.release_side_talk)
+
+    def release_side_talk(self, verdict: asyncio.Future[str]) -> None:
+        """Only resume the interrupted task if no call has taken over the decision."""
+        if (
+            self.deciding
+            and self.interrupted_task is self.gateway.task
+            and self.running()
+            and self.open_call is not None
+            and self.gateway.front is not None
+            and verdict is self.whom
+            and self.last_words
+            and self.utterance_closed.is_set()
+            and self.talk_for() == OTHERS
+        ):
+            self.settle()
 
     def decide_timeout(self) -> None:
-        """The user spoke during the task and the model did nothing: ask it once whether the words were for the task."""
+        """Check for a missed stop and show the screen once more before resuming."""
         if (
-            self.open_call is None
+            (self.open_call is None and not self.is_asking())
             or self.reminded_of == self.last_speech_end
             or self.talk_for() == OTHERS
         ):
             super().decide_timeout()
         else:
             self.reminded_of = self.last_speech_end
-            asked = self.gateway.pending_confirm or self.gateway.pending_question
-            remind = REMIND_ANSWER if asked else REMIND
-            asyncio.create_task(self.stop_or_remind(remind[self.task_lang]))
+            asyncio.create_task(self.stop_or_remind())
             self.decide_timer = asyncio.get_running_loop().call_later(
                 sophon.DECIDE_S, self.decide_timeout
             )
 
-    async def stop_or_remind(self, reminder: str) -> None:
+    async def stop_or_remind(self) -> None:
         """The model can miss a "停下来" and the reminder too, so a plain stop in its own transcript stops the task."""
-        call, ended, said = self.open_call, self.last_speech_end, ""
-        front = self.gateway.front
+        call, ended = self.open_call, self.last_speech_end
+        front, task = self.gateway.front, self.gateway.task
+        said = self.last_transcript
         try:
-            if self.last_words:
+            if self.last_words and not said:
                 said = await self.ask_chat(None, recording(self.last_words), TRANSCRIBE)
         except (httpx.HTTPError, LookupError, ValueError):
             pass
-        if self.open_call != call or self.last_speech_end != ended or self.decided:
+        if (
+            self.open_call != call
+            or self.gateway.front is not front
+            or self.gateway.task is not task
+            or not self.utterance_closed.is_set()
+            or self.last_speech_end != ended
+            or self.decided
+        ):
             return
         elif is_stop(said):
             await self.gateway.stop("voice", ended)
-            if self.gateway.front is not front or self.open_call != call:
+            if (
+                call is None
+                or self.gateway.front is not front
+                or self.open_call != call
+            ):
                 return
             await self.close_call(HAS_STOPPED[self.task_lang])
         else:
-            await self.tell(reminder)
+            self.show_again(0)
 
     async def on_confirm_request(self, action: dict) -> None:
         self.asked_at = time.perf_counter()
@@ -757,6 +795,9 @@ class MiniCPMFront(SophonFront):
         """Whether words such as "No, wait, make it two" change the task and do not end it. Nothing is clicked until that is known."""
         if is_stop(words):
             return False
+        if self.decide_timer is not None:
+            self.decide_timer.cancel()
+            self.decide_timer = None
         self.gateway.executor.may_act.clear()
         question = STOP_OR_CHANGE.format(words)
         try:
