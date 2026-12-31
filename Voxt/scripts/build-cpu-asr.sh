@@ -131,16 +131,20 @@ BIN_DIR="${OUT_DIR}/bin"
 mkdir -p "${BIN_DIR}"
 cp -f "${BUILD_DIR}/cpu_asr_server" "${BIN_DIR}/cpu_asr_server"
 chmod 755 "${BIN_DIR}/cpu_asr_server"
+cp -f "${BUILD_DIR}/voiceprint_encoder" "${BIN_DIR}/voiceprint_encoder"
+chmod 755 "${BIN_DIR}/voiceprint_encoder"
 
 if [[ "${OS}" == "Darwin" ]]; then
   find "${SHERPA_ROOT}" -name '*.dylib' -exec cp -fP {} "${BIN_DIR}/" \;
   install_name_tool -add_rpath "@loader_path" "${BIN_DIR}/cpu_asr_server" 2>/dev/null || true
+  install_name_tool -add_rpath "@loader_path" "${BIN_DIR}/voiceprint_encoder" 2>/dev/null || true
   if command -v codesign >/dev/null 2>&1; then
     for lib in "${BIN_DIR}"/*.dylib; do
       [[ -f "${lib}" && ! -L "${lib}" ]] || continue
       codesign --force --sign - "${lib}"
     done
     codesign --force --sign - "${BIN_DIR}/cpu_asr_server"
+    codesign --force --sign - "${BIN_DIR}/voiceprint_encoder"
   fi
 else
   find "${SHERPA_ROOT}" -name '*.so*' -exec cp -fP {} "${BIN_DIR}/" \;

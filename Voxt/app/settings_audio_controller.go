@@ -41,6 +41,7 @@ type audioSettingsCacheKey struct {
 	devicesLoading   bool
 	devicesError     string
 	audioRevision    uint64
+	vpSeq            uint64
 	soundSequence    int
 	previewing       string
 	playing          string
@@ -197,15 +198,27 @@ func (a *app) audioSettingsModel(now time.Time) settingsAudioViewState {
 	key := audioSettingsCacheKey{
 		settingsRevision: a.settingsRevision, locale: i18n.Locale(), helperReady: a.helperReady(),
 		devicesRead: a.audio.read, devicesLoading: a.audio.loading, devicesError: a.audio.err,
-		audioRevision: a.audioRevision, soundSequence: a.sounds.seq, previewing: a.sounds.previewing,
+		audioRevision: a.audioRevision, vpSeq: a.vpSeq, soundSequence: a.sounds.seq, previewing: a.sounds.previewing,
 		playing: playing, systemSoundsRead: a.sysRead,
 	}
 	if playing == "" && a.audioCache.valid && a.audioCache.key == key {
 		return a.audioCache.state
 	}
+	vpThreshold := a.prefs.Audio.Voiceprint.Threshold
+	if vpThreshold <= 0 {
+		vpThreshold = 0.55
+	}
 	state := buildSettingsAudioViewState(i18n.CurrentTranslator(), settingsAudioStateInput{
 		Audio: a.prefs.Audio, Devices: a.audio.devices, HelperReady: a.helperReady(),
 		DevicesRead: a.audio.read, DevicesLoading: a.audio.loading, DevicesError: a.audio.err,
+		Voiceprint: settingsVoiceprintViewState{
+			Enabled:     a.prefs.Audio.Voiceprint.Enabled,
+			SampleCount: a.voiceprintSampleCount(),
+			Threshold:   vpThreshold,
+			Busy:        a.vpBusy,
+			Status:      a.vpStatus,
+			Error:       a.vpError,
+		},
 		Sounds: a.soundsSettingsModel(playing, remaining),
 	})
 	if playing == "" {

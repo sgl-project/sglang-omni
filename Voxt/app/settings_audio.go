@@ -19,8 +19,9 @@ import (
 )
 
 type settingsAudioLocalUI struct {
-	muteOutput bool
-	orderOpen  bool // Order of preference shows its list
+	muteOutput        bool
+	voiceprintEnabled bool
+	orderOpen         bool // Order of preference shows its list
 }
 
 func audioSettings(c *ui.Context, state settingsAudioViewState, actions settingsAudioActions, local *settingsAudioLocalUI) {
@@ -66,7 +67,63 @@ func audioSettings(c *ui.Context, state settingsAudioViewState, actions settings
 			}
 		})
 	})
+	settingGroup(c, i18n.T("Voiceprint"), func() { voiceprintSettings(c, state, actions, local) })
 	settingGroup(c, i18n.T("Sounds"), func() { soundsRow(c, state.Sounds, actions) })
+}
+
+func voiceprintSettings(c *ui.Context, state settingsAudioViewState, actions settingsAudioActions, local *settingsAudioLocalUI) {
+	t := c.Theme()
+	vp := state.Voiceprint
+	local.voiceprintEnabled = vp.Enabled
+	title := i18n.T("Only recognize my voice")
+	settingRowTip(c, "audio-vp-enable", title, i18n.T("Verify recordings locally with 3D-Speaker CAM++ and discard speech that does not match your enrolled voiceprint."), func() {
+		if toggle(c.Key("audio-vp-switch"), &local.voiceprintEnabled).Label(title).Disabled(vp.Busy || vp.SampleCount == 0).Changed() {
+			actions.setVoiceprintEnabled(local.voiceprintEnabled)
+		}
+	})
+	statusText := i18n.T("Not enrolled")
+	if vp.SampleCount > 0 {
+		statusText = i18n.N(vp.SampleCount, "Enrolled (%d sample)", "Enrolled (%d samples)", vp.SampleCount)
+	}
+	if vp.Status != "" {
+		statusText = vp.Status
+	}
+	if vp.Error != "" {
+		statusText = vp.Error
+	}
+	settingRowNoteTip(c, "audio-vp-enroll", i18n.T("Owner voiceprint"), i18n.T("Record 2-3 short samples of your normal speaking voice. Stored locally on this Mac only."), statusText, func() {
+		ui.Row(c).Gap(px(t, sp2)).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c.Key("audio-vp-record"), i18n.T("Record sample")).Disabled(vp.Busy || !state.HelperReady).Clicked() {
+				actions.enrollVoiceprintSample()
+			}
+			if ui.Button(c.Key("audio-vp-test"), i18n.T("Test")).Disabled(vp.Busy || !state.HelperReady || vp.SampleCount == 0).Clicked() {
+				actions.testVoiceprint()
+			}
+			if vp.SampleCount > 0 {
+				if ui.Button(c.Key("audio-vp-clear"), i18n.T("Reset")).Disabled(vp.Busy).Clicked() {
+					actions.clearVoiceprint()
+				}
+			}
+		})
+	})
+	sensTitle := i18n.T("Match sensitivity")
+	settingRowTip(c, "audio-vp-threshold", sensTitle, i18n.T("Higher threshold rejects other speakers more strictly."), func() {
+		levels := []float64{0.45, 0.55, 0.65}
+		labels := []string{i18n.T("Relaxed (0.45)"), i18n.T("Balanced (0.55)"), i18n.T("Strict (0.65)")}
+		best := 1
+		for i, v := range levels {
+			if vp.Threshold >= v-0.05 && vp.Threshold <= v+0.05 {
+				best = i
+				break
+			}
+		}
+		selected := labels[best]
+		if ui.Select(c.Key("audio-vp-sens-select"), &selected, labels).Label(sensTitle).Width(px(t, 160)).Changed() {
+			if idx := slices.Index(labels, selected); idx >= 0 {
+				actions.setVoiceprintThreshold(levels[idx])
+			}
+		}
+	})
 }
 
 // microphoneRow picks the microphone to try first; the system's own empties the list.

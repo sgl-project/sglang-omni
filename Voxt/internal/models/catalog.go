@@ -75,6 +75,8 @@ const (
 	ASRNemotron     = "asr.nemotron"
 	ASRMoss         = "asr.moss"
 	ASRXASR         = "asr.xasr"
+	// 3D-Speaker CAM++ speaker verification model for personal voiceprint gating.
+	AuxVoiceprintCAMPP = "aux.voiceprint-campplus"
 	// The Whisper tokenizers, from OpenAI's repos (the MLX conversions
 	// have none).
 	AuxWhisperLarge = "aux.whisper-large-v3"
@@ -356,6 +358,13 @@ var catalog = []Model{
 			{"encoder_v2_fast.int8.onnx", 159473415, "47aba386d125cf2e6c82c629ea8e7efca5a6e14cad0390b61c19bbf5577d41c8", true},
 			{"joiner-epoch-99-avg-1.int8.onnx", 2581422, "aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3", true},
 			{"tokens.txt", 58806, "b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c", false},
+		},
+	},
+	{
+		ID: AuxVoiceprintCAMPP, Name: "3D-Speaker CAM++ (Voiceprint)", Kind: Aux, Runtime: Omni, Family: "voiceprint-campplus",
+		Repo: "csukuangfj/speaker-embedding-models", Revision: "0743f301363dec56491a490f6d6cbc9d67f9a3bf",
+		Files: []File{
+			{"3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx", 28281164, "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2", true},
 		},
 	},
 	{

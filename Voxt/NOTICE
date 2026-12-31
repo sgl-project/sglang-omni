@@ -302,4 +302,13 @@ The pure-CPU speech runtime (cpu-asr/)
   https://github.com/Gilgamesh-J/X-ASR (Apache License 2.0) and fused offline
   with Voxt/cpu-asr/tools/fuse_xasr_encoder.py.
 
+  bin/voiceprint_encoder is built alongside bin/cpu_asr_server from
+  Voxt/cpu-asr (Apache License 2.0) using sherpa-onnx v2.0.4 and ONNX Runtime.
+  Optional local owner voiceprint model: 3D-Speaker CAM++
+  (3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx), downloaded
+  from https://huggingface.co/csukuangfj/speaker-embedding-models (commit
+  0743f301363dec56491a490f6d6cbc9d67f9a3bf), derived from Alibaba 3D-Speaker
+  (https://github.com/modelscope/3D-Speaker), Apache License 2.0
+  (LICENSES/Apache-2.0.txt).
+
 The weights are downloaded separately, not included in the app bundle.

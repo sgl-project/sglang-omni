@@ -147,6 +147,15 @@ type Audio struct {
 	// it in minutes; the overlay warns as either limit nears (#3840).
 	UploadMB   int `json:"uploadMB,omitempty"`
 	MaxSeconds int `json:"maxSeconds,omitempty"`
+	// Voiceprint enables local owner speaker verification (3D-Speaker CAM++)
+	// so only the enrolled owner's voice is transcribed and delivered.
+	Voiceprint Voiceprint `json:"voiceprint,omitzero"`
+}
+
+// Voiceprint controls local owner voiceprint matching before recognition/delivery.
+type Voiceprint struct {
+	Enabled   bool    `json:"enabled,omitempty"`
+	Threshold float64 `json:"threshold,omitempty"`
 }
 
 // MuteOn reports whether recordings mute the system's output: the user's

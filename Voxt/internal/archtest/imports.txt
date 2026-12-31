@@ -157,3 +157,5 @@ transfer settings
 transfer snippet
 transfer store
 transfer store/sqlitestore
+voiceprint store
+voiceprint vad

@@ -94,6 +94,7 @@ type app struct {
 	onboardingState
 	scPromptState
 	audioState
+	voiceprintState
 	soundsState
 	muteState
 	updateState
@@ -123,6 +124,7 @@ func newApp(lib *library, h *helperHost) *app {
 	a.openModels()          // models_controller.go
 	a.openAppEnhancement()  // appenhance.go
 	a.openAudio()           // settings_audio.go
+	a.openVoiceprint()      // voiceprint_controller.go
 	a.openHistorySettings() // history_settings_ops.go: the recordings folder, the clean-up
 	a.openDictionary()      // dictionary_suggest.go: the suggestions, for the sidebar's count
 	a.openTasks()           // tasks_store.go: the tasks of earlier runs
@@ -169,6 +171,7 @@ func (a *app) quit() {
 	a.stopTransferWatch()
 	a.closeHistoryAccess() // history_access.go: the socket goes first
 	a.setVoiceMatching(false)
+	a.closeVoiceprint()
 	a.closeTranscribeSocket()
 	a.closeDictionarySocket()
 	if a.stopLearning != nil {

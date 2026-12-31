@@ -121,6 +121,9 @@ func sessionFixtureScenarios() []sessionFixtureScenario {
 		sessionProblemFixture("session-problem-too-short", session.ProblemTooShort, func(snapshot *session.Snapshot) {
 			snapshot.State = session.Cancelled
 		}),
+		sessionProblemFixture("session-problem-voiceprint-rejected", session.ProblemVoiceprintRejected, func(snapshot *session.Snapshot) {
+			snapshot.State = session.Cancelled
+		}),
 		sessionProblemFixture("session-problem-no-llm", session.ProblemNoLLM, nil),
 		sessionProblemFixture("session-problem-empty", session.ProblemEmpty, func(snapshot *session.Snapshot) {
 			snapshot.Kind, snapshot.Card = store.KindTranslate, true

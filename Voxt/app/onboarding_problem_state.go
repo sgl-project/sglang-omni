@@ -78,7 +78,7 @@ func onboardingSessionProblemNotice(translator *i18n.Translator, problem *sessio
 		_, notice.more = onboardingModelErrorText(translator, problem.Err)
 		notice.text = onboardingDegradedLLMText(translator, problem)
 		notice.action = llmAction(problem.Err, actionNone)
-	case session.ProblemNoSpeech, session.ProblemMicMuted, session.ProblemNoWords:
+	case session.ProblemNoSpeech, session.ProblemMicMuted, session.ProblemNoWords, session.ProblemVoiceprintRejected:
 		notice.text, _, notice.action = sessionProblemTextFor(translator, problem)
 	case session.ProblemUnsupported:
 		notice.text = translator.T("This feature is not available.")

@@ -186,6 +186,8 @@ Paths are JSON paths in the document; "Default" is a fresh install's value. Type
 | `audio.clean.off` | bool | `false` | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `audio.uploadMB` | integer | `0` | MB per upload to a speech service. Voxt splits longer recordings into pieces of at most this size. At 0 it uses the service's limit (25 MB for OpenAI, 100 MB for Doubao, 10 minutes for Muse Voice). | In this file only: Settings → How it works lists it once changed, and puts it back |
 | `audio.maxSeconds` | integer | `0` | seconds; 0 = no limit | Longest recording |
+| `audio.voiceprint.enabled` | bool | `false` | `true` verifies recordings against your enrolled local voiceprint (3D-Speaker CAM++) and discards non-matching speakers | Voiceprint → Only recognize my voice |
+| `audio.voiceprint.threshold` | number | `0` (= 0.55) | 0.30–0.90 cosine similarity threshold (`0` uses 0.55) | Voiceprint → Match sensitivity |
 
 **Silence detection and sound clean-up, for troubleshooting only.** These fields have no UI and are absent from a fresh install's document. Leave them absent: Voxt then uses the effective default in the table. It also uses the effective default for `0` or a value outside the range; a few values are capped instead, as noted.
 

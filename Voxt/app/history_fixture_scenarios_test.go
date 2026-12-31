@@ -246,6 +246,7 @@ func historyFixtureProblemCodes() []string {
 		session.ProblemHelper, session.ProblemASR, session.ProblemLLM, session.ProblemNoSpeech,
 		session.ProblemTooShort, session.ProblemNoLLM, session.ProblemEmpty, session.ProblemTruncated,
 		session.ProblemUnsupported, session.ProblemInternal, session.ProblemNoWords, session.ProblemMicMuted,
+		session.ProblemVoiceprintRejected,
 	}
 }
 
@@ -258,10 +259,10 @@ func historyFixtureProblemInput(code string) historyViewStateInput {
 	if problem.HeardNothing() || code == session.ProblemTruncated || problem.Degraded {
 		entry.Status, entry.Delivery = store.StatusDone, "card"
 	}
-	if code == session.ProblemTooShort {
+	if code == session.ProblemTooShort || code == session.ProblemVoiceprintRejected {
 		entry.Status = store.StatusCancelled
 	}
-	if problem.HeardNothing() || code == session.ProblemTooShort {
+	if problem.HeardNothing() || code == session.ProblemTooShort || code == session.ProblemVoiceprintRejected {
 		entry.RawText, entry.SourceText, entry.PromptText = "", "", ""
 	}
 	input := historyFixturePageInput()

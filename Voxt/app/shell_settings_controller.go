@@ -209,6 +209,7 @@ func (a *app) loadSettingsForm() {
 	f.keepHistory, f.keepAudio, f.logText = s.Privacy.KeepHistory, s.Privacy.KeepAudio, s.Privacy.LogText
 	a.histAccessUI.historyAccess = s.Privacy.HistoryAccess
 	f.muteOutput = s.Audio.MuteOn()
+	f.voiceprintEnabled = s.Audio.Voiceprint.Enabled
 	a.loadOverlayForm() // settings_overlay_controller.go
 }
 
