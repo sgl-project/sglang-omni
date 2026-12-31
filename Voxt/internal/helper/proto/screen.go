@@ -28,10 +28,11 @@ const ScreenMaxSide = 1600
 // ---- clipboard.image ----
 
 // ClipboardImageParams asks for the picture on the clipboard for a
-// composer paste. Opening Rewrite never calls it. No permission.
+// Rewrite card, when the app cannot read it itself. No permission.
 type ClipboardImageParams struct {
 	// MaxSide bounds the picture's longer side in pixels
-	// (ScreenMaxSide when 0, at most ScreenMaxSide).
+	// (ScreenMaxSide when 0). The answer is smaller if it would not fit in
+	// a line (MaxLine).
 	MaxSide int `json:"maxSide,omitempty"`
 }
 
@@ -39,6 +40,5 @@ type ClipboardImageParams struct {
 // holds none: no image, text (a copied spreadsheet range or styled text
 // brings a picture of itself), or a copied file that is not an image.
 type ClipboardImageResult struct {
-	JPEG     []byte `json:"jpeg,omitempty"` // base64 on the wire
-	TooLarge bool   `json:"tooLarge,omitempty"`
+	JPEG []byte `json:"jpeg,omitempty"` // base64 on the wire
 }

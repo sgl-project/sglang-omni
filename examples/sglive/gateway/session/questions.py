@@ -153,7 +153,7 @@ class Questions:
             {
                 "type": "assistant_message",
                 "kind": "question",
-                "text": why + paused_task_instruction(self.chinese),
+                "text": why + paused_task_instruction(self.speaks_chinese()),
                 "id": self.question_id,
                 "resume": True,
             }

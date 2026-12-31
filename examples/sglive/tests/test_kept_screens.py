@@ -20,6 +20,8 @@ from gateway.executor import browser, model, prompts
 from gateway.executor.executor import Executor
 from gateway.executor.screen import ScreenSample
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
+from gateway.session.first_words import record_transcript
 from patching import patch_all
 from PIL import Image, ImageDraw
 
@@ -191,6 +193,19 @@ def test_each_request_is_the_last_one_and_more(monkeypatch) -> None:
     assert "Compare both records" not in json.dumps(last[2:])
     assert "Window 0" not in json.dumps(last) and "Window 2" in json.dumps(last[-1])
     assert not play.runner.turns
+
+
+def test_current_speech_is_visible_but_not_saved_with_a_screen(monkeypatch) -> None:
+    speech = '\nNew speech:\n"Use Saturday instead."'
+    monkeypatch.setattr(Executor, "speech_context", speech)
+    play = Play(
+        monkeypatch,
+        ["click 100 100 First", "done Both match."],
+        lambda inputs, looks: picture(inputs * 60),
+    ).start()
+    assert len(play.bodies) == 2
+    assert all(text.endswith(speech) for text in play.newest_texts())
+    assert "Use Saturday instead." not in json.dumps(play.bodies[1]["messages"][:-1])
 
 
 def test_a_kept_reply_says_which_control_its_number_meant(monkeypatch) -> None:
@@ -635,3 +650,30 @@ def test_words_of_the_user_end_a_wait(monkeypatch) -> None:
     play.page.draw = speak
     play.start()
     assert play.runner.quiet_waits == 0 and play.page.looks < 15
+
+
+def test_a_correction_but_not_side_talk_ends_a_long_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A correction on a still screen used to wait out the full ten seconds."""
+    clock = SleepTime(monkeypatch)
+    speech = TaskSpeech()
+    screen = picture(90)
+
+    def speak(inputs: int, looks: int) -> bytes:
+        if looks == 2:
+            record_transcript(speech, "它怎么又点错了")
+        elif looks == 10:
+            record_transcript(speech, "改一下，只点赞前两条，第三条不要点。")
+        else:
+            pass
+        return screen
+
+    play = Play(monkeypatch, [], speak)
+    runner = Executor("", play.model, Tabs([play.page]), AsyncMock(), AsyncMock())
+    runner.seen, runner.quiet_waits = ScreenSample(screen), 2
+    runner.may_act.speech = speech
+    runner.may_act.set()
+    asyncio.run(runner.wait_still())
+    assert clock.now_s == 10 * browser.WATCH_POLL_S
+    assert runner.quiet_waits == 0

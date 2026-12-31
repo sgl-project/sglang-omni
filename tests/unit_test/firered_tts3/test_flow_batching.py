@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_LENGTH, FINISH_MATCHED_TOKEN
+from sglang.srt.managers.req_types import FINISH_LENGTH, FINISH_MATCHED_TOKEN
 
 from sglang_omni.models.firered_tts3.request_builders import CONTROL_TOKEN_ID
 from sglang_omni.scheduling.types import SchedulerRequest

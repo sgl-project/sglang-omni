@@ -58,11 +58,14 @@ from gateway.desktop.window_list import describe_windows
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
+    LOSSES,
     PLAN,
     contextual_risk,
     is_checkout,
+    is_generic,
     is_harmless_button,
     one_word,
+    opens_only,
     presses_enter,
     presses_focused,
     risky_control,
@@ -121,6 +124,11 @@ UNSEEN_PASTE_GRACE_S = 2
 TYPING_TARGET_S = 10
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
+COMMIT_BUTTON = re.compile(
+    r"approve|allow|accept|authorize|confirm|apply|grant|merge|overwrite|discard|clear|unsubscribe|reset|install|save|share|upload|deploy|commit|destroy|"
+    r"批准|同意|接受|授[权權]|允[许許]|保存|覆[盖蓋]|合并|合併|取消|安装|安裝|上[传傳]|分享|部署|[销銷][毁毀]",
+    re.IGNORECASE,
+)
 CHROMIUM_PREFIXES = (
     "com.google.chrome",
     "com.microsoft.edgemac",
@@ -1184,6 +1192,29 @@ class DesktopPage:
             pass
         is_caret = not activates and ax.attribute(element, "AXRole") in ax.TEXT_ROLES
         return not is_caret and ax.is_in_dialog(element)
+
+    @staticmethod
+    def is_named_choice(element: AX.AXUIElementRef, name: str) -> bool:
+        """A plain native choice with no conflicting label, dialog or web form."""
+        if (
+            not re.fullmatch(r"\w+", name)
+            or is_generic(name)
+            or LOSSES.search(name)
+            or not opens_only(name, name)
+            or COMMIT_BUTTON.search(name)
+            or ax.role_of(element) != "AXButton"
+            or ax.is_in_dialog(element)
+            or any(True for _ in ax.web_pages(element))
+        ):
+            return False
+        else:
+            title, description, help_text = ax.attributes(
+                element, ("AXTitle", "AXDescription", "AXHelp")
+            )
+            return bool(
+                title == name
+                and all(not text or text == name for text in (description, help_text))
+            )
 
     @staticmethod
     def presses_checkout(

@@ -18,7 +18,10 @@ from sglang_omni.models.minicpm_o.components.token2wav.flow_graph_shapes import 
     SEEDTTS_EN_DENSE_PACKED_DIT_CUDA_GRAPH_SHAPES,
     build_default_flow_cuda_graph_shapes,
 )
-from sglang_omni.models.minicpm_o.native_config import MiniCPMODuplexPipelineConfig
+from sglang_omni.models.minicpm_o.native_config import (
+    MiniCPMODuplexPipelineConfig,
+    resolve_thread_defaults,
+)
 
 PKG = "sglang_omni.models.minicpm_o"
 THINKER_STAGE = "thinker"
@@ -276,6 +279,12 @@ class MiniCPMOPipelineConfig(PipelineConfig):
     # placeholders from the encoder's token count.
     downsample_mode: Literal["16x", "4x"] = "16x"
     stages: list[StageConfig] = Field(default_factory=text_stages)
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **resolve_thread_defaults(self, stage_name),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     def stage_factory_kwargs(self, stage_name: str) -> dict[str, object]:
         kwargs = dict(super().stage_factory_kwargs(stage_name))

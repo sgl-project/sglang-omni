@@ -20,6 +20,22 @@ from patching import patched
 from playwright.async_api import Error, Page, async_playwright
 
 
+def test_done_keeps_the_answer_separate_from_the_status() -> None:
+    trial = Trial(asyncio.Event())
+    done = {"type": "done", "status": "completed"}
+    trial.observe({**done, "answer": "Only Item 5 is checked."})
+    trial.observe(done)
+    asyncio.run(trial.http.aclose())
+
+    events = report(trial.events, 0)["events"]
+    assert [(kind, detail) for _, kind, detail in events] == [
+        ("done", "completed"),
+        ("done_answer", "Only Item 5 is checked."),
+        ("done", "completed"),
+    ]
+    assert events[0][0] == events[1][0]
+
+
 def test_an_in_flight_click_changes_the_page_without_an_action_reply() -> None:
     events = [
         Event(10, "change", "1"),
@@ -294,7 +310,7 @@ def test_a_cancelled_click_can_still_check_the_box(
             yield "click 355 82 Item 1"
         else:
             await recognizing.wait()
-            yield "click 355 167 Item 2"
+            yield "click 355 422 Item 5"
 
     monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
     monkeypatch.setattr(
@@ -321,6 +337,7 @@ def test_a_cancelled_click_can_still_check_the_box(
                 kinds = [kind for _, kind, _ in result["events"]]
                 assert result["checked_at_onset"] == 1
                 assert result["checked_at_end"] == 2
+                assert result["checked_items_at_end"] == [1, 5]
                 assert kinds.count("execute") == kinds.count("change") == 2
                 assert kinds.count("action") == 1
                 assert result["stop_to_stopped_ms"] is not None

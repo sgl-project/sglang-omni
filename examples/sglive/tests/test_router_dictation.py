@@ -88,6 +88,11 @@ def dictation(text: str, skip: str) -> dict:
         ("Please type information here.", "Please type in", "information here."),
         ("Write download instructions.", "write down", "download instructions."),
         ("帮我记个事，明天交房租", "帮我记个事", "明天交房租"),
+        # A recognizer that writes Traditional characters, and a model that copies the words in either script.
+        ("輸入明天見", "輸入", "明天見"),
+        ("幫我寫下明天交報告", "幫我寫下", "明天交報告"),
+        ("請記一下，下午三點出發", "請記一下", "下午三點出發"),
+        ("麻煩記一下明天交報告", "麻烦记一下", "明天交報告"),
     ],
 )
 def test_leaves_out_the_instruction_words(text, skip, typed):
@@ -109,6 +114,11 @@ def test_leaves_out_the_instruction_words(text, skip, typed):
         ("输入框里的字太小了。", "输入"),
         ("输入法切换到了英文。", "输入法"),
         ("帮我输入法换成中文", "帮我输入"),
+        ("記得保存小票。", "記得"),
+        ("輸入法切換到了英文。", "輸入法"),
+        ("輸入框裡的字太小了。", "輸入"),
+        ("記錄顯示昨天有雨", "記錄"),
+        ("給我輸入法換成中文", "給我輸入"),
         ("TypeScript is useful.", "type"),
         ("Type hello", "Ty"),
     ],
@@ -413,6 +423,7 @@ def test_an_ignore_written_as_text_starts_no_task(content: str, action: str) -> 
         (TYPED + ['User: "换行"', "  you: press_key Enter Text editor"] * 2, True),
         (TYPED + ['User: "换行"', "  you: press_key Enter + Add item"], True),
         (TYPED + ['User: "帮我换一行"', "  you: press_key Enter"], True),
+        (TYPED + ['User: "換行"', "  you: press_key Enter"], True),
         (TYPED + ['User: "Go to the next line."', "  you: press_key Enter"], True),
         (TYPED + ['User: "Please start a new line."', "  you: press_key Enter"], True),
         (TYPED + ['User: "New  line."', "  you: press_key Enter"], True),

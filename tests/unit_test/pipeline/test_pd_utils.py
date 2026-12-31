@@ -9,8 +9,9 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import CaptureHiddenMode, Req
+from sglang.srt.managers.req import Req
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
+from sglang.srt.model_executor.forward_mode import CaptureHiddenMode
 from sglang.srt.sampling.sampling_params import SamplingParams
 
 from sglang_omni.proto import (
@@ -161,7 +162,7 @@ def test_continuation_round_trip_rebuilds_prebuilt_request() -> None:
     continuation = DecodeContinuation.decode(make_continuation().encode())
     req_to_token_pool = ReqToTokenPool(
         size=4,
-        max_context_len=32,
+        row_width=32,
         device="cpu",
         enable_memory_saver=False,
     )

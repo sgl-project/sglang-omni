@@ -43,6 +43,16 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
 
 
+def test_speech_in_steps_defaults_on_and_can_be_disabled(tmp_path: Path) -> None:
+    assert config.from_command_line([]).speech_in_steps
+    assert not config.from_command_line(["--no-speech-in-steps"]).speech_in_steps
+    file = tmp_path / "sglive.yaml"
+    file.write_text("speech_in_steps: false\n")
+    arguments = ["--config", str(file)]
+    assert not config.from_command_line(arguments).speech_in_steps
+    assert config.from_command_line([*arguments, "--speech-in-steps"]).speech_in_steps
+
+
 def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         config.from_command_line(["--client-screen", "--executor-style", "tools"])
@@ -208,7 +218,7 @@ def test_the_entry_point_sets_the_arguments_before_they_are_read() -> None:
         (["--cdp-port", "65536"], "cdp_port"),
         (["--max-steps", "0"], "max_steps"),
         (["--max-steps", "-2"], "max_steps"),
-        (["--max-steps", "101"], "max_steps"),
+        (["--max-steps", "301"], "max_steps"),
         (["--vad-rms", "0"], "vad_rms"),
         (["--vad-rms", "-10"], "vad_rms"),
         (["--vad-rms", "nan"], "vad_rms"),
@@ -239,9 +249,11 @@ def test_invalid_numeric_arguments_are_rejected(
         ("cdp_port: true", "cdp_port"),
         ("cdp_port: on", "cdp_port"),
         ("max_steps: 0", "max_steps"),
-        ("max_steps: 101", "max_steps"),
+        ("max_steps: 301", "max_steps"),
         ("max_steps: true", "max_steps"),
         ("max_steps: yes", "max_steps"),
+        ("executor_screens: on", "executor_screens"),
+        ("executor_screens: off", "executor_screens"),
         ("vad_rms: 0", "vad_rms"),
         ("vad_rms: .nan", "vad_rms"),
         ("vad_rms: .inf", "vad_rms"),
@@ -272,18 +284,21 @@ def test_numeric_boundary_values_are_accepted(tmp_path: Path) -> None:
     ephemeral = config.from_command_line(["--port", "0"])
     assert ephemeral.port == 0
     file = tmp_path / "ephemeral.yaml"
-    file.write_text("port: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n")
+    file.write_text(
+        "port: 0\nexecutor_screens: 0\nreply_seconds: 1\ntts_barge_in_min_seconds: 0\n"
+    )
     loaded = config.from_command_line(["--config", str(file)])
     assert loaded.port == 0
+    assert loaded.executor_screens == 0
     assert (loaded.reply_seconds, loaded.tts_barge_in_min_seconds) == (1, 0)
     low = config.from_command_line(
         ["--port", "1", "--cdp-port", "65535", "--max-steps", "1", "--vad-rms", "0.5"]
     )
     assert (low.port, low.cdp_port, low.max_steps, low.vad_rms) == (1, 65535, 1, 0.5)
     high = config.from_command_line(
-        ["--port", "65535", "--cdp-port", "1", "--max-steps", "100"]
+        ["--port", "65535", "--cdp-port", "1", "--max-steps", "300"]
     )
-    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 100)
+    assert (high.port, high.cdp_port, high.max_steps) == (65535, 1, 300)
 
 
 @pytest.mark.parametrize(
