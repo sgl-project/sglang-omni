@@ -79,3 +79,14 @@ def test_marked_stereo_stream_resamples_both_channels() -> None:
     frames = np.frombuffer(body, dtype=np.int16).reshape(-1, 2)
     assert stream.channels == 2 and stream.sample_rate == 16000
     assert abs(frames.shape[0] - sum(p.shape[-1] for p in pieces) // 2) <= 32
+
+
+def test_pcm_downmix_preserves_short_stereo_tail_length() -> None:
+    pieces = [
+        np.array([[0.75, 0.25], [-0.25, 0.25]], dtype=np.float32),
+        np.array([[0.5], [-0.5]], dtype=np.float32),
+    ]
+    stream = SpeechAudioStream(output_sample_rate=None, speed=1.0)
+    body = stream_bytes(stream, pieces, keep=True)
+    assert body == encode_wav(np.concatenate(pieces, axis=1).mean(axis=0), 32000)[44:]
+    assert stream.emitted_samples == 3

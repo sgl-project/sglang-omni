@@ -80,14 +80,14 @@ class SpeechAudioStream:
         assert not self.is_finished
         source_sample_rate = chunk.sample_rate or DEFAULT_SAMPLE_RATE
         assert source_sample_rate > 0
+        marked_stereo = (
+            chunk.keep_audio_channels
+            and np.ndim(chunk.audio_data) == 2
+            and np.shape(chunk.audio_data)[0] == 2
+        )
         if self.source_sample_rate is None:
             self.source_sample_rate = source_sample_rate
-            if (
-                self.allow_native_channels
-                and chunk.keep_audio_channels
-                and np.ndim(chunk.audio_data) == 2
-                and np.shape(chunk.audio_data)[0] == 2
-            ):
+            if self.allow_native_channels and marked_stereo:
                 self.channels = 2
             else:
                 pass
@@ -126,7 +126,7 @@ class SpeechAudioStream:
             chunk.audio_data,
             emitted_samples=self.emitted_samples,
             is_terminal=chunk.finish_reason is not None,
-            keep_channels=self.channels > 1,
+            keep_channels=self.channels > 1 or marked_stereo,
         )
         if audio is None:
             return None
@@ -134,6 +134,8 @@ class SpeechAudioStream:
             pass
         if self.channels > 1:
             return self.encode_channels(audio, source_sample_rate)
+        elif marked_stereo:
+            audio = audio.mean(axis=0)
         else:
             pass
         if self.speed != 1.0:
