@@ -42,14 +42,15 @@ var themeOrder = []string{settings.ThemeSystem, settings.ThemeLight, settings.Th
 // The four presets fit the segmented control at the minimum window width.
 // Include a saved intermediate step without hiding the 100% reset. The
 // menu and the keyboard use all of ScaleSteps.
-func scalePresets(scale float64) ([]float64, []string) {
+func scalePresets(scale float64) (int, []float64, []string) {
 	values := []float64{0.9, 1, 1.1, 1.25}
 	labels := []string{"90%", "100%", "110%", "125%"}
-	if i, found := slices.BinarySearch(values, scale); !found {
+	i, found := slices.BinarySearch(values, scale)
+	if !found {
 		values = slices.Insert(values, i, scale)
 		labels = slices.Insert(labels, i, fmt.Sprintf("%.0f%%", scale*100))
 	}
-	return values, labels
+	return i, values, labels
 }
 
 type settingsAppearanceFeatureViewState struct {
@@ -93,12 +94,12 @@ func buildSettingsAppearanceViewState(translator *i18n.Translator, appearance se
 			})
 		}
 	}
-	values, labels := scalePresets(appearance.Scale)
+	scale, values, labels := scalePresets(appearance.Scale)
 	return settingsAppearanceViewState{
 		Theme:        max(0, slices.Index(themeOrder, appearance.Theme)),
 		ThemeOptions: []string{translator.T("Automatic"), translator.T("Light"), translator.T("Dark"), translator.T("Pure black"), translator.T("Translucent")},
 		ThemeValues:  slices.Clone(themeOrder),
-		Scale:        slices.Index(values, appearance.Scale), ScaleOptions: labels,
+		Scale:        scale, ScaleOptions: labels,
 		ScaleValues: values, ScaleSteps: slices.Clone(settings.Scales),
 		Font:         max(0, slices.Index(settings.FontPresets, appearance.Font)),
 		FontOptions:  []string{translator.T("Sans"), translator.T("Serif"), translator.T("Mono")},

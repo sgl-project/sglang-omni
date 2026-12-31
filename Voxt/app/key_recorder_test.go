@@ -79,7 +79,7 @@ func TestInterfaceSizeBindings(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Hotkeys = nil })
 	check(defaults...)
 	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
-	for _, bad := range []string{"U", "Fn+Control+U", "Control+F13", keys(ui.Cmd, ui.KeyK), minus} {
+	for _, bad := range []string{"U", "Fn+Control+U", "Control+F13", keys(ui.Cmd, ui.KeyK), keys(ui.Cmd|ui.Shift, ui.KeyL), keys(ui.Cmd|ui.Shift, ui.KeyZ), minus} {
 		a.pressKeys(bad, true)
 		if a.keyRec.Refused == "" {
 			t.Fatalf("accepted %q", bad)

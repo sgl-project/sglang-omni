@@ -292,7 +292,7 @@ func (a *app) resetLook() {
 	a.paletteRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
 	a.paletteSavePending = false
-	a.updateSettings(lookResetUpdate(d, revision, &a.historyWidthRevision))
+	a.resetWithScale(lookResetUpdate(d, revision, &a.historyWidthRevision))
 	a.navUI.sideW = 0
 	a.histUI.panelWidth = 0
 	a.toast(i18n.T("The look is back to its defaults"))
@@ -323,7 +323,7 @@ func (a *app) resetSettings() {
 	a.paletteRevision.Add(1)
 	revision := a.historyWidthRevision.Add(1)
 	a.paletteSavePending = false
-	a.updateSettings(settingsResetUpdate(revision, &a.historyWidthRevision))
+	a.resetWithScale(settingsResetUpdate(revision, &a.historyWidthRevision))
 	a.navUI.sideW = 0
 	a.histUI.panelWidth = 0
 	a.toast(i18n.T("Every setting is back to its default"))

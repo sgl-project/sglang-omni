@@ -68,6 +68,7 @@ type shellState struct {
 	// The palette's saves (settings_appearance_controller.go).
 	paletteRevision    atomic.Uint64
 	paletteSavePending bool
+	scaleReset         atomic.Uint64
 	// historyWidthRevision invalidates a detail-width save still in
 	// flight when the look or every setting is reset.
 	historyWidthRevision atomic.Uint64

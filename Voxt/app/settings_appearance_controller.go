@@ -20,8 +20,28 @@ func (a *app) setInterfaceScale(scale float64) {
 	if a.prefs.Appearance.Scale == scale {
 		return
 	}
-	// Apply each press immediately, but save in order even when keys repeat.
-	save := a.savingSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
+	a.updateSettingsWithScale(func(current *settings.Settings) { current.Appearance.Scale = scale })
+}
+
+// A reset starts a new save queue. Waiting for old key presses could let the
+// reset overwrite an unrelated setting changed just after it.
+func (a *app) resetWithScale(change func(*settings.Settings)) {
+	a.scaleReset.Add(1)
+	a.scaleSave = nil
+	a.updateSettingsWithScale(change)
+}
+
+func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
+	reset := a.scaleReset.Load()
+	save := a.savingSettings(func(s *settings.Settings) {
+		scale := s.Appearance.Scale
+		change(s)
+		if a.scaleReset.Load() != reset {
+			s.Appearance.Scale = scale
+		}
+	})
+	// Choosing a preset can remove the previous intermediate step and shift the index.
+	a.scale, _, _ = scalePresets(a.prefs.Appearance.Scale)
 	before, done := a.scaleSave, make(chan struct{})
 	a.scaleSave = done
 	a.async(func() {
@@ -37,6 +57,7 @@ func (a *app) setInterfaceScale(scale float64) {
 			// A failed save posts an error but no settings change.
 			if saved := a.settings.Get().Appearance.Scale; saved != a.prefs.Appearance.Scale {
 				a.prefs.Appearance.Scale = saved
+				a.scale, _, _ = scalePresets(saved)
 				a.settingsRevision++
 				a.overlayStyleChanged()
 			}

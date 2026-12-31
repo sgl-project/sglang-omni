@@ -244,6 +244,35 @@ func TestInterfaceSizeSteps(t *testing.T) {
 	a.settings = store
 }
 
+func TestInterfaceSizePicker(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	a.setInterfaceScale(1.05)
+	var queued []func()
+	a.postQueue = func(fn func()) { queued = append(queued, fn) }
+	selectSize := func(scale float64) {
+		t.Helper()
+		// The segmented control writes its index before invoking the action.
+		a.scale = slices.Index(a.appearanceSettingsModel().ScaleValues, scale)
+		a.setInterfaceScale(scale)
+	}
+	check := func(want float64) {
+		t.Helper()
+		model := a.appearanceSettingsModel()
+		if a.scale != model.Scale || model.ScaleValues[model.Scale] != want {
+			t.Errorf("picker index %d, want index %d for %g in %v", a.scale, model.Scale, want, model.ScaleValues)
+		}
+	}
+	selectSize(1.10)
+	check(1.10)
+	for _, fn := range queued {
+		fn()
+	}
+	a.postQueue = nil
+	a.settings = lostSave{a.settings, fmt.Errorf("disk full")}
+	selectSize(1.25)
+	check(1.10)
+}
+
 // Block before the store takes its write lock, so a later save could overtake it.
 type heldScaleSave struct {
 	settings.Service
@@ -278,6 +307,51 @@ func TestInterfaceSizeSaveOrder(t *testing.T) {
 			t.Errorf("both saves done: live %g, saved %g, want 1.10 for both", live, saved)
 		}
 	})
+}
+
+func TestInterfaceSizeResetOrder(t *testing.T) {
+	for _, reset := range []struct {
+		name string
+		fn   func(*app)
+	}{
+		{"resetLook", (*app).resetLook},
+		{"resetSettings", (*app).resetSettings},
+	} {
+		t.Run(reset.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := settings.NewMemory()
+				a := &app{}
+				a.prefs = store.Get()
+				hold := func(want float64, first func(), later ...func()) {
+					t.Helper()
+					release := make(chan struct{})
+					a.settings = heldScaleSave{store, release}
+					go first()
+					synctest.Wait()
+					a.settings = store
+					for _, edit := range later {
+						go edit()
+						synctest.Wait()
+					}
+					if got := a.prefs.Appearance.Scale; got != want {
+						t.Errorf("live size while blocked %g, want %g", got, want)
+					}
+					close(release)
+					synctest.Wait()
+					if live, saved := a.prefs.Appearance.Scale, store.Get().Appearance.Scale; live != want || saved != want {
+						t.Errorf("after release: live %g, saved %g, want %g", live, saved, want)
+					}
+				}
+				zoom := func() { a.setInterfaceScale(1.05) }
+				restore := func() { reset.fn(a) }
+				hold(1, zoom, restore, func() { a.setTheme(settings.ThemeDark) })
+				if got := store.Get().Appearance.Theme; got != settings.ThemeDark {
+					t.Errorf("a delayed reset replaced the newer theme with %q", got)
+				}
+				hold(1.05, restore, zoom)
+			})
+		})
+	}
 }
 
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {

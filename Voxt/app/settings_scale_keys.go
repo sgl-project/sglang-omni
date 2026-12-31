@@ -75,7 +75,8 @@ func reservedWindowKey(keys string) bool {
 	case "K", ",", "F", "[", "]", "Q", "W", "1", "2", "3", "4", "5":
 		return true
 	}
-	return keys == "Shift+"+mod+"L" || keys == "Shift+"+mod+"Z" ||
+	accelerator := windowAccelerator(keys)
+	return accelerator == "CmdOrCtrl+Shift+L" || accelerator == "CmdOrCtrl+Shift+Z" ||
 		keys == "Control+Command+F" || keys == "Option+Command+H"
 }
 
