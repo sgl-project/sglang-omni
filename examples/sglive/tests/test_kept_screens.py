@@ -193,6 +193,19 @@ def test_each_request_is_the_last_one_and_more(monkeypatch) -> None:
     assert not play.runner.turns
 
 
+def test_current_speech_is_visible_but_not_saved_with_a_screen(monkeypatch) -> None:
+    speech = '\nNew speech:\n"Use Saturday instead."'
+    monkeypatch.setattr(Executor, "speech_context", speech)
+    play = Play(
+        monkeypatch,
+        ["click 100 100 First", "done Both match."],
+        lambda inputs, looks: picture(inputs * 60),
+    ).start()
+    assert len(play.bodies) == 2
+    assert all(text.endswith(speech) for text in play.newest_texts())
+    assert "Use Saturday instead." not in json.dumps(play.bodies[1]["messages"][:-1])
+
+
 def test_a_kept_reply_says_which_control_its_number_meant(monkeypatch) -> None:
     async def elements(screen: Screen) -> list[dict]:
         names = ["Cancel", "Send"] if not screen.inputs else ["Undo", "Close"]

@@ -1491,7 +1491,7 @@ class ModelCalls:
         self.asked = Asked(text, len(history), len(self.clarifications))
         window = await self.tabs.describe_for_executor(self.coordinate_range)
         listed = f"Controls:\n{controls}" if controls else ""
-        return f"{text}{window}\n{listed}{self.hold_help}"
+        return f"{text}{window}\n{listed}{self.hold_help}{self.speech_context}"
 
     async def step_request(
         self, task: str, history: list[str], shot: bytes, *, controls=None
