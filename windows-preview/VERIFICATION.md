@@ -1,57 +1,64 @@
 # Windows verification for Voxt Preview 2.2.1-beta.20261231
 
-[Installer](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [SHA-256 file](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) · [Build commit](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b) · [Previous 725.3 tests](https://github.com/fcranzhou/sglang-omni/blob/cbf6c72702c987fe620513f3342031d966450b8c/windows-preview/VERIFICATION.md)
+[Installer](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe) · [SHA-256 file](https://github.com/sgl-project/sglang-omni/releases/download/voxt-win-v2.2.1-beta.20261231/voxt-win-v2.2.1-beta.20261231.exe.sha256) · [Build commit](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) · [Previous 725.3 tests](https://github.com/fcranzhou/sglang-omni/blob/cbf6c72702c987fe620513f3342031d966450b8c/windows-preview/VERIFICATION.md)
 
-The replacement was tested on one Windows x64 machine, build 26300. All 15 installation directories were disposable and separate from the installed user copy. The original [Git tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) remains at `cbf6c72702c987fe620513f3342031d966450b8c`. GitHub’s automatic source archives still contain that revision. Build the replacement from `aa7c4f829165d96059d89941dc3f1c07288c340b` using the [exact tag argument](BUILD.md#release-names).
+The release name and version have stayed the same. The SHA-256 below identifies the installer with the launch checkbox. The [public tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) still points to `cbf6c72702c987fe620513f3342031d966450b8c`. GitHub’s automatic source archives contain that older source. For this installer use `372402b07a821ad965c8594d68f1d812274831ce` and the [documented compression patch](BUILD.md#package-the-preview).
 
-## Installation and data checks
+## Installer with the launch option
 
-| Independent starting point | Visible wizard | Silent | Result |
-| --- | ---: | ---: | --- |
-| Clean installation | 1 | 3 | All four passed. No legacy backup appeared. |
-| 725.1 with five real generated files | 1 | 3 | All four upgraded directly. Each saved five originals. |
-| 725.1 with the five files and an unrelated test note | 0 | 1 | Code 21 preserved the entire installation, note and library. Removing only the test note let the upgrade complete. |
-| 725.2 | 0 | 3 | All three upgraded directly without backups. |
-| 725.3 | 0 | 3 | All three upgraded directly without backups. One also returned to the previous installer and upgraded again. |
+**This installer.** A clean install and direct upgrades from 725.1, 725.3 and the first beta passed on Windows x64. The visible sandbox hid the launch box and closed without starting Preview. The 725.1 upgrade saved all five generated files. A separate unknown file triggered code 21 and was left intact.
 
-The 13 silent cases passed a same-version reinstall. None made a duplicate backup. The release installer matched all 5,388 file hashes in every case. The receipt carried the new version and Preview ID. No staging directory remained. Loading Windows UI Automation with the bundled Python left only the empty package marker. The packaged gateway preflight passed.
+The new beta installed in a visible sandbox and in separate silent sandboxes. The visible wizard exited cleanly without starting a process or creating a user profile. All 5,388 installed files matched the manifest. Only the installed uninstaller differed from the previous beta. The app and helper matched byte for byte.
 
-Each upgrade began with a synthetic library exported and imported through the older application. Five files per installation matched byte for byte before the first reopen, including the saved export and the library kept before import. All 11 libraries reopened with the expected dictionary entry and dark theme. The additional rollback in one 725.3 case also preserved the synthetic files in both directions.
+- We installed from scratch and ran direct upgrades from 725.1, 725.3 and the previous beta. Each silent case included a reinstall. The synthetic word and dark theme survived two opens. Uninstall retained the data.
+- We checked 6,804 files in 725.1 and used its bundled interpreter to generate five legacy modules. With an extra unrelated file present, setup returned code 21 and left the files intact. After removing only that test file, the upgrade saved five originals in one backup. All five names and hashes matched. Reinstalling produced no duplicate backup. Uninstall left the backup intact. The four synthetic profile files matched byte for byte before first launch.
+- An early export attempt used the wrong extension. The app rejected it, then exported and imported the test library with the required `.voxtlibrary` extension. During the first 725.3 upgrade another test opened its own copy of Preview. We excluded that process check and repeated the upgrade from a new 725.3 installation on its own. The repeat passed without an automatic launch.
 
-Five installations of 725.1 generated their own modules by importing Windows UI Automation. All 25 original modules in their adjacent backups matched by name and SHA-256. No generated file was carried into the replacement app.
+A separate NSIS test wizard used the same finish page code with a marker program. The Chinese page showed the checked option and **Finish** recorded exactly one launch. Clearing it on the English page recorded none. The visible sandbox hid the option. Silent runs with and without `/SANDBOX` recorded no launches. The marker test used a disposable directory and made no changes to the installed app.
 
-## Visible Windows checks
+See the [live release notes](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231#verification-on-windows) for any subsequent download and installation results.
 
-Both wizards ran with a sandbox destination. The welcome, progress and completion pages all displayed `2.2.1-beta.20261231`. Settings > Diagnostics & About displayed `Voxt 2.2.1-beta.20261231` in both the clean and the upgraded app. The latter displayed the test term and dark theme when opened with a copy of the upgraded synthetic library. Both test windows exited normally.
+## Dictionary navigation
 
-The installer, app and uninstaller showed the full version in FileVersion and ProductVersion. Their fixed numeric fields were `2.2.1.0`. The helper carried the new internal version and has no separate Windows version resource.
+In four rounds on the earlier beta, all 22 independent attempts with the menu closed opened Dictionary on the first click. Thirteen used visible positions and nine targeted controls. In English and Simplified Chinese, clicking outside the open language chooser dismissed the menu. A second click at the same position then opened Dictionary. Home behaved the same way. The two follow-up clicks are excluded from the 22. We could not reproduce a Dictionary-specific defect, so this change adds coverage and leaves navigation behavior unchanged.
 
-Sandbox setup skips registration. A separate NSIS check ran the same 13 shortcut and registration instructions against a temporary HKCU branch and a private shortcut directory. DisplayVersion, name, location, icon, both uninstall commands, URL protocol and shortcut target all matched. The test removed its registry branch. The user's existing 725.3 executable, registration and Start shortcut remained unchanged.
+The Windows automation activates the window before clicking. It cannot establish how Windows routes the first physical click to an inactive window. A separate local UI test tried 320 transitions immediately after rendering the source page, half after simulated focus loss and return. All passed. These simulated clicks do not measure operating system timing.
+
+A new regression test sends one click from eight starting pages, including Settings over a previously selected Dictionary. It checks the active route and rendered content in English and Simplified Chinese, with expanded and collapsed navigation at 100% and 125% scale. Each run covers 64 transitions.
+
+## Earlier interactive installs
+
+On the same Windows PC we also used the normal, non-elevated wizard and default location for two earlier tests. These used the published 725.1 and 725.3 installers, before the launch checkbox was added.
+
+- **725.1 to 725.3.** The clean 725.1 install matched all 6,804 files. We added a synthetic word, selected a dark theme, restarted, then generated five legacy modules with the bundled interpreter. The 725.3 wizard upgraded in place without code 21. All 5,388 installed files matched. Four profile files were byte-identical before first launch. The adjacent backup contained all five original modules with matching names and hashes. The word and theme survived restart. We removed the test word and restored the theme.
+- **Clean 725.3.** After a manual uninstall we verified removal of the installed program, Start shortcut, uninstall entry and URL registration. Profile data and the backup survived. We set the synthetic profile aside and installed 725.3 through the visible wizard. All 5,388 installed files matched. The welcome screen and empty database appeared as expected. Tray restore and a full exit and restart worked.
+- **Windows integration.** Both paths produced one Start entry with the correct shortcut target. We checked the per-user uninstall name, version, location, icon, regular and silent uninstall commands, and the `voxtpreview` protocol. Launch used the app registered with Windows. We did not click through the Start menu list.
+
+## Earlier isolated beta tests
+
+The [first beta test record](https://github.com/fcranzhou/sglang-omni/blob/d086a35a8693f15f2235a94ea62c0f153aa2e1b0/windows-preview/VERIFICATION.md) covers 15 isolated installation scenarios, 13 same-version reinstalls, 55 synthetic file comparisons, 25 legacy module comparisons, an unexpected file that triggered code 21 and a rollback to 725.3. Those counts apply to the earlier binary.
 
 ## Build checks
 
-- Three packaging tests covered the Windows tag, optional two-digit hour, invalid dates, conflicts, missing tags and the separate Preview identity.
-- Six installer tests ran five times each. The 25 focused app tests ran three times each with `voxt_preview`. All 105 top-level executions passed without skips. The installer also passed Go vet.
-- The first local pre-commit run failed because child processes lost empty Git configuration values. The offline rerun omitted the injected command-line overrides for that process only. Applicable checks passed.
-- Windows PowerShell 5.1 and PowerShell 7 both verified the exact installer filename, digest and checksum record.
+- The pre-compression source tree on Windows matched the source commit. Go 1.27.5 verified the modules. The three packaging tests and installer vet passed.
+- Windows ran six installer tests five times, the new Dictionary regression five times and 25 focused Preview app tests three times. All 110 top-level executions passed with no skips.
+- A separate macOS run of the 26 focused Preview app tests passed three times. The local test environment initially blocked temporary Unix sockets and loopback listeners. The affected tests passed when rerun with local listeners available. Go vet passed for the native and Windows installer targets.
+- Windows PowerShell and PowerShell 7 verified the installer and the 100-byte checksum record.
 
-## Untested
-
-The replacement did not register itself in the real Start menu or overwrite the user's existing installation. The temporary registration check cannot prove normal Start menu discovery or launching from Start. No personal library, microphone, live service, speech model, other computer, forced power loss or full regression suite was used. These results cover installation and version consistency.
+Tests used one Windows x64 PC. Other PCs, forced power loss and a full speech, model and desktop regression run remain untested for this installer.
 
 ## Reference values
 
 | Item | Value |
 | --- | --- |
-| Installer | 652,044,524 bytes |
-| Installer SHA-256 | `bf0e761b80d29200236c71f1d0a4584765c7243148343d000ef1f69c5a8c7a14` |
+| Installer | 652,044,899 bytes |
+| Installer SHA-256 | `83c2a5daf69fb280bc77b0b6788b77987b128fcc186e0e1c54e0c8058d25e6c7` |
 | Checksum file | 100 bytes |
-| Checksum file SHA-256 | `11d4bae559ed49d140425b4ad1cef3efc1b2e8e1cd521da220e70fe42a3ad683` |
-| Previous installer SHA-256 | `e8b79fb5937fd3dfa2f8adc807230d4b47de2f56641a0b4cbf940127fe99e8ba` |
+| Checksum file SHA-256 | `9f78f6e78808d78250923aa99c13277f2088a7c3d28cafdb69f90bee5e994236` |
+| Previous beta installer SHA-256 | `bf0e761b80d29200236c71f1d0a4584765c7243148343d000ef1f69c5a8c7a14` |
 | Application SHA-256 | `d76212acc91ff23c3131d9d2b70fbe5d1fe3bc01a225e789d4a9112adde17bfa` |
 | Helper SHA-256 | `56d0b4a33065770933bbdc5a1992b88e84dbd3bf3c2a9e61e1be2f49cb730f97` |
-| Sandbox receipt SHA-256 | `9bebcf118fdccf73811599ab963edc31bad305b37756c772e3adf2847963187a` |
-| Source tree before compression | `cf691bd1ee1447a1de1829337f514e23b5ed3fc5` |
+| Source tree before compression | `603523ccb83b1680d67f418f65a580df08089a7f` |
 | Compression patch SHA-256 | `cbbc5cef5d3691977560d6f2020a6d701a168175218e19debf128193f16203be` |
 
 [Tester guide](README.md) · [Changes](CHANGELOG.md) · [Build instructions](BUILD.md)

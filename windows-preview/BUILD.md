@@ -1,11 +1,11 @@
 # Build Voxt Preview 2.2.1-beta.20261231 for Windows x64
 
-The [release tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) still points to the original revision. GitHub’s automatic source ZIP and tar.gz contain that older source. Use the [build commit `aa7c4f829`](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b) and the explicit release tag below to reproduce the replacement installer.
+The [release tag](https://github.com/sgl-project/sglang-omni/releases/tag/voxt-win-v2.2.1-beta.20261231) still points to the original revision. GitHub’s automatic source ZIP and tar.gz contain that older source. Use the [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) and the explicit release tag below to reproduce the replacement installer.
 
-Use a disposable checkout with LF endings. This build reuses verified 725.3 dependencies. A rebuild of those dependencies from scratch remains untested. Toolchains, timestamps and paths can affect binary hashes.
+Use a disposable checkout with LF endings. This build reuses the previous beta’s verified runtime dependencies, originally staged for 725.3. A rebuild of those dependencies from scratch remains untested. Toolchains, timestamps and paths can affect binary hashes.
 
 ```powershell
-$revision = 'aa7c4f829165d96059d89941dc3f1c07288c340b'
+$revision = '372402b07a821ad965c8594d68f1d812274831ce'
 if (Test-Path -LiteralPath voxt-preview-beta) { throw 'Use a new checkout directory' }
 git init -q voxt-preview-beta
 if ($LASTEXITCODE) { throw 'Could not initialize the checkout' }
@@ -25,7 +25,7 @@ Setup, About, the helper, the installer receipt, Windows file version strings an
 
 ## Source and dependencies
 
-- Build commit `aa7c4f829165d96059d89941dc3f1c07288c340b`, tree `cf691bd1ee1447a1de1829337f514e23b5ed3fc5` before the compression patch. The Preview app ID, library, credential namespace and URL scheme remain separate from regular Voxt.
+- Build commit `372402b07a821ad965c8594d68f1d812274831ce`, tree `603523ccb83b1680d67f418f65a580df08089a7f` before the compression patch. The Preview app ID, library, credential namespace and URL scheme remain separate from regular Voxt.
 - MLX 0.32.5 at `fc344c986c4169d99f76b5d95ae6b4a58a359a63` uses seven patches across the [shared](../sglang_omni_mlx/native/scripts/mlx-patches) and [Windows](../sglang_omni_mlx/native/scripts/mlx-patches-windows) directories. The latter includes `wddm-retain-budget.patch` for [MLX #4867](https://github.com/ml-explore/mlx/pull/4867). The packaged `mlx.dll` has SHA-256 `f9d605411589acdea1a34e815e00d0874dca9fce6c64cf4aaf89fb4b3ee4eabd` and contains compiler source paths.
 - The reused native runtime was built on Windows x64 using Visual Studio 2022, MSVC 14.44.35211.0, CUDA 13.5.1 (nvcc 13.5.79), cuDNN 9.23.2.1 at build time and ONNX Runtime 1.28.2.
 - Install Git Bash, CMake, Ninja, Go 1.27.5, Python 3, MyGo v0.5.5 and NSIS 3.13.
@@ -60,7 +60,7 @@ Check for `bin`, `nvidia` and `voxt-runtime.json` under Omni and `python.exe`, `
 
 ## Match the release staging layout
 
-This build reused the verified Omni and SGLive dependencies from [725.3](https://github.com/fcranzhou/sglang-omni/releases/tag/voxt-windows-v2.2.1-preview.725.3). The same staging rules apply to a fresh runtime. Keep `python312.zip` intact, including the compressed Anthropic package. Omit loose bytecode caches. Use runtime copies in an empty staging directory and leave the installed files alone.
+The first beta reused the verified Omni and SGLive dependencies from [725.3](https://github.com/fcranzhou/sglang-omni/releases/tag/voxt-windows-v2.2.1-preview.725.3). The same staging rules apply to a fresh runtime. Keep `python312.zip` intact, including the compressed Anthropic package. Omit loose bytecode caches. Use runtime copies in an empty staging directory and leave the installed files alone.
 
 From the checkout root, set `VP_RUNTIME` to the verified directory containing `omni` and `sglive` (the path printed by Git Bash for a fresh build). Set `VP_OUT` to a new, short path. The following PowerShell example prepares a clean copy and runs the preflight with the packaged Python.
 
@@ -129,7 +129,13 @@ Distribute only the installer and matching checksum created by [package-preview.
 
 ## Check the result
 
-Run `python -B scripts/test_package_preview.py`, `go vet ./scripts/preview-installer`, `go test -tags voxt_preview -count=3 -run 'TestSmoke|TestSettings(Search|Find|GlobalSearch|ReopenSelectedSection|NavKeyboard|BackReturnsToTheDirectory)|TestGlobalResult|TestProfileNamespacesMatch|TestOtherEditionLinksRejected|TestReleaseAbout|TestParseVersion' ./app` and `go test -count=5 ./scripts/preview-installer` from `Voxt`. For an isolated rehearsal, use `/S /SANDBOX` with `/D=` and the absolute temporary destination as the last argument. Its final directory must be `Voxt Preview`. Check the Version field in the receipt, each manifest hash, the Preview markers on the app and helper, and the gateway files. In that same test installation, run `app\Uninstall.exe /S /SANDBOX` and wait for the child process to exit. Use these switches only in a temporary directory.
+Run `python -B scripts/test_package_preview.py`, `go vet ./scripts/preview-installer`, `go test -tags voxt_preview -count=3 -run 'TestDictionaryOpensWithOneClick|TestSmoke|TestSettings(Search|Find|GlobalSearch|ReopenSelectedSection|NavKeyboard|BackReturnsToTheDirectory)|TestGlobalResult|TestProfileNamespacesMatch|TestOtherEditionLinksRejected|TestReleaseAbout|TestParseVersion' ./app` and `go test -count=5 ./scripts/preview-installer` from `Voxt`. For an isolated rehearsal, use `/S /SANDBOX` with `/D=` and the absolute temporary destination as the last argument. Its final directory must be `Voxt Preview`. Check the Version field in the receipt, each manifest hash, the Preview markers on the app and helper, and the gateway files. In that same test installation, run `app\Uninstall.exe /S /SANDBOX` and wait for the child process to exit. Use these switches only in a temporary directory.
+
+### Verify launch behavior
+
+Use a disposable Windows user account for the ordinary installer. Quit Preview before each run. With no switches, the last page should have **Launch Voxt Preview after installation** checked. Verify that selecting **Finish** launches one copy from the installed app directory. Repeat with the box cleared and verify that Preview stays closed. Confirm the Start shortcut still opens the correct executable.
+
+Use a separate temporary location for `/SANDBOX`. Check that the visible wizard hides the launch option, that **Finish** leaves Preview closed and that `/S /SANDBOX` also leaves it closed. Sandbox setup must leave the per-user registration and Start entry alone.
 
 ### Reproduce the 725.1 upgrade
 

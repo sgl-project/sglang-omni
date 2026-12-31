@@ -1,12 +1,21 @@
 # What changed in Voxt Preview 2.2.1-beta.20261231
 
-## Replacement installer
+## Launch from setup
 
-- The wizard, About, Windows installed-app entry and new installation receipt now use `2.2.1-beta.20261231`. The release filenames and download links stay the same. Download the installer and its checksum together again if About shows `2.2.1-preview.725.3`.
+- Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
+- Silent and sandbox installations leave the app closed. Setup shows an error with a Start menu fallback if Windows cannot launch the app.
+- This rebuild keeps the same release name, download URLs and version. [Verify both downloads](README.md#verify-and-install) against the current SHA-256 before running setup.
+- Added a regression test for single-click Dictionary navigation in both sidebar layouts and two languages. [Read the Windows results](VERIFICATION.md#dictionary-navigation).
+
+The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) contains the changes. The existing Git tag and GitHub’s automatic source archives still refer to the original revision. See [build instructions](BUILD.md) for the exact checkout and release argument.
+
+## Earlier changes in this beta
+
+- The wizard, About, Windows installed-app entry and installation receipt now use `2.2.1-beta.20261231`. The original download displayed `2.2.1-preview.725.3`.
 - New builds take the version and asset names from the release tag. A second release on the same day can include a two-digit hour, including a leading zero. The packager stops on invalid or conflicting tags.
 - App identity, library location, credentials, model runtime and file protections are unchanged. Older receipts without a version still work.
 
-The [build commit `aa7c4f829`](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b) contains the changes. The existing Git tag and GitHub’s automatic source archives still refer to the original revision. See [build instructions](BUILD.md) for the exact checkout and release argument.
+[Test the current build](README.md) or [report an issue](https://github.com/sgl-project/sglang-omni/issues/7231).
 
 ## Earlier changes in 725.3
 

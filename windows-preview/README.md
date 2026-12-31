@@ -4,19 +4,19 @@
 
 This community preview belongs to [PR #7052](https://github.com/sgl-project/sglang-omni/pull/7052). It installs beside Voxt with separate settings, credentials and history. If you are testing [PR #7110](https://github.com/sgl-project/sglang-omni/pull/7110), use a build of that PR and report its commit separately.
 
-**Already downloaded this release?** The original installer showed `2.2.1-preview.725.3` in About. Download both files again and use the new checksum below. The links and filenames are unchanged. The replacement uses the [build commit `aa7c4f829`](https://github.com/fcranzhou/sglang-omni/commit/aa7c4f829165d96059d89941dc3f1c07288c340b). GitHub’s automatic source archives still correspond to the original tag.
+**Download both files again into an empty folder.** The filenames and version (`2.2.1-beta.20261231`) are unchanged from the first beta. The new installer has a different SHA-256 and a checked **Launch Voxt Preview after installation** box on the last page. Use the checksum below to identify this build. The [build commit `372402b07`](https://github.com/fcranzhou/sglang-omni/commit/372402b07a821ad965c8594d68f1d812274831ce) includes this change. GitHub’s automatic source archives still point to the original tag.
 
-**Upgrading from 725.1, 725.2 or 725.3?** Back up your Preview library and quit Preview and its local model services. Install directly into the default folder. Leave the old installation and any generated files in place. [How the backup works](#update-or-remove)
+**Upgrading from 725.1, 725.2, 725.3 or the first beta?** Back up your Preview library and quit Preview and its local model services. Install directly into the default folder. Leave the old installation and any generated files in place. [How the backup works](#update-or-remove)
 
 ## Verify and install
 
 The installer is **unsigned**. Windows may show “Unknown publisher”. Check the source before running it. A matching checksum confirms file integrity only.
 
-Save both files in one folder. Open PowerShell there and run the following check. Stop if it fails.
+Save both files with their original names in the same empty folder. Open PowerShell there and run the following check before starting the unsigned installer. Stop if it fails.
 
 ```powershell
 $file = 'voxt-win-v2.2.1-beta.20261231.exe'
-$expected = 'bf0e761b80d29200236c71f1d0a4584765c7243148343d000ef1f69c5a8c7a14'
+$expected = '83c2a5daf69fb280bc77b0b6788b77987b128fcc186e0e1c54e0c8058d25e6c7'
 $record = Get-Content -LiteralPath "$file.sha256" -Raw -ErrorAction Stop
 $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
 if ($record -cne "$expected  $file`n" -or $actual -cne $expected) { throw 'SHA-256 mismatch' }
@@ -24,9 +24,10 @@ if ($record -cne "$expected  $file`n" -or $actual -cne $expected) { throw 'SHA-2
 ```
 
 1. Save your work and quit all running versions of Voxt to avoid shortcut conflicts.
-2. Run the installer. Keep the default folder `%LOCALAPPDATA%\Programs\Voxt Preview`. Open **Voxt Preview** from Start and check **About** for `2.2.1-beta.20261231`.
-3. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
-4. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
+2. Run the installer for your Windows account. Keep the default folder `%LOCALAPPDATA%\Programs\Voxt Preview`.
+3. Leave **Launch Voxt Preview after installation** checked and select **Finish** to open the app. Clear the box to start it later from **Start > Voxt Preview**.
+4. Check **About** for `2.2.1-beta.20261231`. To switch to English, choose **Settings > Languages > Voxt’s language > English**.
+5. In Settings, choose a speech model and download its weights, or configure your own service. The package includes the runtime and Silero voice activity detector. It does not copy credentials from your regular installation.
 
 ### Hardware compatibility
 
@@ -50,7 +51,9 @@ Pick one row and use disposable content. A single reproducible problem is useful
 
 | Area | Steps | Expected result |
 | --- | --- | --- |
-| Upgrade | Run this installer directly over 725.1, 725.2 or 725.3. Open a saved test item and check a setting you changed. | About shows `2.2.1-beta.20261231` and the item and setting are intact. Only affected 725.1 installations get a [backup](#update-or-remove). |
+| Finish page | Run the normal wizard. Confirm the launch box is checked. Select **Finish**. On a second run after quitting Preview, clear the box. | The checked option opens Preview once. Clearing it leaves Preview closed. |
+| Dictionary | With the window active and menus closed, click **Dictionary** once from Home, History or Settings. | Dictionary appears on the first click. If a menu is open, click outside to dismiss it first. |
+| Upgrade | Run this installer directly over 725.1, 725.2, 725.3 or the previous beta. Open a saved test item and check a setting you changed. | About shows `2.2.1-beta.20261231` and the item and setting are intact. Only affected 725.1 installations get a [backup](#update-or-remove). |
 | Floating cards | Try 90%, 100%, 110% and 125% scaling. Open a card, drag it, then change the scale. | The initial card is centered. The moved card stays reachable, with clickable controls. |
 | Settings | In English, open **Settings > Languages**. Type `m` in **Find in settings**. Note the total and choose **Speech models**. | The selected heading and first model row appear together without scrolling. The total stays the same for an unchanged query and model list. |
 | Repeat navigation | Select **Back to Settings** and click the highlighted **Languages** row again. Repeat with the query cleared. | Languages reopens on the first click. Arrow keys can still move to another row. |
