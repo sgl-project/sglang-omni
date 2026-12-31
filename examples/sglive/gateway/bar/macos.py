@@ -756,7 +756,7 @@ def main() -> None:
     dock: float | None = None
     dismissed_revision = -1
     reply_timer = ReplyTimer(sys.argv)
-    bar_offset_points = growth_points = 0.0
+    bar_offset_points = transcript_offset_points = growth_points = 0.0
     editing_question_id: int | None = None
 
     def remember_position() -> None:
@@ -764,9 +764,9 @@ def main() -> None:
         screen = panel.screen() or AppKit.NSScreen.mainScreen()
         frame = panel.frame()
         placed = frame.origin.x, frame.origin.y
-        # Anchor the capsule independently of the confirmation card.
+        # A confirmation temporarily replaces the transcript under the capsule.
         anchor = panel_anchor(
-            (placed[0], placed[1] + bar_offset_points),
+            (placed[0], placed[1] + bar_offset_points - transcript_offset_points),
             (
                 (
                     width + CLOSE_OVERHANG,
@@ -786,6 +786,7 @@ def main() -> None:
         target_screen: AppKit.NSScreen | None = None,
     ) -> None:
         nonlocal placed, last_layout, width, bar_offset_points, growth_points
+        nonlocal transcript_offset_points
         actual_origin = panel.frame().origin
         if (actual_origin.x, actual_origin.y) != placed:
             remember_position()
@@ -862,6 +863,22 @@ def main() -> None:
                 bar_offset_points = card_height + GAP
             else:
                 pass
+        elif confirmation is not None and current_view.transcript and not panel.editing:
+            card_height = confirmation.layout(
+                current_view.transcript,
+                width,
+                min(
+                    BOX_HEIGHT,
+                    max(1, (screen_frame[3] - BAR_HEIGHT - GAP - CLOSE_OVERHANG) // 2),
+                ),
+                "",
+                first_character=len(current_view.transcript) - 1,
+            )
+            bar_offset_points = card_height + GAP
+        else:
+            pass
+        if not current_view.confirming:
+            transcript_offset_points = bar_offset_points
         else:
             pass
         card.setHidden_(not card_height)
@@ -896,7 +913,11 @@ def main() -> None:
             placed = actual_origin.x, bar_bottom - bar_offset_points
         else:
             placed, size = confirmation_panel_frame(
-                anchor, width, card_height, screen_frame, growth_points
+                anchor,
+                width,
+                0 if bar_offset_points else card_height,
+                screen_frame,
+                growth_points + bar_offset_points,
             )
         if dock is not None and not pin:
             room = max(0, screen_frame[2] - size[0])
@@ -906,7 +927,7 @@ def main() -> None:
             margin = min(MARGIN, vertical_room / 2)
             bottom = margin if anchor[1] < 0.5 else vertical_room - margin
             placed = left, screen_frame[1] + bottom
-        elif same_display and not card_height:
+        elif same_display and not current_view.confirming:
             # A vertical resize must not undo a deliberate drag past the side of the display.
             placed = actual_origin.x, placed[1]
         else:
@@ -1054,11 +1075,7 @@ def main() -> None:
             return
         else:
             pass
-        brief = (
-            current_view.brief
-            if preview.scroll_view.isHidden()
-            else current_view.preview_status
-        )
+        brief = current_view.preview_status
         style_button(
             status_button,
             brief,

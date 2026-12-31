@@ -99,6 +99,7 @@ class BarView:
     # The state in a few fixed words, for the capsule.
     brief: str = ""
     preview: str = ""
+    transcript: str = ""
     preview_status: str = ""
     confirming: bool = False
     confirmation_action: str = ""
@@ -679,7 +680,7 @@ class Bar:
         self.assistant_kind: Literal["progress", "question", "mic_check"] | None = None
         self.question_id: int | None = None
         self.assistant_revision = 0
-        self.task = self.command = self.pending_command = ""
+        self.task = self.command = self.pending_command = self.transcript = ""
         self.box_task = ""
         self.box_id = 0
         self.rows: dict[str, str] = {}
@@ -782,6 +783,7 @@ class Bar:
         # A key action waiting for permission also has a task and a Stop button.
         working = self.is_looking or was_running
         was_thinking = self.is_thinking()
+        pending_command = self.pending_command
         if kind in (
             "task",
             "done",
@@ -791,6 +793,10 @@ class Bar:
             "error",
             "dictation",
         ) or (kind == "assistant_message" and event.get("requested")):
+            if kind in ("ignored", "dictation"):
+                self.transcript = ""
+            else:
+                pass
             self.pending_command = self.pending_status = ""
         else:
             pass
@@ -904,6 +910,7 @@ class Bar:
                 self.mic_message = ""
                 self.heard = self.task = self.asked_row = ""
                 self.command = self.pending_command = self.pending_status = ""
+                self.transcript = ""
                 self.rows = {}
                 self.is_box_over = False
                 self.assistant_revision += 1
@@ -926,6 +933,7 @@ class Bar:
                 self.pending_command = (
                     self.heard.encode("utf-8", "ignore").decode().strip()
                 )
+                self.transcript = "" if event.get("partial") else self.pending_command
             else:
                 pass
         elif kind == "speech_stopped":
@@ -938,6 +946,10 @@ class Bar:
         elif kind == "task":
             self.command = (
                 str(event.get("text") or "").encode("utf-8", "ignore").decode().strip()
+            )
+            # A task can arrive before the recognizer sends a final transcript.
+            self.transcript = (
+                (self.transcript or self.command) if pending_command else ""
             )
             self.task = self.command
             self.has_acted = self.has_drawn = self.is_acting = False
@@ -1354,7 +1366,8 @@ class Bar:
             status=status,
             phase=phase,
             brief=self.brief(interruption),
-            preview=self.pending_command,
+            preview="" if self.transcript else self.pending_command,
+            transcript=self.transcript,
             preview_status=self.brief(""),
             confirming=self.phase is Phase.CONFIRMING,
             confirmation_action=self.confirmation_action,
