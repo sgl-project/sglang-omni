@@ -10,7 +10,14 @@ import struct
 from contextlib import closing
 
 import pytest
-from native_server import SupervisedServer, silent_wav
+from native_server import (
+    MAX_JSON_DEPTH,
+    OVERFLOWING_JSON_DEPTH,
+    HttpResponse,
+    SupervisedServer,
+    nested_arrays,
+    silent_wav,
+)
 
 SAMPLE_COUNT = 400
 MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024
@@ -205,6 +212,25 @@ def test_invalid_json_gets_a_chat_error(
         "param": None,
         "code": None,
     }
+
+
+def test_a_body_nested_too_deep_gets_400_and_the_server_keeps_serving(
+    chat_server: SupervisedServer, chat_body: dict[str, object]
+) -> None:
+    def post(depth: int) -> HttpResponse:
+        # The body's object is the first level.
+        body = f'{json.dumps(chat_body)[:-1]},"x":{nested_arrays(depth - 1)}}}'
+        return chat_server.request(
+            "POST", CHAT_PATH, body.encode(), {"Content-Type": "application/json"}
+        )
+
+    for depth in (MAX_JSON_DEPTH + 1, OVERFLOWING_JSON_DEPTH):
+        response = post(depth)
+        assert response.status == 400
+        assert response.json()["error"]["message"] == (
+            f"JSON must be nested at most {MAX_JSON_DEPTH} levels deep"
+        )
+    assert post(MAX_JSON_DEPTH).status == 200
 
 
 @pytest.mark.parametrize("damage", ["base64", "wav", "format", "missing", "multiple"])

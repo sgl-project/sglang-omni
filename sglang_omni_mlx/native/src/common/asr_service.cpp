@@ -226,7 +226,11 @@ int SocketData(mg_connection *connection, int bits, char *data, size_t length,
   socket->fragments.clear();
   nlohmann::json event;
   try {
-    event = nlohmann::json::parse(message);
+    event = omni_server::ParseJson<nlohmann::json>(message);
+  } catch (const std::invalid_argument &error) {
+    socket->session->SendError("invalid_request_error", "invalid_json",
+                               error.what());
+    return 1;
   } catch (const nlohmann::json::exception &) {
     socket->session->SendError("invalid_request_error", "invalid_json",
                                "Events must be JSON.");
