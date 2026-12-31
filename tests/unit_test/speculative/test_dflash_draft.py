@@ -22,6 +22,7 @@ from sglang_omni.speculative.dflash_draft import (
     draft_worker_class,
     materialize_draft_checkpoint,
 )
+from sglang_omni.speculative.min_p_dflash import MinPDFlashWorker
 
 SINGLE_FILE_WEIGHTS = ("model.safetensors",)
 SHARDED_WEIGHTS = (
@@ -141,6 +142,7 @@ def test_selector_draft_keeps_the_target_vocabulary_and_runs_under_the_shared_wo
         draft_worker_class(reduced_vocabulary_checkpoint.name)
         is ReducedVocabularyDFlashWorker
     )
+    assert issubclass(ReducedVocabularyDFlashWorker, MinPDFlashWorker)
 
 
 @pytest.mark.parametrize(
