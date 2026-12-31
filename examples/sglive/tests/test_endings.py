@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -12,6 +13,7 @@ from gateway.bar.state import Bar
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.requests import LOG_PREFIX
+from gateway.executor.task_speech import TaskSpeech
 from gateway.remote import TakenOver
 from gateway.session import routing
 from gateway.session.failures import ENDINGS
@@ -421,3 +423,157 @@ def test_a_partial_result_reads_as_unfinished_now_and_later(task: str) -> None:
     assert unfinished in answer and answer.endswith("Lamp $90")
     assert "(interrupted: The action limit was reached. Partial result, not" in later
     assert "Lamp $90)" in later
+
+
+CAPTURE_FAILED = PlaywrightError("Screen capture failed: stream error")
+
+
+def run_screen_task(
+    monkeypatch: pytest.MonkeyPatch,
+    looks: list[Exception | None],
+    replies: list[str],
+    prepare: Callable[[Executor], None] = lambda agent: None,
+) -> tuple[list[dict], list[str], Executor]:
+    """Asks for a task whose looks at the screen fail as given: its events, the prompts of the model and its executor."""
+    agent, prompts, _ = line_executor(monkeypatch, replies)
+    shot = agent.screenshot.return_value
+    agent.screenshot.side_effect = [look or shot for look in looks]
+    prepare(agent)
+    for name, value in {
+        "DESKTOP": True,
+        "MACOS": False,
+        "CLIENT": False,
+        "STYLE": "line",
+        "SPECULATE": False,
+        "TASK_RETRY_PAUSES_S": (0, 0),
+        "route_request": AsyncMock(return_value={"action": "look"}),
+    }.items():
+        monkeypatch.setattr(routing, name, value)
+
+    async def run() -> list[dict]:
+        gateway = Gateway()
+        gateway.broadcast = AsyncMock()
+        gateway.tabs = agent.tabs
+        gateway.tabs.describe = AsyncMock(return_value="Desktop")
+        agent.emit = gateway.on_executor_event
+        monkeypatch.setattr(gateway, "make_executor", lambda *args: agent)
+        gateway.start_text("Open the pay email", 0)
+        await gateway.pending
+        await gateway.http.aclose()
+        return [call.args[0] for call in gateway.broadcast.await_args_list]
+
+    return asyncio.run(run()), prompts, agent
+
+
+def of_type(events: list[dict], kind: str) -> list[dict]:
+    return [event for event in events if event["type"] == kind]
+
+
+def test_a_task_goes_on_after_the_screen_could_not_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One failed screenshot after a click ended the task and asked the user to try again."""
+    events, prompts, agent = run_screen_task(
+        monkeypatch,
+        [None, CAPTURE_FAILED, CAPTURE_FAILED, None, None],
+        ["key F6\n", "key F7\n", "done Finished\n"],
+    )
+    assert not of_type(events, "error")
+    assert of_type(events, "done")[0]["answer"] == "Finished"
+    assert agent.execute.await_count == 2
+    assert "key F6" in prompts[1] and "internal error" in prompts[1]
+    actions = of_type(events, "action")
+    assert [event["step"] for event in actions] == [0, 1]
+    assert actions[0]["action_id"] < actions[1]["action_id"]
+
+
+def reply_breaks_off(agent: Executor) -> None:
+    """The first reply fails after its line has run."""
+    replies = agent.deltas
+
+    async def deltas(*arguments: object, **options: object) -> AsyncIterator[str]:
+        is_first = not agent.action_id
+        async for text in replies(*arguments, **options):
+            yield text
+        if is_first:
+            raise RuntimeError("malformed stream")
+        else:
+            pass
+
+    agent.deltas = deltas
+
+
+def corrected_reply_breaks_off(agent: Executor) -> None:
+    agent.may_act.speech = TaskSpeech(corrections=["Only the first 5"])
+    reply_breaks_off(agent)
+
+
+def test_a_task_goes_on_with_its_count_and_action_ids_after_half_a_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model was told of one input less and clicked too often, and feedback changed an earlier action."""
+    events, prompts, _ = run_screen_task(
+        monkeypatch,
+        [None] * 4,
+        ["key F6\n", "key F7\n", "done Finished\n"],
+        corrected_reply_breaks_off,
+    )
+    assert of_type(events, "done")[0]["answer"] == "Finished"
+    assert [event["action_id"] for event in of_type(events, "action")] == [1, 2]
+    for count, prompt in enumerate(prompts[1:], 1):
+        assert f"Successful inputs so far: {count}." in prompt
+
+
+def test_a_task_that_has_acted_cannot_be_ignored_after_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its request was taken out of the memory as if nothing had happened."""
+    events, _, _ = run_screen_task(
+        monkeypatch, [None] * 4, ["key F6\n", "ignore\n"], reply_breaks_off
+    )
+    assert not of_type(events, "ignored")
+    assert of_type(events, "done")[0]["status"] == "failed"
+
+
+def test_a_task_whose_screen_stays_unreadable_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events, _, agent = run_screen_task(
+        monkeypatch, [None, *[CAPTURE_FAILED] * 3], ["key F6\n"]
+    )
+    (error,) = of_type(events, "error")
+    assert error["terminal"] and "Screen capture failed" in error["message"]
+    assert agent.execute.await_count == 1 and agent.broken_off is None
+
+
+def after_a_send(agent: Executor) -> None:
+    agent.execute.side_effect = lambda *args, **kwargs: agent.irreversible.append(SEND)
+
+
+def in_the_middle_of_an_action(agent: Executor) -> None:
+    agent.execute.side_effect = RuntimeError("the connection broke")
+
+
+@pytest.mark.parametrize(
+    ("failure", "prepare"),
+    [
+        (CAPTURE_FAILED, after_a_send),
+        (CAPTURE_FAILED, in_the_middle_of_an_action),
+        (PlaywrightError("Lost desktop control permission"), lambda agent: None),
+        (TakenOver("The user clicked"), lambda agent: None),
+    ],
+    ids=["send", "action", "permission", "user"],
+)
+def test_a_task_that_could_do_something_twice_or_needs_the_user_ends(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception,
+    prepare: Callable[[Executor], None],
+) -> None:
+    events, prompts, agent = run_screen_task(
+        monkeypatch,
+        [None, failure, None],
+        ["key F6\n", "done Finished\n"],
+        prepare,
+    )
+    assert of_type(events, "error")[0]["terminal"]
+    assert len(prompts) == agent.execute.await_count == 1

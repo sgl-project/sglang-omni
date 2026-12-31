@@ -17,8 +17,8 @@ package main
 // app's: each press of the Rewrite shortcut on it is a click on it, so it
 // shows above every window at once and VoxtNew comes in front with it
 // once the selection is read (cardFront); the user drags it by its
-// margins, a window manager moves it, and it stays above the user's next
-// app, whose selected text it quotes (rewrite_box_quote.go).
+// margins, a window manager moves it, and the user's next app covers it
+// while the text selected there is still quoted (rewrite_box_quote.go).
 // Closing it gives the front back to the app the user was in
 // (giveFrontBack); an insert activates that app first (deliver).
 // Over another app's full screen, where macOS shows no ordinary window of
@@ -349,6 +349,12 @@ func (a *app) dropBox() {
 		a.closeBoxWindow()
 	}
 	a.box = rewriteBox{}
+	a.endBoxLife()
+}
+
+// endBoxLife keeps what is still under way for the box from landing in the
+// next one: another card, or another tab of the same window.
+func (a *app) endBoxLife() {
 	a.boxShare.reset()
 	a.boxShare.suppressAutomatic(false, false)
 	a.boxGen++

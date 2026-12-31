@@ -5568,9 +5568,11 @@ def test_gaze_belongs_to_the_captured_window(monkeypatch, desktop, change):
                 page.foreground.return_value = Window(window=2)
 
         requests = []
+        resume_tasks = []
 
         async def deltas(self, client, image, text):
             requests.append(text)
+            resume_tasks.append(self.task)
             yield "done ok"
 
         gateway = Gateway()
@@ -5604,6 +5606,8 @@ def test_gaze_belongs_to_the_captured_window(monkeypatch, desktop, change):
         assert "what is here" in requests[0]
         assert ("gaze sample" in requests[0]) == (change == "none")
         assert page.captured[-1] == page.foreground()
+        assert "what is here" in resume_tasks[0]
+        assert "gaze sample" not in resume_tasks[0]
 
     asyncio.run(run())
 

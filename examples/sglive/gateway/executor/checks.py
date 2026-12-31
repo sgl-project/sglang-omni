@@ -524,9 +524,11 @@ class PageChecks:
         element = await self.innermost(*(() if activates else self.pixel(action)))
         if element is None:
             return False
-        # A script can submit on Enter without a form, so any one-line field counts.
+        # A script can submit on Enter without a form, so any one-line field counts, and so does any other control
+        # whose Enter presses the submit button of its form.
         submits = presses_enter(action) and await element.evaluate(
-            f"e=>e.matches('{TEXT_INPUTS}')"
+            f"e=>{{{PRESS_TARGET_JS}"
+            f"return e.matches('{TEXT_INPUTS}')||!e.matches('{SUBMITS}')&&!!pressTarget(e,true).form}}"
         )
         if not submits and not await element.evaluate(PRESSES_BUTTON_JS, not activates):
             return False

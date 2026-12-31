@@ -16,6 +16,7 @@ from gateway.child_process import is_credential
 from gateway.executor.checks import Unanswered
 from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.executor.requests import LOG_PREFIX
+from gateway.remote import TakenOver
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
 
@@ -85,6 +86,24 @@ def error_code(error: Exception) -> str:
         return "screen"
     else:
         return "internal"
+
+
+def may_pass(error: Exception) -> bool:
+    """Whether trying again may help: not when the user must act first or did, and a model that failed was asked again already."""
+    return not isinstance(
+        error,
+        (
+            httpx.HTTPError,
+            anthropic.APIError,
+            BrokenReply,
+            FilteredReply,
+            Unanswered,
+            TakenOver,
+        ),
+    ) and not any(
+        words.search(str(error))
+        for words in (UNKNOWN_KEY, LOST_PERMISSION, SYSTEM_DIALOG)
+    )
 
 
 def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> str:
