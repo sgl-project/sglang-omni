@@ -100,7 +100,9 @@ def ignored_reasons(gateway: Gateway) -> list[str | None]:
         ([BYSTANDER] * LONG_CHUNKS, "小助手，先别买这个", True),
         # The voice of the user can be taken for someone else's, and then a clear stop must not be lost.
         ([BYSTANDER] * LONG_CHUNKS, "停下来，别发了", True),
-        ([BYSTANDER] * SHORT_CHUNKS, "先别买这个", True),
+        ([BYSTANDER] * SHORT_CHUNKS, "先别买这个", False),
+        ([BYSTANDER] * SHORT_CHUNKS, "停", True),
+        ([BYSTANDER] * SHORT_CHUNKS, "小助手，先别买这个", True),
         ([USER] * LONG_CHUNKS, "先别买这个", True),
         ([USER] * EDGE_CHUNKS + [BYSTANDER] * EDGE_CHUNKS, "先别买这个", True),
         ([BYSTANDER] * EDGE_CHUNKS + [USER] * EDGE_CHUNKS, "先别买这个", True),
@@ -208,25 +210,80 @@ def test_the_voice_is_not_awaited_after_the_recognizer_failed(
     asyncio.run(run())
 
 
-def test_someone_else_cannot_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A plain yes approves without asking the router, whoever says it."""
+@pytest.mark.parametrize(
+    ("chunks", "words"), [(LONG_CHUNKS, "好的，确认。"), (SHORT_CHUNKS, "好的")]
+)
+def test_someone_else_cannot_confirm(
+    monkeypatch: pytest.MonkeyPatch, chunks: int, words: str
+) -> None:
+    """A bystander's short yes used to approve a send before the user could answer."""
 
     async def run() -> None:
         async with (
             asyncio.timeout(5),
-            room(monkeypatch, {BYSTANDER: "好的，确认。"}) as gateway,
+            room(monkeypatch, {BYSTANDER: words, USER: "好的"}) as gateway,
         ):
             await run_task(gateway)
             confirmation = asyncio.create_task(
                 gateway.ask_confirm({"action": "click", "target": "Send"})
             )
             await asyncio.sleep(0)
-            await say(gateway, *[BYSTANDER] * LONG_CHUNKS)
+            await say(gateway, *[BYSTANDER] * chunks)
             await settle(gateway)
             assert ignored_reasons(gateway) == ["other_voice"]
             assert not confirmation.done()
-            gateway.pending_confirm.set_result(False)
-            assert not await confirmation
+            await say(gateway, *[USER] * SHORT_CHUNKS)
+            await settle(gateway)
+            assert await confirmation
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("similarity, rejected", [(0.18, True), (0.19, False)])
+def test_short_replies_use_the_same_threshold_with_or_without_quiet_audio(
+    similarity: float, rejected: bool
+) -> None:
+    """Even a learned voice uses 0.19 for short replies, including when the mic sends zeros."""
+
+    async def run() -> None:
+        speakers = Speakers()
+        speakers.model = Mock()
+        for _ in range(3):
+            speakers.begin_task([np.array([1.0, 0.0])], is_change=False)
+        speakers.embed = Mock(
+            return_value=np.array([similarity, np.sqrt(1 - similarity**2)])
+        )
+        for quiet in (b"", QUIET * 2, array("h", [100] * 4096).tobytes()):
+            reply = await speakers.voice_in(quiet + USER * SHORT_CHUNKS + quiet)
+            assert reply and speakers.is_someone_else(reply) is rejected
+        assert speakers.is_someone_else(await speakers.voice_in(USER * LONG_CHUNKS))
+
+    asyncio.run(run())
+
+
+def test_short_answers_do_not_teach_or_replace_a_voice() -> None:
+    """A short answer may be compared but cannot give someone access to the task."""
+
+    async def run() -> None:
+        speakers = Speakers()
+        speakers.model = Mock()
+        speakers.embed = embed
+        speakers.begin_task(
+            await speakers.voice_in(USER * LONG_CHUNKS), is_change=False
+        )
+        (user,) = speakers.task_voices
+        other = await speakers.voice_in(BYSTANDER * SHORT_CHUNKS)
+        mine = await speakers.voice_in(USER * SHORT_CHUNKS)
+        speakers.begin_task(other, is_change=True)
+        speakers.begin_task(mine, is_change=True)
+        assert speakers.is_someone_else(other)
+        assert not speakers.is_someone_else(mine)
+        assert user.sentence_count == 1
+        assert speakers.known_voices == [user]
+        assert not await speakers.voice_in(QUIET * LONG_CHUNKS + BYSTANDER[:2560])
+        speakers.begin_task(mine, is_change=False)
+        assert not speakers.task_voices
+        assert not speakers.is_someone_else(other)
 
     asyncio.run(run())
 

@@ -13,11 +13,22 @@ import httpx
 import numpy as np
 from gateway.bar.state import BarProcess
 from gateway.config import settings
-from gateway.executor.browser import press_shortcut, released_on_cancel
+from gateway.executor.browser import (
+    TIME_FIELD_FORMS,
+    TextTooLong,
+    fill_time_field,
+    press_shortcut,
+    released_on_cancel,
+)
 from gateway.executor.checks import SpeechCheck, Unanswered
-from gateway.executor.executor import IGNORED, Confirm, Emit, Executor, UntypedDictation
+from gateway.executor.executor import IGNORED, Confirm, Emit, Executor
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE
-from gateway.executor.requests import executor_headers, model_call, start_turn
+from gateway.executor.requests import (
+    executor_headers,
+    model_call,
+    request_options_kwargs,
+    start_turn,
+)
 from gateway.executor.speculation import Speculation
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
@@ -50,6 +61,10 @@ from gateway.session.listen_ahead import ListenAhead, norm
 from gateway.session.memory import EventKind, SessionMemory, action_words
 from gateway.session.options import (
     ASR_URL,
+    DECISION_MODEL,
+    DECISION_REASONING,
+    DECISION_REQUEST_OPTIONS,
+    DECISION_URL,
     EXECUTOR_MODEL,
     EXECUTOR_REASONING,
     EXECUTOR_URL,
@@ -158,7 +173,6 @@ class Routing:
     listen_ahead: ListenAhead | None
     speech: list[bytes]
     pending_audio: bytes
-    pending_caption: tuple[asyncio.Task, dict] | None = None
     pending: asyncio.Task | None
     checking_stop: bool
     pending_asr: asyncio.Task[None] | None
@@ -675,6 +689,7 @@ class Routing:
         else:
             pass
         self.executor.click_count = click_count
+        self.executor.chinese = self.speaks_chinese()
         if self.composing:
             self.executor.may_act.clear()
         else:
@@ -887,9 +902,7 @@ class Routing:
                     self.doubt(heard)
                 else:
                     pass
-                await self.broadcast(
-                    {"type": "ignored", "text": "", "reason": "not_heard"}
-                )
+                await self.broadcast(self.ignored_speech("not_heard"))
                 return
             elif self.pending is asyncio.current_task():
                 self.cancel_held_change()
@@ -960,7 +973,6 @@ class Routing:
                 voice.cancel()
             else:
                 pass
-            self.clear_pending_caption()
             if self.judging is asyncio.current_task():
                 self.judging = None
             else:
@@ -1057,14 +1069,15 @@ class Routing:
             async with asyncio.timeout(HEARD_LIMIT_S):
                 return await judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     text,
                     self.task_words,
                     self.task_actions,
                     await self.tabs.describe(),
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"asked": asked} if asked else {}),
                     **({"to_agent": True} if to_agent else {}),
                 )
@@ -1188,8 +1201,8 @@ class Routing:
             judging = [
                 judge_for_task(
                     self.http,
-                    EXECUTOR_URL,
-                    EXECUTOR_MODEL,
+                    DECISION_URL,
+                    DECISION_MODEL,
                     words,
                     (
                         self.task_words + self.held_change.words
@@ -1199,7 +1212,8 @@ class Routing:
                     self.task_actions,
                     screen,
                     VOCABULARY,
-                    EXECUTOR_REASONING,
+                    DECISION_REASONING,
+                    **request_options_kwargs(DECISION_REQUEST_OPTIONS),
                     **({"resume_question": True} if resume_question else {}),
                     **(
                         {"talk_before": talk_before}
@@ -1322,14 +1336,15 @@ class Routing:
             event["caption_id"] = self.routed.caption
         return event
 
-    def clear_pending_caption(self) -> None:
-        if self.pending_caption and self.pending_caption[0] is asyncio.current_task():
-            self.pending_caption = None
-
     async def commit_transcript(self, text: str, partial: bool) -> None:
         if partial:
-            self.clear_pending_caption()
-            await self.broadcast(self.transcript(text, False))
+            event = self.transcript(text, False)
+            if self.routed is None or self.routed.transcript != event:
+                await self.broadcast(event)
+            else:
+                pass
+        else:
+            pass
 
     async def route_utterance(
         self,
@@ -1365,8 +1380,16 @@ class Routing:
         )
         transcript = self.transcript(text, partial)
         if progress is None or match_dictation_start(text):
-            if partial and not DESKTOP and self.pending is asyncio.current_task():
-                self.pending_caption = self.pending, self.transcript(text, False)
+            if (
+                not DESKTOP
+                and not from_text
+                and not stopping
+                and self.routed
+                and self.routed.job is asyncio.current_task()
+            ):
+                self.routed.transcript = transcript
+            else:
+                pass
             await self.broadcast(transcript)
         else:
             pass
@@ -1684,6 +1707,7 @@ class Routing:
             started = time.perf_counter()
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)
+            typing_target = None if DESKTOP or CLIENT else self.tabs.typing_target
             is_same_window = self.is_typed_window()
             is_busy = self.task is not None and not self.task.done()
             if recovery is not None and not self.owns_question(question_id, recovery):
@@ -1724,6 +1748,7 @@ class Routing:
                     await self.on_executor_event(event)
 
                 executor = self.make_executor(True, emit)
+                executor.chinese = bool(CJK_CHARACTER.search(text))
                 # Read first: if the front window cannot be read, no run has been started that nothing would end.
                 planned_on = self.tabs.page.foreground() if DESKTOP else None
                 if self.listen_ahead:
@@ -2107,7 +2132,9 @@ class Routing:
                             pass
                     else:
                         pass
-                    await self.broadcast({"type": "ignored", "text": text})
+                    await self.broadcast(
+                        {"type": "ignored", "text": text, "from_text": from_text}
+                    )
                     if (
                         is_offered
                         and self.offer is None
@@ -2264,6 +2291,7 @@ class Routing:
                             pass
 
                     executor = self.make_executor(True, emit_candidate)
+                    executor.chinese = bool(CJK_CHARACTER.search(text))
                     executor.accept_request = activate
                     executor.click_count = route.get("click_count")
                     executor.screen = None
@@ -2348,7 +2376,13 @@ class Routing:
                                 self.doubt(part)
                             else:
                                 pass
-                            await self.broadcast({"type": "ignored", "text": text})
+                            await self.broadcast(
+                                {
+                                    "type": "ignored",
+                                    "text": text,
+                                    "from_text": from_text,
+                                }
+                            )
                         else:
                             raise ValueError(failure or "The change was not confirmed")
                         return
@@ -2418,7 +2452,10 @@ class Routing:
                     else:
                         pass
                 else:
-                    await self.fast(route, route_ms)
+                    if route["action"] == "type_text" and typing_target is not None:
+                        await self.fast(route, route_ms, key_target=typing_target)
+                    else:
+                        await self.fast(route, route_ms)
                     if (
                         is_offered
                         and self.offer is None
@@ -2636,13 +2673,11 @@ class Routing:
             await self.broadcast(
                 {"type": "dictation", "on": True, "typing": bool(text)}
             )
-        owner = None
         turn = self.dictation_turn
         if turn is not None and turn.job is not asyncio.current_task():
             turn = None
         try:
             untyped = None
-            dropped = False
             if not text:
                 if turn is not None:
                     turn.completed = True
@@ -2655,32 +2690,8 @@ class Routing:
                     and self.executor
                     and not self.executor.stopped.is_set()
                 ):
-                    previous = self.executor
-                    untyped = previous.untyped_dictation
-                    focus = previous.focus_read
-                    if untyped and untyped.target != target:
-                        dropped = True
-                    elif untyped and focus is not None:
-                        # note (0oSigma): Releasing the old field can cancel its read, but only a stop or newer speech should cancel this utterance.
-                        await asyncio.wait([focus])
-                        focused = None if focus.cancelled() else focus.result()
-                        if (
-                            focused is None
-                            or await previous.left_field(focus)
-                            or previous is not self.executor
-                            or previous.stopped.is_set()
-                            or previous.untyped_dictation is not untyped
-                            or previous.focus_read is not focus
-                            or self.tabs.typing_target != target
-                        ):
-                            dropped = True
-                        else:
-                            owner = self.make_executor(False, self.on_executor_event)
-                            untyped.keep_field(previous)
-                            previous.focus_read, owner.focus_read = None, focus
-                    else:
-                        pass
-                await self.begin_task(text, since, vision=False, executor=owner)
+                    untyped = self.executor.untyped_dictation
+                await self.begin_task(text, since, vision=False)
             else:
                 pass
             self.memory.record(
@@ -2691,37 +2702,10 @@ class Routing:
                 ),
                 text,
             )
-            # Only words still waiting for the browser can be transferred to the next utterance.
-            if dropped:
-                untyped = None
-                self.typed_target = None
-                message = (
-                    "输入框已变化，上一句未输入。"
-                    if CJK_CHARACTER.search(text)
-                    else "The field changed. The previous sentence was not typed."
-                )
-                if key:
-                    message += (
-                        "编辑命令未执行。"
-                        if CJK_CHARACTER.search(text)
-                        else " The edit was skipped."
-                    )
-                    await self.on_executor_event(
-                        {
-                            "type": "done",
-                            "status": "stuck",
-                            "answer": message,
-                            "dictation": True,
-                        }
-                    )
-                    return True
-                else:
-                    await self.broadcast(
-                        {"type": "error", "message": message, "terminal": False}
-                    )
-            else:
-                pass
-            actions = untyped.actions if untyped else []
+            # Only words still waiting for focus can be transferred to the next utterance.
+            actions = []
+            if untyped and (key or untyped[0] == target):
+                target, actions = untyped
             if key:
                 actions.append({"action": "press_key", "key": key})
             else:
@@ -2731,34 +2715,18 @@ class Routing:
             if target is None or not self.executor:
                 await self.fast(actions[0], 0.0)
                 return True
-            owner = self.executor
-            untyped = untyped or UntypedDictation(target=target, actions=actions)
             while actions:
                 action = actions[0]
                 if action["action"] == "type_text":
-                    owner.untyped_dictation = untyped
-                else:
-                    pass
+                    self.executor.untyped_dictation = target, actions
                 if not await self.fast(
                     action, 0.0, more=len(actions) > 1, key_target=target
                 ):
                     break
                 actions.pop(0)
-                if actions:
-                    untyped.keep_field(owner)
-                else:
-                    pass
             if turn is not None:
-                turn.completed = not actions and not dropped
+                turn.completed = not actions
         finally:
-            if owner is not None and (owner.handles or owner.focus_read is not None):
-                if owner.focus_read is not None and untyped.field is not None:
-                    owner.handles.append(untyped.field)
-                else:
-                    pass
-                await asyncio.shield(owner.release())
-            else:
-                pass
             if leaving and self.dictating:
                 self.dictating, self.typed_target = False, None
                 await self.broadcast({"type": "dictation", "on": False})
@@ -2918,42 +2886,118 @@ class Routing:
             elif kind == "type_text":
                 executor = self.executor
                 try:
-                    if DESKTOP:
-                        await executor.enter_text(action["text"])
-                    elif not await executor.type_dictation(action["text"]):
+                    if not DESKTOP:
+                        target = key_target or executor.tabs.typing_target
+                        limits = []
+                        generation = executor.may_act.generation
+                        # Note (tyui99): give autofocus time to settle; some pages intentionally take keys on BODY.
+                        try:
+                            async with asyncio.timeout(0.6):
+                                while executor.may_act.is_set():
+                                    try:
+                                        limits = await executor.focused_field_limits()
+                                    except PlaywrightError:
+                                        limits = []
+                                    if limits and limits[0]:
+                                        break
+                                    else:
+                                        await asyncio.sleep(0.02)
+                        except TimeoutError:
+                            pass
+                        while executor.typing_paused_since(generation):
+                            await executor.may_act.wait()
+                            if executor.stopped.is_set():
+                                break
+                            elif not executor.may_act.is_set():
+                                continue
+                            else:
+                                generation = executor.may_act.generation
+                                limits = await executor.answered(
+                                    executor.focused_field_limits()
+                                )
+                        if self.dictating:
+                            use_field, time_field = True, False
+                        else:
+                            field = await executor.answered(
+                                executor.read_pressed(
+                                    "e=>[!!e&&(e.isContentEditable||e.matches('input:read-write,textarea:read-write')),"
+                                    "e?.matches('input:read-write')?e.type:'']"
+                                )
+                            )
+                            use_field = bool(field and field[0])
+                            time_field = (
+                                len(field) == 2 and field[1] in TIME_FIELD_FORMS
+                            )
                         if executor.stopped.is_set():
                             return
-                        self.typed_target = None
-                        answer = (
-                            "页面已变化，这句话未输入。"
-                            if CJK_CHARACTER.search(action["text"])
-                            else "The page changed. This sentence was not typed."
-                        )
-                        result = {"status": "failed", "message": answer}
+                        pending = executor.untyped_dictation
+                        if executor.tabs.typing_target != target or (
+                            pending and pending[0] != target
+                        ):
+                            self.typed_target = None
+                            answer = (
+                                "页面已变化，这句话未输入。"
+                                if CJK_CHARACTER.search(action["text"])
+                                else "The page changed. This sentence was not typed."
+                            )
+                            result = {"status": "failed", "message": answer}
+                        elif time_field:
+                            if not await fill_time_field(
+                                page, action["text"], routed_by=executor
+                            ):
+                                raise PlaywrightError(
+                                    "The field changed before typing the date or time"
+                                )
+                            else:
+                                pass
+                        elif not use_field:
+                            status = await executor.type_on_page(action["text"], target)
+                            if status != "succeeded":
+                                self.typed_target = None
+                                chinese = self.speaks_chinese()
+                                if status == "failed":
+                                    answer = (
+                                        "未输入文字，请先点击目标输入框。"
+                                        if chinese
+                                        else "Nothing was typed. Click the intended field to focus it, then try again."
+                                    )
+                                else:
+                                    answer = (
+                                        "未看到输入结果。请先检查页面，重试前点击目标输入框。"
+                                        if chinese
+                                        else "I couldn't verify the text. Check the page and click the intended field before retrying."
+                                    )
+                                result = {"status": status, "message": answer}
+                            else:
+                                pass
+                        else:
+                            try:
+                                number = await executor.check_text_length(
+                                    action["text"], mode="dictate", limits=limits
+                                )
+                            except TextTooLong:
+                                if not await executor.type_across_fields(
+                                    action["text"], append=True
+                                ):
+                                    raise
+                                else:
+                                    pass
+                            else:
+                                await executor.enter_text(action["text"], number=number)
                     else:
-                        pass
+                        await executor.enter_text(action["text"])
                 finally:
-                    # note (0oSigma): A rejected or cancelled action can end without ever reaching the keyboard.
-                    if executor.untyped_dictation is not None:
+                    # note (0oSigma): A rejected phrase can outlive its field check. Only paused words may continue.
+                    if executor.may_act.is_set():
                         executor.untyped_dictation = None
                     else:
                         pass
                     # note (Songyi Li): Stopping dictation can interrupt the disposal of iframe handles.
-                    if key_target is None and executor.handles:
+                    if executor.handles:
                         await asyncio.shield(executor.release())
                     else:
                         pass
             elif kind == "press_key":
-                if key_target is not None and self.executor.focus_read is not None:
-                    executor = self.executor
-                    generation = executor.may_act.generation
-                    if await executor.left_field(executor.focus_read):
-                        raise PlaywrightError(
-                            "The field changed before the dictation key"
-                        )
-                    executor.check_typing(page, generation)
-                else:
-                    pass
                 if key_target is not None and key_target != self.tabs.typing_target:
                     raise PlaywrightError("The page changed before the dictation key")
                 async with released_on_cancel(page):
@@ -3012,10 +3056,19 @@ class Routing:
         )
         if more and result["status"] == "succeeded":
             return True
-        # Fast actions already record their result in memory as an action.
+        # Note (XXXXRT666): An unverified action alone reads like a successful dictation to the next request.
+        unverified = (
+            kind == "type_text" and not DESKTOP and result["status"] == "uncertain"
+        )
+        if unverified and self.task is asyncio.current_task():
+            self.memory.record(EventKind.INTERRUPTION, answer)
+        else:
+            pass
         done = {
             "type": "done",
-            "status": "stuck" if result["status"] == "failed" else "completed",
+            "status": (
+                "stuck" if result["status"] == "failed" or unverified else "completed"
+            ),
             "answer": answer,
             "dictation": self.dictating,
         }

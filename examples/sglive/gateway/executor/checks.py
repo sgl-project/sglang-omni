@@ -87,6 +87,13 @@ PLAIN_BUTTONS = (
 )
 # Any other kind waits for the words, such as a drag, which can drop a file into the trash.
 UNDONE = ("scroll", "select", "tab", "goto", "open_app", "draw", "wait")
+# Actions that do the same whichever window is in front.
+WINDOWLESS_ACTIONS = (
+    "open_app",
+    "set_system_volume",
+    "adjust_system_volume",
+    "set_system_mute",
+)
 # A single letter can be a shortcut: "e" archives a mail.
 CARET_KEYS = frozenset(
     "tab shift arrowup arrowdown arrowleft arrowright up down left right pageup pagedown home end".split()
@@ -732,9 +739,11 @@ class PageChecks:
             try:
                 (waits, link, labels) = await self.read_pressed(
                     f"e=>{{{PRESSED_JS}{BUTTON_LABEL_JS}const label={json.dumps(not activates)}?buttonLabel(e):null;"
-                    f"const b=up(label?.control||e,'{PLAIN_BUTTONS}');"
-                    f"const posts=b?.matches('{SUBMITS}')&&!!b.form&&(b.hasAttribute('formmethod')?b.formMethod==='post':"
-                    "b.form.matches('form[method=post i]'));"
+                    # note (shichangs): An ARIA role can change the label we inspect without changing which button submits the form.
+                    f"const control=label?.control||e,b=up(control,'{PLAIN_BUTTONS}');"
+                    f"const submitter=up(control,'{SUBMITS},a[href],input[type=checkbox],input[type=radio]');"
+                    f"const posts=submitter?.matches('{SUBMITS}')&&!!submitter.form&&(submitter.hasAttribute('formmethod')?"
+                    "submitter.formMethod==='post':submitter.form.matches('form[method=post i]'));"
                     f"return [posts?'post':!!up(e,'{DIALOGS}')&&({json.dumps(activates)}||"
                     f"!e.isContentEditable&&!e.matches('textarea,{TEXT_INPUTS}')),up(e,'a[href]')?.href||'',b&&[t(b),t(label),...said(b).map(s=>s||'')]]}}",
                     *(() if activates else self.pixel(action)),
@@ -781,14 +790,7 @@ class PageChecks:
             # note (guoeho): A frame reports coordinates relative to itself. The model sees the whole page.
             return "X Y"
         else:
-            _, x, y = position
-            x *= self.browser_zoom
-            y *= self.browser_zoom
-            if self.pixel_coordinates:
-                return f"{round(x)} {round(y)}"
-            else:
-                width, height = self.image_size
-                return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
+            return self.shown_point(*position[1:])
 
     async def dropdown_blocks(self, action: dict, *, can_remind: bool = False) -> bool:
         """Chromium can dispatch a click or a selection to the page behind a native picker."""
@@ -1123,7 +1125,12 @@ class PageChecks:
             )
         ):
             raise PlaywrightError("The confirmation target changed")
-        if DESKTOP and self.page.foreground() != target:
+        # Note (Jiaxin Deng): the app that the last request opened can come to the front at any moment.
+        if (
+            DESKTOP
+            and action["action"] not in WINDOWLESS_ACTIONS
+            and self.page.foreground() != target
+        ):
             if hasattr(self.page, "leave_system_prompts"):
                 # A routed action has no later look that would say why.
                 self.page.leave_system_prompts()
@@ -1345,11 +1352,13 @@ class PageChecks:
         check_controls: bool = False,
         check_context: bool = False,
         dispatch_screenshots: list[bytes] | None = None,
+        skip_reasons: list[str] | None = None,
     ) -> bool:
         """Whether the page has changed where the action lands since shot, or since focused had the focus.
         again: the step before was skipped. acted: the reply has done actions before this one.
         check_controls compares reachable controls even if only the background was moving when the page woke.
         check_context also checks for a strong, substantive change elsewhere using the dispatch screenshot.
+        skip_reasons collects the pointer checks that failed on the final look.
         """
         zoom = self.browser_zoom
         points = [self.pixel(action)] if "x" in action else []
@@ -1360,6 +1369,7 @@ class PageChecks:
         while True:
             fresh = None
             if not points:
+                reasons: list[str] = []
                 moved = await self.left_field(focused)
                 if not moved and "inserted" in action and "typed" not in action:
                     # note (Songyi Li): The first field may have gained focus after a click and may lose it on the first input.
@@ -1396,14 +1406,24 @@ class PageChecks:
                     )
                 # A control that never stops moving would be skipped at every look. On the look after a skip, pixels
                 # that change around a control that is itself in place are its animation.
-                target_moved = place is False or (changed and not (again and place))
-                moved = (
-                    self.browser_zoom != zoom
-                    or target_moved
-                    or spatial
-                    or context_changed
-                )
+                pixels_changed = changed and not (again and place)
+                reasons = [
+                    reason
+                    for reason, applies in (
+                        ("zoom_changed", self.browser_zoom != zoom),
+                        ("control_changed", place is False),
+                        ("target_pixels_changed", pixels_changed),
+                        ("layout_changed", spatial),
+                        ("context_changed", context_changed),
+                    )
+                    if applies
+                ]
+                moved = bool(reasons)
             if self.may_act.is_set():
+                if skip_reasons is not None:
+                    skip_reasons.extend(reasons)
+                else:
+                    pass
                 if dispatch_screenshots is not None and fresh is not None and not moved:
                     dispatch_screenshots.append(fresh)
                 else:
@@ -1415,6 +1435,16 @@ class PageChecks:
     def pixel(self, action: dict) -> tuple[float, float]:
         x, y = self.image_pixel(action)
         return x / self.browser_zoom, y / self.browser_zoom
+
+    def shown_point(self, x: float, y: float) -> str:
+        """A place on the page in the model's coordinates, which are those of the screenshot and not of the page."""
+        x *= self.browser_zoom
+        y *= self.browser_zoom
+        if self.pixel_coordinates:
+            return f"{round(x)} {round(y)}"
+        else:
+            width, height = self.image_size
+            return f"{round(x * 1000 / width)} {round(y * 1000 / height)}"
 
     def image_pixel(self, action: dict) -> tuple[float, float]:
         width, height = self.image_size

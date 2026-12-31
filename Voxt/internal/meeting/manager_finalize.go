@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -120,7 +122,7 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	cfg.preserveLiveSpeakers = true
 	m.mu.Unlock()
 	cfg.livePieces, cfg.correctOverlap = m.piecesFor(mt.ID), m.overlapFor(mt.ID)
-	cfg.keepLive = cfg.LiveOnly != nil && cfg.LiveOnly()
+	cfg.keepLive = (cfg.LiveOnly != nil && cfg.LiveOnly()) || streamOnlyLive(ctx, cfg, mt)
 	err := FinalizePass(ctx, cfg, mt, m.finalizeProgress(mt.ID))
 	// A failed pass keeps the pieces: Continue processing takes their lines
 	// again instead of recognising the whole track (Reprocess).
@@ -172,6 +174,44 @@ func (m *Manager) runFinalize(ctx context.Context, mt store.Meeting) {
 	if auto {
 		go m.correctAndSummarize(context.Background(), meetingID)
 	}
+}
+
+// streamOnlyLive reports whether a meeting with live lines recorded tracks
+// that all stream only (ta.File == nil, e.g. a realtime-only cloud model):
+// the final pass has no file ASR to run on them, so it keeps the live
+// transcript. Tracks without a recording keep their live lines either way.
+// If a recorded track has file ASR or cannot be resolved, FinalizePass runs
+// as usual and reports its real error.
+func streamOnlyLive(ctx context.Context, cfg Config, mt store.Meeting) bool {
+	if cfg.ASR == nil {
+		return false
+	}
+	_, segs, err := cfg.Store.Meeting(ctx, mt.ID)
+	if err != nil {
+		return false
+	}
+	hasLive := false
+	for _, s := range segs {
+		if strings.TrimSpace(s.Text) != "" {
+			hasLive = true
+			break
+		}
+	}
+	if !hasLive {
+		return false
+	}
+	dir, anyRecording := filepath.Join(cfg.Dir, mt.Audio), false
+	for _, src := range fromStoreMode(mt.Mode).Sources() {
+		if _, ok := trackFile(dir, src); !ok {
+			continue
+		}
+		anyRecording = true
+		ta, err := cfg.ASR(ctx, src)
+		if err != nil || ta.File != nil {
+			return false
+		}
+	}
+	return anyRecording
 }
 
 // dropCorrectOverlap cancels and clears the speculative correction, so a

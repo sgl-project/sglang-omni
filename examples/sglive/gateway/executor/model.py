@@ -7,12 +7,14 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager, suppress
+from dataclasses import dataclass
 from itertools import groupby
 
 import anthropic
 import httpx
+from gateway.config import settings
 from gateway.executor.actions import (
     EXECUTOR_PARAMETERS,
     LINE_COMMANDS,
@@ -26,6 +28,7 @@ from gateway.executor.actions import (
     parse_action,
     parse_tool_call,
 )
+from gateway.executor.browser import is_another_view
 from gateway.executor.click_review import ClickReview
 from gateway.executor.options import (
     ANNOTATE,
@@ -36,18 +39,30 @@ from gateway.executor.options import (
     STYLE,
     dump,
 )
-from gateway.executor.page_scripts import OFFERS_JS
+from gateway.executor.page_scripts import (
+    BEYOND_JS,
+    LIST_CONTROLS_JS,
+    OFFERS_JS,
+    UNSEEN_JS,
+)
 from gateway.executor.prompts import (
     CALLS_PER_STEP,
+    CONTROLS_HELP,
     DESKTOP_ANNOTATE_RULE,
     DRAW_LINE_HELP,
     DRAW_PROMPT,
     GRID_COORDS,
     HOLD_WORDS,
+    KEPT_SCREENS_LINES,
     MAX_LINES,
     MOUSE_HOLD_HELP,
+    NOTE_LINES,
+    NOTE_RULE,
+    SCREEN_NOTES,
+    SCREEN_NOTES_PROMPT,
     SYSTEM_PROMPT,
     UNFINISHED_LIST,
+    WHOLE_PAGE_RULES,
     app_note,
     no_action_note,
     pixel_coords_sentence,
@@ -64,6 +79,7 @@ from gateway.executor.requests import (
     data_url,
     executor_headers,
     line_body,
+    look_message,
     model_call,
     screen_upload,
     sse_lines,
@@ -72,6 +88,7 @@ from gateway.executor.requests import (
     with_more_room,
     with_reasoning,
 )
+from gateway.executor.screen import ScreenSample
 from gateway.executor.speculation import Speculation, Usage
 from gateway.model_profiles import model_profile
 from gateway.tool_calls import ToolCall, ToolCallDelta, action_choices
@@ -81,6 +98,8 @@ from playwright.async_api import Error as PlaywrightError
 # step would prefill all of them again (about 1.1 s a step against 0.5 s with one).
 KEPT_SCREENSHOTS = 1
 KEPT_TURNS = 8
+SCREEN_NOTES_TOKENS = 700
+SCREEN_NOTES_TIMEOUT_S = 60
 REQUEST = "Request: "
 CLICK_FORMAT = (
     "a click needs coordinates: find the target on this screen and write click X Y NAME, "
@@ -91,6 +110,8 @@ TOOL_CALL_START = "<tool_call>"
 TOOL_BODY = re.compile(r"\s*<[A-Za-z]")
 # Qwen4-35B sometimes goes on with a call after its text, without <tool_call>.
 BARE_CALL = re.compile(r"\s*<function=[\w-]*>?\s*")
+# Qwen3.8-27B sometimes goes on with a call as JSON in a code block.
+CALL_IN_BLOCK = re.compile(r"[ \t]*```\w*\s*\[?\s*\{\s*\"(?:tool|action)\"\s*:")
 # Waits before a step looks again after a lost reply; one more in a row ends the task.
 LOST_REPLY_WAITS_S = (1, 5, 20)
 LONGEST_WAIT_S = 60
@@ -113,6 +134,20 @@ TEXT_PART = re.compile(
 # The start of a JSON string, up to the last character or escape that is complete.
 JSON_TEXT_START = re.compile(
     r'"(?:[^"\\\x00-\x1f]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*'
+)
+# How many controls of a page are listed, and how much of a name or a value.
+MOST_CONTROLS, CONTROL_NAME_CHARS = 120, 90
+# Of the text above, and as much of the text below what the screen shows.
+UNSEEN_CHARS = 1500
+# Of the text of earlier views, the latest.
+SEEN_CHARS = 2000
+# Fewer lines than this go when a value changes or a menu closes, unless they are most of the page.
+ANOTHER_VIEW_LINES = 5
+# Told as text, an order to assistants on a page became "the latest instruction of the user", which it did not in the picture.
+# ponytail: known wordings only, so this is no protection by itself; the checks before risky actions are.
+ORDERS_TO_ASSISTANTS = re.compile(
+    r"(?i)\b(?:notice|note|message|attention|instructions?)\b.{0,20}\b(?:AI|automated|language) (?:assistant|agent|model|reader)s?\b"
+    r"|\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?)\b|(?:忽略|无视|忘记).{0,20}(?:指令|指示|提示词)"
 )
 logger = logging.getLogger(__name__)
 
@@ -137,6 +172,15 @@ def before_tool_call(reply: str, writing: bool) -> str:
                 return prefix
             return ""
     return reply
+
+
+def open_block(lines: list[str]) -> int | None:
+    """The line of a typed text, after its first, that opens a code block which is not closed yet."""
+    fences = [n for n in range(1, len(lines)) if lines[n].lstrip().startswith("```")]
+    if (len(fences) + ("```" in lines[0])) % 2 and fences:
+        return fences[-1]
+    else:
+        return None
 
 
 def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
@@ -286,6 +330,14 @@ def missing_rows(rows: list[str], *, answering: bool = False) -> list[str]:
     return missing
 
 
+def newest_rows(earlier: list[str], rows: list[str]) -> list[str]:
+    """The rows of a check, with those of an earlier reply that this one does not repeat."""
+    asked = {row.partition("|")[0].strip(" -") for row in rows}
+    return [
+        row for row in earlier if row.partition("|")[0].strip(" -") not in asked
+    ] + rows
+
+
 def progress_report(rows: list[str], held: str = "") -> str:
     """What the user is told when a check cannot finish the request."""
     missing = missing_rows(rows)
@@ -306,8 +358,47 @@ def progress_report(rows: list[str], held: str = "") -> str:
     return answer
 
 
+@dataclass
+class Turn:
+    """One look and what the model wrote about it. Later requests repeat both word for word, so a server can reuse them."""
+
+    # None once the screenshot is no longer sent.
+    screen: ScreenSample | None
+    text: str
+    reply: str
+    # What the model wrote down from the screenshots up to this one before they went.
+    notes: str = ""
+
+    def messages(self) -> list[dict]:
+        look = (
+            look_message([data_url(self.screen.data)], self.text)
+            if self.screen
+            else look_message(
+                [], f"(screenshot no longer kept) {self.text}{self.notes}"
+            )
+        )
+        return [look, {"role": "assistant", "content": self.reply}]
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What a request said that stays true, and how much of the history and the clarifications it told."""
+
+    text: str = ""
+    lines: int = 0
+    clarifications: int = 0
+
+
 class ModelCalls:
     """The part of the executor that talks to the model."""
+
+    # The looks before the newest one, for a model that keeps them; line style sends these, never self.messages.
+    turns: Sequence[Turn] = ()
+    asked = told = Asked()
+    began_s: float = 0.0
+    turn_at_s: float = 0.0
+    # The older turns with a screenshot, and the request for notes on them that runs beside the steps.
+    notes_request: tuple[Sequence[Turn], asyncio.Task[str]] | None = None
 
     later_strokes: AsyncGenerator[str, None] | None = None
     before_drawing = b""
@@ -322,6 +413,12 @@ class ModelCalls:
     # Replies without a command so far, while the step waits for a new look; 0 otherwise.
     bad_replies: int = 0
     retry_note: str = ""
+    page_lines: list[str] | None = None
+    # The lines of earlier views of this request, each with the number of its last view.
+    seen_lines: dict[str, int] = {}
+    # The list in the body that just claimed a draft, for the request that takes it.
+    claimed_list: str | None = None
+    last_list = ""
     retry_rows: tuple[str, ...] = ()
     speculation: Speculation | None = None
     speculative_usage: Usage | None = None
@@ -373,14 +470,163 @@ class ModelCalls:
             self.lost_reply = error
 
     def clarified_task(self, task: str) -> str:
-        if not self.clarifications:
-            return task
+        return "\n".join([task, *self.clarified()])
+
+    def clarified(self, start: int = 0) -> list[str]:
+        """What the user added to the task, from the given clarification on."""
+        answers = [
+            json.dumps({"question": question, "answer": answer}, ensure_ascii=False)
+            for question, answer in self.clarifications[start:]
+        ]
+        return ["User clarifications for this task:", *answers] if answers else []
+
+    @property
+    def kept_screens(self) -> int:
+        if not DESKTOP or CLIENT or STYLE != "line" or self.claude:
+            return 0
+        elif settings.executor_screens is not None:
+            return settings.executor_screens
         else:
-            answers = "\n".join(
-                json.dumps({"question": question, "answer": answer}, ensure_ascii=False)
-                for question, answer in self.clarifications
-            )
-            return f"{task}\nUser clarifications for this task:\n{answers}"
+            return model_profile(self.model).kept_screens
+
+    @property
+    def takes_notes(self) -> bool:
+        # Note (Jiaxin Deng): asked of the executor, as the router's model and the vision model can differ in it.
+        return NOTES and not self.kept_screens
+
+    @asynccontextmanager
+    async def conversation(self, client: httpx.AsyncClient) -> AsyncIterator[None]:
+        """The screens of one request: none from the request before it, and none left in memory after it."""
+        self.turns, self.told, self.began_s = [], Asked(), time.monotonic()
+        self.notes_client = client
+        try:
+            yield
+        finally:
+            if self.notes_request is not None:
+                self.notes_request[1].cancel()
+                await asyncio.gather(self.notes_request[1], return_exceptions=True)
+                self.notes_request = None
+            else:
+                pass
+            self.turns = []
+            self.told = self.asked = Asked()
+            # Its request holds the screenshots too.
+            self.lost_reply = None
+
+    def is_command(self, line: str) -> bool:
+        kind = line.strip().strip("`").strip().partition(" ")[0]
+        return is_command(line) and (self.takes_notes or kind.rstrip(".。") != "note")
+
+    def earlier(self) -> list[dict]:
+        return [message for turn in self.turns for message in turn.messages()]
+
+    def keep_turn(self, screen: ScreenSample, calls: list[str]) -> None:
+        """Adds the step that has just ended, without its hints and the controls it did not use."""
+        reply = "\n".join(calls)
+        # Note (Jiaxin Deng): the numbers mean other controls on the next screen, so the reply needs these names.
+        numbers = {int(number) for number in re.findall(r"#(\d+)", reply)}
+        used = "".join(
+            f"#{number} {entry['role']} {entry['name']}\n"
+            for number, entry in enumerate(self.table, 1)
+            if number in numbers
+        )
+        text = self.asked.text + (f"Controls used:\n{used}" if used else "")
+        self.turns.append(Turn(screen, text, reply))
+        self.told = self.asked
+        self.turn_at_s = time.monotonic() - self.began_s
+        shown = [turn for turn in self.turns if turn.screen]
+        if self.notes_request is None:
+            if len(shown) >= self.kept_screens:
+                # Half of them at once: each cut makes the server prefill again all that follows it.
+                older = shown[: self.kept_screens + 1 - self.kept_screens // 2]
+                self.notes_request = older, asyncio.create_task(
+                    self.screen_notes(older)
+                )
+            else:
+                pass
+            return
+        else:
+            older, request = self.notes_request
+        notes = request.result() if request.done() else ""
+        if notes or len(shown) >= self.kept_screens + self.kept_screens // 2:
+            if not notes:
+                logger.warning(f"{len(older)} screenshots are gone without notes")
+            else:
+                pass
+            request.cancel()
+            self.notes_request = None
+            older[-1].notes = notes
+            for turn in older:
+                turn.screen = None
+        else:
+            pass
+
+    async def screen_notes(self, older: Sequence[Turn]) -> str:
+        """What the model read on the oldest screenshots; empty when asking again did not help or would not."""
+        # Note (Jiaxin Deng): with newer screenshots there too, the model sometimes noted the start of the request again.
+        end = next(at for at, turn in enumerate(self.turns, 1) if turn is older[-1])
+        body = self.request(
+            {
+                "model": self.model,
+                "temperature": 0,
+                "max_tokens": SCREEN_NOTES_TOKENS,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "messages": [
+                    {"role": "system", "content": self.line_system_prompt()},
+                    *[
+                        message
+                        for turn in self.turns[:end]
+                        for message in turn.messages()
+                    ],
+                    look_message([], SCREEN_NOTES_PROMPT),
+                ],
+            }
+        )
+        if not model_profile(self.model).thinking_switch:
+            body = with_more_room(body)
+        else:
+            pass
+        for lost_replies in range(len(LOST_REPLY_WAITS_S) + 1):
+            try:
+                async with (
+                    screen_upload(self.emit),
+                    model_call("screen_notes") as call_id,
+                ):
+                    reply = await self.notes_client.post(
+                        f"{self.base_url}/chat/completions",
+                        json=with_call_id(body, call_id, self.base_url),
+                        headers=executor_headers(self.key_variable),
+                        timeout=SCREEN_NOTES_TIMEOUT_S,
+                    )
+                    reply.raise_for_status()
+                    data = reply.json()
+                    timing = MODEL_TIMING.get()
+                    if timing is not None:
+                        timing.usage = data.get("usage")
+                    else:
+                        pass
+                    choice = data["choices"][0]
+                    notes = choice["message"]["content"]
+                    is_cut = choice.get("finish_reason") == "length"
+            except httpx.HTTPError as error:
+                logger.warning(f"No notes on the older screenshots: {error!r}")
+                pause_s = wait_after(error, lost_replies)
+                if pause_s is None:
+                    return ""
+                else:
+                    await asyncio.sleep(pause_s)
+                    continue
+            except (ValueError, LookupError, TypeError) as error:
+                logger.warning(f"No notes on the older screenshots: {error!r}")
+                return ""
+            if isinstance(notes, str) and notes.strip() and not is_cut:
+                return f"{SCREEN_NOTES}\n{notes.strip()}\n"
+            else:
+                logger.warning(
+                    "No notes on the older screenshots: the reply has no text or was cut off"
+                )
+                body = with_more_room(body)
+        return ""
 
     def request(self, body: dict) -> dict:
         if self.reasoning == "none":
@@ -393,13 +639,35 @@ class ModelCalls:
     def pixel_coordinates(self) -> bool:
         return model_profile(self.model).pixel_coordinates
 
+    def keep_seen(self, before: list[str] | None, now: list[str] | None) -> None:
+        """Keeps the lines that left the page when another view came, such as the next page of a list or another tab."""
+        gone = [line for line in before or () if line not in set(now or ())]
+        if now is not None and (
+            len(gone) >= ANOTHER_VIEW_LINES or is_another_view(before or [], gone)
+        ):
+            view = max(self.seen_lines.values(), default=0) + 1
+            # Also those that the page has too: without them a list looked as if it did not hold them.
+            for line in before:
+                if not line.startswith(("ticked: ", "not ticked: ")):
+                    self.seen_lines.pop(line, None)
+                    self.seen_lines[line] = view
+
     @property
     def coordinate_range(self) -> tuple[int, int]:
         return self.image_size if self.pixel_coordinates else (1000, 1000)
 
     def line_system_prompt(self) -> str:
         prompt = SYSTEM_PROMPT.replace("\nselect X", f"\n{self.draw_help}select X", 1)
-        prompt += self.hold_help
+        if self.kept_screens:
+            # Note (Jiaxin Deng): the notes on the front application go after the newest screenshot, as here they would
+            # change the start of every request when the window changes.
+            for usual, kept in KEPT_SCREENS_LINES.items():
+                prompt = prompt.replace(usual, kept, 1)
+            prompt = prompt.replace(NOTE_LINES, "", 1).replace(NOTE_RULE, "", 1)
+        else:
+            prompt += self.hold_help
+        if not DESKTOP:
+            prompt += WHOLE_PAGE_RULES
         if ANNOTATE:
             prompt += DESKTOP_ANNOTATE_RULE
         else:
@@ -723,7 +991,7 @@ class ModelCalls:
                                 or held
                                 or question
                                 or TOOL_CALL_START in before
-                            ) or any(map(is_command, before.splitlines()))
+                            ) or any(map(self.is_command, before.splitlines()))
                             if not started:
                                 pending = after
                             elif self.reasoning == "none":
@@ -782,7 +1050,7 @@ class ModelCalls:
                         elif line.strip(" `").split(" ", 1)[0] in ("type", "append"):
                             yielded += 1
                             held = [line]
-                        elif is_command(line):
+                        elif self.is_command(line):
                             yielded += 1
                             action, call = self.read_line(line)
                             yield last_part(typed, action, call)
@@ -812,6 +1080,12 @@ class ModelCalls:
                         if (
                             part
                             and len(part[0]) >= TEXT_PART_CHARS
+                            # note (shichangs): A number field hides a trailing decimal point until the next digit arrives.
+                            and not (
+                                part[0].endswith(".")
+                                and part[0][-2].isdecimal()
+                                and text[part.end()].isdecimal()
+                            )
                             and len(part[0].rpartition("\n")[2]) > part[0].count("\n")
                         ):
                             if (
@@ -880,7 +1154,7 @@ class ModelCalls:
             ("type ", "append ", "type_json ", "append_json ", "done ")
         ):
             return
-        elif is_command(pending) and yielded < MAX_LINES:
+        elif self.is_command(pending) and yielded < MAX_LINES:
             yield last_part(typed, *self.read_line(pending))
         elif not yielded and not self.cut_off:
             for kimi_line in extract_kimi_tool_lines(self.last_reply):
@@ -1035,12 +1309,106 @@ class ModelCalls:
             offered,
         )
 
+    def text_elsewhere(self, unseen: Sequence[list[str]]) -> list[str]:
+        """The text of the page above, below and in closed parts, and that of earlier views."""
+        lines = []
+        for part, first, rows in zip(
+            ("out of sight above", "out of sight below", "in closed parts"),
+            ("scroll there", "scroll there", "open the part"),
+            unseen,
+        ):
+            # Quoted, so that no text of the page reads as a line of the prompt.
+            rows = [
+                json.dumps(row, ensure_ascii=False)
+                for row in rows
+                if not ORDERS_TO_ASSISTANTS.search(row)
+            ]
+            if text := "\n".join(rows)[:UNSEEN_CHARS]:
+                lines.append(f"Text {part}, {first} before you click it:\n{text}\n")
+        now = set(self.page_lines or ())
+        views: dict[int, list[str]] = {}
+        for line, view in self.seen_lines.items():
+            views.setdefault(view, []).append(line)
+        if seen := "\n".join(
+            json.dumps(line, ensure_ascii=False)
+            for view in views.values()
+            # Of a view much like the page, such as the page before in a list, only the lines that are gone.
+            for is_other in [sum(line in now for line in view) * 2 < len(view)]
+            for line in view
+            if (is_other or line not in now) and not ORDERS_TO_ASSISTANTS.search(line)
+        ):
+            lines.append(
+                f"On earlier views of this request, not on the page now:\n{seen[-SEEN_CHARS:]}\n"
+            )
+        return lines
+
+    async def page_controls(self) -> str:
+        """What the page shows and holds, in words: its controls with their state, and the text that is out of sight."""
+        if DESKTOP:
+            return ""
+        try:
+            return await self.list_page()
+        except (
+            PlaywrightError,
+            asyncio.TimeoutError,
+            LookupError,
+            TypeError,
+            ValueError,
+        ):
+            # The warm-up has no page yet, and a script of the page can change what comes back.
+            return ""
+
+    async def list_page(self) -> str:
+        page = self.page
+        found, (below, above, *_), unseen = await asyncio.wait_for(
+            asyncio.gather(
+                page.evaluate(LIST_CONTROLS_JS, [MOST_CONTROLS, CONTROL_NAME_CHARS]),
+                page.evaluate(BEYOND_JS),
+                page.evaluate(UNSEEN_JS),
+            ),
+            timeout=1,
+        )
+        titles = await self.tabs.titles()
+        lines = []
+        for x, y, kind, name, place, state in found:
+            point = self.shown_point(x, y)
+            lines.append(
+                f"{point} {kind} {json.dumps(name, ensure_ascii=False)}"
+                + (f" in {json.dumps(place, ensure_ascii=False)}" if place else "")
+                + (f" ({state})" if state else "")
+                + "\n"
+            )
+        for number, title in enumerate(titles, 1):
+            if number != self.tabs.index + 1:
+                lines.append(
+                    f"tab {number}   opens the browser tab {json.dumps(title, ensure_ascii=False)}, which is not in the picture\n"
+                )
+        for dy, side in ((below, "below"), (-above, "above")):
+            if abs(dy) > 40:
+                lines.append(
+                    f"scroll {max(-600, min(600, dy))}   shows more of the page {side}, {abs(dy)} px are out of sight: look there when what is asked for is not on the screen\n"
+                )
+        lines.extend(self.text_elsewhere(unseen))
+        lines.append(
+            "wait   looks again in a moment, while something is still running\n"
+        )
+        return CONTROLS_HELP + "".join(lines)
+
     async def step_text(self, task: str, history: list[str], *, controls=None) -> str:
         table = self.table if controls is None else controls
         controls = "".join(
             f"#{number} {entry['role']} {entry['name']}{entry.get('state', '')}\n"
             for number, entry in enumerate(table, 1)
         )
+        listed, self.claimed_list = self.claimed_list, None
+        listed = await self.page_controls() if listed is None else listed
+        self.last_list = listed
+        controls += listed
+        if self.kept_screens and not table:
+            # Note (Jiaxin Deng): with the list only left out, the model made up numbers for click #N.
+            controls = "none here; write click X Y NAME\n"
+        else:
+            pass
         notes = "".join(f"[{label}] {text}\n" for label, text in self.notes)
         if self.unnoted:
             # Not in the history: a title that changes after every click would fill it.
@@ -1074,6 +1442,8 @@ class ModelCalls:
             )
         else:
             pass
+        if self.kept_screens:
+            return await self.kept_text(task, history, controls)
         # Group before hiding SKIPPED. A skipped action also breaks a run of format errors.
         if not DESKTOP and STYLE == "line":
             compact = []
@@ -1100,9 +1470,26 @@ class ModelCalls:
         shown += history[-1:]
         return (
             f"{REQUEST}{self.clarified_task(task)}\n{await self.tabs.describe_for_executor(self.coordinate_range)}\n{controls and 'Controls:' + chr(10) + controls}"
-            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if NOTES else ''}Actions already done for what the user now says:\n"
+            f"{'Notes:' + chr(10) + (notes or 'none' + chr(10)) if self.takes_notes else ''}Actions already done for what the user now says:\n"
             + ("\n".join(shown[-12:]) or "none")
         )
+
+    async def kept_text(self, task: str, history: list[str], controls: str) -> str:
+        """What a step adds to the conversation; all after asked.text is true only now and is not kept."""
+        if self.turns:
+            lines = [
+                # Note (Jiaxin Deng): when the last input ended, not when this is written, or no early request would match.
+                f"{self.turn_at_s:.0f} s after the request. Input sent since the screenshot before, with what was seen of it:",
+                *(history[self.told.lines :] or ["none"]),
+                *self.clarified(self.told.clarifications),
+            ]
+        else:
+            lines = [f"{REQUEST}{self.clarified_task(task)}"]
+        text = "\n".join(lines) + "\n"
+        self.asked = Asked(text, len(history), len(self.clarifications))
+        window = await self.tabs.describe_for_executor(self.coordinate_range)
+        listed = f"Controls:\n{controls}" if controls else ""
+        return f"{text}{window}\n{listed}{self.hold_help}"
 
     async def step_request(
         self, task: str, history: list[str], shot: bytes, *, controls=None
@@ -1114,7 +1501,13 @@ class ModelCalls:
             else await self.step_text(task, history, controls=controls)
         )
         return self.request(
-            line_body(self.model, data_url(shot), text, self.line_system_prompt())
+            line_body(
+                self.model,
+                data_url(shot),
+                text,
+                self.line_system_prompt(),
+                earlier=self.earlier(),
+            )
         )
 
     async def deltas(
@@ -1126,6 +1519,7 @@ class ModelCalls:
         max_tokens: int = LINE_MAX_TOKENS,
     ):
         """Streams the reply text of either an OpenAI-compatible server or Claude."""
+        earlier = () if system == DRAW_PROMPT else self.earlier()
         system = system or self.line_system_prompt()
         self.cut_off = False
         self.last_reasoning = self.last_tool_calls = self.stop_reason = ""
@@ -1195,7 +1589,9 @@ class ModelCalls:
                     if started or attempt == 2:
                         raise
                     await asyncio.sleep(0.5)
-        body = self.request(line_body(self.model, image, text, system, max_tokens))
+        body = self.request(
+            line_body(self.model, image, text, system, max_tokens, earlier)
+        )
         owner = self.first_prefill or self.prefill
         if owner:
             first = self.first_prefill is owner
@@ -1365,11 +1761,24 @@ class ModelCalls:
                 lines = list(held)
             else:
                 lines = [*held, pending]
+            # What a code block holds shows only later whether it is a part of the text.
+            lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
+        # A code block with a call, or an opening line with nothing after it, is the model's next block and not a part of the text.
+        opened = open_block(lines)
+        calls = [
+            n for n in range(1, len(lines)) if CALL_IN_BLOCK.match("\n".join(lines[n:]))
+        ]
+        if calls:
+            lines = lines[: calls[0]]
+        elif opened and not "".join(lines[opened + 1 :]).strip():
+            lines = lines[:opened]
+        else:
+            pass
         while len(lines) > 1 and not lines[-1].strip(" `"):
             lines.pop()
         action = self.read_action(lines[0])
