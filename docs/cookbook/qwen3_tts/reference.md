@@ -161,6 +161,8 @@ steps, codebooks = stream["shape"]
 
 A logprob is `log_softmax(logits / temperature)` over the full vocabulary at the drawn code, or `log_softmax(logits)` for a greedy draw. Codebook 0 includes the repetition penalty and the engine's masks: control ids other than the EOS are always excluded, and the EOS is excluded on the first two frames. Send `return_logprob: false` to get the actions without logprobs.
 
+To recompute the logprobs in a trainer, build the prompt the way the server does: the whole text comes before the codec rows, which `qwen-tts` calls `non_streaming_mode=True`. Its voice-clone default is the other layout.
+
 Rollouts default to `temperature` 1.0, `top_p` 1.0, `top_k` -1 and `repetition_penalty` 1.0 for both the talker and the Subtalker, and the [x-vector leading-silence mask](#leading-silence-in-x-vector-mode) is off, so each logprob is the probability the code was drawn with. `sampling_params` sets the talker's values and `stage_params.tts_engine` the Subtalker's (`subtalker_temperature`, `subtalker_top_p`, `subtalker_top_k`). A `top_k` or `top_p` that filters changes what is drawn while the logprobs stay over the full vocabulary.
 
 ## Finish reasons
