@@ -85,6 +85,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
+- **Meeting questions and summaries no longer undo each other**: a question asked while a summary was being written, or while the meeting was being processed, could disappear with its answer, and a new summary could go back to the old one.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -230,6 +231,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
+- **会议的提问和总结不再互相覆盖**：总结还在写、会议还在整理时提的问题，以前可能连同回答一起消失，新写的总结也可能变回旧的。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
