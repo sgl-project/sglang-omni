@@ -427,6 +427,20 @@ class _SharedCacheStepPlan:
 
 
 @dataclass
+class _StandalonePrefillGraphBucket:
+    seq_len: int
+    graph: Any
+    input_ids: torch.Tensor
+    positions: torch.Tensor
+    plan: _SharedCacheStepPlan
+    forward_batch: Any
+    last_hidden_out: torch.Tensor
+    gdn_affine_out: Dict[int, Tuple[torch.Tensor, torch.Tensor]]
+    gdn_conv_out: Dict[int, torch.Tensor]
+    has_ple: bool
+
+
+@dataclass
 class _PrefillGraphBucket:
     num_q_tokens: int
     num_reqs: int
@@ -601,6 +615,12 @@ class SharedCacheScheduler:
         # Optional fixed-shape graph buckets
         self._decode_graphs: Dict[Tuple[int, int, int], _DecodeGraphBucket] = {}
         self._prefill_graphs: Dict[Tuple[int, int, int, int], _PrefillGraphBucket] = {}
+        self._standalone_prefill_graphs: Dict[int, _StandalonePrefillGraphBucket] = {}
+        self._prefill_graph_pool: Any = None
+        self._ple_short_conv_patched: bool = False
+        self._ple_slot_idx_cache: Dict[int, torch.Tensor] = {}
+        self._ple_working_cache: Dict[int, torch.Tensor] = {}
+        self._fb_ones_cache: Dict[int, torch.Tensor] = {}
         self._failed_decode_graph_keys: set[Tuple[int, int, int]] = set()
         # Auto decode graph capture configuration
         self._auto_decode_graphs: bool = False
@@ -1465,7 +1485,7 @@ class SharedCacheScheduler:
             token_to_kv_pool=self.kv_pool,
             req_to_token_pool=self.req_to_token_pool,
             forward_state_slots=lambda seq_count, _=None: types.SimpleNamespace(
-                working=torch.arange(1, seq_count + 1, dtype=torch.int32, device=self.device)
+                working=self._get_ple_working_slots(int(seq_count))
             ),
         )
         router = self.kv_pool.layer_router
@@ -1475,7 +1495,10 @@ class SharedCacheScheduler:
         # Seed per-request PLE slots 1..B from block state before forward
         for i, (start, end, ctx_blocks, write_to) in enumerate(plan.gdn_requests):
             t_req = end - start
-            slot_idx = torch.tensor([i + 1], dtype=torch.long, device=self.device)
+            slot_idx = self._ple_slot_idx_cache.get(i + 1)
+            if slot_idx is None:
+                slot_idx = torch.tensor([i + 1], dtype=torch.long, device=self.device)
+                self._ple_slot_idx_cache[i + 1] = slot_idx
             write_in_ctx = any(b is write_to for b in ctx_blocks)
 
             if ngram_pool.enabled:
@@ -1525,13 +1548,21 @@ class SharedCacheScheduler:
             if conv_pool.enabled:
                 write_to.ple_short_conv_state = conv_pool.conv_state[:, i + 1].clone()
 
+    def _get_ple_working_slots(self, seq_count: int) -> torch.Tensor:
+        t = self._ple_working_cache.get(seq_count)
+        if t is None:
+            t = torch.arange(1, seq_count + 1, dtype=torch.int32, device=self.device)
+            self._ple_working_cache[seq_count] = t
+        return t
+
     def _run_model_forward(
         self,
         input_ids_cpu: torch.Tensor,
         plan: _SharedCacheStepPlan,
         *,
         input_embeds: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
+        return_logits: bool = True,
+    ) -> Optional[torch.Tensor]:
         input_ids = input_ids_cpu.to(device=self.device, dtype=torch.int64)
         positions = torch.zeros_like(input_ids)
         fb = self._make_forward_batch(
@@ -1550,6 +1581,8 @@ class SharedCacheScheduler:
             if input_embeds is not None:
                 kwargs["input_embeds"] = input_embeds.to(device=self.device)
             hidden_states = self.model.model(**kwargs)
+            if not return_logits:
+                return None
             last_h = hidden_states[plan.last_indices]
             logits = self._compute_logits(last_h)
         return logits
@@ -1714,6 +1747,185 @@ class SharedCacheScheduler:
                 return s
         return None
 
+    def _ensure_graph_safe_ple_short_conv(self) -> None:
+        if self._ple_short_conv_patched or self.device.type != "npu":
+            return
+        if not bool(getattr(self.model.model, "has_ple", False)):
+            return
+        try:
+            from sglang.srt.models import qwen4_exp as _q4
+        except Exception:
+            return
+
+        def _graph_safe_short_conv1d(
+            conv_input: torch.Tensor, weight: torch.Tensor, dilation: int
+        ) -> torch.Tensor:
+            _, channels, in_width = conv_input.shape
+            k_sz = int(weight.shape[-1])
+            width = in_width - (k_sz - 1) * dilation
+            w = weight.view(1, channels, k_sz)
+            out = conv_input[:, :, :width] * w[:, :, 0:1]
+            for j in range(1, k_sz):
+                off = j * dilation
+                out = out + conv_input[:, :, off : off + width] * w[:, :, j : j + 1]
+            return out
+
+        _q4._short_conv1d = _graph_safe_short_conv1d
+        self._ple_short_conv_patched = True
+
+    def capture_standalone_prefill_graphs(self, seq_lens: Sequence[int]) -> None:
+        """Capture NPU/CUDA graphs for standalone root prefills (no prefix blocks).
+
+        Reuses a shared graph memory pool across buckets and keeps ``forward_batch``
+        alive on each bucket to avoid dangling references during replay.
+        """
+        is_npu = self.device.type == "npu"
+        graph_cls = torch.npu.NPUGraph if is_npu else torch.cuda.CUDAGraph
+        graph_ctx = torch.npu.graph if is_npu else torch.cuda.graph
+        sync = torch.npu.synchronize if is_npu else torch.cuda.synchronize
+        if is_npu and self._prefill_graph_pool is None:
+            self._prefill_graph_pool = torch.npu.graph_pool_handle()
+        elif not is_npu and self._prefill_graph_pool is None:
+            self._prefill_graph_pool = torch.cuda.graph_pool_handle()
+
+        self._ensure_graph_safe_ple_short_conv()
+        has_ple = bool(getattr(self.model.model, "has_ple", False))
+
+        for raw_s in seq_lens:
+            s_len = int(raw_s)
+            if s_len <= 0 or s_len in self._standalone_prefill_graphs:
+                continue
+            cap_blk = self.create_block()
+            pages = self._alloc_pages(cap_blk.pages_needed(s_len))
+            dummy_ids = [0] * s_len
+            slots = cap_blk.append_with_pages(pages, dummy_ids)
+            try:
+                input_ids = torch.zeros((s_len,), dtype=torch.int64, device=self.device)
+                positions = torch.zeros((s_len,), dtype=torch.int64, device=self.device)
+                out_loc = torch.tensor(slots, dtype=torch.long, device=self.device)
+                req_slots = torch.tensor(slots, dtype=torch.int32, device=self.device)
+                arange_s = torch.arange(s_len, dtype=torch.int32, device=self.device)
+                plan = _SharedCacheStepPlan(
+                    out_cache_loc=out_loc,
+                    key_rope_pos=arange_s,
+                    sub_q_row=torch.empty((0,), dtype=torch.long, device=self.device),
+                    sub_q_rope_pos=torch.empty((0,), dtype=torch.int32, device=self.device),
+                    sub_pad_slot=torch.empty((0,), dtype=torch.long, device=self.device),
+                    slots=torch.empty((0,), dtype=torch.int32, device=self.device),
+                    slot_offsets=torch.empty((0,), dtype=torch.int32, device=self.device),
+                    slot_lens=torch.empty((0,), dtype=torch.int32, device=self.device),
+                    num_q_tokens=s_len,
+                    max_segments=1,
+                    last_indices=torch.tensor([s_len - 1], dtype=torch.long, device=self.device),
+                    use_causal_self=True,
+                    self_req_slots=req_slots,
+                    self_req_slot_offsets=torch.zeros((1,), dtype=torch.int32, device=self.device),
+                    self_q_req_id=torch.zeros((s_len,), dtype=torch.int32, device=self.device),
+                    self_q_causal_len=arange_s + 1,
+                    self_q_rope_pos=arange_s,
+                    self_pad_slot=arange_s.to(torch.long),
+                    gdn_requests=((0, s_len, (), cap_blk),),
+                    npu_prefill_self_ranges=((0, s_len, 0, s_len, 0),),
+                )
+                fb = self._make_forward_batch(
+                    input_ids, positions, plan.out_cache_loc, s_len, plan=plan
+                )
+                # Warmup before capture
+                for _ in range(2):
+                    cap_blk.linear_affine.clear()
+                    cap_blk.linear_conv_state.clear()
+                    with (
+                        torch.inference_mode(),
+                        self._hook_qwen3_moe_attention(plan),
+                        self._ple_forward_context(plan, fb),
+                    ):
+                        hs = self.model.model(
+                            input_ids=input_ids, positions=positions, forward_batch=fb
+                        )
+                        _ = hs[plan.last_indices]
+                sync()
+
+                g = graph_cls()
+                cap_blk.linear_affine.clear()
+                cap_blk.linear_conv_state.clear()
+                with (
+                    torch.inference_mode(),
+                    self._hook_qwen3_moe_attention(plan),
+                    self._ple_forward_context(plan, fb),
+                ):
+                    with graph_ctx(g, pool=self._prefill_graph_pool):
+                        hs = self.model.model(
+                            input_ids=input_ids, positions=positions, forward_batch=fb
+                        )
+                        last_h = hs[plan.last_indices]
+                sync()
+                gdn_affine_out = {
+                    lid: (a_t, b_t) for lid, (a_t, b_t) in cap_blk.linear_affine.items()
+                }
+                gdn_conv_out = {
+                    lid: c_t for lid, c_t in cap_blk.linear_conv_state.items()
+                }
+                self._standalone_prefill_graphs[s_len] = _StandalonePrefillGraphBucket(
+                    seq_len=s_len,
+                    graph=g,
+                    input_ids=input_ids,
+                    positions=positions,
+                    plan=plan,
+                    forward_batch=fb,
+                    last_hidden_out=last_h,
+                    gdn_affine_out=gdn_affine_out,
+                    gdn_conv_out=gdn_conv_out,
+                    has_ple=has_ple,
+                )
+            finally:
+                # Release scratch KV pages; every replay copies caller's live slots first.
+                self.free_block(cap_blk)
+
+    def _replay_standalone_prefill_graph(
+        self,
+        req: _PrefillRequest,
+        new_slots: List[int],
+        bucket: _StandalonePrefillGraphBucket,
+    ) -> Optional[torch.Tensor]:
+        bucket.input_ids.copy_(req.input_ids.to(device=self.device, dtype=torch.int64))
+        slots_i64 = torch.tensor(new_slots, dtype=torch.long, device=self.device)
+        bucket.plan.out_cache_loc.copy_(slots_i64)
+        bucket.plan.self_req_slots.copy_(slots_i64.to(torch.int32))
+
+        ngram_pool = None
+        conv_pool = None
+        if bucket.has_ple and self.device.type != "cpu":
+            from sglang.srt.mem_cache.ple_state_pool import NGRAM_PART, SHORT_CONV_PART
+
+            router = self.kv_pool.layer_router
+            ngram_pool = router.part_view(NGRAM_PART)
+            conv_pool = router.part_view(SHORT_CONV_PART)
+            slot1 = self._ple_slot_idx_cache.get(1)
+            if slot1 is None:
+                slot1 = torch.tensor([1], dtype=torch.long, device=self.device)
+                self._ple_slot_idx_cache[1] = slot1
+            if ngram_pool.enabled:
+                ngram_pool.reset_slots(slot1)
+            if conv_pool.enabled:
+                conv_pool.reset_slots(slot1)
+
+        with torch.inference_mode():
+            bucket.graph.replay()
+            if req.return_logits:
+                logits = self._compute_logits(bucket.last_hidden_out)
+            else:
+                logits = None
+
+        for lid, (a_t, b_t) in bucket.gdn_affine_out.items():
+            req.write_to.linear_affine[lid] = (a_t.clone(), b_t.clone())
+        for lid, c_t in bucket.gdn_conv_out.items():
+            req.write_to.linear_conv_state[lid] = c_t.clone()
+        if ngram_pool is not None and ngram_pool.enabled:
+            req.write_to.ple_ngram_state = ngram_pool.context[1].clone()
+        if conv_pool is not None and conv_pool.enabled:
+            req.write_to.ple_short_conv_state = conv_pool.conv_state[:, 1].clone()
+        return logits
+
     def capture_prefill_graphs(
         self, buckets: Sequence[Tuple[int, int, int, int]]
     ) -> None:
@@ -1866,36 +2078,71 @@ class SharedCacheScheduler:
             self._execute_prefill_reqs(reqs)
 
     def _execute_prefill_reqs(self, reqs: List[_PrefillRequest]) -> None:
+        # Fast path: single standalone root prefill matching a captured graph bucket.
+        if len(reqs) == 1 and self._standalone_prefill_graphs:
+            req0 = reqs[0]
+            s_len0 = int(req0.input_ids.numel())
+            bucket = self._standalone_prefill_graphs.get(s_len0)
+            ctx0 = [b for b in req0.context.non_empty_blocks() if b is not req0.write_to]
+            if (
+                bucket is not None
+                and not ctx0
+                and req0.write_to.num_tokens == 0
+                and req0.input_embeds is None
+                and req0.pixel_values is None
+            ):
+                old_t, old_p = req0.write_to.num_tokens, req0.write_to.num_pages
+                new_pages = self._alloc_pages(req0.write_to.pages_needed(s_len0))
+                new_slots = req0.write_to.append_with_pages(
+                    new_pages, req0.input_ids.tolist()
+                )
+                try:
+                    logits = self._replay_standalone_prefill_graph(req0, new_slots, bucket)
+                except Exception as exc:
+                    self._free_pages(req0.write_to.truncate_to(old_t, old_p))
+                    if not req0.future.done():
+                        req0.future.set_exception(exc)
+                    raise
+                req0.future.set_result(
+                    logits[0].clone() if (req0.return_logits and logits is not None) else None
+                )
+                return
+
         snapshots: List[Tuple[SharedCacheBlock, int, int]] = []
         try:
             all_input_ids: List[torch.Tensor] = []
             all_embeds: List[torch.Tensor] = []
             has_embeds = any(r.input_embeds is not None for r in reqs)
             out_cache_loc: List[int] = []
-            key_rope_pos: List[int] = []
+            key_rope_parts: List[torch.Tensor] = []
 
-            # Context (non-causal) sub-rows
-            ctx_q_row: List[int] = []
-            ctx_q_rope_pos: List[int] = []
-            ctx_pad_slot: List[int] = []
-            ctx_slots: List[int] = []
-            ctx_slot_offsets: List[int] = []
-            ctx_slot_lens: List[int] = []
+            # Context (non-causal) sub-rows (vectorized on device)
+            ctx_q_row_parts: List[torch.Tensor] = []
+            ctx_q_rope_parts: List[torch.Tensor] = []
+            ctx_pad_parts: List[torch.Tensor] = []
+            ctx_slots_parts: List[torch.Tensor] = []
+            ctx_slot_off_parts: List[torch.Tensor] = []
+            ctx_slot_len_parts: List[torch.Tensor] = []
+            ctx_slot_cursor = 0
 
-            # Self (causal) O(S) metadata
+            # Self (causal) O(S) metadata (vectorized on device)
             self_req_slots: List[int] = []
             self_req_slot_offsets: List[int] = []
-            self_q_req_id: List[int] = []
-            self_q_causal_len: List[int] = []
-            self_q_rope_pos: List[int] = []
-            self_pad_slot: List[int] = []
+            self_q_req_id_parts: List[torch.Tensor] = []
+            self_q_causal_len_parts: List[torch.Tensor] = []
+            self_q_rope_parts: List[torch.Tensor] = []
+            self_pad_parts: List[torch.Tensor] = []
             npu_prefill_self_ranges: List[Tuple[int, int, int, int, int]] = []
 
             last_indices: List[int] = []
             gdn_requests: List[
                 Tuple[int, int, Tuple[SharedCacheBlock, ...], SharedCacheBlock]
             ] = []
-            max_segments = max(1 + len(req.context.non_empty_blocks()) for req in reqs)
+            filtered_ctxs = [
+                [b for b in req.context.non_empty_blocks() if b is not req.write_to]
+                for req in reqs
+            ]
+            max_segments = max(1 + len(c) for c in filtered_ctxs)
             row_offset = 0
 
             for r_idx, req in enumerate(reqs):
@@ -1912,7 +2159,10 @@ class SharedCacheScheduler:
                         raise ValueError("Cannot mix requests with and without input_embeds in one prefill batch")
                     all_embeds.append(req.input_embeds)
                 out_cache_loc.extend(new_slots)
-                key_rope_pos.extend(range(old_tokens, old_tokens + s_len))
+
+                local_arange = torch.arange(s_len, dtype=torch.int32, device=self.device)
+                rope_s = local_arange + old_tokens if old_tokens > 0 else local_arange
+                key_rope_parts.append(rope_s)
 
                 # Self causal segment metadata: stored ONCE per request (O(S))
                 sl_start = len(self_req_slots)
@@ -1922,66 +2172,87 @@ class SharedCacheScheduler:
                     (row_offset, row_offset + s_len, sl_start, len(self_req_slots), old_tokens)
                 )
 
-                ctx_blocks = req.context.non_empty_blocks()
+                ctx_blocks = filtered_ctxs[r_idx]
                 ctx_total = sum(b.num_tokens for b in ctx_blocks)
                 gdn_requests.append(
                     (row_offset, row_offset + s_len, tuple(ctx_blocks), req.write_to)
                 )
 
-                for t in range(s_len):
-                    q_row = row_offset + t
-                    abs_q_pos = ctx_total + old_tokens + t
-                    seg_idx = 0
+                q_rows = local_arange.to(torch.long) + row_offset
+                n_ctx = len(ctx_blocks)
+                if n_ctx > 0:
                     seg_start = 0
-                    for cb in ctx_blocks:
-                        ctx_q_row.append(q_row)
-                        ctx_q_rope_pos.append(abs_q_pos - seg_start)
-                        ctx_pad_slot.append(q_row * max_segments + seg_idx)
-                        ctx_slot_offsets.append(len(ctx_slots))
-                        ctx_slot_lens.append(cb.num_tokens)
-                        ctx_slots.extend(cb.slots)
-                        seg_start += cb.num_tokens
-                        seg_idx += 1
+                    for seg_idx, cb in enumerate(ctx_blocks):
+                        cb_len = cb.num_tokens
+                        cb_slots_t = torch.tensor(cb.slots, dtype=torch.int32, device=self.device)
+                        ctx_q_row_parts.append(q_rows)
+                        ctx_q_rope_parts.append(rope_s + (ctx_total - seg_start))
+                        ctx_pad_parts.append(q_rows * max_segments + seg_idx)
+                        ctx_slots_parts.append(cb_slots_t.repeat(s_len))
+                        ctx_slot_off_parts.append(
+                            local_arange * cb_len + ctx_slot_cursor
+                        )
+                        ctx_slot_len_parts.append(
+                            torch.full((s_len,), cb_len, dtype=torch.int32, device=self.device)
+                        )
+                        ctx_slot_cursor += cb_len * s_len
+                        seg_start += cb_len
 
-                    self_q_req_id.append(r_idx)
-                    self_q_causal_len.append(old_tokens + t + 1)
-                    self_q_rope_pos.append(old_tokens + t)
-                    self_pad_slot.append(q_row * max_segments + seg_idx)
+                self_q_req_id_parts.append(
+                    torch.full((s_len,), r_idx, dtype=torch.int32, device=self.device)
+                )
+                self_q_causal_len_parts.append(rope_s + 1)
+                self_q_rope_parts.append(rope_s)
+                self_pad_parts.append(q_rows * max_segments + n_ctx)
 
                 last_indices.append(row_offset + s_len - 1)
                 row_offset += s_len
 
+            out_cache_loc_t = torch.tensor(out_cache_loc, dtype=torch.long, device=self.device)
+            if len(reqs) == 1 and reqs[0].write_to.num_tokens == int(reqs[0].input_ids.numel()):
+                self_req_slots_t = out_cache_loc_t.to(torch.int32)
+            else:
+                self_req_slots_t = torch.tensor(self_req_slots, dtype=torch.int32, device=self.device)
+
+            empty_i64 = torch.empty((0,), dtype=torch.long, device=self.device)
+            empty_i32 = torch.empty((0,), dtype=torch.int32, device=self.device)
             plan = _SharedCacheStepPlan(
-                out_cache_loc=torch.tensor(out_cache_loc, dtype=torch.long, device=self.device),
-                key_rope_pos=torch.tensor(key_rope_pos, dtype=torch.int32, device=self.device),
-                sub_q_row=torch.tensor(ctx_q_row, dtype=torch.long, device=self.device),
-                sub_q_rope_pos=torch.tensor(ctx_q_rope_pos, dtype=torch.int32, device=self.device),
-                sub_pad_slot=torch.tensor(ctx_pad_slot, dtype=torch.long, device=self.device),
-                slots=torch.tensor(ctx_slots, dtype=torch.int32, device=self.device),
-                slot_offsets=torch.tensor(ctx_slot_offsets, dtype=torch.int32, device=self.device),
-                slot_lens=torch.tensor(ctx_slot_lens, dtype=torch.int32, device=self.device),
+                out_cache_loc=out_cache_loc_t,
+                key_rope_pos=key_rope_parts[0] if len(key_rope_parts) == 1 else torch.cat(key_rope_parts, dim=0),
+                sub_q_row=torch.cat(ctx_q_row_parts, dim=0) if ctx_q_row_parts else empty_i64,
+                sub_q_rope_pos=torch.cat(ctx_q_rope_parts, dim=0) if ctx_q_rope_parts else empty_i32,
+                sub_pad_slot=torch.cat(ctx_pad_parts, dim=0) if ctx_pad_parts else empty_i64,
+                slots=torch.cat(ctx_slots_parts, dim=0) if ctx_slots_parts else empty_i32,
+                slot_offsets=torch.cat(ctx_slot_off_parts, dim=0) if ctx_slot_off_parts else empty_i32,
+                slot_lens=torch.cat(ctx_slot_len_parts, dim=0) if ctx_slot_len_parts else empty_i32,
                 num_q_tokens=row_offset,
                 max_segments=max_segments,
                 last_indices=torch.tensor(last_indices, dtype=torch.long, device=self.device),
                 use_causal_self=True,
-                self_req_slots=torch.tensor(self_req_slots, dtype=torch.int32, device=self.device),
+                self_req_slots=self_req_slots_t,
                 self_req_slot_offsets=torch.tensor(
                     self_req_slot_offsets, dtype=torch.int32, device=self.device
                 ),
-                self_q_req_id=torch.tensor(self_q_req_id, dtype=torch.int32, device=self.device),
-                self_q_causal_len=torch.tensor(
-                    self_q_causal_len, dtype=torch.int32, device=self.device
-                ),
-                self_q_rope_pos=torch.tensor(
-                    self_q_rope_pos, dtype=torch.int32, device=self.device
-                ),
-                self_pad_slot=torch.tensor(self_pad_slot, dtype=torch.long, device=self.device),
+                self_q_req_id=self_q_req_id_parts[0] if len(self_q_req_id_parts) == 1 else torch.cat(self_q_req_id_parts, dim=0),
+                self_q_causal_len=self_q_causal_len_parts[0] if len(self_q_causal_len_parts) == 1 else torch.cat(self_q_causal_len_parts, dim=0),
+                self_q_rope_pos=self_q_rope_parts[0] if len(self_q_rope_parts) == 1 else torch.cat(self_q_rope_parts, dim=0),
+                self_pad_slot=self_pad_parts[0] if len(self_pad_parts) == 1 else torch.cat(self_pad_parts, dim=0),
                 gdn_requests=tuple(gdn_requests),
                 npu_prefill_self_ranges=tuple(npu_prefill_self_ranges),
             )
-            flat_ids = torch.cat(all_input_ids, dim=0)
-            flat_embeds = torch.cat(all_embeds, dim=0) if has_embeds else None
-            logits = self._run_model_forward(flat_ids, plan, input_embeds=flat_embeds)
+            flat_ids = all_input_ids[0] if len(all_input_ids) == 1 else torch.cat(all_input_ids, dim=0)
+            flat_embeds = (
+                (all_embeds[0] if len(all_embeds) == 1 else torch.cat(all_embeds, dim=0))
+                if has_embeds
+                else None
+            )
+            need_logits = any(req.return_logits for req in reqs)
+            logits = self._run_model_forward(
+                flat_ids,
+                plan,
+                input_embeds=flat_embeds,
+                return_logits=need_logits,
+            )
         except Exception as exc:
             for blk, old_t, old_p in snapshots:
                 self._free_pages(blk.truncate_to(old_t, old_p))
@@ -1991,7 +2262,9 @@ class SharedCacheScheduler:
             raise
 
         for i, req in enumerate(reqs):
-            req.future.set_result(logits[i].clone() if req.return_logits else None)
+            req.future.set_result(
+                logits[i].clone() if (req.return_logits and logits is not None) else None
+            )
 
     # ------------------------------------------------------------------
     # Decode batch (multi-agent, same-step visibility, optional graph replay)
