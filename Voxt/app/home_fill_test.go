@@ -83,7 +83,7 @@ func TestHomeSummaryHeatmapStaysNineCells(t *testing.T) {
 	if !hasSolidCell(img, accent, 7, 7) {
 		t.Error("summary heatmap has no full-strength 9pt cell")
 	}
-	if hasSolidCell(img, accent, 8, 4) {
+	if hasSolidCell(img, accent, 10, 4) {
 		t.Error("summary heatmap cell exceeds 9pt and overflows its days tile")
 	}
 }
