@@ -42,28 +42,6 @@ struct Qwen3DecoderConfig {
   static Qwen3DecoderConfig FromJson(const nlohmann::json &text_config);
 };
 
-// Key/value cache for sequences decoded in lockstep. Rows are left-padded to
-// the longest, so every row appends at the same index; the pad slots are
-// masked out of attention.
-class BatchedKVCache {
-public:
-  // Each row is one sequence's filled [1, kv_heads, length, head_dim].
-  explicit BatchedKVCache(
-      const std::vector<std::pair<mlx::core::array, mlx::core::array>> &rows);
-  // Appends [batch, kv_heads, 1, head_dim] and returns everything filled.
-  std::pair<mlx::core::array, mlx::core::array>
-  Append(const mlx::core::array &keys, const mlx::core::array &values);
-  // Keep increasing row indices and remove only padding shared by those rows.
-  void KeepRows(const mlx::core::array &rows, int trim_left_tokens = 0);
-  int length() const { return end_; }
-  int capacity() const { return keys_.shape(2); }
-
-private:
-  mlx::core::array keys_;
-  mlx::core::array values_;
-  int end_ = 0;
-};
-
 // A sequence prefilled alone, to decode in a batch with others.
 struct PrefilledSequence {
   std::vector<omni_common::KVCache> caches;
@@ -157,11 +135,12 @@ public:
   void DecodeGreedyBatch(std::vector<PrefilledSequence> &sequences,
                          const std::function<bool(size_t, int)> &accept) const;
   // One decode step for a batch, embeddings [batch, 1, hidden]. offsets is
-  // each row's true position, int32 [batch]. For padded batches, pads holds
-  // the left pad counts, int32 [batch, 1]. Returns logits [batch, vocab].
+  // each row's true position, int32 [batch]; pads is each row's count of
+  // left-padding cache slots, int32 [batch, 1], or nullopt when no row has any.
+  // Returns logits [batch, vocab].
   mlx::core::array
   DecodeBatch(const mlx::core::array &embeddings,
-              std::vector<BatchedKVCache> &caches,
+              std::vector<omni_common::KVCache> &caches,
               const mlx::core::array &offsets,
               const std::optional<mlx::core::array> &pads) const;
 
@@ -194,7 +173,7 @@ private:
                                          const mlx::core::array &attended,
                                          const std::string &prefix) const;
   mlx::core::array
-  BatchLayer(const mlx::core::array &x, int layer, BatchedKVCache &cache,
+  BatchLayer(const mlx::core::array &x, int layer, omni_common::KVCache &cache,
              const mlx::core::array &offsets,
              const std::optional<mlx::core::array> &mask) const;
   // Rotates heads [batch, heads, length, head_dim] at the cache's next

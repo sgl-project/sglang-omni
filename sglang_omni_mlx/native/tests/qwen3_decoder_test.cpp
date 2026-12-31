@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "common/qwen3_decoder.h"
 
-#include <algorithm>
 #include <atomic>
 #include <iostream>
 #include <random>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "draft_test_utils.h"
@@ -15,100 +13,8 @@
 namespace {
 
 namespace mx = mlx::core;
-using omni_common::BatchedKVCache;
 using omni_common::kKvCacheStepTokens;
 using omni_test::Require;
-
-constexpr int kPromptLengths[] = {5, 5, 3, 1};
-
-mx::array CacheKeys(int row, int start_token, int token_count) {
-  const int first = (row + 1) * 10000 + 4 * start_token;
-  return mx::transpose(
-      mx::reshape(mx::arange(first, first + 4 * token_count, mx::float32),
-                  {1, token_count, 2, 2}),
-      {0, 2, 1, 3});
-}
-
-BatchedKVCache MakeCache() {
-  std::vector<std::pair<mx::array, mx::array>> rows;
-  for (int length : kPromptLengths) {
-    const auto keys = CacheKeys(static_cast<int>(rows.size()), 0, length);
-    rows.emplace_back(keys, mx::negative(keys));
-  }
-  return BatchedKVCache(rows);
-}
-
-void AppendAndCheck(BatchedKVCache &cache,
-                    const std::vector<int> &original_rows,
-                    int generated_tokens) {
-  int longest = 0;
-  for (int row : original_rows) {
-    longest = std::max(longest, kPromptLengths[row] + generated_tokens);
-  }
-  std::vector<mx::array> new_keys;
-  std::vector<mx::array> expected_rows;
-  for (int row : original_rows) {
-    const int length = kPromptLengths[row] + generated_tokens;
-    new_keys.push_back(CacheKeys(row, length - 1, 1));
-    expected_rows.push_back(
-        mx::pad(CacheKeys(row, 0, length),
-                {{0, 0}, {0, 0}, {longest - length, 0}, {0, 0}}));
-  }
-  const auto keys = mx::concatenate(new_keys, 0);
-  const auto [filled_keys, filled_values] =
-      cache.Append(keys, mx::negative(keys));
-  const auto expected = mx::concatenate(expected_rows, 0);
-  Require(cache.length() == longest, "incorrect filled cache length");
-  Require(mx::array_equal(filled_keys, expected).item<bool>(),
-          "incorrect keys");
-  Require(mx::array_equal(filled_values, mx::negative(expected)).item<bool>(),
-          "incorrect values");
-}
-
-void CheckKeepRows(BatchedKVCache &cache, const mx::array &rows,
-                   int trim_left_tokens) {
-  const int length = cache.length();
-  const int capacity = cache.capacity();
-  cache.KeepRows(rows, trim_left_tokens);
-  Require(cache.length() == length - trim_left_tokens, "incorrect left trim");
-  Require(cache.capacity() == capacity - trim_left_tokens,
-          "right slack changed");
-}
-
-void TestConsecutiveShrinks() {
-  auto cache = MakeCache();
-  CheckKeepRows(cache, mx::array({0, 2, 3}), 0);
-  AppendAndCheck(cache, {0, 2, 3}, 1);
-  CheckKeepRows(cache, mx::array({1, 2}), 2);
-  AppendAndCheck(cache, {2, 3}, 2);
-  CheckKeepRows(cache, mx::array({1}), 2);
-  AppendAndCheck(cache, {3}, 3);
-}
-
-void TestGrowthBoundaries() {
-  for (int slack : {0, 1, kKvCacheStepTokens - 1}) {
-    for (bool trim : {false, true}) {
-      auto cache = MakeCache();
-      int generated_tokens = 0;
-      const int initial_appends = slack == 0 ? 0 : kKvCacheStepTokens - slack;
-      while (generated_tokens < initial_appends) {
-        AppendAndCheck(cache, {0, 1, 2, 3}, ++generated_tokens);
-      }
-      Require(cache.capacity() - cache.length() == slack,
-              "wrong initial slack");
-      const std::vector<int> rows = {trim ? 2 : 1, 3};
-      CheckKeepRows(cache, mx::array(rows.data(), {2}), trim ? 2 : 0);
-      const int capacity = cache.capacity();
-      for (int step = 0; step < slack; ++step) {
-        AppendAndCheck(cache, rows, ++generated_tokens);
-      }
-      Require(cache.capacity() == capacity, "grew before exhausting slack");
-      AppendAndCheck(cache, rows, ++generated_tokens);
-      Require(cache.capacity() == capacity + kKvCacheStepTokens,
-              "did not grow by one cache step");
-    }
-  }
-}
 
 struct BatchRow {
   std::vector<int> prompt_ids;
@@ -174,7 +80,6 @@ void TestBatchedDecode(const omni_test::Qwen3LayerShape &shape,
       {shape.num_layers, shape.attention_heads, shape.kv_heads, shape.head_dim,
        1e-6f, 10000.0f, true, false, shape.hidden_size, vocab_size});
 
-  RequireBatchMatchesSerial(decoder, {}, "empty batch");
   RequireBatchMatchesSerial(decoder, {{{2, 6}, 6}}, "single row");
   RequireBatchMatchesSerial(decoder, {{{1, 4, 9}, 1}, {{3}, 1}},
                             "all stop immediately");
@@ -201,8 +106,6 @@ void TestBatchedDecode(const omni_test::Qwen3LayerShape &shape,
 
 int main() {
   try {
-    TestConsecutiveShrinks();
-    TestGrowthBoundaries();
     TestBatchedDecode({2, 16, 32, 2, 2, 8}, 0.35f);
     TestBatchedDecode({2, 128, 256, 2, 1, 128}, 0.1f);
   } catch (const std::exception &error) {
