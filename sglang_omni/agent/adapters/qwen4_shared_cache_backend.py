@@ -15,6 +15,7 @@ torch and NPU accelerator libraries installed.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import importlib.util
 import logging
 import os
@@ -46,6 +47,12 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
+CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
+1. Control macOS ONLY by emitting <tool_call> blocks. NEVER describe an action in speech instead of calling its tool in the same response.
+2. Use ONLY exact tool names from <tools>. There is no click or open_app tool: to press a button or menu item use element_action with action="press", observation_id, and element_id from the latest observe output.
+3. Always call observe first and re-observe after UI changes. Always pass fresh observation_id and element_id values copied exactly from the latest observe result.
+4. Be fast and silent while acting: when emitting a tool call, output ONLY the tool call block (no spoken preface, no explanation text). Speak in short English (one sentence max) ONLY when the user explicitly asks you to say something aloud or answer a question.
+5. When the task goal is achieved, call finish_task promptly. If you need to confirm completion aloud, keep it to one short sentence and call finish_task."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -156,6 +163,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             )
         )
         self.chat_tools: list[dict[str, object]] = []
+        self.allowed_tool_names: set[str] = set()
+        self.cua_system_addendum = CUA_SYSTEM_ADDENDUM
         self.extra_instructions = ""
         self.snapshot_provider: SnapshotProvider | None = None
         self.last_root_ids: dict[str, list[int]] = {}
@@ -167,7 +176,30 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "actions_emitted": 0,
             "invalid_drafts": 0,
             "stale_skips": 0,
+            "tool_names_normalized": 0,
         }
+
+    def normalize_tool_name(self, raw_name: str) -> str:
+        if raw_name in self.allowed_tool_names:
+            return raw_name
+        else:
+            pass
+        if not self.allowed_tool_names:
+            return raw_name
+        else:
+            pass
+
+        close = difflib.get_close_matches(
+            raw_name, sorted(self.allowed_tool_names), n=1, cutoff=0.8
+        )
+        if close:
+            self.stats["tool_names_normalized"] += 1
+            logger.warning(
+                f"[ToolNameFix] normalized unknown tool {raw_name!r} -> {close[0]!r}"
+            )
+            return close[0]
+        else:
+            return raw_name
 
     async def configure_tools(
         self,
@@ -176,6 +208,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         instructions: str,
     ) -> None:
         self.chat_tools = normalize_chat_tools(tools)
+        self.allowed_tool_names = {
+            str(t.get("name"))
+            for t in tools
+            if isinstance(t.get("name"), str) and t.get("name")
+        }
         self.extra_instructions = instructions
         self.last_root_ids.pop(session_id, None)
         logger.info(
@@ -226,7 +263,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self, session_id: str, state: SessionState
     ) -> list[SharedCacheBlock]:
         root_key = f"{session_id}:root"
-        messages = build_qwen4_messages(state, self.extra_instructions)
+        messages = build_qwen4_messages(
+            state, self.extra_instructions, self.cua_system_addendum
+        )
         ids = list(
             self.encoder.render_tokens(
                 messages,
@@ -380,8 +419,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     await sink.emit_text(seg.text, epoch)
                 elif isinstance(seg, ToolCallSegment):
                     self.stats["actions_emitted"] += 1
+                    clean_name = self.normalize_tool_name(seg.name)
                     await sink.emit_action(
-                        seg.name,
+                        clean_name,
                         seg.arguments_json,
                         f"act_{uuid4().hex}",
                         f"call_{uuid4().hex}",

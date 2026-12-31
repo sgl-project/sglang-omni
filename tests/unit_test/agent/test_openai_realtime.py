@@ -540,3 +540,59 @@ async def test_asr_nonblocking_and_stale_utterance_result_dropped_after_barge_in
     done = sender.of_type("response.done")[0]
     assert as_dict(done["response"])["status"] == "completed"
     await handler.close()
+
+
+@pytest.mark.asyncio
+async def test_blocked_tts_does_not_delay_tool_call_emission():
+    synth = GateSpeechSynthesizer()
+    synth.gate.clear()
+    plans = [
+        MockTurnPlan(
+            steps=[
+                MockTextStep(text="A short spoken preface."),
+                MockActionStep(tool_name="observe", arguments_json="{}"),
+            ]
+        )
+    ]
+    backend = MockAgentBackend(plans=plans)
+    coordinator = AsyncAgentCoordinator(backend)
+    sender = MemoryWireSender()
+    handler = OpenAIRealtimeSessionHandler(
+        session_id="rt_tts_unblock",
+        model_name=MODEL_NAME,
+        coordinator=coordinator,
+        sender=sender,
+        transcriber=ScriptedTranscriber([]),
+        synthesizer=synth,
+        default_voice="stella",
+    )
+    await handler.start()
+    try:
+        await handler.handle_client_frame(json.dumps(make_session_update()))
+        await handler.handle_client_event(
+            {"type": "response.create", "event_id": "dcx_rc_tts"}
+        )
+
+        def has_observe_done() -> bool:
+            for ev in sender.of_type("response.output_item.done"):
+                item = ev.get("item")
+                if isinstance(item, dict) and item.get("type") == "function_call":
+                    if item.get("name") == "observe":
+                        return True
+                    else:
+                        pass
+                else:
+                    pass
+            return False
+
+        await asyncio.wait_for(wait_until(has_observe_done), timeout=3.0)
+        assert (
+            not synth.gate.is_set()
+        ), "TTS gate should still be closed when tool emitted"
+        synth.gate.set()
+        await asyncio.wait_for(
+            wait_until(lambda: len(sender.of_type("response.done")) >= 1), timeout=3.0
+        )
+    finally:
+        synth.gate.set()
+        await handler.close()

@@ -57,6 +57,11 @@ class ResponseDriver:
         self.output_queue: asyncio.Queue[OutputEvent] | None = None
         self.pump_task: asyncio.Task[None] | None = None
         self.response_task: asyncio.Task[None] | None = None
+        self.tts_jobs: asyncio.Queue[tuple[str, str]] | None = None
+        self.tts_worker_task: asyncio.Task[None] | None = None
+        self.tts_clauses_this_response = 0
+        self.max_tts_clauses_per_response = 6
+        self.dropped_speech_clauses = 0
         self.stopped = False
 
     async def emit(self, event: dict[str, object]) -> None:
@@ -65,7 +70,52 @@ class ResponseDriver:
 
     async def start(self) -> None:
         self.output_queue = self.coordinator.subscribe_output(self.session_id)
+        self.tts_jobs = asyncio.Queue()
+        self.tts_worker_task = asyncio.create_task(self.run_tts_worker())
         self.pump_task = asyncio.create_task(self.run_output_pump())
+
+    def enqueue_speech(self, text: str, response_id: str) -> None:
+        if self.tts_jobs is None or self.stopped or not text.strip():
+            return
+        else:
+            pass
+        if self.tts_clauses_this_response >= self.max_tts_clauses_per_response:
+            self.dropped_speech_clauses += 1
+            if self.dropped_speech_clauses <= 3:
+                logger.warning(
+                    f"Speech clause cap reached for {self.session_id}; dropping extra spoken clause"
+                )
+            else:
+                pass
+            return
+        else:
+            pass
+        self.tts_clauses_this_response += 1
+        self.tts_jobs.put_nowait((response_id, text))
+
+    async def run_tts_worker(self) -> None:
+        queue = self.tts_jobs
+        if queue is None:
+            return
+        else:
+            pass
+        while not self.stopped:
+            rid, clause = await queue.get()
+            try:
+                if (
+                    rid == self.active_response_id
+                    and rid not in self.response_done_ids
+                    and self.active_response_id is not None
+                ):
+                    await self.synthesize_and_emit(clause, rid)
+                else:
+                    pass
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception(f"TTS worker failed for {self.session_id}")
+            finally:
+                queue.task_done()
 
     async def start_or_defer_response(self, cue_text: str) -> None:
         if self.stopped:
@@ -87,6 +137,7 @@ class ResponseDriver:
         self.active_response_epoch = snapshot.current_epoch
         self.response_text_parts = []
         self.pending_speech_text = ""
+        self.tts_clauses_this_response = 0
         self.response_output_items = []
         await self.emit(
             {
@@ -170,7 +221,7 @@ class ResponseDriver:
             if self.pending_speech_text.rstrip().endswith(SENTENCE_END_CHARS):
                 clause = self.pending_speech_text
                 self.pending_speech_text = ""
-                await self.synthesize_and_emit(clause, rid)
+                self.enqueue_speech(clause, rid)
             else:
                 pass
         elif kind == OutputEventKind.ACTION_COMMITTED:
@@ -280,7 +331,11 @@ class ResponseDriver:
         if self.pending_speech_text:
             remaining = self.pending_speech_text
             self.pending_speech_text = ""
-            await self.synthesize_and_emit(remaining, rid)
+            self.enqueue_speech(remaining, rid)
+        else:
+            pass
+        if self.tts_jobs is not None:
+            await self.tts_jobs.join()
             if self.active_response_id != rid or rid in self.response_done_ids:
                 return
             else:
@@ -395,9 +450,11 @@ class ResponseDriver:
         self.stopped = True
         pump = self.pump_task
         task = self.response_task
+        tts_worker = self.tts_worker_task
         self.pump_task = None
         self.response_task = None
-        for item in (pump, task):
+        self.tts_worker_task = None
+        for item in (pump, task, tts_worker):
             if item is not None:
                 item.cancel()
             else:

@@ -52,65 +52,107 @@ def normalize_chat_tools(tools: Sequence[dict[str, object]]) -> list[dict[str, o
 
 
 def build_qwen4_messages(
-    state: SessionState, fallback_instructions: str = ""
+    state: SessionState,
+    fallback_instructions: str = "",
+    system_addendum: str = "",
 ) -> list[dict[str, object]]:
-    """Render live SessionStore items into Qwen4 OpenAI-style chat messages."""
+    """Build canonical Qwen4 chat messages from live SessionStore items.
+
+    Groups each assistant turn's text and tool_calls into one assistant message
+    immediately followed by matching tool outputs in call order, so insertion
+    timing between output_item.done and response completion never separates a
+    tool message from its assistant tool_calls message. Reads outputs from live
+    items so client fold replacements automatically take effect.
+    """
     instructions = state.instructions or fallback_instructions
+    if instructions and system_addendum:
+        sys_content = instructions.rstrip() + "\n\n" + system_addendum.strip()
+    else:
+        sys_content = instructions or system_addendum
+
     messages: list[dict[str, object]] = []
-    if instructions:
-        messages.append({"role": "system", "content": instructions})
+    if sys_content:
+        messages.append({"role": "system", "content": sys_content})
     else:
         pass
 
-    pending_calls: list[dict[str, object]] = []
-
-    def flush_calls() -> None:
-        if pending_calls:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": None,
-                    "reasoning_content": "",
-                    "tool_calls": list(pending_calls),
-                }
+    output_by_call_id: dict[str, str] = {}
+    for rec in state.items:
+        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
+            output_by_call_id[rec.call_id] = (
+                rec.text if rec.text else "(empty tool output)"
             )
-            pending_calls.clear()
+        else:
+            pass
+
+    turn_texts: list[str] = []
+    turn_calls: list[dict[str, object]] = []
+    turn_call_ids: list[str] = []
+
+    def flush_assistant_turn() -> None:
+        if turn_texts or turn_calls:
+            joined = "\n".join(t for t in turn_texts if t).strip()
+            asst_msg: dict[str, object] = {
+                "role": "assistant",
+                "content": joined if joined else None,
+                "reasoning_content": "",
+            }
+            if turn_calls:
+                asst_msg["tool_calls"] = list(turn_calls)
+            else:
+                pass
+            messages.append(asst_msg)
+            for cid in turn_call_ids:
+                if cid in output_by_call_id:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "content": output_by_call_id.pop(cid),
+                        }
+                    )
+                else:
+                    pass
+            turn_texts.clear()
+            turn_calls.clear()
+            turn_call_ids.clear()
         else:
             pass
 
     for item in state.items:
         if item.item_type == ItemKind.FUNCTION_CALL:
-            tool_name = item.tool_name or ""
             call_id = item.call_id or item.item_id
-            pending_calls.append(
+            turn_calls.append(
                 {
                     "id": call_id,
                     "type": "function",
                     "function": {
-                        "name": tool_name,
+                        "name": item.tool_name or "",
                         "arguments": item.arguments_json or "{}",
                     },
                 }
             )
+            turn_call_ids.append(call_id)
         elif item.item_type == ItemKind.FUNCTION_CALL_OUTPUT:
-            flush_calls()
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": item.call_id or "",
-                    "content": item.text if item.text else "(empty tool output)",
-                }
-            )
+            pass
         elif item.item_type == ItemKind.MESSAGE:
-            flush_calls()
             role = item.role if item.role in VALID_ROLES else "user"
-            if item.text:
-                messages.append({"role": role, "content": item.text})
-            else:
+            if role == "assistant":
+                if item.text:
+                    turn_texts.append(item.text)
+                else:
+                    pass
+            elif role == "tool":
                 pass
+            else:
+                flush_assistant_turn()
+                if item.text:
+                    messages.append({"role": role, "content": item.text})
+                else:
+                    pass
         else:
-            flush_calls()
-    flush_calls()
+            pass
+    flush_assistant_turn()
     return messages
 
 

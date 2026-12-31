@@ -213,11 +213,51 @@ def test_normalize_chat_tools_and_build_messages():
     assert msgs[1] == {"role": "user", "content": "Open app"}
     assert msgs[2]["role"] == "assistant"
     assert len(msgs[2]["tool_calls"]) == 2
-    assert msgs[3]["role"] == "tool" and msgs[3]["tool_call_id"] == "call_2"
-    assert msgs[4]["tool_call_id"] == "call_1"
+    assert msgs[3]["role"] == "tool" and msgs[3]["tool_call_id"] == "call_1"
+    assert msgs[4]["tool_call_id"] == "call_2"
 
     # Deleting out2 simulates fold/delete: message disappears from rebuilt history.
     state.delete_item("out2")
     msgs2 = build_qwen4_messages(state)
     tool_msgs = [m for m in msgs2 if m["role"] == "tool"]
     assert len(tool_msgs) == 1 and tool_msgs[0]["tool_call_id"] == "call_1"
+
+
+def test_interleaved_message_after_tool_output_rejoins_assistant_turn():
+    state = SessionState(session_id="s2", instructions="Base rules.")
+    state.items.append(
+        ItemRecord(item_id="u1", item_type=ItemKind.MESSAGE, role="user", text="Go")
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            tool_name="observe",
+            call_id="c1",
+            arguments_json="{}",
+        )
+    )
+    # Simulate fast client tool output arriving BEFORE complete_response records message:
+    state.items.append(
+        ItemRecord(
+            item_id="o1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text="AX TREE",
+        )
+    )
+    state.items.append(
+        ItemRecord(
+            item_id="m1",
+            item_type=ItemKind.MESSAGE,
+            role="assistant",
+            text="Looking now.",
+        )
+    )
+    msgs = build_qwen4_messages(state, system_addendum="EXTRA RULE")
+    assert "EXTRA RULE" in str(msgs[0]["content"])
+    roles = [m["role"] for m in msgs]
+    assert roles == ["system", "user", "assistant", "tool"], roles
+    assert msgs[2]["content"] == "Looking now."
+    assert msgs[2]["tool_calls"][0]["function"]["name"] == "observe"
+    assert msgs[3]["content"] == "AX TREE"
