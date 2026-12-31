@@ -1264,7 +1264,15 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
 @pytest.mark.parametrize(
     ("words", "decision", "expected"),
     [
-        ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        ("它怎么又点错了", "retain none\nclick 500 500 Like", [200, 500, 800]),
+        ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 800]),
+        ("跳过下一条。", "retain none\nclick 500 800 Like", [200, 800]),
+        ("Skip the next item.", "retain none\nclick 500 800 Like", [200, 800]),
+        (
+            "Take the last one instead.",
+            "retain none\nclick 500 802 Like\nclick 500 500 Like",
+            [200, 802],
+        ),
         (
             "李雷，你把那边改成只看第一条吧。",
             "retain none\ndone Checked",
@@ -1463,7 +1471,9 @@ def test_new_speech_after_a_single_click_precedes_the_next_decision(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
-@pytest.mark.parametrize("change", ["none", "button", "window", "confirmation", "stop"])
+@pytest.mark.parametrize(
+    "change", ["none", "delayed", "button", "window", "confirmation", "stop"]
+)
 def test_interrupt_between_two_streamed_clicks(
     monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -1500,7 +1510,12 @@ def test_interrupt_between_two_streamed_clicks(
                 await speak(session)
                 assert session.pending is not None
                 await session.pending
-                yield "click 500 500 Like\nclick 500 800 Like\n"
+                yield "click 500 500 Like\n"
+                if change == "delayed":
+                    await asyncio.sleep(1.3)
+                else:
+                    pass
+                yield "click 500 800 Like\n"
             elif "New speech:" in text:
                 if change == "confirmation":
                     yield "retain none\nask click 500 800 Send\n"
@@ -1508,7 +1523,7 @@ def test_interrupt_between_two_streamed_clicks(
                     ready.set()
                     await asyncio.Event().wait()
                 else:
-                    yield "retain none\nclick 500 800 Like\n"
+                    yield "retain none\nclick 500 500 Like\n"
             else:
                 yield "done Checked\n"
 
@@ -1531,10 +1546,10 @@ def test_interrupt_between_two_streamed_clicks(
             agent.confirm.assert_not_awaited()
         if change in ("stop", "confirmation"):
             assert presses == [200]
-        elif change == "none":
+        elif change in ("none", "delayed"):
             assert presses == [200, 500, 800]
         else:
-            assert presses == [200, 800]
+            assert presses == [200, 500]
         router.assert_not_awaited()
 
     asyncio.run(asyncio.wait_for(scenario(), 5))

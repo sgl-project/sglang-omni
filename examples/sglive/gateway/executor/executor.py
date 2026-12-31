@@ -613,10 +613,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     if proposal is None:
                         return
                     else:
-                        action, line = proposal
-                    plan = update.resume(self.last_reply, action, plan)
+                        plan = update.resume(self.last_reply, proposal, plan)
                     if not plan:
-                        yield action, line
+                        yield proposal
                         async for item in response:
                             yield item
                         return
@@ -1699,7 +1698,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ):
                                 if prior_click is not None:
                                     remaining = await remaining_clicks(
-                                        prior_click, stream, (action, call)
+                                        prior_click,
+                                        stream,
+                                        CAREFUL_WAIT_S,
+                                        (action, call),
                                     )
                                 else:
                                     pass
@@ -3189,7 +3191,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             if not speech.corrections and (
                                 speech.pending or not self.may_act.understood.is_set()
                             ):
-                                remaining = await remaining_clicks(action, stream)
+                                remaining = await remaining_clicks(
+                                    action, stream, CAREFUL_WAIT_S
+                                )
                                 break
                             else:
                                 pass

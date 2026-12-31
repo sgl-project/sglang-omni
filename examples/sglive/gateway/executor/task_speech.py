@@ -79,6 +79,7 @@ def button_label(action: Mapping[str, str | int]) -> str:
 async def remaining_clicks(
     clicked: Mapping[str, str | int],
     stream: AsyncIterator[PlannedClick],
+    timeout: float,
     first: PlannedClick | None = None,
 ) -> list[PlannedClick]:
     """Keep only the uninterrupted run of distinct, equally labelled buttons."""
@@ -90,7 +91,7 @@ async def remaining_clicks(
     remaining: list[PlannedClick] = []
     # Note (Zihao Wang): the next line can still be streaming, but a slow reply must not hold a correction.
     try:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(timeout):
             item = first or await anext(stream, None)
             while item is not None:
                 action, line = item
@@ -274,23 +275,31 @@ class TaskSpeech:
     def resume(
         self,
         reply: str,
-        action: dict[str, str | int],
+        proposal: PlannedClick,
         plan: list[PlannedClick],
     ) -> list[PlannedClick]:
-        """A changed task can reuse the next target of a shorter sequence, never the whole sequence."""
-        revised = self.check_progress
+        """A later target is a choice to skip ahead, even if the model retained no words."""
+        action, _ = proposal
         dismissed = action["action"] != "unreadable" and self.remember(reply)
-        matches = any(
-            same_action(action, item) and button_label(action) == button_label(item)
-            for item, _ in plan
+        match = next(
+            (
+                item
+                for item, _ in plan
+                if same_action(action, item)
+                and button_label(action) == button_label(item)
+            ),
+            None,
         )
         done = action["action"] == "done"
-        if dismissed and (done or (not revised and matches)):
+        if dismissed and done:
             return plan
+        elif dismissed and match is not None:
+            # Note (Zihao Wang): after a jump, look again before taking another action from either reply.
+            return plan if match == plan[0][0] else [proposal]
         elif (
             self.total is not None
             and self.clicks < self.total <= self.clicks + len(plan)
-            and (matches or done)
+            and (match is not None or done)
         ):
             return plan[:1]
         else:
