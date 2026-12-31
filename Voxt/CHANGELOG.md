@@ -5,7 +5,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ## [Unreleased]
 
 ### Added
-- **Global font size** is now just below Theme in Settings → Appearance. In the main window, use ⌘+ and ⌘− to zoom in 5% steps from 90% to 125%, or ⌘0 to reset to 100% (Ctrl on Windows). Change or clear each key in Settings → Shortcuts. Existing feature shortcuts take priority.
 - **Accessibility on Mac**: the setup guide and Settings → Permissions show how to add Voxt in System Settings. Drag the floating icon on older versions, or click + and choose Voxt on macOS 27.3 and later. Both pages now detect revoked access without restarting Voxt.
 - **Pure black appearance**: Settings → Appearance → Theme offers a neutral black dark palette and keeps the chosen accent colour.
 - **Switch features while recording** (#5577): press another feature's shortcut, or Tab, and the recording goes on as Translate, Rewrite or Transcribe, with nothing to say again. The shortcut that started it, the current feature's and Transcribe's all end it. With Strict shortcuts on, other shortcuts still do nothing.
@@ -34,6 +33,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Stay fast when memory is short** (#6886, Settings → Models, Macs with Apple silicon, off by default): when memory is short, macOS can swap the loaded Qwen3-ASR out within seconds, and the next dictation waits for it. Turned on, the model stays in memory until Voxt unloads it, by default after 10 minutes unused. Other apps that need a lot of memory may run slower.
 
 ### Changed
+- **Interface size** now preserves intermediate 5% steps between 90% and 125% when settings are saved or imported.
 - **Google Gemini preset supports thinking effort and current Gemini models** (#6107): the Model menu now lists Gemini 3.5 Flash-Lite (default), Gemini Helium, Gemini 3.8 Flash, Gemini 4 Neon and Gemini 4 Carbon instead of the retired Gemini 2.5 models. Thinking now offers each model's supported effort levels via `reasoning_effort` (minimal through extra high where supported) while keeping Thinking off and token Budget for Gemini 2.5 models entered manually or kept in existing setups. A setup that kept the default model moves to Gemini 3.5 Flash-Lite; a model you chose stays.
 - **Transcription cards** have a soft highlight that fades out above the text, preserving the chosen opacity behind the transcript.
 - **Fewer browser prompts in Tasks**: Allow this site for this task covers opening and reading the pages of one site, also from the first page a task opens and when you write more to the same task. A new task asks again. Links that those pages list are included, such as the next page of results. Each further page used to ask again. Typing and ordinary clicks there, such as searching, filtering or turning a page, no longer ask either. Sending, submitting, buying, deleting and other changes still ask. The same rule holds on every site, also in a signed-in mailbox.
@@ -149,7 +149,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 ### 中文
 
 #### 新增
-- **全局字号**移到了“设置 → 外观”的“主题”下方。在主窗口按 ⌘+ 或 ⌘− 可在 90% 到 125% 之间每次缩放 5%，按 ⌘0 恢复到 100%（Windows 使用 Ctrl）。在“设置 → 快捷键”里可以改键或清空。冲突时优先使用已有功能快捷键。
 - **Mac 辅助功能授权**：从设置引导或“设置 → 权限”打开系统设置后，浮窗会提示如何添加 Voxt。macOS 27.3 及以上版本点“+”选择 Voxt，较早版本可拖入浮窗里的图标。撤销授权后，两个页面都会自动更新，无需重启 Voxt。
 - **命令行转录录音时标出说话人**（#5822）：`Voxt transcribe panel.m4a --speakers -o panel.srt` 在每条字幕前写上说话人（`Speaker 1: …`），SRT 和纯文本都一样。转录功能的语音识别模型要选 MOSS-Transcribe-Diarize；录音按每段最多两分钟识别，和会议结束后的转录一样。选的是别的模型时，命令会停下并说明需要哪个模型。用法见 docs/transcribe.md。
 - **纯黑外观**：设置 → 外观 → 主题新增真正中性的纯黑深色配色，并保留用户选择的强调色。
@@ -177,6 +176,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **内存紧张时也保持快速**（#6886，设置 → 模型，Apple 芯片的 Mac，默认关闭）：内存紧张时，macOS 可能在几秒内把已加载的 Qwen3-ASR 换出内存，下一次听写要等它换回来。打开后，模型会一直留在内存里，直到 Voxt 卸载它，默认是 10 分钟不用之后。其他很占内存的应用可能会变慢。
 
 #### 变更
+- 保存或导入设置时，**界面大小**支持保留 90% 到 125% 之间每 5% 一档的数值。
 - **Google Gemini 预设支持思考强度与当前主流模型**（#6107）：模型菜单由已退役的 Gemini 2.5 系列更新为 Gemini 3.5 Flash-Lite（默认）、Gemini Helium、Gemini 3.8 Flash、Gemini 4 Neon 与 Gemini 4 Carbon；思考设置按模型提供对应的推理强度（`reasoning_effort`，按模型支持极低至超高），已有配置或手动填写的 Gemini 2.5 模型仍保留关闭思考与预算模式。沿用默认模型的设置会改用 Gemini 3.5 Flash-Lite，自己选过的模型不变。
 - **转录卡片**的顶部高光在正文上方淡出，文字区域保留设定的不透明度。
 - **任务里的浏览器少弹确认**：“本任务内允许此网站”包含打开和读取同一网站的网页，任务打开第一页时即可选择，在同一任务中继续追问时不再重复询问。新任务会重新询问。也包含这些网页里列出的同站链接，例如下一页结果。以前每打开一页都要再问一次。在这个网站上填写和普通点击也不再询问，例如搜索、筛选和翻页。发送、提交、购买、删除等更改仍会询问。所有网站规则相同，登录后的邮箱也一样。

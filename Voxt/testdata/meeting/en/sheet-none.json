@@ -5,6 +5,23 @@
     "sheet_open": true
   },
   "shell_sheet": {
+    "window": {
+      "title": "Main window",
+      "rows": [
+        {
+          "keys": "⌘+",
+          "title": "Increase interface size"
+        },
+        {
+          "keys": "⌘-",
+          "title": "Decrease interface size"
+        },
+        {
+          "keys": "⌘0",
+          "title": "Reset interface size"
+        }
+      ]
+    },
     "groups": [
       {
         "title": "Anywhere on the Mac",
@@ -57,23 +74,6 @@
           {
             "keys": "Esc",
             "title": "Close a dialog or popover"
-          }
-        ]
-      },
-      {
-        "title": "Main window",
-        "rows": [
-          {
-            "keys": "⌘+",
-            "title": "Increase interface size"
-          },
-          {
-            "keys": "⌘-",
-            "title": "Decrease interface size"
-          },
-          {
-            "keys": "⌘0",
-            "title": "Reset interface size"
           }
         ]
       }

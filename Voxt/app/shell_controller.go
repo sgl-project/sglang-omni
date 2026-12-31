@@ -354,7 +354,7 @@ func (a *app) shellLocal() *shellLocalUI {
 func (a *app) view(c *uiContext) {
 	a.mainUI = c.Services()
 	if a.keyRec.ID == "" { // A window shortcut would claim the key before the recorder sees it.
-		shellShortcuts(c, a.navModel(), a.scaleShortcuts(), a, &a.sheetOpen)
+		shellShortcuts(c, a.navModel(), a, &a.sheetOpen)
 	}
 	a.syncNav()
 	a.syncPage()

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -187,82 +186,50 @@ func TestDefaultPaletteIsTheDesignGreen(t *testing.T) {
 	}
 }
 
-func TestInterfaceSizeShortcuts(t *testing.T) {
+func TestInterfaceSizeSteps(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	frames(tt)
 	check := func(want float64) {
 		t.Helper()
 		frames(tt)
-		if got, saved := a.prefs.Appearance.Scale, a.settings.Get().Appearance.Scale; got != want || saved != want {
-			t.Fatalf("interface size: live %g, saved %g, want %g", got, saved, want)
+		model := a.appearanceSettingsModel()
+		if len(model.ScaleOptions) > 5 || !slices.Contains(model.ScaleValues, 1.0) {
+			t.Fatalf("compact presets: %v", model.ScaleOptions)
+		}
+		if got, saved := a.prefs.Appearance.Scale, a.settings.Get().Appearance.Scale; got != want || saved != want || model.ScaleValues[model.Scale] != want {
+			t.Fatalf("size: live %g, saved %g, shown %g, want %g", got, saved, model.ScaleValues[model.Scale], want)
 		}
 	}
-	tt.Key(0, ui.KeyMinus)
-	tt.Key(ui.Cmd|ui.Alt, ui.KeyEqual)
-	check(1)
-	tt.Key(ui.Cmd, ui.KeyEqual)
-	check(1.05)
-	// On a US Mac keyboard '+' arrives as the shifted physical '=' key.
-	tt.KeyAt(ui.Cmd|ui.Shift, ui.KeyEqual)
-	check(1.1)
-	a.navigate("/settings/appearance")
-	frames(tt)
-	const tip = "Changes the interface size for the main window, Transcribe, Translate and Rewrite, and scales meeting text"
-	theme, hasTheme := tt.Find("Theme")
-	size, hasSize := tt.Find("Global font size")
-	accent, hasAccent := tt.Find("Accent colour")
-	if !hasTheme || !hasSize || !hasAccent || !(theme.Y < size.Y && size.Y < accent.Y) {
-		t.Fatal("Global font size should be between Theme and Accent colour")
+	steps := []float64{0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25}
+	if got := a.appearanceSettingsModel().ScaleSteps; !slices.Equal(got, steps) {
+		t.Fatalf("steps %v, want %v", got, steps)
 	}
-	info, ok := tt.Find(tip)
-	if !ok || countText(tt, tip) != 1 { // only the info button's accessible label
-		t.Fatal("expected the scope on the info button")
+	for range 3 {
+		a.adjustInterfaceScale(-1)
 	}
-	tt.Move(info.X+info.W/2, info.Y+info.H/2)
-	frames(tt)
-	tt.Advance(time.Second)
-	frames(tt)
-	if countText(tt, tip) != 2 {
-		t.Fatal("hovering did not show the scope of Global font size")
+	check(0.9)
+	for _, step := range steps[1:] {
+		a.adjustInterfaceScale(1)
+		check(step)
 	}
-	tt.Move(0, 0)
-	frames(tt)
-	if countText(tt, tip) != 1 {
-		t.Fatal("the scope stayed visible after the pointer left")
-	}
-	for _, want := range []float64{1.15, 1.2, 1.25, 1.25} {
-		tt.Key(ui.Cmd, ui.KeyEqual)
-		check(want)
-		if !hasExact(tt, fmt.Sprintf("%.0f%%", want*100)) {
-			t.Fatalf("Appearance does not show the current size %g", want)
-		}
-	}
-	tt.Key(ui.Cmd, ui.Key0)
-	check(1)
-	for _, want := range []float64{0.95, 0.9, 0.9} {
-		tt.Key(ui.Cmd, ui.KeyMinus)
-		check(want)
-	}
-	clickControl(t, tt, "Global font size")
-	tt.Key(0, ui.KeyDown)
-	tt.Key(0, ui.KeyEnter)
-	check(0.95)
-	tt.Key(ui.Cmd, ui.KeyEqual)
+	a.adjustInterfaceScale(1)
+	check(1.25)
+	a.adjustInterfaceScale(0)
 	check(1)
 
 	// Deliver the first save's notifications between the second and third presses.
 	var queued []func()
 	a.postQueue = func(fn func()) { queued = append(queued, fn) }
-	tt.Key(ui.Cmd, ui.KeyEqual)
+	a.adjustInterfaceScale(1)
 	frames(tt)
 	first := queued
 	queued = nil
-	tt.Key(ui.Cmd, ui.KeyEqual)
+	a.adjustInterfaceScale(1)
 	frames(tt)
 	for _, notify := range first {
 		notify()
 	}
-	tt.Key(ui.Cmd, ui.KeyEqual)
+	a.adjustInterfaceScale(1)
 	frames(tt)
 	a.postQueue = nil
 	for _, notify := range queued {
@@ -272,7 +239,7 @@ func TestInterfaceSizeShortcuts(t *testing.T) {
 
 	store := a.settings
 	a.settings = lostSave{store, fmt.Errorf("disk full")}
-	tt.Key(ui.Cmd, ui.KeyMinus)
+	a.adjustInterfaceScale(-1)
 	check(1.15)
 	a.settings = store
 }
@@ -314,8 +281,7 @@ func TestInterfaceSizeSaveOrder(t *testing.T) {
 }
 
 func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
-	a, _, tt := newTestApp(t)
-	a.navigate("/settings/appearance")
+	a, _, _ := newTestApp(t)
 	before := a.settings.Get()
 	if err := a.settings.Update(context.Background(), func(s *settings.Settings) {
 		s.Appearance.Palette = "#b25280"
@@ -335,9 +301,8 @@ func TestLateAppearancePreviewSavePreservesOtherSettings(t *testing.T) {
 		appearance.WindowTransparency != settings.MaxWindowTransparency || appearance.HistoryDetailWidth != settings.MaxHistoryDetailWidth {
 		t.Fatalf("late preview notifications changed appearance to %+v", appearance)
 	}
-	frames(tt)
-	if !hasExact(tt, "125%") || a.prefs.Privacy.KeepHistory || a.keepHistory {
-		t.Fatalf("late preview notifications reverted size or privacy: controls %q, keep history %v", tt.Texts(), a.keepHistory)
+	if a.scale != 3 || a.prefs.Privacy.KeepHistory || a.keepHistory {
+		t.Fatalf("late preview notifications reverted scale or privacy: scale index %d, keep history %v", a.scale, a.keepHistory)
 	}
 }
 

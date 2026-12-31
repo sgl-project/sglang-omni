@@ -51,6 +51,7 @@ type sheetGroupViewState struct {
 
 // sheetViewState is the "?" sheet's display data.
 type sheetViewState struct {
+	Window *sheetGroupViewState  `json:"window,omitempty"`
 	Groups []sheetGroupViewState `json:"groups"`
 }
 
@@ -87,7 +88,7 @@ func buildSheetViewState(translator *i18n.Translator, features settings.Features
 		}
 	}
 	if len(group.Rows) > 0 {
-		state.Groups = append(state.Groups, group)
+		state.Window = &group
 	}
 	return state
 }

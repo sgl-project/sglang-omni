@@ -8,6 +8,24 @@
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
+      "scale_keys": [
+        {
+          "keys": "CmdOrCtrl+=",
+          "step": 1
+        },
+        {
+          "keys": "CmdOrCtrl+Shift+=",
+          "step": 1
+        },
+        {
+          "keys": "CmdOrCtrl+-",
+          "step": -1
+        },
+        {
+          "keys": "CmdOrCtrl+0",
+          "step": 0
+        }
+      ],
       "footer": [
         {
           "path": "/settings",
@@ -127,6 +145,23 @@
       "items": null
     },
     "sheet": {
+      "window": {
+        "title": "主窗口",
+        "rows": [
+          {
+            "keys": "⌘+",
+            "title": "放大界面"
+          },
+          {
+            "keys": "⌘-",
+            "title": "缩小界面"
+          },
+          {
+            "keys": "⌘0",
+            "title": "恢复默认界面大小"
+          }
+        ]
+      },
       "groups": [
         {
           "title": "全局",
@@ -179,23 +214,6 @@
             {
               "keys": "Esc",
               "title": "关闭对话框或弹出面板"
-            }
-          ]
-        },
-        {
-          "title": "主窗口",
-          "rows": [
-            {
-              "keys": "⌘+",
-              "title": "放大界面"
-            },
-            {
-              "keys": "⌘-",
-              "title": "缩小界面"
-            },
-            {
-              "keys": "⌘0",
-              "title": "恢复默认界面大小"
             }
           ]
         }

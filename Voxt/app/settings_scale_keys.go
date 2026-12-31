@@ -3,7 +3,9 @@ package main
 import (
 	"runtime"
 	"slices"
+	"strings"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -19,24 +21,75 @@ const (
 type scaleShortcut struct {
 	id, title, text, problem string
 	step                     int
-	bindings                 []windowShortcut
+	bindings                 []string
 }
 
 func scaleKey(id string) bool {
 	return id == scaleIncrease || id == scaleDecrease || id == scaleReset
 }
 
+// Only accept chords the window can record. A key coming from the helper
+// may have no corresponding window event (fn, a mouse button or F13–F20).
+func windowChord(chord hotkey.Chord) bool {
+	for family, side := range chord.Mods {
+		if family == proto.ModFn || side != proto.SideAny {
+			return false
+		}
+	}
+	if chord.Key == "" {
+		return false
+	}
+	_, ctrl := chord.Mods[proto.ModControl]
+	_, cmd := chord.Mods[proto.ModCommand]
+	if !ctrl && !(runtime.GOOS == "darwin" && cmd) {
+		return false
+	}
+	for _, name := range uiKeyNames {
+		if chord.Key == name {
+			return true
+		}
+	}
+	return false
+}
+
+func windowCommandModifier() string {
+	if runtime.GOOS == "darwin" {
+		return "Command+"
+	}
+	return "Control+"
+}
+
+// Match the menu's platform-neutral spelling in view state. Conflict
+// checks and stored overrides keep the actual modifier.
+func windowAccelerator(keys string) string {
+	before, after, found := strings.Cut(keys, windowCommandModifier())
+	if !found {
+		return keys
+	}
+	return "CmdOrCtrl+" + before + after
+}
+
+func reservedWindowKey(keys string) bool {
+	mod := windowCommandModifier()
+	switch strings.TrimPrefix(keys, mod) {
+	case "K", ",", "F", "[", "]", "Q", "W", "1", "2", "3", "4", "5":
+		return true
+	}
+	return keys == "Shift+"+mod+"L" || keys == "Shift+"+mod+"Z" ||
+		keys == "Control+Command+F" || keys == "Option+Command+H"
+}
+
 // The window cannot distinguish the sides of a modifier or listen for fn.
 // Keep the existing menu, editing and navigation keys available.
 func scaleKeyProblem(translator *i18n.Translator, features settings.Features, id string, chord hotkey.Chord, others []scaleShortcut) string {
-	binding := windowShortcutFor(chord.String())
-	if binding == (windowShortcut{}) {
+	binding := chord.String()
+	if !windowChord(chord) {
 		return i18n.PlatformFor(translator, "Use a key with ⌘ or ⌃.", "Use a key with Ctrl.")
 	}
 	if hotkey.SystemShortcut(chord) != "" {
 		return translator.X("shortcut", "Used by %s", uitext.SystemName())
 	}
-	if binding.reserved() {
+	if reservedWindowKey(binding) {
 		return translator.X("shortcut", "Used by %s", "Voxt")
 	}
 	if other := hotkey.TakenBy(features, "", -1, chord); other != "" {
@@ -63,10 +116,7 @@ func (a *app) scaleShortcuts() []scaleShortcut {
 	}
 	translator := i18n.CurrentTranslator()
 	overrides := a.prefs.General.ScaleKeys
-	mod, plus := "Command+", "Shift+Command+="
-	if runtime.GOOS != "darwin" {
-		mod, plus = "Control+", "Control+Shift+="
-	}
+	mod := windowCommandModifier()
 	var sizes []scaleShortcut
 	add := func(id, title, override, symbol string, step int) {
 		s := scaleShortcut{id: id, title: title, step: step}
@@ -86,7 +136,7 @@ func (a *app) scaleShortcuts() []scaleShortcut {
 		if err != nil {
 			s.problem = translator.T("Can’t use that key")
 		} else if s.problem = scaleKeyProblem(translator, a.prefs.Features, id, chord, sizes); s.problem == "" {
-			s.bindings = []windowShortcut{windowShortcutFor(chord.String())}
+			s.bindings = []string{chord.String()}
 		}
 		sizes = append(sizes, s)
 	}
@@ -97,10 +147,10 @@ func (a *app) scaleShortcuts() []scaleShortcut {
 	// A free Shift+= is an alias of the default only. Never reclaim it
 	// when Increase has been cleared, rebound, or displaced by another key.
 	if overrides.Increase == "" && sizes[0].problem == "" {
-		chord, _ := hotkey.Parse(plus)
+		chord, _ := hotkey.Parse("Shift+" + mod + "=")
 		if scaleKeyProblem(translator, a.prefs.Features, scaleIncrease, chord, sizes) == "" {
 			sizes[0].text = i18n.Keys("⌘+")
-			sizes[0].bindings = append(sizes[0].bindings, windowShortcutFor(plus))
+			sizes[0].bindings = append(sizes[0].bindings, chord.String())
 		}
 	}
 	a.scaleKeys, a.scaleKeysKey = sizes, key

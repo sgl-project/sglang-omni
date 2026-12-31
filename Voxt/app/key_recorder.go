@@ -34,50 +34,6 @@ var uiKeyNames = map[ui.Key]string{
 	ui.KeyBackslash: "\\", ui.KeyBackquote: "`",
 }
 
-// windowShortcut is a binding in the main window, never a global hotkey.
-type windowShortcut struct {
-	mods ui.Modifiers
-	key  ui.Key
-}
-
-var windowModifiers = []struct {
-	mod  ui.Modifiers
-	name string
-}{{ui.Ctrl, "Control"}, {ui.Alt, "Option"}, {ui.Shift, "Shift"}, {ui.Super, "Command"}}
-
-// Keep the window's navigation, menu and search shortcuts available.
-func (s windowShortcut) reserved() bool {
-	if s.mods == ui.Cmd {
-		switch s.key {
-		case ui.KeyK, ui.KeyComma, ui.KeyF, ui.KeyBracketLeft, ui.KeyBracketRight, ui.KeyQ, ui.KeyW:
-			return true
-		}
-		return s.key >= ui.Key1 && s.key <= ui.Key5
-	}
-	return s.mods == ui.Cmd|ui.Shift && (s.key == ui.KeyL || s.key == ui.KeyZ) ||
-		s.mods == ui.Super|ui.Ctrl && s.key == ui.KeyF ||
-		s.mods == ui.Super|ui.Alt && s.key == ui.KeyH
-}
-
-// windowShortcutFor reverses pressedKeys for canonical keyboard chords.
-func windowShortcutFor(keys string) windowShortcut {
-	var mods ui.Modifiers
-	for _, m := range windowModifiers {
-		if rest, ok := strings.CutPrefix(keys, m.name+"+"); ok {
-			keys = rest
-			mods |= m.mod
-		}
-	}
-	if mods&(ui.Cmd|ui.Ctrl) != 0 {
-		for key, name := range uiKeyNames {
-			if keys == name {
-				return windowShortcut{mods, key}
-			}
-		}
-	}
-	return windowShortcut{}
-}
-
 // pressedKeys are the keys of a key press in the grammar's spelling
 // ("Control+Option+Space"), false for a key the grammar has no name for.
 // The key is where it sits on the keyboard, as the helper matches it.
@@ -91,7 +47,10 @@ func pressedKeys(ev ui.InputEvent) (string, bool) {
 		return "", false
 	}
 	var parts []string
-	for _, m := range windowModifiers {
+	for _, m := range []struct {
+		mod  ui.Modifiers
+		name string
+	}{{ui.Ctrl, "Control"}, {ui.Alt, "Option"}, {ui.Shift, "Shift"}, {ui.Super, "Command"}} {
 		if ev.Mods&m.mod != 0 {
 			parts = append(parts, m.name)
 		}

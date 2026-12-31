@@ -5,6 +5,23 @@
     "sheet_open": true
   },
   "shell_sheet": {
+    "window": {
+      "title": "主窗口",
+      "rows": [
+        {
+          "keys": "⌘+",
+          "title": "放大界面"
+        },
+        {
+          "keys": "⌘-",
+          "title": "缩小界面"
+        },
+        {
+          "keys": "⌘0",
+          "title": "恢复默认界面大小"
+        }
+      ]
+    },
     "groups": [
       {
         "title": "全局",
@@ -57,23 +74,6 @@
           {
             "keys": "Esc",
             "title": "关闭对话框或弹出面板"
-          }
-        ]
-      },
-      {
-        "title": "主窗口",
-        "rows": [
-          {
-            "keys": "⌘+",
-            "title": "放大界面"
-          },
-          {
-            "keys": "⌘-",
-            "title": "缩小界面"
-          },
-          {
-            "keys": "⌘0",
-            "title": "恢复默认界面大小"
           }
         ]
       }

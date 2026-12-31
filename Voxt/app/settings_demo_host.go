@@ -4,8 +4,6 @@ import "github.com/egoist/mygo/ui"
 
 type settingsDemoRouter = ui.Router
 
-func (host *meetingDemoHost) restoreScaleKeys() { host.record("restoreScaleKeys") }
-
 func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 	host.settingsOpen = false
 	host.settingsRouter = ui.NewRouter("/general")
@@ -25,7 +23,7 @@ func (host *meetingDemoHost) resetSettingsDemo(fixture meetingDemoFixture) {
 		}
 		if appearance := state.Appearance; appearance != nil {
 			host.settingsForm.settingsAppearanceLocalUI = settingsAppearanceLocalUI{
-				theme: appearance.Theme, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
+				theme: appearance.Theme, scale: appearance.Scale, font: appearance.Font, reduceMotion: appearance.ReduceMotion,
 				sidebar: append([]sidebarSetting(nil), appearance.Sidebar...),
 			}
 		}

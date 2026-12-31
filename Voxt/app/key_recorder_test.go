@@ -46,139 +46,78 @@ func TestKeyRecorder(t *testing.T) {
 	if noteKeys(a) != "Control+Shift+Command+K" || a.keyRec.ID != "" || !hasExact(tt, "⌃⇧⌘K") {
 		t.Fatalf("saved %q, %+v", noteKeys(a), a.keyRec)
 	}
-	clickControl(t, tt, "Save a note ⌃⇧⌘K")
-	tt.Key(ui.Cmd, ui.KeyMinus)
-	frames(tt)
-	if !strings.HasSuffix(noteKeys(a), "+-") || a.prefs.Appearance.Scale != 1 {
-		t.Fatalf("recording the size shortcut saved %q at scale %g", noteKeys(a), a.prefs.Appearance.Scale)
-	}
 }
 
-func TestInterfaceSizeKeyRecorder(t *testing.T) {
-	a, tt, _ := shortcutsTester(t)
-	press := func(mods ui.Modifiers, key ui.Key) {
-		tt.Key(mods, key)
-		frames(tt)
+// Check the model before a view registers any bindings. The primary key
+// and its shifted alias can be taken independently by other features.
+func TestInterfaceSizeBindings(t *testing.T) {
+	a, _, _ := shortcutsTester(t)
+	keys := func(mods ui.Modifiers, key ui.Key) string {
+		name, ok := pressedKeys(ui.InputEvent{Mods: mods, Key: key})
+		if !ok {
+			t.Fatal("missing key name")
+		}
+		return name
 	}
-	clickControl(t, tt, "Increase interface size ⌘+")
-	for _, k := range []ui.Key{ui.KeyK, ui.KeyMinus} {
-		press(ui.Cmd, k)
-		if a.keyRec.Refused == "" || a.prefs.Appearance.Scale != 1 {
-			t.Fatalf("reserved or duplicate key %v: %+v", k, a.keyRec)
+	plus := keys(ui.Cmd|ui.Shift, ui.KeyEqual)
+	minus := keys(ui.Cmd, ui.KeyMinus)
+	check := func(want ...scaleBindingViewState) {
+		t.Helper()
+		if got := a.navModel().ScaleKeys; !slices.Equal(got, want) {
+			t.Fatalf("window bindings: %v, want %v", got, want)
 		}
 	}
-	press(0, ui.KeyU)
-	if a.keyRec.Refused == "" {
-		t.Fatal("a letter alone must remain available for typing")
+	defaults := []scaleBindingViewState{{"CmdOrCtrl+=", 1}, {"CmdOrCtrl+Shift+=", 1}, {"CmdOrCtrl+-", -1}, {"CmdOrCtrl+0", 0}}
+	check(defaults...)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: minus, Trigger: settings.TriggerTap}, {Keys: plus, Trigger: settings.TriggerTap}}
+	})
+	check(defaults[0], defaults[3])
+	if a.shortcutsSettingsModel().ScaleKeys[1].Problem != "Used by Transcribe" {
+		t.Fatal("missing conflict warning")
 	}
-	press(ui.Cmd|ui.Alt, ui.KeyU)
-	want, _ := pressedKeys(ui.InputEvent{Mods: ui.Cmd | ui.Alt, Key: ui.KeyU})
-	if got := a.settings.Get().General.ScaleKeys.Increase; got != want || a.keyRec.ID != "" {
-		t.Fatalf("saved %q, want %q, recorder %+v", got, want, a.keyRec)
+	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Hotkeys = nil })
+	check(defaults...)
+	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
+	for _, bad := range []string{"U", "Fn+Control+U", "Control+F13", keys(ui.Cmd, ui.KeyK), minus} {
+		a.pressKeys(bad, true)
+		if a.keyRec.Refused == "" {
+			t.Fatalf("accepted %q", bad)
+		}
 	}
-	press(ui.Cmd, ui.KeyEqual)
-	press(ui.Cmd|ui.Shift, ui.KeyEqual)
-	press(ui.Cmd|ui.Alt, ui.KeyU)
-	if a.prefs.Appearance.Scale != 1.05 {
-		t.Fatalf("only the chosen key should work, got %g", a.prefs.Appearance.Scale)
+	a.pressKeys("RightOption+LeftControl+U", true)
+	const savedKey = "Control+Option+U"
+	if a.settings.Get().General.ScaleKeys.Increase != savedKey {
+		t.Fatal("the helper's sided modifiers did not become a window shortcut")
 	}
-	key := a.shortcutsSettingsModel().ScaleKeys[0].Key
-	if !slices.Contains(a.sheetModel().Groups[2].Rows, sheetRowViewState{key.Text, key.Label}) {
-		t.Fatal("the shortcut sheet did not follow the edit")
+	custom := scaleBindingViewState{savedKey, 1}
+	if ui.Cmd == ui.Ctrl {
+		custom.Keys = "CmdOrCtrl+Option+U"
 	}
-	clickControl(t, tt, key.Label+" "+key.Text)
-	press(0, ui.KeyBackspace)
-	press(ui.Cmd|ui.Alt, ui.KeyU)
-	press(ui.Cmd, ui.KeyEqual)
-	press(ui.Cmd|ui.Shift, ui.KeyEqual)
+	check(custom, defaults[2], defaults[3])
+	a.updateSettings(func(s *settings.Settings) {
+		s.Features.SGLive.On = true
+		s.Features.SGLive.StopShortcut = settings.Hotkey{Keys: savedKey, Trigger: settings.TriggerTap}
+	})
+	check(defaults[2], defaults[3])
+	if rows := a.sheetModel().Window.Rows; len(rows) != 2 {
+		t.Fatalf("sheet includes a displaced key: %+v", rows)
+	}
+	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.StopShortcut = settings.Hotkey{} })
+	check(custom, defaults[2], defaults[3])
+	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
+	a.pressKeys(deleteKeys, true)
+	check(defaults[2], defaults[3])
 	data, err := json.Marshal(a.settings.Get())
 	if err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := settings.Migrate(data)
-	if err != nil || reloaded.General.ScaleKeys.Increase != "off" || a.prefs.Appearance.Scale != 1.05 {
-		t.Fatalf("cleared key: %+v, scale %g, err %v", reloaded.General.ScaleKeys, a.prefs.Appearance.Scale, err)
+	saved, err := settings.Migrate(data)
+	if err != nil || saved.General.ScaleKeys.Increase != "off" {
+		t.Fatalf("cleared shortcut: %+v, %v", saved.General.ScaleKeys, err)
 	}
-	clickControl(t, tt, "Restore default size shortcuts")
-	press(ui.Cmd, ui.KeyEqual)
-	if a.settings.Get().General.ScaleKeys != (settings.ScaleKeys{}) || a.prefs.Appearance.Scale != 1.1 {
-		t.Fatalf("restore: %+v, scale %g", a.prefs.General.ScaleKeys, a.prefs.Appearance.Scale)
-	}
-}
-
-// The Mac helper records the sides of modifiers. A window shortcut has
-// no sides and must yield even to a binding on the opposite side.
-func TestInterfaceSizeHelperKeys(t *testing.T) {
-	a, fs, tt := newTestApp(t)
-	a.hotkeys = proto.HotkeyStatus{Installed: true, Accessibility: true}
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Transcribe.Hotkeys = []settings.Hotkey{{Keys: "RightControl+U", Trigger: settings.TriggerTap}}
-	})
-	answers := []string{"LeftControl+U", "RightOption+LeftControl+U"}
-	fs.handlers[proto.MethodHotkeyRecord] = func(json.RawMessage) (any, error) {
-		if len(answers) == 0 {
-			return nil, proto.Errorf(proto.CodeTimeout, "Recording timed out")
-		}
-		key := answers[0]
-		answers = answers[1:]
-		return proto.HotkeyRecordResult{Keys: key}, nil
-	}
-	tt.SetSize(windowWidth, 2800)
-	a.navigate("/settings/shortcuts")
-	frames(tt)
-	clickControl(t, tt, "Increase interface size ⌘+")
-	frames(tt)
-	tt.Key(ui.Alt|ui.Ctrl, ui.KeyU)
-	frames(tt)
-	if got := a.settings.Get().General.ScaleKeys.Increase; got != "Control+Option+U" || a.prefs.Appearance.Scale != 1.05 {
-		t.Fatalf("helper recorded %q, scale %g", got, a.prefs.Appearance.Scale)
-	}
-}
-
-func TestInterfaceSizeYieldsToHotkeys(t *testing.T) {
-	a, tt, _ := shortcutsTester(t)
-	keys := func(mods ui.Modifiers, key ui.Key) settings.Hotkey {
-		name, _ := pressedKeys(ui.InputEvent{Mods: mods, Key: key})
-		return settings.Hotkey{Keys: name, Trigger: settings.TriggerTap}
-	}
-	minus := keys(ui.Cmd, ui.KeyMinus)
-	plus := keys(ui.Cmd|ui.Shift, ui.KeyEqual)
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.Transcribe.Hotkeys = []settings.Hotkey{minus, plus}
-	})
-	frames(tt)
-	tt.Key(ui.Cmd, ui.KeyMinus)
-	frames(tt)
-	tt.Key(ui.Cmd|ui.Shift, ui.KeyEqual)
-	frames(tt)
-	if a.prefs.Appearance.Scale != 1 || a.shortcutsSettingsModel().ScaleKeys[1].Problem != "Used by Transcribe" {
-		t.Fatalf("existing bindings: %g, %+v", a.prefs.Appearance.Scale, a.scaleShortcuts())
-	}
-	tt.Key(ui.Cmd, ui.KeyEqual)
-	frames(tt)
-	if a.prefs.Appearance.Scale != 1.05 {
-		t.Fatal("the free unshifted key should still work")
-	}
-	custom := keys(ui.Cmd|ui.Alt, ui.KeyU)
-	a.saveScaleKey(scaleReset, custom.Keys)
-	a.updateSettings(func(s *settings.Settings) {
-		s.Features.SGLive.On = true
-		s.Features.SGLive.StopShortcut = custom
-	})
-	frames(tt)
-	tt.Key(ui.Cmd|ui.Alt, ui.KeyU)
-	frames(tt)
-	if a.prefs.Appearance.Scale != 1.05 || a.prefs.Features.SGLive.StopShortcut != custom ||
-		a.shortcutsSettingsModel().ScaleKeys[2].Problem == "" || len(a.sheetModel().Groups[2].Rows) != 1 {
-		t.Fatalf("SGLive stop should win: %g, %+v", a.prefs.Appearance.Scale, a.scaleShortcuts())
-	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.StopShortcut = settings.Hotkey{} })
-	frames(tt)
-	tt.Key(ui.Cmd|ui.Alt, ui.KeyU)
-	frames(tt)
-	if a.prefs.Appearance.Scale != 1 {
-		t.Fatal("the custom key should resume when SGLive releases it")
-	}
+	a.restoreScaleKeys()
+	check(defaults...)
 }
 
 // Keys that cannot be a shortcut's are refused: the old ones stay, the

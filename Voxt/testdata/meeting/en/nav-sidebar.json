@@ -2,6 +2,24 @@
   "name": "nav-sidebar",
   "kind": "shell-nav",
   "shell_nav": {
+    "scale_keys": [
+      {
+        "keys": "CmdOrCtrl+=",
+        "step": 1
+      },
+      {
+        "keys": "CmdOrCtrl+Shift+=",
+        "step": 1
+      },
+      {
+        "keys": "CmdOrCtrl+-",
+        "step": -1
+      },
+      {
+        "keys": "CmdOrCtrl+0",
+        "step": 0
+      }
+    ],
     "footer": [
       {
         "path": "/settings",

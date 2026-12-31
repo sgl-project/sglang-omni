@@ -94,6 +94,11 @@ func (a *app) navModel() *navViewState {
 			Notices:      len(a.notices),
 			Badges:       badges,
 		})
+		for _, size := range a.scaleShortcuts() {
+			for _, keys := range size.bindings {
+				a.navView.ScaleKeys = append(a.navView.ScaleKeys, scaleBindingViewState{windowAccelerator(keys), size.step})
+			}
+		}
 		a.navViewKey = key
 	}
 	return &a.navView
