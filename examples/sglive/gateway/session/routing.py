@@ -1478,7 +1478,7 @@ class Routing:
                 else:
                     pass
                 if approves and not from_text:
-                    self.trust_answer()
+                    self.trust_answer(text)
                 else:
                     pass
                 pending.set_result(approves)

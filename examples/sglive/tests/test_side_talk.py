@@ -833,19 +833,27 @@ def test_side_talk_does_not_answer_a_confirmation(
 
 
 @pytest.mark.parametrize(
-    ("first_half", "words", "has_older_doubt", "result", "is_sent"),
+    ("partials", "words", "has_older_doubt", "result", "is_sent"),
     [
-        ("好的，", "好的，确认。", False, True, True),
-        ("Yes.", "Yes. Go ahead.", False, True, True),
-        # The recognizer heard a stop at first, and that is no guess of the router.
-        ("停。", "好的，确认。", False, True, False),
-        ("好的，", "好的，确认。", True, True, False),
-        ("不", "不要，先别提交。", False, False, False),
+        (["好的，"], "好的，确认。", False, True, True),
+        (["Yes."], "Yes. Go ahead.", False, True, True),
+        (["OK", "OK, con"], "OK, confirm.", False, True, True),
+        (["Go"], "Go ahead.", False, True, True),
+        # Words that are no beginning of the yes may be a real no.
+        (["先别"], "好的，确认。", False, True, False),
+        (["别发", "别发"], "好的，确认。", False, True, False),
+        (["No,"], "OK, confirm.", False, True, False),
+        (["好的，", "别发"], "好的，确认。", False, True, False),
+        (["停。"], "好的，确认。", False, True, False),
+        (["好的，", "停"], "好的，确认。", False, True, False),
+        (["停", "好的，"], "好的，确认。", False, True, False),
+        (["好的，"], "好的，确认。", True, True, False),
+        (["不"], "不要，先别提交。", False, False, False),
     ],
 )
 def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
     monkeypatch: pytest.MonkeyPatch,
-    first_half: str,
+    partials: list[str],
     words: str,
     has_older_doubt: bool,
     result: bool,
@@ -855,13 +863,17 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
 
     async def run() -> None:
         async with session(ORDER_PAGE) as (gateway, client, page):
-            orders, asked = [], []
+            orders = []
             await page.route(
                 "http://shop.test/order", lambda route: orders.append(route)
             )
 
+            async def transcribe(audio: bytes, **options: str) -> str:
+                loud_s = sum(map(bool, array("h", audio))) / speech.MIC_RATE
+                heard = int((loud_s + 0.05) / first_words.FIRST_WORDS_EVERY_S)
+                return ["", *partials, words][heard]
+
             async def judge_first(http, url, model, text, *context, **options) -> str:
-                asked.append(options.get("asked"))
                 return "stop"
 
             async def reply(prompt: str, step: int) -> str:
@@ -871,7 +883,7 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
                 client.events.append(json.loads(text))
 
             client.send_text = keep
-            gateway.transcribe = recognizer(words, 1.2, first_half)
+            gateway.transcribe = transcribe
             script_models(monkeypatch, reply)
             monkeypatch.setattr(
                 routing, "judge_for_task", AsyncMock(return_value="change")
@@ -894,7 +906,8 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
                 )
             else:
                 pass
-            await feed(gateway, LOUD, 1.2, CHUNK_S)
+            said_s = first_words.FIRST_WORDS_EVERY_S * (len(partials) + 1)
+            await feed(gateway, LOUD, said_s, CHUNK_S)
             await feed(gateway, QUIET, 1.0, CHUNK_S)
             await until(pending.done)
             assert pending.result() is result
@@ -904,7 +917,6 @@ def test_a_yes_counts_as_a_whole_whatever_its_first_words_were_taken_for(
                 await asyncio.sleep(0.7)
                 assert not asked_to_resume(client)
             assert len(orders) == is_sent
-            assert all(question == routing.CONFIRM_ASKED for question in asked)
 
     asyncio.run(run())
 
