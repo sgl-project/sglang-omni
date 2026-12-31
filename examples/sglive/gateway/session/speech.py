@@ -338,6 +338,7 @@ class Speech:
         *,
         keep_transcript: bool = False,
         source: Literal["text", "speech"] | None = None,
+        preserve_listen: Heard | None = None,
     ) -> None:
         """Typing holds the task. Sound holds it only where no router judges the words against a task, see on_mic."""
         self.note_input()
@@ -364,7 +365,11 @@ class Speech:
                 self.paused_change = self.locked_task() is not None
             else:
                 pass
-            if self.routed and self.routed.job is self.pending:
+            if (
+                self.routed
+                and self.routed.job is self.pending
+                and self.routed is not preserve_listen
+            ):
                 self.routed.release_listen()
             self.pending.cancel()
             self.pending = None
@@ -378,7 +383,13 @@ class Speech:
             pass
         else:
             self.executor.may_act.clear()
-            if MACOS:
+            if MACOS and not (
+                preserve_listen
+                and preserve_listen.listen_lease
+                and preserve_listen.listen_lease[0] is self.tabs.page
+                and preserve_listen.listen_lease[1]
+                == self.tabs.page.screen_stream.generation
+            ):
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
                 pass
@@ -840,7 +851,9 @@ class Speech:
                 if sample.timestamp_kind == "screen_frame":
                     if (
                         evidence is None
-                        or now - evidence.confirmed_at > LISTEN_STREAM_FRESHNESS_S
+                        or not 0
+                        <= now - evidence.confirmed_at
+                        <= LISTEN_STREAM_FRESHNESS_S
                     ):
                         previous = identity = candidate_at = body = None
                         allow_existing = False
@@ -1198,6 +1211,7 @@ class Speech:
                 pass
             starting = not self.speech
             if starting:
+                potential = None
                 native_idle = self.native_listen_idle() if MACOS else False
                 start_turn(self.broadcast, None)
                 self.tts_barge_in_speech_seconds = 0.0
@@ -1209,7 +1223,17 @@ class Speech:
                     self.note_input()
                 else:
                     lead = self.cut_off_audio()
-                    self.hold(source=None if self.hooks.hears_user else "speech")
+                    if (
+                        MACOS
+                        and lead
+                        and self.routed
+                        and self.routed.job is self.pending
+                    ):
+                        potential = self.routed
+                    self.hold(
+                        source=None if self.hooks.hears_user else "speech",
+                        preserve_listen=potential,
+                    )
                 self.hooks.on_speech_start()
                 question_id = self.current_question_id()
                 if self.speech_question_id != question_id:
@@ -1239,21 +1263,34 @@ class Speech:
                 )
                 self.early = None
                 self.close_screen()
+                if potential and not lead:
+                    potential.release_listen()
                 if MACOS:
-                    continued = before or (previous_heard if lead else None)
+                    continued = before or (
+                        (potential or previous_heard) if lead else None
+                    )
                     if continued:
                         self.hearing.listen_mode = continued.listen_mode
                         self.hearing.listen_cutoff = continued.listen_cutoff
-                        if continued.listen_screen and continued.listen_screen.sent:
-                            self.hearing.listen_screen, continued.listen_screen = (
-                                continued.listen_screen,
-                                None,
-                            )
-                            self.hearing.listen_job, continued.listen_job = (
-                                continued.listen_job,
-                                None,
-                            )
-                        continued.release_listen()
+                        if continued is potential:
+                            if continued.listen_screen and continued.listen_screen.sent:
+                                self.hearing.listen_screen, continued.listen_screen = (
+                                    continued.listen_screen,
+                                    None,
+                                )
+                                self.hearing.listen_job, continued.listen_job = (
+                                    continued.listen_job,
+                                    None,
+                                )
+                            lease = continued.listen_lease
+                            if lease and lease[0].screen_stream.generation == lease[1]:
+                                self.hearing.listen_lease, continued.listen_lease = (
+                                    lease,
+                                    None,
+                                )
+                            continued.release_listen()
+                        elif lead and not before:
+                            continued.release_listen()
                     elif native_idle:
                         if self.listen_ahead:
                             self.listen_ahead.reset()
@@ -1374,6 +1411,8 @@ class Speech:
                 or bool(self.task and not self.task.done())
                 or self.consumed_speech_reason is not None
             )
+            if self.silence_s >= VAD_EARLY_S and self.hearing.listen_mode == "prefill":
+                self.hearing.cutoff_listen()
             # Note (Jiaxin Deng): a spoken "停" can be a single 128 ms chunk; a longer minimum dropped it unheard.
             if self.hooks.hears_user:
                 # The front heard the words itself: no transcript and no routing.

@@ -129,10 +129,66 @@ def test_stream_reuses_configuration_and_rejects_an_ended_lease(monkeypatch):
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
     capture.close(expired)
     assert capture.frame((1,), discover, 0, deadline, capture.generation)[0] is owned
+    capture.cgimage = materialize
+    before = capture.frame((1,), discover, 0, deadline, capture.generation)[2]
+    capture.close(capture.generation)
+    after = capture.frame((1,), discover, 0, deadline, capture.generation)[2]
+    assert before.identity != after.identity
     capture.close()
     with pytest.raises(TimeoutError):
         capture.frame((1,), discover, 0, deadline, generation)
-    assert len(discoveries) == 2
+    assert len(discoveries) == 3
+
+
+@native_only
+def test_complete_frame_does_not_inherit_idle_confirmation(monkeypatch):
+    from gateway.desktop import screen_stream as native
+
+    output = native.ScreenOutput.alloc().init()
+    output.condition = native.threading.Condition()
+    output.latest = output.latest_idle_at = None
+    output.status_counts = native.Counter()
+    output.raw_callbacks = output.valid_complete_callbacks = output.discontinuities = 0
+    monkeypatch.setattr(native.CM, "CMSampleBufferIsValid", lambda sample: True)
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetSampleAttachmentsArray",
+        lambda sample, _: [{native.SC.SCStreamFrameInfoStatus: sample.status}],
+    )
+    monkeypatch.setattr(
+        native.CM,
+        "CMSampleBufferGetPresentationTimeStamp",
+        lambda sample: SimpleNamespace(
+            flags=native.CM.kCMTimeFlags_Valid, seconds=sample.at
+        ),
+    )
+    monkeypatch.setattr(
+        native.CM, "CMTimeGetSeconds", lambda timestamp: timestamp.seconds
+    )
+    monkeypatch.setattr(
+        native.CM, "CMClockGetTime", lambda clock: SimpleNamespace(seconds=10)
+    )
+    monkeypatch.setattr(
+        native.CM, "CMSampleBufferGetImageBuffer", lambda sample: sample
+    )
+    callback = output.stream_didOutputSampleBuffer_ofType_
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusComplete, at=8),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusIdle, at=9),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    assert output.latest_idle_at is not None
+    callback(
+        None,
+        SimpleNamespace(status=native.SC.SCFrameStatusComplete, at=10),
+        native.SC.SCStreamOutputTypeScreen,
+    )
+    assert output.latest_idle_at is None
 
 
 def test_cancelled_capture_cannot_publish():
@@ -868,6 +924,10 @@ def test_native_listen_stability(monkeypatch, frames, submission):
         "new_generation",
         "before_routing",
         "carried",
+        "carried_sent",
+        "carried_changed_question",
+        "discard_sent",
+        "segmented",
         "cutoff_unsent",
         "cutoff_sent",
     ],
@@ -933,20 +993,28 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
             job, screen = part.listen_job, part.listen_screen
             if outcome == "cutoff_sent":
                 screen.sent = 1
-                part.cutoff_listen()
+            await session.on_mic(bytes(4096))
+            assert not part.listen_cutoff
+            await session.on_mic(bytes(4096))
+            assert part.listen_cutoff
+            if outcome == "cutoff_sent":
                 await asyncio.sleep(0)
                 assert not cancelled.is_set() and part.listen_job is job
-                assert part.take_listen_capture(page) == 1
-                part.release_listen()
-                assert not stopped
-                await asyncio.gather(job, return_exceptions=True)
-                assert cancelled.is_set()
             else:
-                part.cutoff_listen()
                 await asyncio.gather(job, return_exceptions=True)
                 assert cancelled.is_set()
-                part.release_listen()
-                assert stopped == [1]
+            for _ in range(3):
+                await session.on_mic(bytes(4096))
+            if outcome == "cutoff_sent":
+                assert not cancelled.is_set() and part.listen_job is job
+                assert part.take_listen_capture(page) == 1
+            part.release_listen()
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set()
+            assert stopped == ([] if outcome == "cutoff_sent" else [1])
+            transcript.set()
+            if session.pending:
+                await asyncio.gather(session.pending, return_exceptions=True)
         elif outcome == "handoff":
             executor = Executor("", "test", Tabs([page]), AsyncMock(), AsyncMock())
             executor.listen_capture_owner = part
@@ -958,19 +1026,76 @@ def test_listen_capture_follows_utterance_ownership(monkeypatch, outcome):
                 part.release_listen()
                 assert not stopped
             assert stopped == [1]
-        elif outcome == "carried":
+        elif outcome == "segmented":
+            screen, job = part.listen_screen, part.listen_job
+            screen.sent = 1
+            monkeypatch.setattr(speech, "SEGMENT_FROM_S", 0.1)
+            monkeypatch.setattr(speech, "SEGMENT_S", 0.2)
+            session.locked_task = Mock(return_value=Mock())
+            session.note_input = Mock()
+            session.hear_next = Mock()
+            await session.on_mic(loud)
+            await session.on_mic(loud)
+            assert session.hearing.before is part
+            assert part in session.heard
+            assert part.listen_screen is screen and part.listen_job is job
+            assert part.listen_lease == (page, 1)
+            assert session.hearing.listen_screen is None
+            session.drop_heard()
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set() and stopped == [1]
+            session.drop_speech()
+        elif outcome == "discard_sent":
+            job = part.listen_job
+            part.listen_screen.sent = 1
+            for _ in range(2):
+                await session.on_mic(bytes(4096))
+            session.hold(source="text")
+            await asyncio.gather(job, return_exceptions=True)
+            assert cancelled.is_set() and stopped == [1]
+            session.drop_speech()
+            assert stopped == [1]
+        elif outcome in ("carried", "carried_sent", "carried_changed_question"):
+            screen, prefill_job = part.listen_screen, part.listen_job
+            if outcome != "carried":
+                screen.sent = 1
             for _ in range(5):
                 await session.on_mic(bytes(4096))
-            await cancelled.wait()
+            if outcome == "carried":
+                await cancelled.wait()
             job = part.job
+            if outcome == "carried_changed_question":
+                session.current_question_id = Mock(return_value=999)
+            elif outcome == "carried_sent":
+                session.tabs = Tabs([page])
+                session.executor = SimpleNamespace(may_act=Mock())
             await session.on_mic(loud)
-            assert session.hearing.lead
-            assert session.hearing.listen_mode == "prefill"
-            assert session.hearing.listen_cutoff
-            assert session.hearing.listen_lease is None
-            assert stopped == [1]
+            owner = session.hearing
             await asyncio.gather(job, return_exceptions=True)
+            if outcome == "carried_sent":
+                assert (
+                    owner.lead
+                    and owner.listen_mode == "prefill"
+                    and owner.listen_cutoff
+                )
+                assert owner.listen_screen is screen and owner.listen_job is prefill_job
+                assert owner.listen_lease == (page, 1)
+                assert (
+                    part.listen_screen is part.listen_job is part.listen_lease is None
+                )
+                assert not cancelled.is_set() and not stopped
+                assert owner.take_listen_capture(page) == 1
+            else:
+                assert owner.listen_screen is owner.listen_job is None
+                assert bool(owner.lead) is (outcome == "carried")
+                assert stopped == ([] if outcome == "carried" else [1])
             session.drop_speech()
+            await asyncio.gather(prefill_job, return_exceptions=True)
+            assert cancelled.is_set()
+            if outcome == "carried_sent":
+                assert not stopped
+            else:
+                assert stopped == [1]
         elif outcome == "before_routing":
             final = asyncio.Event()
             final.set()

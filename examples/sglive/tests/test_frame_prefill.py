@@ -659,10 +659,11 @@ def test_native_listen_rechecks_speech_after_load() -> None:
     async def run() -> None:
         probing, idle = asyncio.Event(), asyncio.Event()
         speaking = True
-        posts = []
+        loads, posts = [], []
 
         async def respond(request: httpx.Request) -> httpx.Response:
             if request.method == "GET":
+                loads.append(request)
                 probing.set()
                 await idle.wait()
                 return httpx.Response(
@@ -687,16 +688,24 @@ def test_native_listen_rechecks_speech_after_load() -> None:
             owner = executor.ScreenPrefill(
                 "http://localhost/v1", client, AsyncMock(), native_listen=True
             )
-            admission = asyncio.create_task(
-                owner.warm_native(body(1), lambda: speaking)
-            )
-            await probing.wait()
-            speaking = False
-            idle.set()
-            await admission
-            assert not posts and not owner.sent
+            for _ in range(3):
+                probing.clear()
+                idle.clear()
+                admission = asyncio.create_task(
+                    owner.warm_native(body(1), lambda: speaking)
+                )
+                await probing.wait()
+                speaking = False
+                idle.set()
+                await admission
+                assert not posts and not owner.sent
+                speaking = True
+            assert owner.load_attempts == len(loads) == 3
+            probing.clear()
             speaking = True
             await owner.warm_native(body(1), lambda: speaking)
+            await owner.warm_native(body(2), lambda: speaking)
+            assert len(loads) == owner.load_attempts == 4
             assert len(posts) == owner.sent == 1
 
     asyncio.run(run())

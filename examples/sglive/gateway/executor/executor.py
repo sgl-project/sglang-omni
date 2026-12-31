@@ -231,7 +231,7 @@ class ScreenPrefill(FramePrefill):
             ],
         }
 
-    async def warm_native(self, body: dict, eligible: Callable[[], bool]) -> bool:
+    async def warm_native(self, body: dict, eligible: Callable[[], bool]) -> None:
         key = request_key(body)
         if (
             self.failed
@@ -239,21 +239,20 @@ class ScreenPrefill(FramePrefill):
             or self.load_attempts >= NATIVE_LISTEN_LOAD_ATTEMPTS
             or not eligible()
         ):
-            return False
+            return
         self.load_attempts += 1
         try:
             busy = await self.load_busy(0.2, no_retry=True, strict=True)
         except (httpx.HTTPError, TimeoutError):
             self.failed = True
-            return False
+            return
         if not eligible():
-            self.load_attempts -= 1
-            return False
+            return
         if busy is None:
             self.failed = True
-            return False
+            return
         if busy:
-            return True
+            return
         reply = DraftReply()
         await self.send(
             key,
@@ -264,11 +263,8 @@ class ScreenPrefill(FramePrefill):
             admitted=True,
             eligible=eligible,
         )
-        if not reply.is_sent and not reply.error:
-            self.load_attempts -= 1
-        elif reply.error or reply.outcome != "completed":
+        if reply.error or (reply.is_sent and reply.outcome != "completed"):
             self.failed = True
-        return False
 
     async def bodies(self, shot: bytes, task: str = "") -> list[dict]:
         # Note (Jiaxin Deng): with the help step 0 gets on this page; words that ask to hold come too late for a prefill.

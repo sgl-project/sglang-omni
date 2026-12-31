@@ -79,6 +79,7 @@ class ScreenOutput(AppKit.NSObject, protocols=[objc.protocolNamed("SCStreamOutpu
                     image = CM.CMSampleBufferGetImageBuffer(sample)
                     if image is not None:
                         self.valid_complete_callbacks += 1
+                        self.latest_idle_at = None
                         self.latest = StreamFrame(acquired_at, image)
             self.condition.notify_all()
 
@@ -269,7 +270,9 @@ class ScreenStream:
                 if output.latest is frame and output.latest_idle_at is not None:
                     confirmed_at = max(confirmed_at, output.latest_idle_at)
                 evidence = (
-                    StreamEvidence((generation, key, discontinuities), confirmed_at)
+                    StreamEvidence(
+                        (generation, key, self.starts, discontinuities), confirmed_at
+                    )
                     if output.latest is frame
                     else None
                 )
