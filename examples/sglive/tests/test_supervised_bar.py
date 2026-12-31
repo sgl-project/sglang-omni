@@ -511,13 +511,15 @@ def test_a_new_start_knows_nothing_of_the_last_conversation(
 ) -> None:
     def ask(gateway: Gateway, text: str) -> str:
         """The request for the router, which has the session's memory in it."""
+        failed = '"type": "error"'
+        failures = gateway.read("bar.events").count(failed)
         gateway.tell("bar.pipe", json.dumps({"type": "bar_text", "text": text}))
         asked = f'The user now says: \\"{text}'
         found = wait_for(
             lambda: [request for request in recognizer.requests if asked in request]
         )
         # The task cannot see a screen here, so it fails, and the bar can be asked again.
-        wait_for(lambda: '"type": "error"' in gateway.read("bar.events"))
+        wait_for(lambda: gateway.read("bar.events").count(failed) > failures)
         return found[0]
 
     first = launch("requests-are-routed")
