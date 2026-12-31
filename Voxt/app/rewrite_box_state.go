@@ -349,7 +349,8 @@ func (a *app) boxDraggedTo(bounds mygo.Rectangle) {
 	}
 }
 
-// boxFace is the card's size: the one being dragged to, or boxSizeW.
+// boxFace is the card's size: the one being dragged to, or boxSizeW and the
+// height the user gave it, else its content's.
 func (a *app) boxFace() (int, int) {
 	w := a.boxSizeW()
 	if a.box.resize.edges != 0 {
@@ -359,8 +360,12 @@ func (a *app) boxFace() (int, int) {
 		w = a.sessionWidth(a.box.area)
 	}
 	h := a.boxFitHeight()
-	if a.sharedSessionFace() {
+	if a.box.resize.edges&(cardEdgeTop|cardEdgeBottom) != 0 {
+		h = min(a.box.resize.frame.H, max(a.boxResizeRoom(), boxFaceMinH))
+	} else if a.sharedSessionFace() {
 		h = a.sessionHeight(a.box.area)
+	} else if saved := a.prefs.Features.CardFrames[string(store.KindRewrite)].H; saved > 0 {
+		_, h = layout.FitFace(0, saved, 0, boxFaceMinH, a.box.area, a.prefs.Overlay.Margin)
 	}
 	return fitSessionFace(w, h, a.box.area)
 }

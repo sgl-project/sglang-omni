@@ -96,6 +96,12 @@ func (a *app) sessionHeight(area mygo.Rectangle) int {
 	if h == 0 {
 		h = boxFaceH
 	}
+	_, h = layout.FitFace(0, h, 0, a.sessionLeastHeight(), area, a.prefs.Overlay.Margin)
+	return h
+}
+
+// sessionLeastHeight is the least height the cards joined by the session row need.
+func (a *app) sessionLeastHeight() int {
 	_, least := (taskCardWindow{a}).minFace()
 	least = max(least, 360)
 	for _, item := range a.panelTasks() {
@@ -106,8 +112,7 @@ func (a *app) sessionHeight(area mygo.Rectangle) int {
 			}
 		}
 	}
-	_, h = layout.FitFace(0, h, 0, least, area, a.prefs.Overlay.Margin)
-	return h
+	return least
 }
 
 // Keep one width for the cards joined by the session row.
