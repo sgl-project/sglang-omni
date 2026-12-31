@@ -5,6 +5,7 @@ import pickle
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -183,21 +184,26 @@ def test_edit_reference_count_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "is_xpu,prompt,error_message",
+    "device_type,prompt,error_message",
     [
         (
-            False,
+            "cuda",
             "<image><image> edit",
             "Prompt has more image placeholders than reference images",
         ),
         (
-            False,
+            "cuda",
             "Write <IMG_CONTEXT> on the sign",
             "SenseNova editing prompts must not contain <IMG_CONTEXT>; "
             "use <image> to reference an input image",
         ),
         (
-            True,
+            "xpu",
+            "Change the background to blue.",
+            "input_reference is not supported for T2I models.",
+        ),
+        (
+            "cpu",
             "Change the background to blue.",
             "input_reference is not supported for T2I models.",
         ),
@@ -206,11 +212,12 @@ def test_edit_reference_count_limit() -> None:
 def test_edit_api_rejects_invalid_requests_before_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    is_xpu: bool,
+    device_type: Literal["cuda", "xpu", "cpu"],
     prompt: str,
     error_message: str,
 ) -> None:
-    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: device_type == "xpu")
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: device_type == "cpu")
     server_args = SimpleNamespace(
         model_path=str(tmp_path),
         pipeline_class_name="SenseNovaU1Pipeline",
@@ -440,6 +447,7 @@ def test_pipeline_overrides_preserve_edit_task_routing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
     config = SenseNovaU1PipelineConfig()
     config.update_pipeline_config(
         {"supported_task_types": ["T2I"], "model_precision": "fp32"}
