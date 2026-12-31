@@ -34,8 +34,8 @@ type Speech struct {
 	Name string `json:"name"` // brand name, not translated
 	// Stream: it recognises while the user speaks (text shows as it
 	// comes: "Realtime"); else it gets the recording once it stops.
-	Stream    bool   `json:"stream,omitempty"`
-	Transport string `json:"transport,omitempty"`
+	Stream    bool     `json:"stream,omitempty"`
+	Transport string   `json:"transport,omitempty"`
 	Endpoint  string   `json:"endpoint,omitempty"`     // the default URL
 	Model     string   `json:"defaultModel,omitempty"` // the default model
 	Models    []string `json:"models,omitempty"`       // the model menu's (any id may be typed)

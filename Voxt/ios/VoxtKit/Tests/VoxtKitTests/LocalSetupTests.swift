@@ -702,6 +702,24 @@ extension LocalEnginesTests {
             #expect(LocalInstall.problem(r.models, LocalInstall.cleanParts) == LocalInstall.mixedRelease)
         }
     }
+
+    @Test func standalone08BPassesProblemCheckWithout06BInstalled() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pkg = dir.appendingPathComponent("coreai-08b", isDirectory: true)
+        try FileManager.default.createDirectory(at: pkg.appendingPathComponent("head.aimodel"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: pkg.appendingPathComponent("chunk_L00-07.aimodel"), withIntermediateDirectories: true)
+        for name in ["embed.f16", "vocab.gguf"] {
+            try Data("x".utf8).write(to: pkg.appendingPathComponent(name))
+        }
+        for sub in ["head.aimodel", "chunk_L00-07.aimodel"] {
+            for f in ["main.hash", "main.mlirb", "metadata.json"] {
+                try Data("x".utf8).write(to: pkg.appendingPathComponent("\(sub)/\(f)"))
+            }
+        }
+        try "v2".write(to: dir.appendingPathComponent(".coreai-08b.release"), atomically: true, encoding: .utf8)
+        #expect(LocalInstall.problem(dir, LocalCleanupChoice.qwen35_08B.parts, .qwen35_08B, .qwen3_06B) == nil)
+    }
 }
 #endif
 
