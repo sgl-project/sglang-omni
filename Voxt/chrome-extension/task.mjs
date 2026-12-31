@@ -73,6 +73,7 @@ export function makeTasks(api, wait = { step: 100, load: 10000 }) {
                 tab = await add(url);
             } catch (error) {
                 if (s.pages.get(origin) === page) s.pages.delete(origin);
+                if (!s.pages.size && sessions.get(session) === s) sessions.delete(session); // else the badge stays on
                 throw error;
             }
             page.id = tab.id;
