@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -76,9 +77,17 @@ func messagesBody(b, extra map[string]any, promptCache bool) map[string]any {
 	return b
 }
 
-// messagesImage is a JPEG as a Messages API content block.
-func messagesImage(jpeg []byte) map[string]any {
-	return map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/jpeg", "data": base64.StdEncoding.EncodeToString(jpeg)}}
+// mediaType is a picture's: PNG, WebP, GIF, else JPEG.
+func mediaType(picture []byte) string {
+	if kind := http.DetectContentType(picture); kind == "image/png" || kind == "image/webp" || kind == "image/gif" {
+		return kind
+	}
+	return "image/jpeg"
+}
+
+// messagesImage is a picture as a Messages API content block.
+func messagesImage(picture []byte) map[string]any {
+	return map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": mediaType(picture), "data": base64.StdEncoding.EncodeToString(picture)}}
 }
 
 // msUsage is a Messages API usage: input_tokens counts only the prompt

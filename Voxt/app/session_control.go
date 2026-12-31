@@ -104,7 +104,7 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	translationBesideBox := req.Kind == store.KindTranslate && !req.Try && !req.Note && !req.Task &&
 		a.box.open
 	keepGuest := dictation && a.rewriteBeside() || translationBesideBox
-	inAsk := focused && (dictation || (translationBesideBox && !a.prefs.Features.Translate.ShowCard))
+	inAsk := req.Composer || focused && (dictation || (translationBesideBox && !a.prefs.Features.Translate.ShowCard))
 	if req.Try && (a.sess.State.Live() || a.bgID != "") {
 		return "", nil
 	}
@@ -152,6 +152,9 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	}
 	a.notice = nil
 	req.Composer = inAsk
+	if req.Box && req.Text == nil {
+		a.boxShare.takeSend() // an earlier recording's
+	}
 	if req.Task {
 		// A delayed synthetic Copy can land in chat as the user changes windows.
 		req.SelectionWithoutCopy = a.protectChat() || meetingApp(req.Target.BundleID)
@@ -163,6 +166,9 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	}
 	if inAsk {
 		a.boxDictationID = id
+	}
+	if req.Text == nil {
+		a.boxSendQueued = false // a Send that waits for a file does not end what is said now
 	}
 	return id, nil
 }

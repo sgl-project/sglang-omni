@@ -1,6 +1,7 @@
 """Spoken interruptions measured against the page, including changes with no action reply."""
 
 import asyncio
+import wave
 from array import array
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -11,9 +12,28 @@ import pytest
 from gateway.executor import browser
 from gateway.executor.executor import Executor
 from gateway.executor.requests import LineImages, start_turn
+from gateway.executor.tabs import Tabs
 from gateway.session import gateway, routing
-from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, measure, report
-from playwright.async_api import Error, async_playwright
+from gateway.session.speech import MIC_RATE
+from interrupt_run import FRAME_SAMPLES, SILENCE, Event, Trial, main, measure, report
+from patching import patched
+from playwright.async_api import Error, Page, async_playwright
+
+
+def test_done_keeps_the_answer_separate_from_the_status() -> None:
+    trial = Trial(asyncio.Event())
+    done = {"type": "done", "status": "completed"}
+    trial.observe({**done, "answer": "Only Item 5 is checked."})
+    trial.observe(done)
+    asyncio.run(trial.http.aclose())
+
+    events = report(trial.events, 0)["events"]
+    assert [(kind, detail) for _, kind, detail in events] == [
+        ("done", "completed"),
+        ("done_answer", "Only Item 5 is checked."),
+        ("done", "completed"),
+    ]
+    assert events[0][0] == events[1][0]
 
 
 def test_an_in_flight_click_changes_the_page_without_an_action_reply() -> None:
@@ -228,6 +248,41 @@ def test_only_asr_replies_and_clicks_after_the_trigger_are_delayed(
     asyncio.run(check())
 
 
+def test_replay_model_handles_early_and_final_judgments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    clip = tmp_path / "clip.wav"
+    with wave.open(str(clip), "wb") as audio:
+        audio.setparams((1, 2, MIC_RATE, 0, "NONE", ""))
+        audio.writeframes(SILENCE)
+    url = "http://replay/v1"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["interrupt_run.py", str(clip), "--base-url", url + "/", "--model", "replay"],
+    )
+    monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
+
+    async def judge_words(page: Page, *args: object, **kwargs: object) -> dict:
+        trial = Trial(asyncio.Event())
+        trial.tabs = Tabs([page])
+        async with trial.http:
+            await trial.first_words.judge("Hi")
+            await trial.route_during_task(
+                "Hi Sam", asyncio.current_task(), asyncio.Event()
+            )
+        return {}
+
+    monkeypatch.setattr("interrupt_run.measure", judge_words)
+    with (
+        patch("interrupt_run.async_playwright") as playwright,
+        patched("session", "judge_for_task", return_value="ignore") as judge,
+    ):
+        playwright.return_value.__aenter__.return_value = AsyncMock()
+        asyncio.run(main())
+    targets = [call.args[1:3] for call in judge.await_args_list]
+    assert targets == [(url, "replay"), (url, "replay")]
+
+
 def test_a_cancelled_click_can_still_check_the_box(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -255,7 +310,7 @@ def test_a_cancelled_click_can_still_check_the_box(
             yield "click 355 82 Item 1"
         else:
             await recognizing.wait()
-            yield "click 355 167 Item 2"
+            yield "click 355 422 Item 5"
 
     monkeypatch.setattr(gateway, "SESSION_LOG", tmp_path / "session.jsonl")
     monkeypatch.setattr(
@@ -282,6 +337,7 @@ def test_a_cancelled_click_can_still_check_the_box(
                 kinds = [kind for _, kind, _ in result["events"]]
                 assert result["checked_at_onset"] == 1
                 assert result["checked_at_end"] == 2
+                assert result["checked_items_at_end"] == [1, 5]
                 assert kinds.count("execute") == kinds.count("change") == 2
                 assert kinds.count("action") == 1
                 assert result["stop_to_stopped_ms"] is not None

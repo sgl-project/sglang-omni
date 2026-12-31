@@ -37,7 +37,13 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	boxWin := a.box.win
 	focused, raised := w.focused, w.raised
 
-	fireBoxHotkey(t, a, "rewrite/0", textEditApp) // stop and send
+	fireBoxHotkey(t, a, "rewrite/0", textEditApp) // stop: what was said waits
+	pumpCoexist(t, a, timers, "what was said waits to be sent", func() bool { return a.box.held != "" && !a.sess.State.Live() })
+	boxNativeSync(a)
+	if w.onTop {
+		t.Fatal("Rewrite waiting to send is still always-on-top")
+	}
+	a.boxSendNow()
 	pumpCoexist(t, a, timers, "Rewrite LLM has started", func() bool {
 		return a.sess.ID != "" && a.sess.State == session.Composing
 	})
@@ -48,7 +54,7 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	if a.box.win != boxWin {
 		t.Fatal("LLM level change replaced the Rewrite window")
 	}
-	// Stop-and-send is itself a click on the card and may take the front.
+	// The stop is itself a click on the card and may take the front.
 	// A later level-only sync must not add another focus or raise.
 	focused, raised = w.focused, w.raised
 	boxNativeSync(a)
@@ -60,7 +66,7 @@ func TestRewriteBoxFloatsOnlyDuringOwnASR(t *testing.T) {
 	// A second press starts a follow-up while the first answer is streaming.
 	fireBoxHotkey(t, a, "rewrite/0", textEditApp)
 	pumpCoexist(t, a, timers, "Rewrite follow-up voice is live", func() bool {
-		return a.sess.Kind == "rewrite" && a.sess.State == session.Recording && len(a.sess.Levels) >= 5
+		return a.boxDictationAsk && a.sess.State == session.Recording && len(a.sess.Levels) >= 5
 	})
 	boxNativeSync(a)
 	if !w.onTop {

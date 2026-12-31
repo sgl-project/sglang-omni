@@ -219,8 +219,7 @@ func TestRewriteBoxSettlesToNormalLevel(t *testing.T) {
 			t.Fatalf("box voice/ASR is not floating: onTop %v, lowered %v", w.onTop, a.box.front.lowered)
 		}
 
-		// The Rewrite shortcut again finishes the recording and sends.
-		fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+		a.boxSendNow()
 		pumpCoexist(t, a, timers, "first answer in box", func() bool { return a.boxAnswered() && a.sess.State.Ended() && a.answer.text == answer1 })
 		boxNativeSync(a)
 		if w.onTop || a.box.win != boxWin {
@@ -277,7 +276,7 @@ func TestRewriteBoxSettlesToNormalLevel(t *testing.T) {
 		a.boxActions().send()
 		pumpCoexist(t, a, timers, "follow-up answer", func() bool { return a.sess.State.Ended() && a.boxAnswered() && len(a.answer.turns) == 2 })
 		boxNativeSync(a)
-		if !a.box.open || a.box.win != boxWin || w.onTop || a.boxTextContent() != draft || len(a.slots) != slotsBefore {
+		if !a.box.open || a.box.win != boxWin || w.onTop || a.boxTextContent() != "" || !strings.Contains(a.answer.turns[1].Instruction, draft) || len(a.slots) != slotsBefore {
 			t.Fatalf("after follow-up: open %v sameWin %v onTop %v draft %q slots %d",
 				a.box.open, a.box.win == boxWin, w.onTop, a.boxTextContent(), len(a.slots))
 		}
@@ -354,6 +353,9 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 
 	for _, pre := range []string{"composing", "done", "draft", "two-slots"} {
 		for _, trig := range []string{"transcribe", "translate-insert", "translate-card", "rewrite-same-app", "rewrite-other-app"} {
+			if pre == "composing" && strings.HasPrefix(trig, "rewrite-") {
+				continue // TestRewriteShortcutElsewhereAsksDuringTheAnswer: it asks next in that card
+			}
 			t.Run(pre+"/"+trig, func(t *testing.T) {
 				selFile := filepath.Join(t.TempDir(), "selection")
 				selectNow(t, selFile, "original selection")
@@ -371,11 +373,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 				case "translate-insert", "translate-card":
 					texts = append(texts, translateTxt)
 				case "rewrite-same-app":
-					if pre == "composing" {
-						texts = append(texts, otherAnswer)
-					} else {
-						texts = append(texts, followAnswer)
-					}
+					texts = append(texts, followAnswer)
 				case "rewrite-other-app":
 					texts = append(texts, otherAnswer)
 				}
@@ -393,7 +391,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					return a.box.open && a.sess.Kind == store.KindRewrite && a.sess.State == session.Recording && !a.sess.ReadingSelection && len(a.sess.Levels) >= 5
 				})
 				r1ID := a.sess.ID
-				fireBoxHotkey(t, a, "rewrite/0", textEditApp) // stop and send
+				a.boxSendNow()
 
 				if pre == "composing" {
 					pumpCoexist(t, a, timers, "first answer composing", func() bool {
@@ -420,7 +418,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					pumpCoexist(t, a, timers, "second tab box recording", func() bool {
 						return a.box.open && a.sess.Kind == store.KindRewrite && a.sess.State == session.Recording && a.sess.ID != r1ID && !a.sess.ReadingSelection && len(a.sess.Levels) >= 5
 					})
-					fireBoxHotkey(t, a, "rewrite/0", textEditApp)
+					a.boxSendNow()
 					pumpCoexist(t, a, timers, "second tab answer", func() bool {
 						return a.sess.State.Ended() && a.boxAnswered() && len(a.answer.turns) == 1 && a.answer.text == answerB1
 					})
@@ -485,7 +483,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 				reqsBefore := len(chat.requests())
 				pastedBefore := len(a.pasted())
 				isRewrite := trig == "rewrite-same-app" || trig == "rewrite-other-app"
-				newTab := trig == "rewrite-other-app" || (trig == "rewrite-same-app" && pre == "composing")
+				newTab := trig == "rewrite-other-app"
 				pressApp := textEditApp
 				if trig == "rewrite-other-app" {
 					pressApp = otherApp
@@ -554,8 +552,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					fireBoxHotkey(t, a, "rewrite/0", pressApp)
 					boxNativeSync(a)
 					if newTab {
-						// A new session in a new tab of the same window; an
-						// in-flight first answer moves to the old tab's background.
+						// A new session in a new tab of the same window.
 						pumpCoexist(t, a, timers, "new session recording in same box window", func() bool {
 							boxNativeSync(a)
 							return a.box.open && a.sess.Kind == store.KindRewrite && a.sess.State == session.Recording && a.sess.ID != r1ID && !a.sess.ReadingSelection && len(a.sess.Levels) >= 5
@@ -564,7 +561,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 							t.Fatalf("new tab changed window or draft: sameWin %v made %d (was %d) destroyed %v draft %q",
 								a.box.win == boxWin, len(n.made), madeBefore, w.destroyed, a.boxTextContent())
 						}
-						fireBoxHotkey(t, a, "rewrite/0", pressApp) // stop and send in the new tab
+						a.boxSendNow()
 						pumpCoexist(t, a, timers, "new tab answer", func() bool {
 							boxNativeSync(a)
 							return a.sess.State.Ended() && a.sess.ID != r1ID && a.boxAnswered() && len(a.answer.turns) == 1 && a.answer.text == otherAnswer
@@ -579,7 +576,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 							t.Fatalf("follow-up changed window or draft: sameWin %v made %d draft %q (want %q)",
 								a.box.win == boxWin, len(n.made), a.boxTextContent(), draftBefore)
 						}
-						fireBoxHotkey(t, a, "rewrite/0", pressApp) // stop and send follow-up
+						a.boxSendNow()
 						pumpCoexist(t, a, timers, "same-app follow-up answer appended", func() bool {
 							return a.sess.State.Ended() && a.boxAnswered() && len(a.answer.turns) == turnsBefore+1 && a.answer.text == followAnswer
 						})
@@ -594,19 +591,12 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					})
 				}
 				if pre == "composing" {
-					if newTab {
-						pumpCoexist(t, a, timers, "in-flight first answer finishes in old tab", func() bool {
-							return a.bgID == "" && !(a.sess.Kind == store.KindRewrite && a.sess.State.Live()) &&
-								a.slots[a.slotIndex(slotBefore)].answer.text == firstLong
-						})
-					} else {
-						pumpCoexist(t, a, timers, "in-flight first answer finishes in box once", func() bool {
-							boxNativeSync(a)
-							c := boxConversationCard(a)
-							return !a.bgSess.State.Live() && !(a.sess.Kind == store.KindRewrite && a.sess.State.Live()) &&
-								c.kind == store.KindRewrite && len(c.turns) == 1 && c.turns[0].Answer.Content == firstLong && c.text == firstLong
-						})
-					}
+					pumpCoexist(t, a, timers, "in-flight first answer finishes in box once", func() bool {
+						boxNativeSync(a)
+						c := boxConversationCard(a)
+						return !a.bgSess.State.Live() && !(a.sess.Kind == store.KindRewrite && a.sess.State.Live()) &&
+							c.kind == store.KindRewrite && len(c.turns) == 1 && c.turns[0].Answer.Content == firstLong && c.text == firstLong
+					})
 				}
 				if isRewrite {
 					pumpCoexist(t, a, timers, "box settles to normal level after rewrite", func() bool {
@@ -637,7 +627,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 						w.onTop, w.raised, rNow, w.focused, fNow)
 				}
 
-				// 3. Tabs (slots): other-app (and same-app while streaming) adds one new tab at the end;
+				// 3. Tabs (slots): other-app adds one new tab at the end;
 				// everything else leaves tab count, order and current slot unchanged.
 				if newTab {
 					if a.slot == slotBefore || len(a.slots) != slotsBefore+1 {
@@ -675,19 +665,6 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					if lastUser := lastUser(chat, len(chat.requests())-1); !strings.Contains(lastUser, "second turn selection") {
 						t.Fatalf("new tab did not read second turn selection: %q", lastUser)
 					}
-					if pre == "composing" {
-						oldP := a.slots[a.slotIndex(slotBefore)]
-						countFirst := 0
-						for _, turn := range oldP.answer.turns {
-							if turn.Answer.Content == firstLong {
-								countFirst++
-							}
-						}
-						if !oldP.answer.open || oldP.answer.text != firstLong || countFirst != 1 || oldP.answer.conv == "" {
-							t.Fatalf("old tab did not finish first answer once: card open %v text %q count %d turns %+v",
-								oldP.answer.open, oldP.answer.text, countFirst, oldP.answer.turns)
-						}
-					}
 				case pre == "composing":
 					if len(a.answer.turns) != 1 || a.answer.text != firstLong || a.answer.conv == "" {
 						t.Fatalf("composing first answer not kept in box: turns %d text %q conv %q", len(a.answer.turns), a.answer.text, a.answer.conv)
@@ -702,7 +679,7 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 							len(a.answer.turns), turnsBefore, a.answer.text, textBefore, a.answer.conv, convBefore)
 					}
 				}
-				if pre == "composing" && !newTab {
+				if pre == "composing" {
 					countFirst := 0
 					for _, turn := range a.answer.turns {
 						if turn.Answer.Content == firstLong {
@@ -719,6 +696,10 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					}
 					if oldDraft := a.slots[a.slotIndex(slotBefore)].draft.Text; oldDraft != draftBefore {
 						t.Fatalf("old tab parked draft = %q, want %q", oldDraft, draftBefore)
+					}
+				} else if isRewrite { // Send takes what is typed along with what was said
+					if a.boxTextContent() != "" || !strings.Contains(a.answer.turns[turnsBefore].Instruction, draftBefore) {
+						t.Fatalf("draft not sent with the follow-up: %q left, instruction %q", a.boxTextContent(), a.answer.turns[turnsBefore].Instruction)
 					}
 				} else if a.boxTextContent() != draftBefore {
 					t.Fatalf("draft lost: %q, want %q", a.boxTextContent(), draftBefore)
@@ -763,13 +744,9 @@ func TestRewriteBoxFeatureCoexistence(t *testing.T) {
 					pumpCoexist(t, a, timers, "switched to old tab", func() bool {
 						return a.slot == slotBefore && a.boxAnswered()
 					})
-					oldWant, oldTurns := textBefore, turnsBefore
-					if pre == "composing" {
-						oldWant, oldTurns = firstLong, 1
-					}
-					if a.answer.text != oldWant || len(a.answer.turns) != oldTurns || a.boxTextContent() != draftBefore {
+					if a.answer.text != textBefore || len(a.answer.turns) != turnsBefore || a.boxTextContent() != draftBefore {
 						t.Fatalf("old tab on switch-back: text %q (want %q) turns %d (want %d) draft %q (want %q)",
-							a.answer.text, oldWant, len(a.answer.turns), oldTurns, a.boxTextContent(), draftBefore)
+							a.answer.text, textBefore, len(a.answer.turns), turnsBefore, a.boxTextContent(), draftBefore)
 					}
 					fireBoxHotkey(t, a, hotkey.Sessions[newIdx], pressApp)
 					pumpCoexist(t, a, timers, "switched back to new tab", func() bool {

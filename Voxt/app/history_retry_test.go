@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -102,6 +103,78 @@ func TestHistoryRetryRow(t *testing.T) {
 	}
 	if len(a.hist.list) != 5 {
 		t.Errorf("entries %v: a retry adds none", historyIDs(a))
+	}
+}
+
+// deletedMeanwhile is a speech model during whose work the user deletes
+// the entry.
+type deletedMeanwhile struct {
+	*fakeTranscriptions
+	remove func()
+	err    error
+}
+
+func (f *deletedMeanwhile) Transcribe(ctx context.Context, req asr.FileRequest) (asr.Result, error) {
+	f.remove()
+	if f.err != nil {
+		return asr.Result{}, f.err
+	}
+	return f.fakeTranscriptions.Transcribe(ctx, req)
+}
+
+// TestHistoryRetryDeleted: an entry deleted while its retry runs stays
+// deleted, whether the retry then succeeds or fails; it used to come back.
+func TestHistoryRetryDeleted(t *testing.T) {
+	for name, modelErr := range map[string]error{"succeeds": nil, "fails": &asr.Error{Kind: asr.KindTimeout}} {
+		t.Run(name, func(t *testing.T) {
+			model := &deletedMeanwhile{fakeTranscriptions: &fakeTranscriptions{text: "Deleted words."}, err: modelErr}
+			old := newLocalServices
+			newLocalServices = func(*app) local.Services { return &fakeLocal{ASRP: model} }
+			t.Cleanup(func() { newLocalServices = old })
+			a, _, tt := newTestApp(t)
+			seedRetryEntry(t, a)
+			a.navigate("/history")
+			frames(tt)
+			model.remove = func() { a.deleteHistoryEntry(histRetry) }
+			a.retryHistoryEntry(histRetry)
+			frames(tt)
+			if list, err := a.lib.store.History().List(context.Background(), store.HistoryQuery{}); err != nil || len(list) != 0 {
+				t.Errorf("the deleted entry is back: %+v, %v", list, err)
+			}
+			if hasPrefix(tt, "Retry failed") || hasPrefix(tt, "Recognised again") || a.hist.retry.id != "" {
+				t.Errorf("after the retry: %q, retry %+v", firstTexts(tt), a.hist.retry)
+			}
+		})
+	}
+}
+
+// unknownModel is a service that does not know the language model.
+type unknownModel struct{ *fakeChat }
+
+func (unknownModel) Chat(_ context.Context, req llm.Request) (llm.Response, error) {
+	return llm.Response{}, llm.HTTPError(fakeLLMModel.ID, req.Model, 404, "model not found", 0)
+}
+
+// TestHistoryRetryModelNotFound: a retry whose language model the service
+// does not know (404) says that it failed; only a deleted entry's is silent.
+func TestHistoryRetryModelNotFound(t *testing.T) {
+	old := newLocalServices
+	newLocalServices = func(*app) local.Services {
+		return &fakeLocal{ASRP: &fakeTranscriptions{text: "Good morning."}, Chat: &llm.Client{Backend: unknownModel{&fakeChat{}}}}
+	}
+	t.Cleanup(func() { newLocalServices = old })
+	a, _, tt := newTestApp(t)
+	e := seedRetryEntry(t, a)
+	e.Kind, e.TargetLang = store.KindTranslate, "zh-Hans"
+	if err := a.lib.store.History().Put(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	a.navigate("/history")
+	frames(tt)
+	a.retryHistoryEntry(histRetry)
+	frames(tt)
+	if !hasPrefix(tt, "Retry failed") {
+		t.Errorf("a 404 says nothing: %q", firstTexts(tt))
 	}
 }
 

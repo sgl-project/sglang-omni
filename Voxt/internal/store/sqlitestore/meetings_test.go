@@ -94,7 +94,6 @@ func TestMeetingsCRUDAndFTS(t *testing.T) {
 	}
 
 	one.Status = store.MeetingDone
-	one.Title = "done"
 	if err := m.UpdateMeeting(ctx, one); err != nil {
 		t.Fatal(err)
 	}
@@ -270,13 +269,20 @@ func TestMeetingsChatPersistAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mt.Chat = `[{"role":"user","content":"Q1"},{"role":"assistant","content":"A1"}]`
+	if err := m.SetMeetingChat(ctx, "m-chat", `[{"role":"user","content":"Q1"},{"role":"assistant","content":"A1"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetMeetingSummary(ctx, "m-chat", "Budget", `{"title":"Budget"}`); err != nil {
+		t.Fatal(err)
+	}
+	// A snapshot read before them, as a final pass saves, undoes neither.
+	mt.Status = store.MeetingDone
 	if err := m.UpdateMeeting(ctx, mt); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := m.Meeting(ctx, "m-chat")
-	if err != nil || got.Chat == "" || !strings.Contains(got.Chat, "Q1") {
-		t.Fatalf("%+v %v", got.Chat, err)
+	if err != nil || got.Status != store.MeetingDone || !strings.Contains(got.Chat, "Q1") || got.Title != "Budget" || got.Summary != `{"title":"Budget"}` {
+		t.Fatalf("%+v %v", got, err)
 	}
 	if err := m.DeleteMeeting(ctx, "m-chat"); err != nil {
 		t.Fatal(err)

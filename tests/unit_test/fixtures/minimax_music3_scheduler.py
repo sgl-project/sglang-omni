@@ -12,8 +12,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.disaggregation.mode import DisaggregationMode
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
-from sglang.srt.managers.schedule_policy import AddReqResult, SchedulePolicy
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
+from sglang.srt.managers.scheduler_components.inflight_steps import InflightSteps
+from sglang.srt.managers.scheduler_components.prefill_admission import AddReqResult
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     KeyedReqList,
@@ -28,7 +30,10 @@ from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
 
-from sglang_omni.models.minimax_music3.scheduler import MiniMaxMusic3Scheduler
+from sglang_omni.models.minimax_music3.scheduler import (
+    MiniMaxMusic3SchedulePlanner,
+    MiniMaxMusic3Scheduler,
+)
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 
 
@@ -63,7 +68,7 @@ def scheduler(
         )
         request_pool = ReqToTokenPool(
             size=32,
-            max_context_len=11000,
+            row_width=11000,
             device="cpu",
             enable_memory_saver=False,
         )
@@ -81,10 +86,8 @@ def scheduler(
                 page_size=page_size,
             )
         )
-        model_scheduler.schedule_policy = "fcfs"
-        model_scheduler.policy = SchedulePolicy(
-            "fcfs", model_scheduler.tree_cache, False, False, False
-        )
+        model_scheduler.schedule_low_priority_values_first = False
+        order_queue(model_scheduler, policy="fcfs", by_priority=False)
         monkeypatch.setattr(OmniScheduler, "__init__", lambda self, **kwargs: None)
         MiniMaxMusic3Scheduler.__init__(model_scheduler)
         model_scheduler.session_bridge = None
@@ -116,8 +119,7 @@ def scheduler(
         model_scheduler.decode_batch_states = {}
         model_scheduler.previous_pending_decode = None
         model_scheduler.async_pending = None
-        model_scheduler.result_queue = deque()
-        model_scheduler.enable_priority_scheduling = False
+        model_scheduler.inflight_steps = InflightSteps()
         model_scheduler.max_queued_requests = None
         model_scheduler.waiting_queue = IndexedReqList(ListKind.WAITING)
         model_scheduler.prefill_launched_reqs = KeyedReqList(ListKind.PREFILL_LAUNCHED)
@@ -127,6 +129,7 @@ def scheduler(
             beam_coordinator=SimpleNamespace(retire_group=lambda req: None),
             hisparse_coordinator=None,
             uocr_runtime=None,
+            sampling_params_pool=SimpleNamespace(release=lambda req: None),
             send_abort_output=lambda abort_req, req: None,
             stream_output=lambda reqs, return_logprob: None,
         )
@@ -134,6 +137,17 @@ def scheduler(
             model_scheduler, "get_num_allocatable_reqs", lambda count: 32
         )
         yield model_scheduler
+
+
+def order_queue(
+    scheduler: MiniMaxMusic3Scheduler, *, policy: str, by_priority: bool
+) -> None:
+    scheduler.schedule_policy = policy
+    scheduler.enable_priority_scheduling = by_priority
+    scheduler.schedule_planner = MiniMaxMusic3SchedulePlanner(
+        policy, scheduler.tree_cache, False, by_priority, False
+    )
+    scheduler.schedule_planner.scheduler = scheduler
 
 
 def paired_requests(prompt_lengths: list[int], max_new_tokens: int) -> list[Req]:
@@ -154,8 +168,8 @@ def admit_prefill(
 ) -> NextBatchPlan:
     """Run real ordering and admission without model execution or device batches."""
     scheduler.waiting_queue.reorder(
-        scheduler.policy.calc_priority(
-            scheduler.waiting_queue, running_batch, bootstrap_queue=[]
+        scheduler.schedule_planner.calc_priority(
+            scheduler.waiting_queue, running_batch.reqs, bootstrap_queue=[]
         )
     )
     adder = scheduler.get_prefill_adder_class()(

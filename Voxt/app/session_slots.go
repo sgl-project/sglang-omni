@@ -44,6 +44,9 @@ type parkedSlot struct {
 	answer, under answerCard
 	followUp      string
 	draft         askDraft
+	// sent is the turn being answered when this tab was parked. The composer
+	// keeps only the next turn, so it must be restored separately.
+	sent *boxTurn
 	// conv is the conversation of the card it last closed: switching
 	// back, or a restart, rebuilds that card from History (wall 164).
 	conv string
@@ -124,6 +127,7 @@ func (a *app) switchSlot(id int, keepBox bool) {
 	}
 	to := &a.slots[n]
 	// Only the active session owns the shared Ask editor and its restart draft.
+	from.sent = a.box.sent
 	from.draft, a.askDraft, to.draft = a.askDraft, to.draft, askDraft{}
 	a.slot = id
 	a.persistAskDraft()
@@ -140,6 +144,7 @@ func (a *app) switchSlot(id int, keepBox bool) {
 			target = a.bgSess.Target
 		}
 		a.boxInKeepWindow(target) // a new session goes on in the same box window
+		a.box.sent = to.sent
 	} else {
 		a.boxForAnswer()
 		if wasBox && !a.answer.open && !a.bgVisible() {
@@ -432,9 +437,10 @@ func (a *app) boxForAnswer() {
 // answer restored in it, or a new session's first instruction to come.
 func (a *app) boxIn(target proto.App) {
 	a.box = rewriteBox{open: true, shown: true, target: target, focusText: true}
-	a.restoreAskDraft()
+	unread := a.restoreAskDraft()
 	a.boxShare.reset()
 	a.boxSync()
+	a.boxTake(unread)
 }
 
 // boxInKeepWindow is boxIn for a tab of an already open box: it resets the

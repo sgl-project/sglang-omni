@@ -17,8 +17,8 @@ import (
 // TestTranscribeKeyDuringRewriteBoxRecording guards routing that the
 // coexist table never drives: it presses Transcribe while Rewrite's own
 // box session is still recording (the table stops Rewrite's recording
-// before starting Transcribe). Default routing stops and sends the box
-// recording as Rewrite (boxShortcutSend); Strict shortcuts ignore the
+// before starting Transcribe). Default routing stops the box
+// recording, which then waits for Send (boxShortcutStop); Strict shortcuts ignore the
 // Transcribe key so Rewrite's own key must stop it.
 func TestTranscribeKeyDuringRewriteBoxRecording(t *testing.T) {
 	for _, strict := range []bool{false, true} {
@@ -49,8 +49,13 @@ func TestTranscribeKeyDuringRewriteBoxRecording(t *testing.T) {
 				}
 				tap(a, "rewrite/0", textEditApp)
 			}
-			a.pump("Rewrite session ended", func() bool { return a.sess.State.Ended() })
-			if a.sess.ID != rid || a.sess.Kind != store.KindRewrite || a.sess.StartKind != store.KindRewrite || a.sess.Result != "rewritten result" {
+			a.pump("what was said waits to be sent", func() bool { return a.box.held != "" && !a.sess.State.Live() })
+			if a.sess.ID != rid {
+				t.Fatalf("another session took over: %+v", a.sess)
+			}
+			a.boxSendNow()
+			a.pump("Rewrite session ended", func() bool { return a.sess.State.Ended() && a.sess.Result != "" })
+			if a.sess.Kind != store.KindRewrite || a.sess.StartKind != store.KindRewrite || a.sess.Result != "rewritten result" {
 				t.Fatalf("end kind=%s start=%s result=%q", a.sess.Kind, a.sess.StartKind, a.sess.Result)
 			}
 			if len(a.pasted()) != 0 {
@@ -124,7 +129,7 @@ func TestTranscribeFailuresBesideRewrite(t *testing.T) {
 			t.Fatal("follow-up did not start")
 		}
 		a.pump("follow-up recording", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-		a.stopSession()
+		a.boxSendNow()
 		a.pump("follow-up streaming", func() bool { return a.sess.CanStop() })
 		startSaying(a, tr, "transcribe/0", textEditApp, "dictation to cancel")
 		tap(a, proto.HotkeyCancel, textEditApp)
@@ -440,7 +445,7 @@ func TestTranscribeResultCardOverBackgroundAnswer(t *testing.T) {
 			t.Fatal("follow-up did not start")
 		}
 		a.pump("follow-up recording", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-		a.stopSession()
+		a.boxSendNow()
 		a.pump("follow-up composing", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 		s2 := a.sess.ID
 		startSaying(a, tr, "transcribe/0", textEditApp, "top dictation card")

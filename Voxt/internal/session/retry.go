@@ -11,6 +11,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/snippet"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
@@ -32,16 +33,21 @@ type RetryRequest struct {
 // ErrNoRecording: the entry kept no recording to retry.
 var ErrNoRecording = errors.New("session: the entry kept no recording")
 
+// ErrEntryDeleted: the entry was deleted while its retry ran. Its own
+// error, as a model the service does not know is a core.ErrNotFound too.
+var ErrEntryDeleted = errors.New("session: the entry was deleted")
+
 // Retry makes a history entry again from its recording (behavior.md
 // 5.20a): recognition as a whole recording, then the feature's language
 // model step with the settings as they are now (Transcribe's clean-up,
 // Translate into the entry's target, Rewrite of the entry's selection),
 // with the entry's app enhancement group. Nothing is inserted. The entry
 // is updated in place: done with its new texts and times, or failed with
-// the new error. A success drops a recording kept only for the retry
+// the new error; one that had a result keeps it when the retry fails. A success drops a recording kept only for the retry
 // (store.Entry.AudioUntil) when the settings keep no recordings. It
 // runs beside any session (it never takes the Manager's), blocking; it
-// returns the entry as written.
+// returns the entry as written. An entry deleted meanwhile stays deleted
+// (ErrEntryDeleted).
 func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, error) {
 	cfg := m.cfg
 	e := req.Entry
@@ -73,6 +79,10 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	r.logf("info", "retry of a %s entry: %v of audio", e.Kind, asr.Duration(pcm, asr.SampleRate).Round(time.Millisecond))
 	start := r.now()
 	out, err := r.retry(e, pcm, stage)
+	if err != nil && e.Status == store.StatusDone && e.Result != "" {
+		r.logf("warning", "retry failed, the entry keeps its result: %v", err)
+		return e, err
+	}
 	out.TotalMS = r.now().Sub(start).Milliseconds()
 	if err != nil {
 		r.logf("warning", "retry failed: %v", err)
@@ -90,7 +100,11 @@ func (m *Manager) Retry(ctx context.Context, req RetryRequest) (store.Entry, err
 	}
 	pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer pcancel()
-	if perr := cfg.History.Put(pctx, out); perr != nil {
+	switch perr := cfg.History.Update(pctx, out); {
+	case errors.Is(perr, core.ErrNotFound):
+		r.logf("info", "retry: the entry was deleted meanwhile")
+		err = ErrEntryDeleted
+	case perr != nil:
 		r.logf("error", "history: %v", perr)
 		if err == nil {
 			err = perr

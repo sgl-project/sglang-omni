@@ -17,19 +17,16 @@ def import_dots_tts() -> ModuleType:
 
     dots.tts refuses to import unless the torch and torchaudio distributions
     share a minor version (dots_tts/__init__.py, _check_torch_install, which
-    reads both through importlib.metadata.version). sglang pins torch 2.14.1
-    with torchaudio 2.11.0, and omni pins the same pair: torchaudio
-    2.11.0 is its last release, and its release note states it is compatible
-    with torch 2.11 and with future torch versions. The check is stricter than
-    that supported pair, and the torchaudio surface dots.tts uses
-    (functional.resample, compliance.kaldi fbank, transforms.Resample) is
-    torch ops. For the single package import, the torchaudio distribution is
-    reported at torch's version and the reader is restored before returning.
-    The replacement is process-global for that moment, so every omni import
-    of dots_tts goes through this function and nothing else may read
-    distribution versions concurrently with the first one. Remove this once
-    torchaudio ships a release matching torch's minor or dots.tts drops the
-    equality check.
+    reads both through importlib.metadata.version). The pinned torch and
+    torchaudio releases have different minor versions and work together: the
+    torchaudio surface dots.tts uses (functional.resample, compliance.kaldi
+    fbank, transforms.Resample) is torch ops. For the single package import,
+    the torchaudio distribution is reported at torch's version and the reader
+    is restored before returning. The replacement is process-global for that
+    moment, so every omni import of dots_tts goes through this function and
+    nothing else may read distribution versions concurrently with the first
+    one. Remove this once torchaudio ships a release matching torch's minor
+    or dots.tts drops the equality check.
     """
     with _IMPORT_LOCK:
         if "dots_tts" in sys.modules:

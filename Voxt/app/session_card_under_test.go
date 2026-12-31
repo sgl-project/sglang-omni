@@ -40,7 +40,7 @@ func startSaying(a *sessionApp, tr *fakeTranscriptions, binding string, app prot
 func rewriteSaid(t *testing.T, a *sessionApp, tr *fakeTranscriptions, app proto.App, said, answer string) {
 	t.Helper()
 	startSaying(a, tr, "rewrite/0", app, said)
-	tap(a, "rewrite/0", app)
+	a.boxSend()
 	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == answer })
 }
 
@@ -129,7 +129,7 @@ func TestRewriteElsewhereIsNewConversation(t *testing.T) {
 				t.Fatalf("recording closed the box window: open %v sameWin %v destroyed %v made %d (was %d)",
 					a.box.open, a.box.win == boxWin, w.destroyed, len(n.made), madeBefore)
 			}
-			tap(a, "rewrite/0", textEditApp)
+			a.boxSend()
 			a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
 			boxNativeSync(a)
 			if msgs := chatMessages(chat.requests()[1]); len(msgs) != 2 || a.answer.target.Name != "TextEdit" || len(a.answer.turns) != 1 || a.answer.turns[0].Selection != chatB {

@@ -158,7 +158,7 @@ func TestTranslateKeepsNonEmptyRewriteDraftAndGuestAnswer(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "selection")
 				selectNow(t, path, chatA)
 				set, keys, tr := fileSetup(t, "summarize", chat)
-				ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+				ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 				a := newSessionApp(t, helpertest.Opt("selection-file", path)+","+helpertest.Opt("selection-log", path+".log")+",front=com.apple.TextEdit,"+ev, func(s *settings.Settings) {
 					set(s)
 					s.Features.Rewrite.ShowCard = true

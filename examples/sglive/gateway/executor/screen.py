@@ -74,6 +74,7 @@ class ScreenSample:
 # On real 1280 px screenshots a counter's digit changed 22 pixels or more by this much, a fading menu bar dot at most 18.
 CHANGED_LEVELS = 20
 CHANGED_PIXELS = 20
+MOVING_BLOCK_PX = 16
 # A clock or a spinner also makes a small change after a click that does nothing, but a counter may need many clicks.
 SMALL_CHANGE_REPEATS = 10
 # Note (Jiaxin Deng): a page often writes "Sent" right under the button, so only the button's own height is left out.
@@ -158,6 +159,24 @@ def changed_bounds(difference: Image.Image) -> tuple[int, int, int, int] | None:
     if changed.histogram()[255] < CHANGED_PIXELS:
         return None
     return changed.getbbox()
+
+
+def changed_blocks(before: ScreenSample, after: ScreenSample) -> set[tuple[int, int]]:
+    """The column and row of every block of the screen that differs between two looks."""
+    first, second = before.comparison_image, after.comparison_image
+    if first.size != second.size or before.same_image(after):
+        return set()
+    else:
+        red, green, blue = ImageChops.difference(first, second).split()
+        strongest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        blocks = strongest.point(
+            lambda level: 255 if level >= CHANGED_LEVELS else 0
+        ).reduce(MOVING_BLOCK_PX)
+        return {
+            (place % blocks.width, place // blocks.width)
+            for place, level in enumerate(blocks.getdata())
+            if level
+        }
 
 
 def small_change(

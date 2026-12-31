@@ -330,7 +330,7 @@ func TestTranscribeFirstTurnFinishOrders(t *testing.T) {
 			t.Fatal("follow-up did not start")
 		}
 		a.pump("follow-up recording", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-		a.stopSession()
+		a.boxSendNow()
 		a.pump("follow-up composing before first token", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 		s2 := a.sess.ID
 		startSaying(a, tr, "transcribe/0", textEditApp, "follow up dictation")
@@ -526,7 +526,7 @@ func TestTranscribeOtherTabBackgroundStream(t *testing.T) {
 		t.Fatal("follow-up did not start")
 	}
 	a.pump("A follow-up recording", func() bool { return a.sess.State == session.Recording && len(a.sess.Levels) >= 5 })
-	a.stopSession()
+	a.boxSendNow()
 	a.pump("A follow-up composing", func() bool { return a.sess.State == session.Composing && a.sess.Card })
 	sA := a.sess.ID
 

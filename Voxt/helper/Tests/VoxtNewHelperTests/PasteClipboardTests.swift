@@ -86,6 +86,37 @@ final class PasteClipboardTests: XCTestCase {
         XCTAssertTrue(clipboard.restore(next))
     }
 
+    @MainActor func testUnreadableFileFallsBackToSameItemTIFF() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3, pixelsHigh: 5,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let tiff = try XCTUnwrap(bitmap.representation(using: .tiff, properties: [:]))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tiff")
+        try tiff.write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertThrowsError(try Data(contentsOf: file), "the fixture must really be unreadable")
+
+        let item = NSPasteboardItem()
+        item.setString(file.absoluteString, forType: .fileURL)
+        item.setData(tiff, forType: .tiff)
+        XCTAssertTrue(board.writeObjects([item]))
+        let clipboard = PasteClipboard(board)
+        let result = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertNotNil(result.jpeg, "an unreadable image file falls back to the same item's TIFF")
+
+        board.clearContents()
+        let textual = NSPasteboardItem()
+        textual.setString(file.absoluteString, forType: .fileURL)
+        textual.setData(tiff, forType: .tiff)
+        textual.setString("caption", forType: .string)
+        XCTAssertTrue(board.writeObjects([textual]))
+        let text = await ClipboardImage.read(ClipboardImageParams(), from: clipboard)
+        XCTAssertNil(text.jpeg, "text on the clipboard keeps its text-only behavior")
+    }
+
     @MainActor func testCopyDuringPendingRestoreWins() async {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

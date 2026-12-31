@@ -11,7 +11,7 @@ import time
 from collections.abc import Iterator
 
 import torch
-from sglang.srt.managers.schedule_batch import MultimodalDataItem
+from sglang.srt.managers.req_types import MultimodalDataItem
 from sglang.srt.multimodal.modality import MultimodalInputFormat
 
 from sglang_omni.models.cohere_asr_v2.sglang_model import (

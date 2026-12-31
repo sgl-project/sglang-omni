@@ -11,12 +11,9 @@ import torch
 from sglang.srt.managers import mm_schedule, mm_utils
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.managers.mm_utils import general_mm_embed_routine
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-)
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.multimodal.modality import Modality
 from torch import nn
 
 from sglang_omni.models.nemotron_transcribe.sglang_model import (

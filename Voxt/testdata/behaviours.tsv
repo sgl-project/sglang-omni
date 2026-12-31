@@ -202,12 +202,24 @@ Announcements and release notes	L	TestAnnouncements	none
 Privacy and where data goes	L	TestRemoteErrorKeepsNoKey	none
 Privacy and where data goes	L	TestDefaultSessionContactsNoRemoteHost	Only HTTP requests through the default transport are recorded
 Privacy and where data goes	L	TestLearnNeverLogsTheEdit	none
+In the Rewrite card, typing goes on while speaking, and a new instruction, typed or spoken, interrupts the answer	L	TestRewriteShortcutAsksDuringTheAnswer	A real microphone and pasting while speaking are checked on a Mac by hand
+In the Rewrite card the selected text and the clipboard each have a cross to take them out	L	TestRewriteSelectionAndClipboardEachHaveACross	none
+The Rewrite card takes what was copied as it opens, with a cross to take it out	L	TestRewriteTakesTheClipboard	Each app's real clipboard types are seen on a Mac only
+In the Rewrite card, the end of the speech sends nothing; the shortcut again adds to it, and only Return or Send sends	L	TestRewriteOnlyTheUserSends	A real microphone is checked on a Mac by hand
 Drag the Rewrite card	L	TestRewriteCardDrags	That the card's face drags the window (DragWindow) is seen on a Mac only: the headless tester does not move windows
 The Rewrite card takes the front at each shortcut press, then other windows can cover it	L	TestRewriteCardTakesTheFront	macOS's ordering over another active app (WeChat) and Rectangle moving the card are seen on a Mac only
 The Rewrite card opens over another app's full screen without switching desktops	L	TestRewriteCardOverAFullScreenApp	That macOS shows the panel over the full-screen app and keeps the Space is seen on a Mac only
 The Transcribe pill shows over another app's full screen	L	TestOverlayShowsAPanelOverAFullScreenApp	That macOS shows the panel over the full-screen app is seen on a Mac only
 A card off the user's Space does not take the front	L	TestCardFrontStaysOnTheUsersSpace	macOS's Spaces are seen on a Mac only
 An answer card takes the front when it opens and with a new answer, previews float	L	TestCardFront	macOS's ordering over another active app and Rectangle are seen on a Mac only, and overlaySync applies it on a native window only
+Add pictures and files to the Rewrite card, any number of them	L	TestBoxAddsPicturesAndFiles	A real Finder drag and copy, the system's chooser and PDFKit are seen on a Mac only
+The Rewrite window keeps its approved design in all 42 states	L	TestRewriteDesign	Fonts and the real window are seen on a Mac only
+Drop files anywhere on the Rewrite card	L	TestBoxDropFiles	A real drag from Finder is seen on a Mac only
+The Rewrite card says why the model refused a request and keeps everything in it	L	TestBoxRefusedSendKeepsTheInput	none
+A Rewrite that failed, was stopped or was interrupted comes back whole, in front of what was added since	L	TestBoxTurnComesBackWhole	none
+However a Rewrite ends, what was sent comes back whole or goes whole, and what was added since stays	L	TestBoxEveryEndingSettlesTheTurn	none
+A file that cannot be read withdraws the Rewrite send that waited for it; sent again, the conversation goes on	L	TestBoxUnreadableFileWithdrawsTheSend	none
+A full Rewrite card keeps Send and the selected text in view at every interface size	L	TestBoxFullCardStaysInItsWindow	none
 Paste a copied picture into the Rewrite card	L	TestRewriteBoxPastesCopiedPictures	Each app's real clipboard types (Finder, browsers, chat apps) and the helper's decoding are seen on a Mac only
 Home activity calendar and its numbers	L	TestHomeActivityShows	The light-up and the look are checked by hand only
 Hover a preview's buttons while another app is in front	L	TestFloatingWindowOptions	That AppKit tracks the pointer over the window while another app is active (MyGo patch 0020) is seen on a Mac only

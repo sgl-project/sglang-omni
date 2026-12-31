@@ -33,6 +33,16 @@ func (cfg *Config) llmDeadlines(req llm.Request, chars int, floor time.Duration)
 	return req
 }
 
+// picturesTime is a request's extra time for its pictures: to send them on a
+// slow line (100 KB a second) and for a local model to look at each.
+func picturesTime(pictures [][]byte) time.Duration {
+	size := 0
+	for _, picture := range pictures {
+		size += len(picture)
+	}
+	return time.Duration(len(pictures))*10*time.Second + time.Duration(size/100)*time.Millisecond
+}
+
 // llmFloor is a request's least deadline: the wait the user chose
 // (settings.Models.LLMWait, #3821), else auto.
 func (r *run) llmFloor(auto time.Duration) time.Duration {
