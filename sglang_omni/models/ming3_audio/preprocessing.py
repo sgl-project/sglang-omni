@@ -116,8 +116,16 @@ class Ming3AudioPreprocessor:
                 )
             ]
         else:
-            messages = inputs.messages
             sources = list(inputs.audio)
+            if sources and not inputs.messages:
+                messages = [
+                    ChatMessage(
+                        role="user",
+                        content=[ContentPart(type="audio") for _ in sources],
+                    )
+                ]
+            else:
+                messages = inputs.messages
             for message in messages:
                 if isinstance(message.content, list):
                     for part in message.content:

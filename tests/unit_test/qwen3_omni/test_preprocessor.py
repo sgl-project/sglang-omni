@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import wave
 from unittest.mock import Mock
@@ -11,6 +12,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 from tokenizers.normalizers import NFC
 from transformers import PreTrainedTokenizerBase
 from transformers.models.qwen3_omni_moe.processing_qwen3_omni_moe import (
@@ -78,6 +80,59 @@ def test_media_only_chat_renders_user_turn(
         "<|audio_start|><|audio_pad|><|audio_end|><|im_end|>\n"
         "<|im_start|>assistant\n"
     )
+
+
+def test_top_level_media_without_a_user_turn(
+    audio_preprocessor: Qwen3OmniPreprocessor,
+) -> None:
+    """A system instruction used to silently drop top-level media."""
+    instruction = {"role": "system", "content": "Transcribe the audio verbatim."}
+    messages = audio_preprocessor.build_multimodal_messages(
+        [instruction], num_images=0, num_audios=1, num_videos=0
+    )
+    assert messages == [instruction, {"role": "user", "content": [{"type": "audio"}]}]
+
+
+def test_top_level_image_stays_with_the_last_user(
+    audio_preprocessor: Qwen3OmniPreprocessor,
+) -> None:
+    """A trailing assistant turn used to hide the top-level image from the model."""
+    images = []
+    for color in ("red", "green", "blue"):
+        buffer = io.BytesIO()
+        Image.new("RGB", (1, 1), color).save(buffer, format="PNG")
+        images.append(
+            "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+        )
+    messages = [
+        {"role": "user", "content": "First question"},
+        {"role": "assistant", "content": "First answer"},
+        {"role": "user", "content": [{"type": "image_url", "image_url": images[0]}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "image_url", "image_url": images[2]}],
+        },
+    ]
+    payload = StagePayload(
+        request_id="trailing-assistant",
+        request=OmniRequest(
+            inputs={"messages": messages, "images": [images[1]]}, params={}
+        ),
+        data=None,
+    )
+
+    asyncio.run(audio_preprocessor(payload))
+
+    inputs = audio_preprocessor.processor.call_args.kwargs
+    assert (
+        "<|im_start|>user\n<|image_pad|><|image_pad|><|im_end|>\n"
+        "<|im_start|>assistant\n<|image_pad|><|im_end|>"
+    ) in inputs["text"]
+    assert [image.getpixel((0, 0)) for image in inputs["images"]] == [
+        (255, 0, 0),
+        (0, 128, 0),
+        (0, 0, 255),
+    ]
 
 
 @pytest.mark.parametrize(
