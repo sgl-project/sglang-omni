@@ -371,7 +371,8 @@ LIST_CONTROLS_JS = (
     f"const field=e=>e.matches('textarea,{EDITABLE},input:not([type=checkbox],[type=radio],[type=button],"
     "[type=submit],[type=reset],[type=image],[type=range],[type=color],[type=file])');"
     "const kind=e=>e.matches('select')?'dropdown':e.matches('input[type=range]')?'slider':"
-    "e.matches('input[type=checkbox],input[type=radio]')?e.type:(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
+    "e.matches('input[type=checkbox]')?'checkbox':e.matches('input[type=radio]')?'radio':"
+    "(e.getAttribute('role')||'').replace(/[^a-z]/g,'')||"
     "(field(e)?'field':e.matches('button,input')?'button':e.matches('a')?'link':e.matches('video')?'video':'item');"
     "const name=e=>inPrivate(e)&&!field(e)?'':flat(labelled(e))||flat(e.getAttribute('aria-label'))||"
     # The label around a dropdown holds the text of its options too.
