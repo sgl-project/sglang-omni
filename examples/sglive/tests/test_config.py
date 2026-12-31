@@ -43,6 +43,16 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
 
 
+def test_speech_in_steps_defaults_on_and_can_be_disabled(tmp_path: Path) -> None:
+    assert config.from_command_line([]).speech_in_steps
+    assert not config.from_command_line(["--no-speech-in-steps"]).speech_in_steps
+    file = tmp_path / "sglive.yaml"
+    file.write_text("speech_in_steps: false\n")
+    arguments = ["--config", str(file)]
+    assert not config.from_command_line(arguments).speech_in_steps
+    assert config.from_command_line([*arguments, "--speech-in-steps"]).speech_in_steps
+
+
 def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         config.from_command_line(["--client-screen", "--executor-style", "tools"])

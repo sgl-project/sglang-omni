@@ -287,6 +287,28 @@ def test_a_correction_already_in_the_request(
     asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
+def test_an_early_stop_holds_through_a_later_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        router = AsyncMock()
+        session = listening_task(monkeypatch, Desktop(), "Lunch is ready.", router)
+        assert session.executor is not None
+        permission = session.executor.may_act
+        async with session.http:
+            await session.on_mic(LOUD)
+            await session.first_words.hear("Stop.", is_final=False)
+            assert session.is_held_by_words()
+            await session.first_words.hear("Lunch is ready.", is_final=False)
+            assert not permission.is_set()
+            await end_speech(session)
+            assert session.pending is not None
+            await session.pending
+        router.assert_not_awaited()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
 @pytest.mark.parametrize(
     "prefix", ["", "progress Checking the calendar\n", "note Calendar is open\n"]
 )
@@ -1265,7 +1287,28 @@ def test_background_speech_does_not_end_or_stall_a_screen_task(
     ("words", "decision", "expected"),
     [
         ("它怎么又点错了", "retain none\nclick 500 500 Like", [200, 500, 800]),
-        ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 800]),
+        ("它怎么又点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        (
+            "Look, it missed the heart again.",
+            "retain none\nclick 500 800 Like",
+            [200, 500, 800],
+        ),
+        ("它怎么又把第一条点错了", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        ("小周，下一条你来", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        (
+            "It missed the first one.",
+            "retain none\nclick 500 800 Like",
+            [200, 500, 800],
+        ),
+        ("它又点错了，跳过下一条。", "retain none\nclick 500 800 Like", [200, 800]),
+        (
+            "It missed again, skip the next one.",
+            "retain none\nclick 500 800 Like",
+            [200, 800],
+        ),
+        ("午饭准备好了。", "retain none\nclick 500 800 Like", [200, 500, 800]),
+        ("它又点错了跳过第二条", "retain none\nclick 500 800 Like", [200, 800]),
+        ("Take the last one.", "retain none\nclick 500 800 Like", [200, 800]),
         ("跳过下一条。", "retain none\nclick 500 800 Like", [200, 800]),
         ("Skip the next item.", "retain none\nclick 500 800 Like", [200, 800]),
         (

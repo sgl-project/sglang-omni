@@ -618,6 +618,11 @@ class Routing:
             and STYLE == "line"
             and not CLIENT
             and settings.speech_in_steps
+            # Note (Zihao Wang): an explicit request for progress needs the router unless the user also chose speech in steps.
+            and (
+                not settings.task_progress
+                or "speech_in_steps" in settings.model_fields_set
+            )
             and not settings.front_ws
         ):
             speech = executor.may_act.speech = TaskSpeech(pause_seconds=VAD_EARLY_S)

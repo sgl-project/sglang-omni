@@ -34,6 +34,11 @@ SELECTION = (
     "Write retain none if there are no new corrections. This keeps earlier corrections in force. "
     "Give one action on the next line."
 )
+ORDER_CHANGE = re.compile(
+    r"[跳略绕繞][过過]|不用[点赞點讚]|(?:只|直接)?(?:点|點|选|選|赞|讚|看)(?:下一|最[后後]|第[一二三四五六七八九十0-9])|"
+    r"\b(?:skip|omit|jump|pass over|leave out|(?:take|choose|click|like|select|pick) (?:the )?(?:next|last|first|second|third|\d+(?:st|nd|rd|th)?))\b",
+    re.IGNORECASE,
+)
 QUOTE = re.compile(r'["“”‘「」『』]|(?<!\w)’|’(?!\w)')
 
 
@@ -122,6 +127,7 @@ class TaskSpeech:
     refused: bool = False
     recheck: bool = False
     check_progress: bool = False
+    revised_choice: bool = False
     click_label: str = ""
     clicks: int = 0
     total: int | None = None
@@ -198,6 +204,8 @@ class TaskSpeech:
             DESKTOP and successful_actions and self.revised and self.pending
         )
         self.changed.clear()
+        # Note (Zihao Wang): the matching final can clear observed while the model is still choosing the new button.
+        self.revised_choice = bool(self.revised and self.preview)
         self.observed = self.preview
         for words in self.pending:
             self.shown.extend(sentences(words))
@@ -278,8 +286,9 @@ class TaskSpeech:
         proposal: PlannedClick,
         plan: list[PlannedClick],
     ) -> list[PlannedClick]:
-        """A later target is a choice to skip ahead, even if the model retained no words."""
+        """A dismissed observation about a past action does not change the order of a checked plan."""
         action, _ = proposal
+        revised = any(ORDER_CHANGE.search(words) for words in self.shown)
         dismissed = action["action"] != "unreadable" and self.remember(reply)
         match = next(
             (
@@ -295,7 +304,7 @@ class TaskSpeech:
             return plan
         elif dismissed and match is not None:
             # Note (Zihao Wang): after a jump, look again before taking another action from either reply.
-            return plan if match == plan[0][0] else [proposal]
+            return [proposal] if revised and match != plan[0][0] else plan
         elif (
             self.total is not None
             and self.clicks < self.total <= self.clicks + len(plan)
@@ -311,6 +320,7 @@ class TaskSpeech:
         # Match quotes to whole sentences so a short quote cannot leave out a condition.
         first = ActionText().feed(reply).lstrip().partition("\n")[0].strip()
         if first == "retain none":
+            self.revised_choice = False
             self.check_progress = False
             self.shown.clear()
             return True
@@ -352,7 +362,8 @@ class TaskSpeech:
             self.recheck = False
         else:
             pass
-        self.check_progress &= bool(selected) and self.total is None
+        self.revised_choice = bool(selected) and self.total is None
+        self.check_progress &= self.revised_choice
         self.corrections.extend(words for words in self.shown if words in selected)
         self.shown.clear()
         return False

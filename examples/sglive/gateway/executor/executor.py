@@ -324,7 +324,8 @@ class ActionPermission(asyncio.Event):
             self.press.clear()
         else:
             pass
-        self.is_paused = self.is_paused or self.is_set()
+        # Note (Zihao Wang): a stop can arrive while the first partial already holds the press.
+        self.is_paused = not self.is_held
         super().clear()
 
     def set(self) -> None:

@@ -141,7 +141,7 @@ class Settings(BaseModel):
         json_schema_extra={"group": "voice"},
     )
     speech_in_steps: bool = Field(
-        default=False,
+        default=True,
         description="include microphone transcripts in the next vision request during local screen tasks with the line executor",
         json_schema_extra={"group": "voice"},
     )

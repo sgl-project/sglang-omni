@@ -71,7 +71,7 @@ from gateway.executor.targets import (
     name_words,
     same_target,
 )
-from gateway.executor.task_speech import can_continue
+from gateway.executor.task_speech import button_label, can_continue
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page
@@ -941,11 +941,31 @@ class PageChecks:
         careful = final or await self.may_lose(action, pressed)
         speech = may_act.speech
         if speech is not None:
+            # Note (Zihao Wang): hear_out already bounds the wait for an ordinary Mac click. A second wait for silence can stall the whole sequence.
+            bounded_click = (
+                MACOS
+                and careful
+                and not final
+                and self.hear_out is not None
+                and speech.clicks > 0
+                and action["action"] == "click"
+                and (
+                    button_label(action) == speech.click_label or speech.revised_choice
+                )
+                and not action.get("ask")
+                and hit is not None
+                and all(
+                    item is not None
+                    and item[1] == action.get("element")
+                    and self.page.is_named_choice(*item)
+                    for item in pressed
+                )
+            )
             if speech.refused and (final or track_send):
                 await self.decline(action)
                 return False
             elif (
-                careful
+                (careful and not bounded_click)
                 or track_send
                 or not can_continue(action)
                 or (
