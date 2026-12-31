@@ -50,6 +50,7 @@ from sglang_omni.profiler.event_recorder import (
 from sglang_omni.proto import StagePayload
 from sglang_omni.proto.admin import ADMIN_MODEL_INFO
 from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
+from sglang_omni.scheduling.omni_rollout import OmniRolloutTrace
 from sglang_omni.scheduling.pipeline_state import build_usage
 from sglang_omni.scheduling.streaming_vocoder import (
     INITIAL_CODEC_CHUNK_FRAMES_PARAM,
@@ -4063,10 +4064,10 @@ class Qwen3TTSStreamingVocoderScheduler(
 
     def final_result_data(
         self, request_id: str, payload: StagePayload, state: Qwen3TTSStreamState
-    ) -> dict[str, str | int | dict[str, int | float]]:
+    ) -> dict[str, str | int | dict[str, int | float] | OmniRolloutTrace]:
         del request_id, state
         final_state = Qwen3TTSState.from_dict(payload.data)
-        data: dict[str, str | int | dict[str, int | float]] = {
+        data: dict[str, str | int | dict[str, int | float] | OmniRolloutTrace] = {
             "modality": "audio",
             "sample_rate": self.sample_rate,
         }
@@ -4077,6 +4078,10 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         if final_state.finish_reason is not None:
             data["finish_reason"] = final_state.finish_reason
+        else:
+            pass
+        if final_state.omni_rollout is not None:
+            data["omni_rollout"] = final_state.omni_rollout
         else:
             pass
         return data
@@ -4237,7 +4242,10 @@ class Qwen3TTSStreamingVocoderScheduler(
         sample_rate: int,
     ) -> None:
         """A finished request's response: its audio after the reference, its usage and finish reason."""
-        data: dict[str, bytes | list[int] | str | int | dict[str, int | float]] = dict(
+        data: dict[
+            str,
+            bytes | list[int] | str | int | dict[str, int | float] | OmniRolloutTrace,
+        ] = dict(
             audio_waveform_payload(
                 waveform,
                 sample_rate=int(sample_rate),
@@ -4252,6 +4260,10 @@ class Qwen3TTSStreamingVocoderScheduler(
             pass
         if state.finish_reason is not None:
             data["finish_reason"] = state.finish_reason
+        else:
+            pass
+        if state.omni_rollout is not None:
+            data["omni_rollout"] = state.omni_rollout
         else:
             pass
         payload.data = data

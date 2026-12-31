@@ -10,11 +10,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-from sglang_omni.models.higgs_tts.rollout_trace import (
-    OMNI_ROLLOUT_VERSION,
-    build_omni_rollout_trace,
-)
+from sglang_omni.models.higgs_tts.rollout_trace import build_omni_rollout_trace
 from sglang_omni.models.higgs_tts.utils import apply_delay_pattern
+from sglang_omni.scheduling.omni_rollout import OMNI_ROLLOUT_VERSION
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 N = 8

@@ -277,6 +277,10 @@ class Qwen3TTSModelRunner(ModelRunner):
         batch_size = len(scheduler_output.requests)
         codes_snap = self.model.output_codes[:batch_size].detach().clone()
         embeds_snap = self.model.output_embeds[:batch_size].detach().clone()
+        if self.model.sub_records_logprobs:
+            logprobs_snap = self.model.subtalker_logprobs[:batch_size].detach().clone()
+        else:
+            logprobs_snap = None
         codes_ready = None
         if self.codes_event_module is not None:
             codes_ready = self.codes_event_module.Event()
@@ -299,6 +303,10 @@ class Qwen3TTSModelRunner(ModelRunner):
                 pass
             code_chunk = codes_snap[row_idx]
             sched_req.data.output_codes.append(code_chunk)
+            if sched_req.data.return_logprob:
+                sched_req.data.subtalker_logprobs.append(logprobs_snap[row_idx])
+            else:
+                pass
             sched_req.data.latest_stream_code_chunk = code_chunk
             sched_req.data.codes_ready_event = codes_ready
             sched_req.data.pending_feedback_queue.append(embeds_snap[row_idx])

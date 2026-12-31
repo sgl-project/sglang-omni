@@ -26,6 +26,7 @@ from sglang_omni.models.qwen3_tts.reference_encoder_cuda_graph import (
     ReferenceEncoderGraphStats,
     exact_length_encode,
 )
+from sglang_omni.models.qwen3_tts.rollout_trace import build_qwen3_tts_rollout_trace
 from sglang_omni.models.qwen3_tts.sglang_model import Qwen3TTSPromptConstants
 from sglang_omni.platforms import current_platform
 from sglang_omni.preprocessing.cache_key import PromptRowCacheKeys
@@ -95,6 +96,17 @@ _GENERATION_FIELDS = (
     "subtalker_top_k",
     "max_new_tokens",
 )
+
+# note (luojiaxuan): rollouts sample the full vocabulary unshaped, the distribution their logprobs report.
+QWEN3_TTS_ROLLOUT_SAMPLING_DEFAULTS: dict[str, float | int] = {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "top_k": -1,
+    "repetition_penalty": 1.0,
+    "subtalker_temperature": 1.0,
+    "subtalker_top_p": 1.0,
+    "subtalker_top_k": -1,
+}
 
 _QWEN3_TTS_SAMPLING_SEED_MASK = SAMPLING_SEED_MASK
 
@@ -219,7 +231,10 @@ class Qwen3TTSSGLangRequestData(SGLangARRequestData):
     """Qwen3-TTS scheduler-owned request state."""
 
     enforce_request_limits: bool = True
+    return_omni_rollout: bool = False
     output_codes: list[torch.Tensor] = field(default_factory=list)
+    # note (luojiaxuan): one row [codebooks - 1] per frame of output_codes, filled only with return_logprob.
+    subtalker_logprobs: list[torch.Tensor] = field(default_factory=list)
     latest_stream_code_chunk: torch.Tensor | None = None
     codes_ready_event: torch.Event | None = None
     is_first_frame_launched: bool = False
@@ -634,6 +649,8 @@ def build_qwen3_tts_state(
         suppress_bootstrap_silence=suppress_bootstrap_silence,
         generation_kwargs=generation_kwargs,
         seed=normalized_seed,
+        return_logprob=bool(params.get("return_logprob", False)),
+        return_omni_rollout=bool(params.get("return_omni_rollout", False)),
     )
 
 
@@ -1755,6 +1772,10 @@ def prepare_qwen3_tts_request(
             **state.generation_kwargs,
             "max_new_tokens": text_length_budget(target_ids.shape[-1]),
         }
+    if state.return_omni_rollout:
+        generation_kwargs = {**QWEN3_TTS_ROLLOUT_SAMPLING_DEFAULTS, **generation_kwargs}
+    else:
+        pass
     gen_kwargs = wrapper._merge_generate_kwargs(
         **generation_kwargs
     )  # noqa: leading-underscore  # upstream spelling, or the public name is already taken
@@ -2033,6 +2054,13 @@ def build_sglang_qwen3_tts_request(
 
     gen_kwargs = prepared.gen_kwargs
     state = prepared.state
+    if state.return_omni_rollout and samples_on_device:
+        raise ValueError(
+            "Qwen3-TTS rollouts need the host sampling path; launch the server "
+            "with --tts_engine.factory.async_decode false"
+        )
+    else:
+        pass
     sampling = build_qwen3_tts_sampling(
         gen_kwargs,
         seed=state.seed,
@@ -2080,6 +2108,8 @@ def build_sglang_qwen3_tts_request(
         ),
         temperature=temperature,
         repetition_penalty=repetition_penalty,
+        return_logprob=state.return_omni_rollout and state.return_logprob,
+        return_omni_rollout=state.return_omni_rollout,
         output_ids=req.output_ids,
         req=req,
         ref_code=prepared.ref_code,
@@ -2096,8 +2126,11 @@ def build_sglang_qwen3_tts_request(
         stream_codec_output=state.stream_codec_output,
         suppress_bootstrap_silence=state.suppress_bootstrap_silence,
         # note (luojiaxuan): only x-vector-only clones start cold; an ICL clone's
-        # leading pause continues the reference's trailing pause.
-        mask_leading_silence=state.x_vector_only_mode,
+        # leading pause continues the reference's trailing pause. A rollout keeps
+        # the silence ids so that its logprobs cover the unshaped distribution.
+        mask_leading_silence=(
+            state.x_vector_only_mode and not state.return_omni_rollout
+        ),
         engine_start_s=time.perf_counter(),
     )
     data.pending_text_queue = PendingTextTensorQueue.from_tensor(
@@ -2196,6 +2229,17 @@ def apply_sglang_qwen3_tts_result(
     if data.speech_input_tokens is not None:
         result["speech_input_tokens"] = data.speech_input_tokens
         result["speech_output_tokens"] = data.speech_output_tokens
+    else:
+        pass
+    if data.return_omni_rollout:
+        result["omni_rollout"] = build_qwen3_tts_rollout_trace(
+            data.output_ids,
+            data.output_codes,
+            semantic_logprobs=[logprob for logprob, _ in data.output_token_logprobs],
+            subtalker_logprobs=data.subtalker_logprobs,
+            should_return_logprobs=data.return_logprob,
+            vocab_size=data.req.vocab_size,
+        )
     else:
         pass
     return StagePayload(

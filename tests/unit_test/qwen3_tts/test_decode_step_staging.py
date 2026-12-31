@@ -42,6 +42,8 @@ def make_runner(code_predictor_forward, device: torch.device) -> Qwen3TTSModelRu
         code_predictor_forward=code_predictor_forward,
         output_codes=torch.zeros((4, 3), dtype=torch.long, device=device),
         output_embeds=torch.zeros((4, 2), device=device),
+        subtalker_logprobs=torch.zeros((4, 2), device=device),
+        sub_records_logprobs=False,
     )
     return runner
 
@@ -117,6 +119,35 @@ def test_collect_codes_stages_the_ids_before_the_predictor_runs():
     assert [c.tolist() for c in requests[2].data.output_codes] == [[9, 10, 11]]
     assert requests[2].data.pending_feedback_queue[0].tolist() == [9.0, 9.0]
     assert [request.data.speech_output_tokens for request in requests] == [1, 1, 1]
+
+
+def test_a_rollout_keeps_one_logprob_row_per_frame():
+    """The EOS step runs the predictor on a row nobody drew, and an ordinary request in the batch keeps no logprobs."""
+    ids = torch.tensor([7, EOS, 9], dtype=torch.long)
+    result, forward_batch, requests = step(ids)
+    for request in requests[:2]:
+        request.data.return_logprob = True
+
+    def code_predictor_forward(layer0_codes, hidden, semantic_positions=None):
+        runner.model.subtalker_logprobs[:3] = -layer0_codes.to(torch.float32)
+
+    runner = make_runner(code_predictor_forward, torch.device("cpu"))
+    runner.model.sub_records_logprobs = True
+    runner.collect_codes(result, forward_batch, object(), requests)
+    outputs = {
+        req.request_id: RequestOutput(req.request_id, data=int(ids[row]))
+        for row, req in enumerate(requests)
+    }
+    runner.post_process_outputs(
+        result, scheduled(requests, ForwardMode.DECODE, None), outputs
+    )
+    runner.model.subtalker_logprobs.zero_()
+
+    kept_logprobs = [
+        [row.tolist() for row in request.data.subtalker_logprobs]
+        for request in requests
+    ]
+    assert kept_logprobs == [[[-7.0, -7.0]], [], []]
 
 
 def test_a_middle_prefill_chunk_adds_no_frame_feedback_or_stream_chunk():

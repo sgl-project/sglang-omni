@@ -1546,18 +1546,29 @@ def test_qwen3_tts_preprocessing_does_not_mutate_global_rng(
     assert prepared.state.seed is None
 
 
+TARGET_TEXT_BUDGET = qwen3_request_builders.text_length_budget(len("target"))
+
+
 @pytest.mark.parametrize(
-    ("params", "max_new_tokens"),
+    ("params", "expected_kwargs"),
     [
-        ({}, qwen3_request_builders.text_length_budget(len("target"))),
-        ({"max_new_tokens": 256}, 256),
+        ({}, {"max_new_tokens": TARGET_TEXT_BUDGET}),
+        ({"max_new_tokens": 256}, {"max_new_tokens": 256}),
+        (
+            {"return_omni_rollout": True, "temperature": 0.7},
+            {
+                **qwen3_request_builders.QWEN3_TTS_ROLLOUT_SAMPLING_DEFAULTS,
+                "temperature": 0.7,
+                "max_new_tokens": TARGET_TEXT_BUDGET,
+            },
+        ),
     ],
-    ids=["default", "explicit"],
+    ids=["default", "explicit", "rollout"],
 )
-def test_qwen3_tts_budgets_generation_by_the_target_text(
-    params: dict[str, object], max_new_tokens: int
+def test_qwen3_tts_budgets_and_samples_a_request_by_its_kind(
+    params: dict[str, object], expected_kwargs: dict[str, object]
 ) -> None:
-    """Without max_new_tokens a request could run to 2048 codec frames, 163.84 s of audio for a one-word text; the default now counts the target text's tokens, not the reference's."""
+    """Without max_new_tokens the budget counts the target text's tokens, not the reference's; only a rollout replaces the checkpoint's sampling defaults."""
 
     class FakeWrapper:
         def _normalize_audio_inputs(self, ref_audio):
@@ -1616,7 +1627,7 @@ def test_qwen3_tts_budgets_generation_by_the_target_text(
         prompt_row_cache_keys=placeholder_prompt_row_cache_keys(),
     )
 
-    assert prepared.gen_kwargs["max_new_tokens"] == max_new_tokens
+    assert prepared.gen_kwargs == expected_kwargs
 
 
 @pytest.mark.parametrize(
@@ -9157,9 +9168,11 @@ def test_qwen3_tts_request_data_uses_public_seed_split(
     assert data.req.sampling_params.sampling_seed == expected_semantic_seed
 
 
-def stage_qwen3_tts_prepared(payload: StagePayload) -> None:
+def stage_qwen3_tts_prepared(
+    payload: StagePayload, state: Qwen3TTSState | None = None
+) -> None:
     prepared = Qwen3TTSPreparedRequest(
-        state=Qwen3TTSState(),
+        state=Qwen3TTSState() if state is None else state,
         input_ids_list=[11, 12, 13],
         input_ids=torch.tensor([11, 12, 13], dtype=torch.long),
         attention_mask=torch.ones((1, 3), dtype=torch.long),
@@ -9180,18 +9193,53 @@ def stage_qwen3_tts_prepared(payload: StagePayload) -> None:
         )
 
 
-def build_qwen3_tts_sglang_request(monkeypatch: pytest.MonkeyPatch):
+def build_qwen3_tts_sglang_request(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    state: Qwen3TTSState | None = None,
+    samples_on_device: bool = False,
+):
     install_fake_sglang(monkeypatch)
     payload = make_payload(inputs="target")
-    stage_qwen3_tts_prepared(payload)
+    stage_qwen3_tts_prepared(payload, state)
     return build_sglang_qwen3_tts_request(
         payload,
         model=SimpleNamespace(
             config=SimpleNamespace(codec_eos_token_id=42, vocab_size=1200)
         ),
         wrapper=object(),
-        samples_on_device=False,
+        samples_on_device=samples_on_device,
     )
+
+
+def test_qwen3_tts_rollout_is_refused_where_the_talker_samples_on_the_device(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The device frame path returns no logprobs, so a rollout there would come back without them."""
+    with pytest.raises(ValueError, match="async_decode false") as refused:
+        build_qwen3_tts_sglang_request(
+            monkeypatch,
+            state=Qwen3TTSState(return_omni_rollout=True),
+            samples_on_device=True,
+        )
+    assert is_bad_request_error(refused.value)
+
+
+@pytest.mark.parametrize("return_logprob", [False, True])
+def test_qwen3_tts_rollout_request_samples_the_unmasked_codebook(
+    monkeypatch: pytest.MonkeyPatch, return_logprob: bool
+) -> None:
+    data = build_qwen3_tts_sglang_request(
+        monkeypatch,
+        state=Qwen3TTSState(
+            x_vector_only_mode=True,
+            return_omni_rollout=True,
+            return_logprob=return_logprob,
+        ),
+    )
+
+    assert data.return_logprob is return_logprob
+    assert data.mask_leading_silence is False
 
 
 def test_qwen3_tts_prompt_key_and_tail_guard_order(
@@ -9784,6 +9832,7 @@ def test_qwen3_tts_collect_codes_excludes_semantic_eos(
         code_predictor_forward=code_predictor_forward,
         output_codes=torch.tensor([[1, 2], [3, 4]], dtype=torch.long),
         output_embeds=torch.tensor([[0.1, 0.2], [0.3, 0.4]]),
+        sub_records_logprobs=False,
     )
     result = SimpleNamespace(
         next_token_ids=torch.tensor([7, 42], dtype=torch.long),
@@ -9860,6 +9909,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
             self.decode_feedback_embedding = torch.nn.Embedding(1, 4)
             self.output_codes = torch.ones(1, 2)
             self.output_embeds = torch.ones(1, 4)
+            self.sub_records_logprobs = False
             self.prepare_calls = 0
 
         def prepare_decode_buffers(self, requests) -> None:
@@ -9909,6 +9959,7 @@ def test_qwen3_tts_steady_decode_reports_cuda_graph_ready(
             sampling_params=SimpleNamespace(repetition_penalty=1.0),
         ),
         output_codes=[],
+        return_logprob=False,
         pending_feedback_queue=[torch.ones(4)],
         pending_text_queue=[torch.zeros(4)],
         decode_input_embeds=[],
@@ -10259,6 +10310,7 @@ def test_qwen3_tts_predictor_overwrites_reused_outputs(
     talker.output_embeds = torch.full((5, 8), float("nan"), dtype=dtype)
     talker.predictor_projected_embeddings = None
     talker.sub_has_sampled_rows = False
+    talker.sub_records_logprobs = False
     talker.sub_batch_size = 5
     embeddings = [
         torch.nn.Embedding.from_pretrained(

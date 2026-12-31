@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from sglang_omni.scheduling.omni_rollout import OmniRolloutTrace
 from sglang_omni.scheduling.pipeline_state import DeclarativeStateBase, wire
 
 if TYPE_CHECKING:
@@ -38,8 +39,11 @@ class Qwen3TTSState(DeclarativeStateBase):
     suppress_bootstrap_silence: bool = wire(False, codec="bool")
     generation_kwargs: Mapping[str, object] = wire(default_factory=dict, codec="dict")
     seed: int | None = None
+    return_logprob: bool = wire(False, emit="truthy", codec="bool")
+    return_omni_rollout: bool = wire(False, emit="truthy", codec="bool")
     audio_codes: torch.Tensor | list[list[int]] | None = wire(None, codec="tensor_list")
     finish_reason: str | None = None
+    omni_rollout: OmniRolloutTrace | None = None
     ref_code_len: int = wire(0, emit="truthy", codec="int")
     audio_samples: object = wire(None, codec="tensor_list")
     # Note (Jiaxin Deng): set only by a preprocessing stage that runs outside the
