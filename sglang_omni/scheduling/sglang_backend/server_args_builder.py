@@ -184,6 +184,16 @@ def build_sglang_server_args(
         raise ValueError("sglang-omni does not support enable_unified_memory")
     else:
         pass
+    # sglang-omni never builds a hisparse_coordinator and serves no sparse-attention
+    # models supported by HiSparse; reject early instead of failing during KV pool
+    # allocation.
+    if resolved.enable_hisparse:
+        raise ValueError(
+            "sglang-omni does not support enable_hisparse. "
+            "Remove engine.enable_hisparse."
+        )
+    else:
+        pass
     return server_args
 
 
