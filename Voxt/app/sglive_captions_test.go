@@ -155,3 +155,29 @@ func TestSGLiveCaptionsHideAfterResumeDeadline(t *testing.T) {
 		t.Fatal("pending resume after stop")
 	}
 }
+
+func TestSGLiveShortCaptionsResumeBeforeSaveQuestion(t *testing.T) {
+	captionTestSpace(t, 2*meeting.DiskMinStartBytes())
+	s := newSessionApp(t, "frame-ms=2", func(p *settings.Settings) { p.Privacy.KeepHistory = false }, readyLocal())
+	s.bar.start, s.bar.view.Phase = 5, sgliveOpen
+	s.sgliveCaptions(5, "show")
+	s.pump("started", func() bool { return !s.captionStarting && s.meetSnap.State == meeting.StateRecording })
+	id := s.meetSnap.ID
+	if !s.meetMgr.AsksAtEnd() {
+		t.Fatal("expected save question")
+	}
+	s.sgliveCaptions(5, "hide")
+	s.pump("paused", func() bool { return s.meetStop.ready && s.meetSnap.State == meeting.StatePaused })
+	s.sgliveCaptions(5, "bottom")
+	s.pump("resumed", func() bool { return s.meetSnap.State == meeting.StateRecording && s.meetOvPending == "" })
+	s.sgliveCaptions(5, "hide")
+	s.pump("paused again", func() bool { return s.meetStop.ready })
+	s.endStoppedMeeting()
+	s.pump("save question", func() bool { return s.meetSnap.State == meeting.StateAsking })
+	for _, op := range []string{"hide", "show"} {
+		s.sgliveCaptions(5, op)
+		if s.captionStarting || s.meetSnap.ID != id || s.meetMgr.Current().State != meeting.StateAsking {
+			t.Fatal("changed pending save decision")
+		}
+	}
+}

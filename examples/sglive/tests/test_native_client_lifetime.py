@@ -1366,3 +1366,35 @@ def test_shutdown_reaps_a_capture_with_an_unread_pipe(
             await child.wait()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs POSIX signals")
+def test_shutdown_does_not_wait_for_inherited_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        monkeypatch.setattr(native_client, "STOP_SECONDS", 0.15)
+        client = NativeDesktopClient("ws://127.0.0.1:8900/ws")
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import subprocess, sys, time\n"
+            "worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(4)'])\n"
+            "print(worker.pid, flush=True)\n"
+            "time.sleep(4)",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        client.process = child
+        assert child.stdout is not None
+        worker = int(await asyncio.wait_for(child.stdout.readline(), 3))
+        try:
+            await asyncio.wait_for(client.stop_capture(), 1)
+            assert child.returncode is not None and client.process is None
+        finally:
+            try:
+                os.kill(worker, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    asyncio.run(run())

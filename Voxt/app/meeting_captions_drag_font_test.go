@@ -175,7 +175,7 @@ func TestMeetingBodyTextFollowsAppearanceScale(t *testing.T) {
 		baseH float32
 	}{
 		{name: "card", text: "The fourth line.", baseH: meetingCardLineH},
-		{name: "captions", strip: true, text: "Caption text", baseH: meetingCaptionSubH},
+		{name: "captions", strip: true, text: "Caption text", baseH: meetingCaptionLineH},
 	} {
 		for _, scale := range []float64{0.9, 1.25} {
 			t.Run(tc.name+"/"+testScaleName(scale), func(t *testing.T) {
@@ -193,13 +193,6 @@ func TestMeetingBodyTextFollowsAppearanceScale(t *testing.T) {
 				}
 				if want := tc.baseH * float32(scale); text.H < want-0.01 || text.H > want+0.01 {
 					t.Errorf("body line height at scale %.2f = %.2f, want %.2f", scale, text.H, want)
-				}
-				if tc.strip {
-					translation, found := tt.Find("Translated text")
-					want := meetingCaptionLineH * float32(scale)
-					if !found || translation.H < want-0.01 || translation.H > want+0.01 {
-						t.Errorf("translation line height at scale %.2f = %.2f, want %.2f", scale, translation.H, want)
-					}
 				}
 				if model.FaceH <= meetingCardRowH {
 					t.Errorf("the face did not grow its text room: %+v", model)

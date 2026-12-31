@@ -384,23 +384,21 @@ class NativeDesktopClient:
     async def wait_or_kill(self, process: asyncio.subprocess.Process) -> None:
         try:
             await asyncio.wait_for(process.wait(), STOP_SECONDS)
+            return
         except TimeoutError:
             try:
                 process.kill()
             except ProcessLookupError:
                 # Note (Jinyan): Exit may race with the shutdown timeout.
                 pass
-            # A disconnected reader can leave a full pipe. asyncio waits for
-            # pipe EOF even after SIGKILL, so drain it before reaping.
+        finally:
+            # Note (Ruilin Gao): asyncio waits for EOF even after exit. Descendants may retain either writer, and StreamReader has no public close.
             await self.stop_readers()
-            await asyncio.gather(
-                *(
-                    pipe.read()
-                    for pipe in (process.stdout, process.stderr)
-                    if pipe is not None
-                )
-            )
-            await process.wait()
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None and pipe._transport is not None:
+                    pipe._transport.close()
+        if process.returncode is None:
+            await asyncio.wait_for(process.wait(), STOP_SECONDS)
 
     async def tear_down_capture(self) -> None:
         self.stopping = True

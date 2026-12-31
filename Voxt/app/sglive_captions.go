@@ -15,6 +15,10 @@ func (a *app) sgliveCaptions(start int, action string) {
 		return
 	}
 	s := a.meetSnap
+	if s.Mode == meeting.ModeSubtitles && s.State == meeting.StateAsking {
+		a.cardSays(i18n.T("Captions stopped. Choose whether to save the recording on the meeting card."))
+		return
+	}
 	if action == "hide" {
 		if a.captionStarting {
 			a.captionCancel = true
@@ -33,7 +37,7 @@ func (a *app) sgliveCaptions(start int, action string) {
 					a.afterMeetingStop(a.endStoppedMeeting)
 				}
 			}
-			a.requestMeetingFinish()
+			a.hideSystemCaptions()
 		} else {
 			a.setMeetingOverlayCollapsed(true)
 		}
@@ -57,7 +61,7 @@ func (a *app) sgliveCaptions(start int, action string) {
 		return
 	}
 	if a.meetingActive() {
-		if action == "show" && s.Mode == meeting.ModeSubtitles && a.meetingStopped() {
+		if s.Mode == meeting.ModeSubtitles && a.meetingStopped() {
 			a.keepMeetingRecording()
 		}
 		return
@@ -86,7 +90,7 @@ func (a *app) sgliveCaptions(start int, action string) {
 				return
 			}
 			if a.captionCancel && a.meetSnap.ID == id {
-				a.requestMeetingFinish()
+				a.hideSystemCaptions()
 			}
 		})
 	})
@@ -96,4 +100,15 @@ func (a *app) cancelCaptionStart(s meeting.Snapshot) {
 	if !a.captionAborted && s.State == meeting.StateStarting && s.Mode == meeting.ModeSubtitles && s.Presenting {
 		a.captionAborted = a.meetMgr.CancelSubtitleStart(s.ID)
 	}
+}
+
+// Leave even short recordings resumable before Finish asks about saving.
+func (a *app) hideSystemCaptions() {
+	s := a.meetSnap
+	if a.meetStop.id == "" && a.meetOvPending == "" && (s.State == meeting.StateRecording || s.State == meeting.StatePaused) {
+		a.stopMeeting(s.ID)
+		a.syncMeetingOverlay()
+		return
+	}
+	a.requestMeetingFinish()
 }

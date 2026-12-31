@@ -1,5 +1,6 @@
 {
   "A recording is already in progress. Switch to captions on the meeting card.": "录音正在进行，请在会议卡片上切换到字幕",
+  "Captions stopped. Choose whether to save the recording on the meeting card.": "字幕已停止，请在会议卡片上选择是否保存录音",
   "Choose a model for SGLive in its settings.": "请在 SGLive 设置中选择模型",
   "SGLive is starting…": "SGLive 正在启动…",
   "The service of SGLive's model changed. Choose a model again in the settings of SGLive.": "SGLive 所用模型的服务已更改，请在 SGLive 设置中重新选择模型",

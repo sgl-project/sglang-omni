@@ -2104,6 +2104,14 @@ class Routing:
                         or self.dictating
                         or (not from_text and self.microphone_held)
                     ):
+                        await self.broadcast(
+                            {
+                                "type": "ignored",
+                                "text": text,
+                                "from_text": from_text,
+                                "terminal": self.task is None or self.task.done(),
+                            }
+                        )
                         return
                     operation = route["operation"]
                     if not from_text:

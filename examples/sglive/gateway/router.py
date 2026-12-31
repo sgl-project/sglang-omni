@@ -142,7 +142,7 @@ LOOK_TOOL = tool(
 )
 CAPTIONS_TOOL = tool(
     "voxt_captions",
-    "Direct requests to show, move or hide live subtitles for current playback. Excludes questions about how, prohibitions, quotations, files and player buttons.",
+    "Show, move or hide Voxt live subtitles. Default for direct subtitle controls unless the user specifies a page, video or player. Excludes questions about how, prohibitions, quotations, files and player buttons.",
     {
         "operation": {
             "type": "string",
@@ -1234,11 +1234,27 @@ async def route_request(
         if allow_captions:
             prompt += (
                 "\nvoxt_captions: add live subtitles (帮我加个字幕吧 → show), "
-                "move them (top/bottom), or remove them (hide). This is the default during playback. "
+                "move them (top/bottom), or remove them (hide). Without an explicit page, video or player, use this even after a browser task. Recent requests do not prove whether subtitles are visible. "
                 "Use look instead for a named site's own subtitles (关掉 YouTube 的字幕 → look), file edits or how-to questions (字幕怎么打开？ → look). "
                 "A prohibition on enabling subtitles leaves state unchanged (别开字幕 → ignore). Ignore quotations."
             )
-            tools = [*tools, CAPTIONS_TOOL]
+            look = LOOK_TOOL["function"]
+            tools = [
+                (
+                    {
+                        **entry,
+                        "function": {
+                            **look,
+                            "description": look["description"]
+                            + ". For subtitle controls use look only for an explicit page, video or player. Otherwise use voxt_captions.",
+                        },
+                    }
+                    if entry is LOOK_TOOL
+                    else entry
+                )
+                for entry in tools
+            ]
+            tools.append(CAPTIONS_TOOL)
     if not is_dictation_mode and DICTATION_MENTION.search(in_simplified(text)):
         prompt += START_DICTATION_RULE
         tools = [*tools, START_DICTATION_TOOL]
