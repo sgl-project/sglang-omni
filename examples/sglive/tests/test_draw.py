@@ -609,9 +609,10 @@ def test_only_the_exact_form_is_a_command(monkeypatch: pytest.MonkeyPatch) -> No
         assert actions.is_command(line)
     for line in ("draw a tree", "draw 5 lots", "hold on 5", "hold the 2 doors"):
         assert not actions.is_command(line)
-    # The desktop prompt offers neither, and its mice cannot do them.
+    # A desktop mouse can hold its button but cannot draw.
     patch_all(monkeypatch, "executor", "DESKTOP", True)
-    assert not any(map(actions.is_command, lines))
+    patch_all(monkeypatch, "executor", "MACOS", False)
+    assert [actions.is_command(line) for line in lines] == [False, True, True]
 
 
 def test_the_bar_names_the_action() -> None:
