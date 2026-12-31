@@ -4624,8 +4624,18 @@ def test_mac_table_refresh_and_window_change(monkeypatch, switch_window):
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page = Mock()
     native_observation_for(page)
-    original = Mock(size=(1280, 800), image_size=(1280, 800))
-    other = Mock(size=(1280, 800), image_size=(1280, 800))
+    original = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
+    other = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
     page.foreground.return_value = original
     page.apps_on_other_screens.return_value = []
     page.windows_on_screen.return_value = ""
@@ -4669,7 +4679,12 @@ def two_acts_on_a_mac(
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
     page, prompts = Mock(), []
     native_observation_for(page)
-    page.foreground.return_value = Mock(size=(1280, 800), image_size=(1280, 800))
+    page.foreground.return_value = Mock(
+        size=(1280, 800),
+        image_size=(1280, 800),
+        point=Mock(side_effect=lambda x, y: (round(x * 1.28), round(y * 0.8))),
+        image_point=Mock(side_effect=lambda point: point),
+    )
     page.apps_on_other_screens.return_value = []
     page.windows_on_screen.return_value = ""
     page.title = AsyncMock(return_value="Mail")
@@ -6265,3 +6280,11 @@ def test_snap_stays_within_the_hit_frame_and_handles_slots_padding_and_labels(
             return hit
 
     assert asyncio.run(run()) == expected_hit
+
+
+def test_native_settle_receives_the_action_region(monkeypatch):
+    settle = AsyncMock(return_value=None)
+    monkeypatch.setattr(Executor, "native_settle", settle)
+    two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
+    region = settle.await_args.args[2]
+    assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))
