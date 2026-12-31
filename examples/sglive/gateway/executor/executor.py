@@ -2291,12 +2291,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 }
                             )
                             break
+                        skip_reasons: list[str] = []
                         moved = False
                         if MACOS and aimed and not pressed and not recheck:
                             # Note (Jiaxin Deng): compared with the shot that the model saw, as a later one already shows what
                             # this reply changed.
                             place = self.listed_place(action, fence)
                             moved, recheck = place is False, place is None
+                            if moved:
+                                skip_reasons.append("control_changed")
+                            else:
+                                pass
                         else:
                             pass
                         repeated_click = (
@@ -2310,9 +2315,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             one_word(action.get("element") or "")
                         )
                         while True:
+                            if (
+                                not moved
+                                and aimed
+                                and self.browser_zoom != planned_zoom
+                            ):
+                                skip_reasons.append("zoom_changed")
+                                moved = True
+                            else:
+                                pass
                             moved = (
                                 moved
-                                or (aimed and self.browser_zoom != planned_zoom)
                                 or recheck
                                 and await self.moved_on(
                                     shot,
@@ -2336,6 +2349,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         is not VisualChange.STRONG
                                     ),
                                     dispatch_screenshots=dispatch_screenshots,
+                                    skip_reasons=skip_reasons,
                                 )
                             )
                             before_send = shot
@@ -2429,6 +2443,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "action": action,
                                     "status": "skipped",
                                     "message": history[-1],
+                                    **(
+                                        {"skip_reasons": skip_reasons}
+                                        if skip_reasons
+                                        else {}
+                                    ),
                                 }
                             )
                             break
