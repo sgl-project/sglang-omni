@@ -45,7 +45,6 @@ from sglang_omni.utils.json import JsonValue
 
 MAX_AUDIO_TEXT_RATIO = 6
 MAX_AUDIO_TEXT_SLACK = 10
-REFERENCE_LATENT_CACHE_CAPACITY = 64
 REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS = 100
 XPU_DECODE_BUCKET_FRAMES = 64  # 2.56 s of audio
 
@@ -64,10 +63,11 @@ class ReferenceLatentCacheStats:
 
 
 class ReferenceLatentCache:
-    """Thread-safe LRU cache for encoded reference latents keyed by audio digest."""
+    """Thread-safe LRU cache for encoded reference latents, keyed by audio digest and bounded in bytes."""
 
-    def __init__(self, max_entries: int = REFERENCE_LATENT_CACHE_CAPACITY) -> None:
-        self.max_entries = max_entries
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.resident_bytes = 0
         self.lock = threading.Lock()
         self.entries: OrderedDict[ReferenceCacheKey, torch.Tensor] = OrderedDict()
         self.hits = 0
@@ -100,19 +100,30 @@ class ReferenceLatentCache:
                 misses=self.misses,
                 evictions=self.evictions,
                 entries=len(self.entries),
-                resident_bytes=sum(
-                    flat_latents.nbytes for flat_latents in self.entries.values()
-                ),
+                resident_bytes=self.resident_bytes,
             )
 
     def put(self, reference_key: ReferenceCacheKey, flat_latents: torch.Tensor) -> None:
-        """Store a copy of host latents, so later writes by the caller cannot reach the entry."""
+        """Store a copy of host latents, so later writes by the caller cannot reach the entry.
+
+        Latents larger than the whole budget are not stored.
+        """
+        if flat_latents.nbytes > self.max_bytes:
+            return
+        else:
+            pass
         cached = flat_latents.clone()
         with self.lock:
+            replaced = self.entries.pop(reference_key, None)
+            if replaced is not None:
+                self.resident_bytes -= replaced.nbytes
+            else:
+                pass
             self.entries[reference_key] = cached
-            self.entries.move_to_end(reference_key)
-            while len(self.entries) > self.max_entries:
-                self.entries.popitem(last=False)
+            self.resident_bytes += cached.nbytes
+            while self.resident_bytes > self.max_bytes:
+                _, evicted = self.entries.popitem(last=False)
+                self.resident_bytes -= evicted.nbytes
                 self.evictions += 1
 
 
@@ -465,10 +476,11 @@ def make_voxcpm_scheduler_adapters(
     vae: AudioVAE | AudioVAEV2,
     variant: Literal["voxcpm", "voxcpm2"],
     reset_request: ResetRequest,
+    reference_cache_max_bytes: int,
     decode_whole_utterance: bool = False,
     flush_audio: FlushAudioQueue | None = None,
 ) -> tuple[RequestBuilder, ResultAdapter]:
-    reference_cache = ReferenceLatentCache()
+    reference_cache = ReferenceLatentCache(reference_cache_max_bytes)
 
     def request_builder(payload: StagePayload) -> VoxCPMSGLangRequestData:
         state = VoxCPMState.from_dict(payload.data)

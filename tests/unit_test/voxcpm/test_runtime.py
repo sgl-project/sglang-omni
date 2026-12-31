@@ -87,6 +87,7 @@ def test_v1_decoder_history_precision(
         vae=None,
         variant="voxcpm",
         reset_request=Mock(),
+        reference_cache_max_bytes=1024,
     )
     request = request_builder(
         StagePayload(
@@ -140,7 +141,9 @@ def test_whole_utterance_preserves_stream_and_trims_history(
         monkeypatch.setenv("SGLANG_VOXCPM_WHOLE_UTTERANCE", "0")
     else:
         monkeypatch.delenv("SGLANG_VOXCPM_WHOLE_UTTERANCE", raising=False)
-    builder = engine_builder.VoxCPMEngineBuilder(variant=variant)
+    builder = engine_builder.VoxCPMEngineBuilder(
+        variant=variant, reference_cache_max_bytes=1024
+    )
     builder.tokenizer = tokenizer
     builder.vae = vae
     builder.runner = SimpleNamespace(reset_request=reset, flush_audio_queue=Mock())
@@ -213,6 +216,7 @@ def test_one_patch_window_excludes_reference_from_offline_audio(
         vae=vae,
         variant=variant,
         reset_request=Mock(),
+        reference_cache_max_bytes=1024,
         decode_whole_utterance=True,
     )
     request = build(
@@ -248,6 +252,7 @@ def test_request_admission_honors_checkpoint_context() -> None:
         vae=None,
         variant="voxcpm",
         reset_request=lambda request_id: None,
+        reference_cache_max_bytes=1024,
     )
     payload = StagePayload(
         request_id="short-context",
@@ -870,7 +875,9 @@ def test_streaming_decoder_respects_prompt_history(
     patch_size: int,
 ) -> None:
     """Streaming leaked prompt audio outside the V1 window and into V2 decoder state."""
-    builder = engine_builder.VoxCPMEngineBuilder(variant=variant)
+    builder = engine_builder.VoxCPMEngineBuilder(
+        variant=variant, reference_cache_max_bytes=1024
+    )
     vae = TinyDecoder()
     vae.out_sample_rate = 48000 if variant == "voxcpm2" else 44100
     decoder = BatchedStreamingVAEDecoder(vae, CausalConv1d, CausalTransposeConv1d)
@@ -1407,6 +1414,7 @@ def test_async_audio_failure_reaches_result(
         vae=runner.vae,
         variant="voxcpm2",
         reset_request=runner.reset_request,
+        reference_cache_max_bytes=1024,
         flush_audio=runner.flush_audio_queue,
     )
     entries = []
@@ -1467,7 +1475,9 @@ def test_abort_before_stream_publication_drops_only_cancelled_audio(
         request_admission_lock=threading.RLock(),
         aborted_request_ids=set(),
     )
-    builder = engine_builder.VoxCPMEngineBuilder(variant="voxcpm2")
+    builder = engine_builder.VoxCPMEngineBuilder(
+        variant="voxcpm2", reference_cache_max_bytes=1024
+    )
     builder.post_scheduler_setup(scheduler, runner)
     with scheduler.request_admission_lock:
         scheduler.aborted_request_ids.add("cancelled")
@@ -1626,6 +1636,10 @@ def test_runner_buffers_three_vae_patches_and_flushes_on_stop(
     assert data.finish_kind == "stop"
 
 
+# The 320-sample references below encode to two frames of four float32 features.
+REFERENCE_LATENT_BYTES = 32
+
+
 class CountingAudioVAE:
     """AudioVAE stub whose latents identify the encode call that produced them."""
 
@@ -1645,7 +1659,7 @@ class CountingAudioVAE:
 def test_reference_latent_cache_reuses_entries_and_isolates_padding_modes(
     tmp_path: Path,
 ) -> None:
-    reference_cache = engine_io.ReferenceLatentCache()
+    reference_cache = engine_io.ReferenceLatentCache(max_bytes=1024)
     wav_path = tmp_path / "reference.wav"
     waveform = np.linspace(-0.25, 0.25, 320, dtype=np.float32)
     soundfile.write(wav_path, waveform, 16000)
@@ -1678,7 +1692,9 @@ def test_reference_latent_cache_evicts_the_least_recently_used_entry(
     tmp_path: Path,
 ) -> None:
     """A full reference cache must evict the entry that has gone unused the longest."""
-    reference_cache = engine_io.ReferenceLatentCache(max_entries=3)
+    reference_cache = engine_io.ReferenceLatentCache(
+        max_bytes=3 * REFERENCE_LATENT_BYTES
+    )
     vae = CountingAudioVAE()
     wav_paths: list[Path] = []
     for index in range(4):
@@ -1722,7 +1738,7 @@ def test_rewritten_reference_file_does_not_reuse_cached_latents(
     tmp_path: Path,
 ) -> None:
     """A reference file rewritten in place must be encoded again."""
-    reference_cache = engine_io.ReferenceLatentCache()
+    reference_cache = engine_io.ReferenceLatentCache(max_bytes=1024)
     vae = CountingAudioVAE()
     wav_path = tmp_path / "reference.wav"
     soundfile.write(
@@ -1753,7 +1769,7 @@ def test_rewritten_reference_file_does_not_reuse_cached_latents(
 
 def test_failed_reference_encode_leaves_no_cache_entry(tmp_path: Path) -> None:
     """A failed reference encode must leave the cache empty so a retry can succeed."""
-    reference_cache = engine_io.ReferenceLatentCache()
+    reference_cache = engine_io.ReferenceLatentCache(max_bytes=1024)
     wav_path = tmp_path / "reference.wav"
     encoder_chunk_size = 160
     soundfile.write(wav_path, np.linspace(-0.25, 0.25, 320, dtype=np.float32), 16000)
@@ -1797,7 +1813,9 @@ def test_failed_reference_encode_leaves_no_cache_entry(tmp_path: Path) -> None:
 def test_reference_latent_cache_stats_count_lookups_evictions_and_resident_bytes(
     tmp_path: Path,
 ) -> None:
-    reference_cache = engine_io.ReferenceLatentCache(max_entries=2)
+    reference_cache = engine_io.ReferenceLatentCache(
+        max_bytes=2 * REFERENCE_LATENT_BYTES
+    )
     vae = CountingAudioVAE()
     wav_paths: list[Path] = []
     for index in range(3):
@@ -1841,7 +1859,7 @@ def test_reference_latent_cache_keeps_one_copy_that_callers_cannot_change(
     tmp_path: Path,
 ) -> None:
     """The cache held every reference twice, and on CPU a hit returned the entry itself."""
-    reference_cache = engine_io.ReferenceLatentCache()
+    reference_cache = engine_io.ReferenceLatentCache(max_bytes=1024)
     vae = CountingAudioVAE()
     wav_path = tmp_path / "reference.wav"
     soundfile.write(
@@ -1866,3 +1884,50 @@ def test_reference_latent_cache_keeps_one_copy_that_callers_cannot_change(
     encode().zero_()
     torch.testing.assert_close(encode(), encoded, rtol=0, atol=0)
     assert vae.encode_calls == 1
+
+
+def test_reference_latent_cache_bounds_resident_bytes_across_reference_lengths(
+    tmp_path: Path,
+) -> None:
+    """The cache counted entries, so long references could grow it without a bound."""
+    reference_cache = engine_io.ReferenceLatentCache(
+        max_bytes=4 * REFERENCE_LATENT_BYTES
+    )
+    vae = CountingAudioVAE()
+
+    def encode(name: str, sample_count: int) -> torch.Tensor:
+        wav_path = tmp_path / f"{name}.wav"
+        soundfile.write(
+            wav_path, np.full(sample_count, 0.1, dtype=np.float32), vae.sample_rate
+        )
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+        return patches
+
+    encode("short", 320)
+    encode("medium", 640)
+    encode("long", 960)
+    assert reference_cache.stats() == engine_io.ReferenceLatentCacheStats(
+        hits=0,
+        misses=3,
+        evictions=2,
+        entries=1,
+        resident_bytes=3 * REFERENCE_LATENT_BYTES,
+    ), "a long reference must evict as many older entries as its bytes need"
+
+    over_budget = encode("over_budget", 1600)
+    assert over_budget.nbytes == 5 * REFERENCE_LATENT_BYTES
+    encode("long", 960)
+    assert (
+        reference_cache.stats().hits == 1
+    ), "latents over the whole budget must not evict what fits"
+    encode("over_budget", 1600)
+    assert vae.encode_calls == 5, "latents over the whole budget are encoded each time"

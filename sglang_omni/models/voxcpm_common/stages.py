@@ -33,6 +33,7 @@ def create_voxcpm_tts_engine_executor(
     model_path: str,
     *,
     variant: str,
+    reference_cache_max_bytes: int,
     device: str | None = None,
     gpu_id: int | None = None,
     dtype: str = "bfloat16",
@@ -41,6 +42,7 @@ def create_voxcpm_tts_engine_executor(
 ) -> OmniScheduler[VoxCPMSGLangRequestData]:
     return VoxCPMEngineBuilder(
         variant=variant,
+        reference_cache_max_bytes=reference_cache_max_bytes,
         total_gpu_memory_fraction=total_gpu_memory_fraction,
     ).build(
         model_path,
