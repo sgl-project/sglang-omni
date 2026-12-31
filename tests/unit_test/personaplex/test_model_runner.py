@@ -81,6 +81,7 @@ class FakeModel:
 def make_runner(model: FakeModel) -> PersonaPlexModelRunner:
     runner = PersonaPlexModelRunner.__new__(PersonaPlexModelRunner)
     runner.model = model
+    runner.device = model.fusion_buffer.device
     runner.output_processor = SGLangOutputProcessor()
     runner.async_query_hit = runner.async_query_miss = 0
     return runner

@@ -18,7 +18,7 @@ from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.runtime_context import get_context, get_schedule
 from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
 from sglang.srt.server_args import ServerArgs
-from sglang.srt.utils import async_h2d
+from sglang.srt.utils import async_h2d, use_intel_amx_backend
 from torch import nn
 
 from sglang_omni.models.qwen3_omni.components.thinker_model import (
@@ -124,6 +124,9 @@ def sample_codebook_tokens(
     sampled_rank = torch.argmax(logprobs.to(dtype=torch.float64) + gumbel, dim=-1)
     sampled_codes = sorted_indices.gather(1, sampled_rank.unsqueeze(1)).squeeze(1)
     return torch.where(top_ks <= 1, argmax_codes, sampled_codes.to(dtype=torch.long))
+
+
+AMX_LINEAR_INPUT_DTYPES = (torch.bfloat16, torch.float16)
 
 
 def bind_default_weight_loaders(module: nn.Module) -> None:
@@ -394,7 +397,16 @@ class Qwen3OmniMoeTalkerSparseMoeBlock(Qwen3OmniMoeThinkerTextSparseMoeBlock):
         hidden_states = hidden_states.view(-1, hidden_dim)
         linear_hidden_states = hidden_states
         linear_dtype = self.shared_expert_gate.weight.dtype
-        if linear_hidden_states.dtype != linear_dtype:
+        if use_intel_amx_backend(self.shared_expert_gate):
+            # The AMX packed linear dispatches on the input dtype and takes an fp32 weight as is.
+            if linear_hidden_states.dtype not in AMX_LINEAR_INPUT_DTYPES:
+                raise ValueError(
+                    "The AMX packed linear takes bf16 or fp16 activations, "
+                    f"got {linear_hidden_states.dtype}"
+                )
+            else:
+                pass
+        elif linear_hidden_states.dtype != linear_dtype:
             linear_hidden_states = linear_hidden_states.to(dtype=linear_dtype)
         else:
             pass

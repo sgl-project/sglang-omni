@@ -57,6 +57,7 @@ def test_cosyvoice3_runner_collects_speech_tokens_and_skips_eos() -> None:
 def test_cosyvoice3_runner_reads_cuda_token_ids_through_pinned_staging() -> None:
     """A pageable read of the step's ids stalls other threads' kernel launches."""
     runner = object.__new__(FunCosyVoice3ModelRunner)
+    runner.device = torch.device("cuda")
     runner.outbox = None
     runner.token_id_host_bufs = None
     runner.token_id_host_slot = 0
@@ -325,6 +326,7 @@ def test_cosyvoice3_seeded_ras_redraw_of_a_row_subset_matches_the_full_draw() ->
     probs = torch.zeros((rows, 8), device="cuda")
     probs[:, 3], probs[:, 5], probs[:, 6] = 0.9, 0.06, 0.04
     runner = object.__new__(FunCosyVoice3ModelRunner)
+    runner.device = torch.device("cuda")
     runner.token_id_host_bufs = None
     runner.token_id_host_slot = 0
     runner.token_id_events = []
