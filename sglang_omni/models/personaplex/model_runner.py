@@ -442,6 +442,7 @@ class PersonaPlexModelRunner(ModelRunner):
         for index, request in enumerate(requests):
             if request.data.talker_model_inputs.get("silences_agent", False):
                 result.next_token_ids[index] = TEXT_PAD_ID
+                self.penalize_replaced_token(request.data.req, TEXT_PAD_ID)
             else:
                 pass
         forced_BK = torch.stack(

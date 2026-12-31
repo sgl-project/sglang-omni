@@ -9,7 +9,6 @@ from queue import Queue
 import torch
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import sampling_from_probs_torch
-from sglang.srt.managers.req import Req
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -147,16 +146,6 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         each token twice.
         """
         del logits_output, requests
-
-    def penalize_redrawn_token(self, request: Req, token_id: int) -> None:
-        """Count a redrawn token in the output penalties in place of the rejected draw."""
-        if request.penalty_index is not None:
-            pending_histories = (
-                self.tp_worker.model_runner.sampling_params_pool.penalty_state_pool.pending_init
-            )
-            pending_histories[request.penalty_index] = [*request.output_ids, token_id]
-        else:
-            pass
 
     def sample_next_token_ids(
         self,
@@ -314,7 +303,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
                     next_token_ids = next_token_ids.clone()
                     next_token_ids[0] = fallback.to(dtype=next_token_ids.dtype)
                     token_id = int(fallback[0].item())
-                    self.penalize_redrawn_token(request.data.req, token_id)
+                    self.penalize_replaced_token(request.data.req, token_id)
                 else:
                     pass
                 if (
@@ -487,7 +476,7 @@ class FunCosyVoice3ModelRunner(ModelRunner):
         self.stage_token_ids(result, redrawn_ids)
         redrawn_token_ids = self.resolve_host_token_ids(result).tolist()
         for row in rows:
-            self.penalize_redrawn_token(requests[row].data.req, redrawn_token_ids[row])
+            self.penalize_replaced_token(requests[row].data.req, redrawn_token_ids[row])
         return redrawn_token_ids
 
     def append_speech_code(
