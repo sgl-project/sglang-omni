@@ -27,7 +27,11 @@ func TestRewriteShortcutElsewhereAsksDuringTheAnswer(t *testing.T) {
 			}, keys)
 			a.pump("the answer on its way", func() bool { return a.boxSent() && a.sess.CanStop() })
 			asked, target := a.sess.ID, a.box.target
+			a.box.raise = false // the window shown for the answer has taken the front already
 			startSaying(a, tr, "rewrite/0", front, "in German")
+			if !a.box.raise {
+				t.Error("the window stays behind the other app while it records")
+			}
 			if !a.boxDictationAsk || a.bgID != asked || a.detachedAnswers[asked] || !a.boxSent() || a.box.target != target {
 				t.Fatalf("the next instruction %v, in the background %q, detached %v, the card's target %+v", a.boxDictationAsk, a.bgID, a.detachedAnswers, a.box.target)
 			}
