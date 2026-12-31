@@ -81,11 +81,18 @@ jobs:
               tests/test_gateway_*.py tests/test_lifespan.py tests/test_native_client*.py
               tests/test_router_*.py tests/test_dictation_*.py
             )
+            # The check and lines suites launch Chromium, which this job does not install.
+            for executor_test in tests/test_executor_*.py; do
+              case "$executor_test" in
+                tests/test_executor_check.py|tests/test_executor_lines.py) continue ;;
+              esac
+              gateway_tests+=("$executor_test")
+            done
           fi
           python -m pytest -rs tests/test_request_ids.py tests/test_client_screen.py \
             tests/test_client_risk.py "${gateway_tests[@]}" tests/test_desktop_stop.py \
             tests/test_shipped_packages.py tests/test_turn_timeline.py \
-            tests/test_front_frames.py tests/test_speaker.py
+            tests/test_front_frames.py tests/test_speaker.py tests/test_kept_screens.py
 
   sglive-browser-guards:
     needs: [playback-test]

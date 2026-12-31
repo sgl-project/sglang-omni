@@ -67,6 +67,7 @@ def run_bar() -> None:
 
 def run_microphone() -> None:
     begin("microphone")
+    log("microphone.raw", str("--no-voice-processing" in sys.argv))
     if "microphone-fails" in MODES:
         print("ERROR no input device", file=sys.stderr, flush=True)
         return

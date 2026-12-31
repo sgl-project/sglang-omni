@@ -1015,6 +1015,38 @@ def test_browser_grid_includes_both_edges_and_ignores_distances_and_times() -> N
 
 
 @pytest.mark.parametrize(
+    "line,key,value",
+    [
+        # Free text keeps the marks of a code span, also at its end.
+        ("type Run `make test`", "text", "Run `make test`"),
+        ("type 运行 `make test`", "text", "运行 `make test`"),
+        ("type use ``a`b``", "text", "use ``a`b``"),
+        ("append and then `git push`", "text", "and then `git push`"),
+        ("done The command is `ls`", "answer", "The command is `ls`"),
+        ("question Is it `main`", "text", "Is it `main`"),
+        # A wrapped line loses as many marks at its end as opened it.
+        ("`type hello`", "text", "hello"),
+        ("```type hello```", "text", "hello"),
+        ("`type Run `make test``", "text", "Run `make test`"),
+        ("```type Run `make test````", "text", "Run `make test`"),
+        ("`click 3 4 Save`", "element", "Save"),
+        # A closing fence glued to the line is no part of it.
+        ("type hello```", "text", "hello"),
+        ("done All set.```", "answer", "All set."),
+        ("done```", "answer", ""),
+        ("click 3 4 Save```", "element", "Save"),
+        ("scroll 500```", "action", "scroll"),
+        ("key Enter`", "action", "enter"),
+    ],
+)
+def test_marks_around_a_command_are_dropped_and_those_of_its_text_are_kept(
+    line: str, key: str, value: str
+) -> None:
+    assert executor_actions.is_command(line)
+    assert executor_actions.parse_action(line)[key] == value
+
+
+@pytest.mark.parametrize(
     "line,edge",
     [
         ("click 1000 500", "right"),
@@ -1673,6 +1705,42 @@ def test_number_field_rejects_a_separator_before_enter(
     )
 
 
+@pytest.mark.parametrize(
+    "old,last,line,values",
+    [
+        ("", "", "type 1", ["1", "", ""]),
+        ("", "", "type 123", ["1", "2", "3"]),
+        ("", "box.blur()", "type 123", ["1", "2", "3"]),
+        ("9", "", "type 123", None),
+    ],
+)
+def test_number_boxes_of_a_code_move_the_focus_on(
+    monkeypatch: pytest.MonkeyPatch,
+    old: str,
+    last: str,
+    line: str,
+    values: list[str] | None,
+) -> None:
+    """A code that went in was reported as failed, as each box passed the focus on. An old digit in a box still fails."""
+    content = f"""<form><input type=number><input type=number><input type=number value={old}></form>
+    <script>
+    const boxes = [...document.querySelectorAll('input')];
+    boxes.forEach((box, i) => box.oninput = () => {{ boxes[i + 1] ? boxes[i + 1].focus() : {last or 0}; }});
+    boxes[0].focus();
+    </script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, texts: list[str]
+    ) -> None:
+        if values:
+            assert await page.evaluate("boxes.map(box => box.value)") == values
+            assert "FAILED:" not in texts[1]
+        else:
+            assert "FAILED:" in texts[1]
+
+    run_script(monkeypatch, [f"{line}\n", "done"], check, content)
+
+
 @pytest.mark.parametrize("command", ["type 12.50", "append .50"])
 def test_number_field_checks_the_amount_before_enter(
     monkeypatch: pytest.MonkeyPatch, command: str
@@ -1726,7 +1794,8 @@ def test_maxlength_stops_typing_before_selection_and_the_next_key(
         assert await page.locator("input,textarea").first.input_value() == "Old"
         assert await page.evaluate("keys") == []
         assert "FAILED:" in texts[1] and "maxlength" in texts[1]
-        assert "key Tab" not in texts[1] and "Old" not in texts[1]
+        done = texts[1].partition("Actions already done")[2]
+        assert "key Tab" not in done and "Old" not in done
 
     run_script(monkeypatch, [f"{command}\nkey Tab\n", "done"], check, content)
 
@@ -1858,7 +1927,8 @@ def test_maxlength_stops_at_a_partial_entry(
         )
         assert values == expected
         assert "FAILED:" in texts[1] and progress in texts[1]
-        assert "key Tab" not in texts[1] and "Keep" not in texts[1]
+        done = texts[1].partition("Actions already done")[2]
+        assert "key Tab" not in done and "Keep" not in done
         actions = [event for event in events if event["type"] == "action"]
         assert [event["status"] for event in actions] == ["failed"]
         assert progress in actions[0]["message"]
@@ -5409,22 +5479,6 @@ def test_the_dump_shows_what_the_model_was_told_and_whether_the_screen_changed(
 
     replies = ["click 100 900 Nothing"] * 2 + ["done"]
     run_script(monkeypatch, replies, check, "<p>Still</p>")
-
-
-@pytest.mark.parametrize(
-    "line,expected_url",
-    [
-        ("goto URL https://example.org", "https://example.org"),
-        ("goto url  http://example.org/URL?q=URL", "http://example.org/URL?q=URL"),
-        ("goto https://example.org", "https://example.org"),
-        ("goto URL file:///example", "URL file:///example"),
-    ],
-)
-def test_parse_action_goto_url(line: str, expected_url: str) -> None:
-    assert executor_actions.parse_action(line) == {
-        "action": "goto",
-        "url": expected_url,
-    }
 
 
 @pytest.mark.parametrize(

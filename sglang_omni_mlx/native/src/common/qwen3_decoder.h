@@ -13,6 +13,7 @@
 
 #include "common/kv_cache.h"
 #include "common/layers.h"
+#include "common/repetition_penalty.h"
 #include "mlx/mlx.h"
 #include "nlohmann/json.hpp"
 
@@ -69,6 +70,15 @@ struct PrefilledSequence {
   mlx::core::array first_token;
 };
 
+// A prompt's pass with guesses of its first output tokens.
+struct GuessedPrefill {
+  int accepted_guess_count = 0;
+  // Whether commit stopped on an accepted guess.
+  bool finished = false;
+  // The greedy token after the prompt and the accepted guesses, a scalar.
+  mlx::core::array next_token;
+};
+
 class Qwen3Decoder {
 public:
   // Weights under prefix (layers, norm, embed_tokens), or at the top level
@@ -113,12 +123,27 @@ public:
   mlx::core::array LastLogits(const mlx::core::array &hidden_states) const;
   // Logits of every position of the hidden states, [length, vocab].
   mlx::core::array Logits(const mlx::core::array &hidden_states) const;
+  // Runs the prompt and guessed_ids, tokens likely to follow it, in one pass
+  // and commits the guesses that greedy decoding under repetition_penalty
+  // agrees with. The caches then end, and the penalty covers the output, after
+  // the last accepted guess.
+  GuessedPrefill
+  PrefillWithGuesses(const mlx::core::array &embeddings,
+                     const std::vector<int> &guessed_ids,
+                     std::vector<omni_common::KVCache> &caches,
+                     RepetitionPenalty &repetition_penalty,
+                     const std::function<bool(int)> &commit,
+                     const std::vector<int> &capture_layers = {},
+                     std::vector<mlx::core::array> *captured = nullptr,
+                     const std::atomic<bool> *cancel = nullptr) const;
   // Continues the queued next token; leaves its successor queued when commit
   // stops. Probes capture hidden states to resume the draft without prefill.
+  // repetition_penalty covers the output before the queued token, and on return
+  // every committed token.
   void DecodePlain(
       mlx::core::array &next_token, std::vector<omni_common::KVCache> &caches,
-      float repetition_penalty, const std::function<bool(int)> &commit,
-      const std::atomic<bool> &cancel,
+      RepetitionPenalty &repetition_penalty,
+      const std::function<bool(int)> &commit, const std::atomic<bool> &cancel,
       const std::vector<int> &capture_layers = {},
       std::vector<std::vector<mlx::core::array>> *captured = nullptr) const;
   std::vector<omni_common::KVCache> NewCaches() const;

@@ -43,19 +43,6 @@ def test_defaults_leave_the_front_off_and_vision_on_the_executor() -> None:
     assert config.from_command_line(["--vision-model", "v"]).vision_model == "v"
 
 
-def test_minicpm_chat_routes_and_reads_the_screen() -> None:
-    loaded = config.from_command_line(["--config", str(ROOT / "minicpm-o-5_5.yaml")])
-    assert loaded.executor_model == loaded.vision_model == "MiniCPM-o-5_5"
-    assert (
-        loaded.executor_base_url
-        == loaded.vision_base_url
-        == "http://127.0.0.1:28904/v1"
-    )
-    assert loaded.asr_model == "Qwen/Qwen3-ASR-1.7B"
-    assert loaded.executor_reasoning == "none"
-    assert loaded.executor_check
-
-
 def test_client_screen_needs_action_lines(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         config.from_command_line(["--client-screen", "--executor-style", "tools"])
@@ -481,3 +468,56 @@ def test_malformed_yaml_reports_location_without_source_values(
     error = capsys.readouterr().err
     assert "--config: invalid YAML at line 2, column " in error
     assert "hunter2" not in error
+
+
+def test_decision_options_resolve_at_session_start() -> None:
+    script = """
+import json, sys
+from gateway import config
+config.settings = config.from_command_line(sys.argv[1:])
+from gateway.session import options as o
+print(json.dumps([o.DECISION_URL, o.DECISION_MODEL, o.DECISION_REASONING,
+                  o.DECISION_REQUEST_OPTIONS.key_variable if o.DECISION_REQUEST_OPTIONS else None]))
+"""
+    import json
+
+    def resolve(*args: str) -> list:
+        return json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script,
+                    "--executor-base-url",
+                    "http://router/v1",
+                    "--executor-model",
+                    "router",
+                    "--executor-reasoning",
+                    "high",
+                    *args,
+                ],
+                cwd=ROOT,
+            )
+        )
+
+    assert resolve() == ["http://router/v1", "router", "high", None]
+    assert resolve("--decision-model", "other") == [
+        "http://router/v1",
+        "other",
+        None,
+        "EXECUTOR_API_KEY",
+    ]
+    assert resolve("--decision-base-url", "http://decision/v1/") == [
+        "http://decision/v1",
+        "router",
+        None,
+        "DECISION_API_KEY",
+    ]
+    assert resolve(
+        "--decision-base-url",
+        "http://decision/v1",
+        "--decision-model",
+        "other",
+        "--decision-reasoning",
+        "low",
+    ) == ["http://decision/v1", "other", "low", "DECISION_API_KEY"]

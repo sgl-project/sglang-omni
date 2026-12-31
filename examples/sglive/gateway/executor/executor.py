@@ -24,6 +24,9 @@ from gateway.executor.actions import (
     AIMED,
     ENDS_STEP,
     SENDS,
+    ActionText,
+    after_thinking,
+    is_command,
     one_word,
     presses_focused,
     same_action,
@@ -66,13 +69,18 @@ from gateway.executor.options import (
     DESKTOP,
     DUMP_DIR,
     MACOS,
-    NOTES,
     STYLE,
     VIEWPORT,
     dump,
 )
 from gateway.executor.prefill import FramePrefill
-from gateway.executor.prompts import CHECK_DONE, NO_LIST_NOTE, NOTE_PLACE
+from gateway.executor.prompts import (
+    CHECK_DONE,
+    NO_LIST_NOTE,
+    NOTE_PLACE,
+    OUT_OF_STEPS,
+    UNSEEN_DONE,
+)
 from gateway.executor.requests import DIRECT_LOOPBACK, data_url, line_body
 from gateway.executor.screen import (
     SCROLL_WAIT_S,
@@ -124,6 +132,8 @@ def settle_seconds(action: dict) -> float:
 SKIPS_IN_A_ROW = 3
 # How often one request is compared with the screen; the done after the last check counts as it is.
 MAX_CHECKS = 2
+PARTIAL_RESULT_TIMEOUT_S = 30
+PARTIAL_RESULT_SHOT_TIMEOUT_S = 8
 DUMP_COUNTER = itertools.count(1)
 REVIEW_REPEAT = os.environ.get("SGLIVE_REVIEW_REPEAT") == "1"
 CLICK_SEQUENCE_HINT = os.environ.get("SGLIVE_CLICK_SEQUENCE_HINT") == "1"
@@ -313,6 +323,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     # What the steps have read from the page and the page still keeps for them.
     handles: list[JSHandle] = field(default_factory=list)
     acted_at_s: float = 0.0
+    # How many waits in this request ended without anything having happened.
+    quiet_waits: int = 0
+    # The screen of the newest step.
+    seen: ScreenSample | None = field(default=None, init=False)
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -433,6 +447,61 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             self.irreversible.append(action)
         return client_result(output)
 
+    async def partial_result(
+        self, client: httpx.AsyncClient, task: str, history: list[str]
+    ) -> str | None:
+        """What the model can tell once the steps are used up; None if the user ended the task."""
+        result = ""
+        try:
+            await asyncio.sleep(browser.SETTLE_S)
+            # Note (Jiaxin Deng): Outside the timeout, because this waits while the user speaks.
+            look = await self.look_at_client() if CLIENT else None
+            if CLIENT and look is None:
+                return None
+            async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
+                if look is None:
+                    if not DESKTOP:
+                        self.tabs.follow()
+                    else:
+                        pass
+                    # Note (Jiaxin Deng): the last click may still be opening its page, which must not be stopped.
+                    async with asyncio.timeout(PARTIAL_RESULT_SHOT_TIMEOUT_S):
+                        shot = await self.screenshot(may_stop_loading=False)
+                else:
+                    shot = look.image
+                self.remind_before_leaving = False
+                text = await self.step_text(task, history, controls=())
+                system = OUT_OF_STEPS
+                if self.kept_screens:
+                    # Note (Jiaxin Deng): what a step adds after this text is only how to act.
+                    text = self.asked.text
+                    system = system.replace("the screenshot;", "the screenshots;", 1)
+                else:
+                    pass
+                if self.chinese:
+                    text += "\nReply in Chinese."
+                reply = self.deltas(client, data_url(shot), text, system)
+                async with aclosing(reply) as deltas:
+                    async for delta in deltas:
+                        result += delta
+        except (
+            httpx.HTTPError,
+            anthropic.APIError,
+            PlaywrightError,
+            TimeoutError,
+            ValueError,
+        ) as error:
+            logger.warning(
+                f"No partial result at the step limit: {type(error).__name__}"
+            )
+            return ""
+        result = after_thinking(ActionText().feed(result)).strip()
+        has_command = any(is_command(line) for line in result.splitlines())
+        if self.has_refused or self.cut_off or has_command:
+            return ""
+        else:
+            return result
+
     async def run(self, task: str) -> str | Ignored | None:
         """Runs until done, the step cap, or cancellation. The caller cancels this coroutine to interrupt."""
         deferred_progress: list[str] = []
@@ -472,12 +541,13 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         # A run that was cancelled between two looks leaves these.
         self.bad_replies, self.retry_note, self.has_more_room = 0, "", False
         self.retry_rows = ()
+        self.seen_lines = {}
         history: list[str] = []
         screen_action_history_indices: list[int] = []
         failures_since_change = 0
         # Actions after which the control list changed.
         relisted: set[int | None] = set()
-        idle_waits = 0
+        idle_waits = self.quiet_waits = 0
         give_up_retries = 0
         idle_scrolls_since: float | None = None
         communication_history_count = 0
@@ -517,6 +587,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         async with (
             client_context as client,
             self.drawing(),
+            self.conversation(client),
             self.prefilling(client),
             self.reading(),
             AsyncExitStack() as frame_scope,
@@ -975,6 +1046,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if fence != last_fence:
                     repetitions = 0
                 last_fence = fence
+                page_lines = await self.read_page_lines()
+                change = page_change(self.page_lines, page_lines)
+                self.keep_seen(self.page_lines, page_lines)
+                self.page_lines = page_lines
                 note = await self.screen_note(
                     sample,
                     previous_shot,
@@ -987,6 +1062,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         observed_wait_index is not None
                         and observed_wait_index == last_screen_history_index
                     ),
+                    has_changed=bool(change)
+                    or (last_context is not None and last_context[0] is not self.page),
                 )
                 # Before the first action, a dialog is from before this request and not about it.
                 asked = "" if DESKTOP else self.tabs.dialog_note()
@@ -994,9 +1071,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     note = "   ".join(filter(None, (note, asked)))
                 else:
                     pass
-                page_lines = await self.read_page_lines()
-                change = page_change(self.page_lines, page_lines)
-                self.page_lines = page_lines
                 feedback = "   ".join(filter(None, (note, change)))
                 # An observed wait may suppress its user-facing note, but an
                 # unchanged screen still counts toward a repeated click/wait round.
@@ -1179,7 +1253,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 else:
                     pass
                 last_context = context
-                previous_shot = sample
+                previous_shot = self.seen = sample
                 repeated_failure = (
                     failures_since_change >= 3
                     and len(recent_screen_actions) == 3
@@ -1243,7 +1317,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     )
                     return None
                 # Read with the screenshot: a click earlier in the reply may have replaced the page the note is about.
-                if NOTES:
+                if self.takes_notes:
                     left_page, left_label = noted_page, label
                     if CLIENT:
                         title = look.title or self.page.url
@@ -1307,6 +1381,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 if self.first_prefill and step != 0:
                     self.first_prefill.close()
                     self.first_prefill = None
+                self.claimed_list = None
                 prefilled = (
                     await self.screen.claim((await self.screen.bodies(shot, task))[1])
                     if step == 0 and self.screen
@@ -1325,6 +1400,9 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     )
                 )
+                if prefilled and not (step == 0 and self.screen):
+                    # The page can change while the draft is awaited, and another list would discard it.
+                    self.claimed_list = self.last_list
                 if self.first_prefill and not prefilled:
                     self.first_prefill.close()
                     self.first_prefill = None
@@ -1739,7 +1817,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             continue
                         # A goto or an open that starts the request leaves nothing worth a note.
                         if (
-                            NOTES
+                            self.takes_notes
                             and (
                                 (
                                     action["action"] == "tab"
@@ -1856,12 +1934,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         ):
                             # Note (Jiaxin Deng): a done right after this turn's actions guesses at an unseen screen, so it looks
                             # again first; without this history line the model restarted the request.
-                            history.append(
-                                CHECK_DONE
-                                if can_check
-                                else "done   NOT CONFIRMED YET: go through every part of the request. If one is not done yet, "
-                                "do it now. If this screenshot shows them all done, write done again"
-                            )
+                            history.append(CHECK_DONE if can_check else UNSEEN_DONE)
                             checked_done = len(history) - 1 if can_check else None
                             noted_rows = []
                             checks += can_check
@@ -2218,12 +2291,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 }
                             )
                             break
+                        skip_reasons: list[str] = []
                         moved = False
                         if MACOS and aimed and not pressed and not recheck:
                             # Note (Jiaxin Deng): compared with the shot that the model saw, as a later one already shows what
                             # this reply changed.
                             place = self.listed_place(action, fence)
                             moved, recheck = place is False, place is None
+                            if moved:
+                                skip_reasons.append("control_changed")
+                            else:
+                                pass
                         else:
                             pass
                         repeated_click = (
@@ -2237,9 +2315,17 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             one_word(action.get("element") or "")
                         )
                         while True:
+                            if (
+                                not moved
+                                and aimed
+                                and self.browser_zoom != planned_zoom
+                            ):
+                                skip_reasons.append("zoom_changed")
+                                moved = True
+                            else:
+                                pass
                             moved = (
                                 moved
-                                or (aimed and self.browser_zoom != planned_zoom)
                                 or recheck
                                 and await self.moved_on(
                                     shot,
@@ -2263,6 +2349,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                         is not VisualChange.STRONG
                                     ),
                                     dispatch_screenshots=dispatch_screenshots,
+                                    skip_reasons=skip_reasons,
                                 )
                             )
                             before_send = shot
@@ -2356,6 +2443,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     "action": action,
                                     "status": "skipped",
                                     "message": history[-1],
+                                    **(
+                                        {"skip_reasons": skip_reasons}
+                                        if skip_reasons
+                                        else {}
+                                    ),
                                 }
                             )
                             break
@@ -2696,6 +2788,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             self.used_draft,
                         )
                         self.metrics.append(metric)
+                        if action["action"] != "wait":
+                            self.quiet_waits = 0
+                        else:
+                            pass
                         await self.emit(
                             {
                                 "type": "action",
@@ -2986,6 +3082,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             ),
                         }
                     )
+                elif self.kept_screens:
+                    self.keep_turn(sample, calls)
                 if CLICK_SEQUENCE_HINT and len(results) > communication_results:
                     count = len(results) - communication_results
                     if (
@@ -3009,12 +3107,19 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                     and terminal_result_count == len(results)
                     and not unfinished
                 )
+            await self.may_act.wait()
+            partial = ""
+            if STYLE == "line" and not self.stopped.is_set():
+                partial = await self.partial_result(client, task, history)
+            if self.stopped.is_set() or partial is None:
+                return None
         await self.emit(
             {
                 "type": "done",
                 "status": "stuck",
                 "reason": "action_limit",
                 "answer": "The action limit was reached before the task was completed.",
+                "partial_result": partial,
             }
         )
         return None

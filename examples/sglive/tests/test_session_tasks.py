@@ -140,9 +140,11 @@ def script_models(
 ) -> None:
     """The executor's model answers with reply(prompt, step); the router looks at the screen unless routes says otherwise."""
 
-    async def deltas(self, client, image: str, text: str) -> AsyncIterator[str]:
-        self.turns = getattr(self, "turns", 0) + 1
-        yield await reply(text, self.turns)
+    async def deltas(
+        self, client, image: str, text: str, system: str = ""
+    ) -> AsyncIterator[str]:
+        self.scripted_steps = getattr(self, "scripted_steps", 0) + 1
+        yield await reply(text, self.scripted_steps)
 
     async def route_request(http, url, model, text, *context, **options) -> dict:
         return {"action": (routes or {}).get(text, "look")}
@@ -2992,6 +2994,67 @@ def route_browser_typing(monkeypatch: pytest.MonkeyPatch, text: str) -> None:
         "route_request",
         AsyncMock(return_value={"action": "type_text", "text": text}),
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "initial", "text", "expected", "status"),
+    [
+        ("date", "", "2026-03-05", "2026-03-05", "succeeded"),
+        ("date", "2026-01-01", "2026-02-30", "2026-01-01", "failed"),
+        ("datetime-local", "", "2026-03-05T14:30", "2026-03-05T14:30", "succeeded"),
+    ],
+)
+def test_routed_typing_sets_a_date_in_a_focused_frame(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    initial: str,
+    text: str,
+    expected: str,
+    status: str,
+) -> None:
+    """Typing a date at the cursor reported success with year 60305, even overwriting an existing date on invalid input."""
+    route_browser_typing(monkeypatch, text)
+
+    async def run() -> None:
+        content = (
+            f"""<iframe srcdoc="<input type={kind} value='{initial}'>"></iframe>"""
+        )
+        async with session(content) as (gateway, client, page):
+            field = page.frame_locator("iframe").locator("input")
+            await field.focus()
+            await ask(gateway, f"Type {text}")
+            assert await field.input_value() == expected
+            assert client.of("action")[-1]["status"] == status
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
+
+
+def test_routed_typing_sets_a_date_only_while_the_field_keeps_focus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Filling a date must not refocus the previous field if the target changes during the format check."""
+    route_browser_typing(monkeypatch, "2026-03-05")
+
+    async def run() -> None:
+        content = """<input id=first type=date><input id=second type=date>
+        <script>
+        const format = Intl.DateTimeFormat.prototype.formatToParts
+        Intl.DateTimeFormat.prototype.formatToParts = function(date) {
+            second.focus()
+            return format.call(this, date)
+        }
+        </script>"""
+        async with session(content) as (gateway, client, page):
+            await page.focus("#first")
+            await ask(gateway, "Type 2026-03-05")
+            assert await page.evaluate("document.activeElement.id") == "second"
+            assert client.of("action")[-1]["status"] == "failed"
+            assert await page.input_value("#first") == ""
+            assert await page.input_value("#second") == ""
+            assert not gateway.executor.handles
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

@@ -2483,6 +2483,24 @@ def test_only_formatting_storage_asks_first(name: str, is_risky: bool) -> None:
 
 
 @pytest.mark.parametrize(
+    "name,is_risky",
+    [
+        ("Close window", False),
+        ("退出应用", False),
+        ("退出應用", False),
+        ("結束應用", False),
+        ("Close account", True),
+        ("Shut down", True),
+        ("关机", True),
+        ("Uninstall", True),
+    ],
+)
+def test_closing_a_window_or_an_app_does_not_ask(name: str, is_risky: bool) -> None:
+    """The close button asked for confirmation, although Command+W and Command+Q did not."""
+    assert risky_control(name) == is_risky
+
+
+@pytest.mark.parametrize(
     "name",
     [
         "Payment history",

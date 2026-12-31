@@ -157,7 +157,6 @@ LINE_COMMANDS = (
 COPIED_NAME = re.compile(
     r"^((?:click|double|drag|hold)(?:[\s,]+-?\d+)+)\s+NAME(?=\s|$)"
 )
-GOTO_URL_PREFIX = re.compile(r"^URL\s+(?=https?://)", re.IGNORECASE)
 # The model sometimes copies the placeholder DY in front of the scroll offset ("scroll DY -1000" or "scroll dy=500").
 SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 # "1,000" may be one number with a thousands comma, so a drag never reads it as two.
@@ -202,9 +201,34 @@ ASK_IN_TEXT = re.compile(
 )
 
 
+# The commands that end in free text, which is kept as it is written.
+FREE_TEXT = ("type", "append", "question", "done", "cannot", "progress", "note")
+
+
+def unwrapped(line: str) -> str:
+    """A reply line without the code marks around its command."""
+    cleaned = line.strip()
+    opened = len(cleaned) - len(cleaned.lstrip("`"))
+    cleaned = cleaned[opened:].lstrip()
+    closing = len(cleaned) - len(cleaned.rstrip("`"))
+    words = cleaned.split(maxsplit=1)
+    if len(words) < 2 or words[0] not in FREE_TEXT or not words[1].strip(" `"):
+        # No other command ends in a mark, so there it is a closing fence glued to the line.
+        pass
+    elif opened:
+        # A wrapped line closes with as many marks as opened it. Any other mark is the text.
+        closing = min(closing, opened)
+    elif closing >= 3:
+        # A fence that closes the reply, glued to the text.
+        closing = 3
+    else:
+        closing = 0
+    return cleaned[: len(cleaned) - closing].rstrip()
+
+
 def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, rest = cleaned.partition(" ")
     if not rest and kind.endswith((".", "。")):
         kind = kind[:-1]
@@ -251,7 +275,7 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, payload = cleaned.partition(" ")
     if kind == "ask":
         action = parse_action(payload)
@@ -425,12 +449,11 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"Missing text for {kind}")
         else:
             return {"action": kind, "text": rest}
-    elif kind == "goto":
-        return {"action": kind, "url": GOTO_URL_PREFIX.sub("", rest)}
-    elif kind in ("type", "append", "done"):
+    elif kind in ("goto", "type", "append", "done"):
         return {
             "action": kind,
             {
+                "goto": "url",
                 "type": "text",
                 "append": "text",
                 "done": "answer",
@@ -657,8 +680,10 @@ def risky_control(name: str, *, content: bool = False) -> bool:
                 re.I,
             )
         )
+    # note (Songyi Li): Closing a window or an app needs no question, as with Command+W. The app itself asks about unsaved work.
     if RISKY.fullmatch(name) and not re.fullmatch(
-        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論"
+        r"|close window|退出应用|退出應用|結束應用",
         name,
         re.I,
     ):
