@@ -1374,7 +1374,7 @@ class Speech:
                 else:
                     self.open_screen()
                     self.hearing.listen_mode = "ahead" if self.listen_ahead else "none"
-                if MACOS and not continued:
+                if MACOS and not continued and self.listen_prefill_requested():
                     part = self.hearing
                     part.listen_started_at = part.begun
                     stream = (
