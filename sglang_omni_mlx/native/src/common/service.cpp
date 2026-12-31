@@ -11,6 +11,7 @@
 #endif
 
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -145,7 +146,14 @@ Arguments ParseArguments(int argc, char **argv,
     } else if (flag == "--host") {
       arguments.host = value();
     } else if (flag == "--port") {
-      arguments.port = std::stoi(value());
+      const std::string text = value();
+      const auto [end, error] = std::from_chars(
+          text.data(), text.data() + text.size(), arguments.port);
+      if (error != std::errc() || end != text.data() + text.size() ||
+          arguments.port < 0 || arguments.port > 65535) {
+        throw std::invalid_argument("--port must be 0 to 65535");
+      } else {
+      }
     } else if (flag == "--supervised") {
       arguments.supervised = true;
     } else if (flag == "--full-precision") {

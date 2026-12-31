@@ -178,6 +178,10 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("firered_tts3_server", ("--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),
         ("firered_tts3_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
         ("firered_tts3_server", ("--allowed-local-media-path", "does-not-exist"), "--allowed-local-media-path must be a directory"),
+        *[
+            ("whisper_server", ("--port", port), "--port must be 0 to 65535")
+            for port in ("abc", "", "18555abc", "65536", "-1", "99999999999")
+        ],
     ],
 )  # fmt: skip
 def test_invalid_server_flags_exit_before_the_load(
