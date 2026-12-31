@@ -1,6 +1,12 @@
 {
   "changed": [
     {
+      "page": "cookbook/companies/openmoss.html",
+      "title": "OpenMOSS",
+      "added": 1,
+      "removed": 0
+    },
+    {
       "page": "cookbook/ming3_audio.html",
       "title": "Ming-3.0-audio-flash",
       "added": 1,
@@ -17,8 +23,16 @@
       "title": "Sophon-Realtime v2",
       "added": 9,
       "removed": 6
+    },
+    {
+      "page": "get_started/installation.html",
+      "title": "Installation \u2014 CUDA",
+      "added": 1,
+      "removed": 0
     }
   ],
-  "added": [],
+  "added": [
+    "cookbook/moss_speech.html"
+  ],
   "removed": []
 }
