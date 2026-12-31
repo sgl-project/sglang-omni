@@ -598,7 +598,7 @@ def is_dictating(log: list[str]) -> bool:
         len(log) > 1
         and (log[-1] == enter or log[-1].startswith(enter + " "))
         # Any other Enter may have sent the words.
-        and NEW_LINE.search(log[-2])
+        and NEW_LINE.search(in_simplified(log[-2]))
     ):
         log = log[:-2]
     return (
@@ -1390,12 +1390,15 @@ async def route_request(
             skip = skip.rstrip(ASCII_WORD_CHARS)
         # Note (Jiaxin Deng): the model marked "D.M.V" and other content as instruction words; only a real
         # instruction phrase may be dropped.
-        instruction = INSTRUCTION_WORDS.search(text) if skip else None
+        # The words are matched in the copy, whose places are those of the transcript, and the text is cut from the
+        # transcript: "輸入明天見" was typed whole, although its skip was right.
+        copy = in_simplified(text)
+        instruction = INSTRUCTION_WORDS.search(copy) if skip else None
         skip_instruction = (
             instruction is not None
             and instruction.end() <= len(skip)
-            and text[: len(skip)].casefold() == skip.casefold()
-            and not INPUT_FIELD_OR_METHOD.match(text)
+            and copy[: len(skip)].casefold() == in_simplified(skip).casefold()
+            and not INPUT_FIELD_OR_METHOD.match(copy)
         )
         rest = (text[len(skip) :] if skip_instruction else text).lstrip(" ，,。:：")
         # The model sometimes marks the whole sentence as instruction words; a dictation is never empty.

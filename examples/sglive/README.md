@@ -144,7 +144,7 @@ For an independent ABBA comparison, start a fresh dedicated model server on the 
 [Sophon-Realtime v2](https://github.com/adventists-ai/sophon-realtime) is a full-duplex speech model that thinks while it speaks. It plugs in through `--front-hooks` (`gateway/sophon.py`); point `--front-ws` at its `/v1/realtime` endpoint and pick `SOPHON_MODE` (Sophon's own options are environment variables):
 
 * `front`: the ASR, router and executor stay as they are; Sophon is the voice and is told what the executor did (in its instructions, never spoken), so what it says matches what was done.
-* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request. An approval given in a pause counts only if the user says nothing more before the utterance ends ("confirm … no, wait" does not submit), and a stop drops what the voice was saying.
+* `brain`: no ASR and no router. Sophon hears the user and decides with three tools: `computer_task(instruction)` (a new call replaces the running task), `stop_task()` and `answer_confirmation(approve)`. Words spoken during a task pause the executor until Sophon decides (`SOPHON_DECIDE_S`, 4 s). The confirmation question and the outcome are spoken verbatim (`sglang.say`), in the language of the request. An approval given in a pause counts only if the user says nothing more before the utterance ends ("confirm … no, wait" does not submit), and a stop by the button drops what the voice was saying. After its own `stop_task` Sophon's reply is not cancelled, so a later call of the same round ("wait, do X instead") is never lost; the stop is confirmed by what Sophon says in that reply, or, if it says nothing within `SOPHON_STOP_FOLLOW_S` (0.5 s) and neither calls again nor hears the user, by "OK, I've stopped."
 
 ```bash
 SOPHON_MODE=brain python -m gateway --port 8900 \
@@ -156,6 +156,27 @@ SOPHON_MODE=brain python -m gateway --port 8900 \
 * When a task ends, `SOPHON_ANNOUNCE` decides what is said: `smart` (default) says the executor's answer when at least `SOPHON_REPEAT_THRESHOLD` (0.5) of its words are new, not in the request or what Sophon already said, and otherwise "Done."; `quiet` says nothing for such a repeat; `all` always says the answer. Unfinished, refused and failed tasks are always announced.
 * The voice reaches the page at most `SOPHON_AUDIO_LEAD_S` (0.3 s) ahead of playback, so little is left to hear when the user talks over it.
 * Tests without model services: `python -m pytest tests/test_sophon.py`.
+
+## MiniCPM-o 5.5 as the voice and the brain
+
+[MiniCPM-o 5.5](https://huggingface.co/openbmb/MiniCPM-o-5_5) can do all of SGLive's work: it hears the user and speaks in one full-duplex call, and does the steps on the screen. There is no ASR and no router (`gateway/minicpm55.py`, built on Sophon's `brain` mode). This is an experiment and can miss requests: in tests with recorded speech, 13 of 64 were ignored, so say it again when nothing happens.
+
+Start its full-duplex server and its chat server from the repository root, with the model path set in both files, then the gateway from this folder:
+
+```bash
+sgl-omni serve --config examples/configs/minicpm_o5_5_duplex_fc.yaml --enable-realtime --port 28950
+sgl-omni serve --config examples/configs/minicpm_o5_5_chat.yaml --port 28951
+python -m gateway --port 8900 --front-frames-on-change \
+  --front-hooks gateway.minicpm55:MiniCPMFront --front-ws ws://<duplex-host>:28950/v1/realtime \
+  --executor-base-url http://<chat-host>:28951/v1 --executor-model <name in /v1/models> --vision-reasoning low
+```
+
+* The model hears the user and decides with three tools: `computer(request)`, `answer(words)` and `stop(words)`. A call stays open until its task ends or asks something, and its result tells the model what to say.
+* The served model name must contain `minicpm-o-5.5` or a similar spelling, because the settings for this model are looked up by name (`gateway/model_profiles.py`). `--vision-reasoning low` turns its thinking on, limited to 400 tokens a step.
+* What the microphone hears is also sent to the chat server, which says whether the words were for SGLive, so that most talk to other people in the room starts no task. Everything said within 3 s of each other is judged as one talk, so pause for a moment between a talk to somebody and a request.
+* A payment or a permanent deletion waits for a yes that was meant for SGLive. A yes to somebody else, for example on the phone, does not count, and while SGLive waits, what is said within 20 s of each other is judged as one talk. When it is not clear whom the yes was for, SGLive asks again.
+* Use headphones, so that it does not hear itself.
+* Tests without model services: `python -m pytest tests/test_minicpm55.py`.
 
 ## Tick executor
 

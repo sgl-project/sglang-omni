@@ -37,7 +37,6 @@ from gateway.executor.options import (
     DESKTOP,
     NOTES,
     STYLE,
-    VIEWPORT,
     dump,
 )
 from gateway.executor.page_scripts import (
@@ -1309,13 +1308,6 @@ class ModelCalls:
             MOUSE_HOLD_HELP if holds else "",
             offered,
         )
-
-    def shown_point(self, x: float, y: float) -> str:
-        """A place on the page in the model's coordinates."""
-        if self.pixel_coordinates:
-            return f"{round(x)} {round(y)}"
-        else:
-            return f"{round(x * 1000 / VIEWPORT['width'])} {round(y * 1000 / VIEWPORT['height'])}"
 
     def text_elsewhere(self, unseen: Sequence[list[str]]) -> list[str]:
         """The text of the page above, below and in closed parts, and that of earlier views."""

@@ -201,9 +201,34 @@ ASK_IN_TEXT = re.compile(
 )
 
 
+# The commands that end in free text, which is kept as it is written.
+FREE_TEXT = ("type", "append", "question", "done", "cannot", "progress", "note")
+
+
+def unwrapped(line: str) -> str:
+    """A reply line without the code marks around its command."""
+    cleaned = line.strip()
+    opened = len(cleaned) - len(cleaned.lstrip("`"))
+    cleaned = cleaned[opened:].lstrip()
+    closing = len(cleaned) - len(cleaned.rstrip("`"))
+    words = cleaned.split(maxsplit=1)
+    if len(words) < 2 or words[0] not in FREE_TEXT or not words[1].strip(" `"):
+        # No other command ends in a mark, so there it is a closing fence glued to the line.
+        pass
+    elif opened:
+        # A wrapped line closes with as many marks as opened it. Any other mark is the text.
+        closing = min(closing, opened)
+    elif closing >= 3:
+        # A fence that closes the reply, glued to the text.
+        closing = 3
+    else:
+        closing = 0
+    return cleaned[: len(cleaned) - closing].rstrip()
+
+
 def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, rest = cleaned.partition(" ")
     if not rest and kind.endswith((".", "。")):
         kind = kind[:-1]
@@ -250,7 +275,7 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, payload = cleaned.partition(" ")
     if kind == "ask":
         action = parse_action(payload)

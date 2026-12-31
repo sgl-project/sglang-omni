@@ -15,6 +15,8 @@ from sglang_omni.config import (
     PipelineConfig,
     StageConfig,
 )
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import compute_thread_defaults
 
 PACKAGE = "sglang_omni.models.nemotron_transcribe"
 ARCHITECTURE = "Nemotron3_5TranscribeForConditionalGeneration"
@@ -67,6 +69,12 @@ class NemotronTranscribePipelineConfig(PipelineConfig):
     @classmethod
     def generation_sglang_role_to_stage(cls) -> dict[str, str]:
         return {"generation": "asr"}
+
+    def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
+        return {
+            **compute_thread_defaults(stage_name, ("asr",), current_platform),
+            **super().resolved_stage_env_defaults(stage_name),
+        }
 
     model_path: str
     entry_stage: str = "asr"

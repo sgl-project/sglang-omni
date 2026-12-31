@@ -1731,6 +1731,38 @@ def test_zoomed_profile_selects_at_the_dropdown_in_the_scrolled_screenshot(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("zoom", [1, 1.25, 1.5, 2])
+@pytest.mark.parametrize("model_name", ["local", "deepseek-flash"])
+def test_zoomed_profile_lists_a_control_where_a_click_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, zoom: float, model_name: str
+) -> None:
+    """The list of the page used CSS coordinates even when the model saw a zoomed screenshot."""
+
+    async def run() -> None:
+        async with profile_page(monkeypatch, tmp_path) as (page, setting):
+            await setting.select_option(value=str(zoom), timeout=5000)
+            await page.wait_for_function(
+                "z => devicePixelRatio === z", arg=zoom, timeout=5000
+            )
+            await page.set_content(
+                """<body style="margin:0"><button onclick="window.hit='save'"
+                style="position:absolute;left:428px;top:196px;width:120px;height:40px">Save</button>
+                <button onclick="window.hit='delete'"
+                style="position:absolute;left:240px;top:120px;width:120px;height:40px">Delete all</button>"""
+            )
+            runner = runner_for(page)
+            runner.model = model_name
+            with Image.open(io.BytesIO(await runner.screenshot())) as image:
+                assert image.size == (1280, 800)
+                width, height = runner.coordinate_range
+                point = f"{round(488 * zoom * width / image.width)} {round(216 * zoom * height / image.height)}"
+            assert f'{point} button "Save"\n' in await runner.page_controls()
+            await runner.execute(runner.read_action(f"click {point} Save"))
+            assert await page.evaluate("window.hit") == "save"
+
+    asyncio.run(run())
+
+
 def test_the_screenshot_after_a_scroll_shows_the_page_there():
     async def run():
         rows = "".join(
