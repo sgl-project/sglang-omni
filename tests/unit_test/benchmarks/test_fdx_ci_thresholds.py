@@ -68,6 +68,12 @@ def test_a_model_that_stops_only_for_interruptions_passes() -> None:
             "nobody talking",
             id="stops-on-its-own",
         ),
+        pytest.param(
+            "no_u2",
+            dict(exposed=False),
+            "nobody talking",
+            id="unexposed-controls",
+        ),
     ],
 )
 def test_a_regression_of_one_version_fails(

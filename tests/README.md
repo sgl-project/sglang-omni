@@ -389,7 +389,7 @@ Relevant model CI ownership:
   [`calibrate-h100-ci` skill](https://github.com/zhaochenyang20/sglang-omni-calibration/tree/main/skills/calibrate-h100-ci).
 - `test_fdx_ci.py`: closed-loop interjections on MiniCPM-o 4.5 with six contrast
   sets of recorded speech. Gates finished sessions, the trigger, stops after an
-  interruption and stops with nobody talking.
+  interruption and replies that go on with nobody talking.
 - `test_asr_ci_seedtts.py`: SeedTTS ASR correctness + speed via SGLang Omni
   router (`/v1/audio/transcriptions`) for the model preset selected through
   `ASR_CI_MODEL` (or `--asr-ci-model`; presets and thresholds live in

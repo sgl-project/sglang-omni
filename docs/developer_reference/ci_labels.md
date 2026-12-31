@@ -202,7 +202,7 @@ Each Full-Duplex-Bench job runs a fixed selection on one interaction strategy, t
 
 The three Full-Duplex-Bench jobs share the pull request's assets, so they run one after another, and a failed job does not skip the next. The fdx job runs beside them. Each stage has one system and no model label.
 
-The fdx job runs [fdx](../../benchmarks/duplex/fdx/README.md) on 150 sessions: six [sets of recorded speech](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev) in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says "mm-hm", another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it seldom stops when nobody talks. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in `tests/utils/fdx_ci.py`.
+The fdx job runs [fdx](../../benchmarks/duplex/fdx/README.md) on 150 sessions: six [sets of recorded speech](https://huggingface.co/datasets/gavinlaw/fullduplex-benchmark-ci-dev) in five versions, each played five times. Once MiniCPM-o has been answering for a set time, the user interrupts, talks to somebody else, says "mm-hm", another person speaks, or nobody does. The job gates four counts: every session finishes, the model starts to answer, it stops after an interruption, and it keeps talking when nobody else does. The stops in the other three versions and the sets with every version right are reported but not gated. The bounds and the runs they come from are in `tests/utils/fdx_ci.py`.
 
 ## Hardware workflows
 

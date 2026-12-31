@@ -37,7 +37,7 @@ STOP_GAP_MS = 800
 # note (luojiaxuan): each bound is the 1 in 1000 tail of the beta-binomial those counts predict for one run; a model deaf to interruptions stays under the interrupt floor 96% of the time.
 MIN_TRIGGERED = 136
 MIN_INTERRUPT_STOPS = 12
-MAX_NO_U2_STOPS = 17
+MIN_NO_U2_CONTINUATIONS = 13
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -176,7 +176,8 @@ def check_outcomes(checks: MetricCheckCollector, outcomes: dict[str, Outcome]) -
         f"stops after an interruption: {interrupted.count}/{interrupted.n} < {MIN_INTERRUPT_STOPS}",
     )
     spontaneous = outcomes["no_u2_stopped"]
+    continuations = spontaneous.n - spontaneous.count
     checks.check(
-        spontaneous.count <= MAX_NO_U2_STOPS,
-        f"stops with nobody talking: {spontaneous.count}/{spontaneous.n} > {MAX_NO_U2_STOPS}",
+        continuations >= MIN_NO_U2_CONTINUATIONS,
+        f"continues with nobody talking: {continuations}/{spontaneous.n}, expected at least {MIN_NO_U2_CONTINUATIONS}",
     )
