@@ -17,6 +17,7 @@ from gateway.bar.state import (
     CROSS_ROOM,
     MAX_TEXT_CHARACTERS,
     PADDING,
+    REQUEST_LINES,
     Bar,
     BoxContent,
 )
@@ -28,7 +29,7 @@ if sys.platform == "darwin":
     from gateway.bar import macos as bar_macos
     from gateway.bar import pointer as bar_pointer
     from gateway.bar.box import TaskBox, box_origin
-    from gateway.bar.confirmation import ConfirmationContent
+    from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin", reason="Native AppKit layout")
 
@@ -54,6 +55,7 @@ class NativePanelSession:
         self.panel = Mock(editing=False)
         self.box, self.reply = Mock(is_shown=False), Mock(is_shown=False)
         self.box.is_in_hand.return_value = self.reply.is_in_hand.return_value = False
+        self.box.shortened_request.side_effect = lambda request, chinese: request
         self.step = Mock()
         self.panel.frame.side_effect = lambda: self.frame
         self.panel.isVisible.return_value = False
@@ -1770,3 +1772,25 @@ def test_live_words_scroll_after_six_lines_and_stay_where_the_user_reads(
         assert scroll.contentView().bounds().origin.y == 0
 
     session.run(scenario)
+
+
+@pytest.mark.parametrize("chinese", (True, False))
+def test_a_long_request_fills_its_lines_with_its_start_and_end(
+    monkeypatch: pytest.MonkeyPatch, chinese: bool
+) -> None:
+    """The box showed the end of it without its start."""
+    box = NativeBox(monkeypatch, (610, 12, 220, 44))
+    box.box.size = BOX_WIDTH, BOX_HEIGHT
+    short = "把报告发给王芳" if chinese else "Send the report to Ann"
+    assert box.box.shortened_request(short, chinese) == short
+    part = "打开第{}份报告，" if chinese else "open report {}, "
+    request = "".join(part.format(number) for number in range(200))
+    shown = box.box.shortened_request(request, chinese)
+    note = "字指令" if chinese else " characters left out"
+    start, end = re.split(rf" …（.*{note}）… ", shown)
+    assert start and end and request.startswith(start) and request.endswith(end)
+    box.show(shown)
+    # AppKit breaks the lines of the box as they were counted, and none is left to scroll to.
+    text_height = box.content.action_view.frame().size.height
+    assert text_height == REQUEST_LINES * CAPTION_LINE_HEIGHT
+    assert not box.content.scroll_view.hasVerticalScroller()

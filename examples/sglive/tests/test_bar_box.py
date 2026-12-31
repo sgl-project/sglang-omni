@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +27,7 @@ from gateway.bar.state import (
     BOX_WIDTH,
     GAP,
     LINE_CHARACTERS,
+    REQUEST_LINES,
     WIDTH,
     Bar,
     BarView,
@@ -1229,3 +1231,16 @@ def test_the_windows_capsule_shows_the_newest_six_lines() -> None:
         {"type": "speech_preview", "text": "\n".join(map(str, range(1, 10)))},
     )
     assert command_lines(view, 1.0, FONTS) == ["4", "5", "6", "7", "8", "9"]
+
+
+def test_a_long_request_shows_its_start_and_end_on_windows() -> None:
+    long_request = "".join(f"第{number}件事要做好，" for number in range(200))
+    _, view = follow({"type": "user_text", "text": long_request, "partial": False})
+    text = "".join(box_layout(view, 1.0, FONTS).lines)
+    start, note, end = re.split(r" …（省略 (\d+) 字指令）… ", text)
+    assert long_request.startswith(start) and long_request.endswith(end) and end
+    assert int(note) == pytest.approx(len(long_request) - len(start + end), abs=2)
+    assert len(box_layout(view, 1.0, FONTS).lines) == REQUEST_LINES
+    # The answer after it is not shortened.
+    answer = replace(view, assistant_text="好。" * 400)
+    assert "".join(box_layout(answer, 1.0, FONTS).lines).count("好。") == 400

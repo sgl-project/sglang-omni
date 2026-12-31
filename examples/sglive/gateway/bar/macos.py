@@ -1427,7 +1427,8 @@ def main() -> None:
                     pass
             else:
                 pass
-            content = box_content(view) if is_open else None
+            request = task_box.shortened_request(view.request, view.chinese)
+            content = box_content(replace(view, request=request)) if is_open else None
             if content is not None:
                 task_box.show(
                     content,

@@ -24,6 +24,8 @@ LINE_CHARACTERS = 120
 NOTICE_CHARACTERS = 300
 # What the user is saying scrolls from this many lines on.
 PREVIEW_LINES = 6
+# A longer request shows its start and its end.
+REQUEST_LINES = 6
 # How long the capsule says that the last words were no request, while a task has news of its own.
 REJECTED_SECONDS = 5
 # Note (Jiaxin Deng): the readers of the screen cut a name at these lengths, even inside a word.
@@ -183,6 +185,34 @@ def box_content(view: BarView) -> BoxContent | None:
         reply_start=len(text) - len(latest),
         needs=reply_hint(view) if results[1] and view.question_id is not None else "",
     )
+
+
+def shortened_request(
+    request: str, line_count: Callable[[str], int], chinese: bool
+) -> str:
+    """The start and the end of a request that is too long for its lines, with how much is left out between them."""
+    if line_count(request) <= REQUEST_LINES:
+        return request
+    else:
+        pass
+
+    def with_kept(count: int) -> str:
+        left_out = len(request) - count
+        note = (
+            f"省略 {left_out} 字指令" if chinese else f"{left_out} characters left out"
+        )
+        start = request[: count - count // 2].rstrip()
+        end = request[len(request) - count // 2 :].lstrip()
+        return f"{start} …（{note}）… {end}"
+
+    fits, too_many = 0, len(request)
+    while too_many - fits > 1:
+        middle = (fits + too_many) // 2
+        if line_count(with_kept(middle)) <= REQUEST_LINES:
+            fits = middle
+        else:
+            too_many = middle
+    return with_kept(fits)
 
 
 def without_closed(view: BarView, closed: tuple[int, int]) -> BarView:

@@ -26,6 +26,7 @@ from gateway.bar.state import (
     clear_of,
     inside_screen,
     is_at_caption,
+    shortened_request,
 )
 
 APPEARANCE = (
@@ -160,6 +161,8 @@ class TaskBox:
         self.panel.contentView().addSubview_(close_button)
         self.is_shown = False
         self.revision = -1
+        self.request = ""
+        self.request_key: tuple[str, bool, float] | None = None
         self.placed: tuple[tuple[float, float], tuple[float, float]] | None = None
         self.size: tuple[float, float] = BOX_WIDTH, BOX_HEIGHT
         self.room: tuple[float, float] = self.size
@@ -297,6 +300,20 @@ class TaskBox:
             return not is_at_caption(
                 (pointer.x, pointer.y), (*self.placed[0], *self.placed[1]), point
             )
+
+    def shortened_request(self, request: str, chinese: bool) -> str:
+        """The request as this box has room for it. The bar asks many times a second."""
+        key = request, chinese, self.size[0]
+        if key != self.request_key:
+            self.request_key = key
+            self.request = shortened_request(
+                request,
+                lambda text: self.content.line_count(text, self.size[0]),
+                chinese,
+            )
+        else:
+            pass
+        return self.request
 
     def show(
         self,

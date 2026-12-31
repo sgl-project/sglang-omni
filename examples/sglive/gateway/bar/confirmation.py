@@ -5,7 +5,14 @@ import sys
 
 import AppKit
 from gateway.bar.fonts import bar_font, bar_points
-from gateway.bar.state import HINT_GAP, LINE_HEIGHT, PADDING, TITLE_GAP, TITLE_SIZE
+from gateway.bar.state import (
+    CROSS_ROOM,
+    HINT_GAP,
+    LINE_HEIGHT,
+    PADDING,
+    TITLE_GAP,
+    TITLE_SIZE,
+)
 
 CAPTION_LINE_HEIGHT = bar_points(LINE_HEIGHT)
 GUIDANCE_HEIGHT_POINTS = bar_points(17)
@@ -81,6 +88,22 @@ class ConfirmationContent:
         return max(
             1, math.ceil(manager.usedRectForTextContainer_(container).size.height)
         )
+
+    def line_count(self, text: str, width_points: float) -> int:
+        """The lines a text takes beside the room of a button in the upper right corner."""
+        words = AppKit.NSAttributedString.alloc().initWithString_attributes_(
+            text,
+            {
+                AppKit.NSFontAttributeName: self.font,
+                AppKit.NSParagraphStyleAttributeName: self.paragraph,
+            },
+        )
+        height_points = words.boundingRectWithSize_options_context_(
+            (max(1, width_points - PADDING - CROSS_ROOM), 0),
+            AppKit.NSStringDrawingUsesLineFragmentOrigin,
+            None,
+        ).size.height
+        return round(height_points / CAPTION_LINE_HEIGHT)
 
     def layout(
         self,

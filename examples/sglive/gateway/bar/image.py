@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
 
@@ -38,6 +38,7 @@ from gateway.bar.state import (
     Phase,
     box_content,
     button_command,
+    shortened_request,
     wave_heights,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -314,6 +315,15 @@ def box_layout(
     max_height: int | None = None,
     box_size: tuple[float, float] = (WIDTH, BOX_HEIGHT),
 ) -> BoxLayout | None:
+    request_width = (box_size[0] - PADDING - CROSS_ROOM) * scale
+    view = replace(
+        view,
+        request=shortened_request(
+            view.request,
+            lambda text: len(wrapped_lines(text, fonts.body, request_width)),
+            view.chinese,
+        ),
+    )
     content = box_content(view)
     if content is None:
         return None
