@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from sglang_omni.models.glm_tts import dit
 from sglang_omni.models.glm_tts.constants import SPEECH_TOKEN_COUNT
 from sglang_omni.models.glm_tts.flow import GlmTtsFlow
-from sglang_omni.models.glm_tts.vocoder import HiFTVocoder
+from sglang_omni.modules.hift.generator import HiFTGenerator
 
 
 @pytest.fixture(scope="module")
@@ -25,7 +25,7 @@ def flow(tmp_path_factory: pytest.TempPathFactory) -> Iterator[GlmTtsFlow]:
         with patch.multiple(dit, HIDDEN_SIZE=16, HEAD_SIZE=4, TOKEN_SIZE=4):
             with torch.device("meta"):
                 estimator = dit.DiffusionTransformer()
-                vocoder = HiFTVocoder()
+                vocoder = HiFTGenerator()
             # note (Haoyang Ping): A single nonzero speaker projection makes the conditional velocity exactly SiLU(speaker[0]).
             zero = torch.tensor(0.0)
             one = torch.tensor(1.0)
@@ -61,26 +61,25 @@ def test_guidance_and_prompt_crop(
 ) -> None:
     speaker = torch.zeros(192)
     speaker[:2] = torch.tensor([3, 4])
-    with torch.random.fork_rng(devices=[]):
-        torch.random.default_generator.manual_seed(12)
-        mel = flow.predict_mel(
-            torch.tensor([SPEECH_TOKEN_COUNT - 1]),
-            torch.arange(28),
-            torch.ones(prompt_frames, 80),
-            speaker,
-        )
-        torch.random.default_generator.manual_seed(12)
-        noise = torch.randn(1, 57, 80)
+    flow.noise_generator.manual_seed(12)
+    mel = flow.predict_mel(
+        torch.tensor([SPEECH_TOKEN_COUNT - 1]),
+        torch.arange(28),
+        torch.ones(prompt_frames, 80),
+        speaker,
+    )
+    noise = torch.randn(1, 57, 80, generator=torch.Generator().manual_seed(12))
     assert mel.shape == (1, 80, output_frames)
     expected = noise[:, prompt_frames:] + 1.7 * F.silu(torch.tensor(0.6))
     torch.testing.assert_close(mel, expected.transpose(1, 2))
 
 
-def test_one_mel_frame_produces_480_samples(flow: GlmTtsFlow) -> None:
-    with torch.random.fork_rng(devices=[]):
-        waveform = flow.synthesize(
-            torch.tensor([0]), torch.arange(28), torch.ones(56, 80), torch.ones(192)
-        )
+def test_single_frame_preserves_sampler_rng(flow: GlmTtsFlow) -> None:
+    state = torch.random.get_rng_state()
+    waveform = flow.synthesize(
+        torch.tensor([0]), torch.arange(28), torch.ones(56, 80), torch.ones(192)
+    )
+    assert torch.equal(torch.random.get_rng_state(), state)
     assert waveform.shape == (480,)
     assert waveform.dtype == torch.float32
     assert torch.isfinite(waveform).all()

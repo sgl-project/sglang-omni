@@ -23,7 +23,7 @@ from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 
 from sglang_omni.models.glm_tts.constants import SPEECH_TOKEN_COUNT
 from sglang_omni.models.glm_tts.dit import MEL_BINS, SPEAKER_SIZE, DiffusionTransformer
-from sglang_omni.models.glm_tts.vocoder import HiFTVocoder
+from sglang_omni.modules.hift.generator import HiFTGenerator
 
 # note (Haoyang Ping): GLM-TTS uses these rates and a ten-step cosine Euler schedule at inference.
 TOKEN_RATE = 25
@@ -31,6 +31,7 @@ MEL_RATE = 50
 FRAMES_PER_TOKEN = MEL_RATE // TOKEN_RATE
 FLOW_STEPS = 10
 GUIDANCE = 0.7
+FLOW_NOISE_SEED = 42
 
 
 class GlmTtsFlow:
@@ -38,8 +39,13 @@ class GlmTtsFlow:
         self.device: torch.device = device
         with torch.device("meta"):
             self.estimator: DiffusionTransformer = DiffusionTransformer()
-            self.vocoder: HiFTVocoder = HiFTVocoder()
+            self.vocoder: HiFTGenerator = HiFTGenerator()
 
+        # note (Haoyang Ping): Acoustic noise must not advance the colocated Llama sampler's RNG.
+        self.noise_generator = torch.Generator(device=device).manual_seed(
+            FLOW_NOISE_SEED
+        )
+        self.vocoder.noise_generator = self.noise_generator
         checkpoint = torch.load(
             Path(model_dir) / "flow" / "flow.pt", map_location="cpu", weights_only=True
         )
@@ -107,7 +113,12 @@ class GlmTtsFlow:
             # note (Haoyang Ping): Preserve GLM-TTS's floating-point truncation. For example, 29 tokens produce 57 frames.
             frame_count = int(tokens.numel() / TOKEN_RATE * MEL_RATE)
             x = torch.randn(
-                1, frame_count, MEL_BINS, device=self.device, dtype=torch.float32
+                1,
+                frame_count,
+                MEL_BINS,
+                device=self.device,
+                dtype=torch.float32,
+                generator=self.noise_generator,
             )
 
         # note (Haoyang Ping): Both guidance branches retain speech tokens. Only the conditional branch receives the reference mel and voice.
@@ -153,4 +164,5 @@ class GlmTtsFlow:
         mel = self.predict_mel(
             speech_tokens, prompt_tokens, prompt_mel, speaker_embedding
         )
-        return self.vocoder(mel).squeeze(0)
+        waveform, _ = self.vocoder(mel)
+        return waveform.squeeze(0)
