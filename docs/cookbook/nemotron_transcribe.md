@@ -57,7 +57,7 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 The requests below work unchanged, including `prompt`, `stream=true` and the `json`, `text` and `verbose_json` response formats. The encoder and the decoder run on CPU in BF16 without graph capture. The decoder's attention uses SGLang's AMX kernels. Its Mamba2 layers and its experts run as PyTorch operations, because SGLang 1.0.0 has no CPU kernels for them.
 
-Only the BF16 checkpoint is served on CPU. The FP8 and NVFP4 checkpoints stop at launch with `Invalid quantization method on CPU`, because SGLang 1.0.0 has no CPU path for their ModelOpt formats. The server also refuses `--asr.factory.dtype float32`, `--asr.factory.tp_size` above 1 and `--asr.engine.speculative_algorithm` at startup: MTP decoding and tensor parallelism are not available on CPU.
+Only the BF16 checkpoint is served on CPU. The FP8 and NVFP4 checkpoints stop at launch with `Invalid quantization method on CPU`, because SGLang 1.0.0 has no CPU path for their ModelOpt formats. The CPU needs AMX, and the server refuses to start without it. It also refuses any `--asr.factory.dtype` other than `bfloat16`, `--asr.tp_size` above 1 and `--asr.engine.speculative_algorithm` at startup: MTP decoding and tensor parallelism are not available on CPU.
 
 The process peaks at about 121 GiB of RAM while loading and then holds 92 to 94 GiB: the weights plus a 27 GiB KV pool, which is one full 73,728-token context for each of the 64 running requests. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
 

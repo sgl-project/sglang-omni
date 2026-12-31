@@ -201,23 +201,26 @@ def test_accelerator_stages_keep_the_shared_thread_plan(
 
 
 @pytest.mark.parametrize(
-    ("tp_size", "dtype", "speculative_algorithm", "message"),
+    ("has_amx", "tp_size", "dtype", "speculative_algorithm", "message"),
     [
-        (1, "float32", None, "requires dtype=bfloat16"),
-        (1, "float", None, "requires dtype=bfloat16"),
-        (2, "bfloat16", None, "set tp_size 1, not 2"),
-        (1, "bfloat16", "NEXTN", "leave speculative_algorithm unset"),
+        (False, 1, "bfloat16", None, "requires an Intel Xeon with AMX"),
+        (True, 1, "float32", None, "requires dtype=bfloat16"),
+        (True, 1, "float16", None, "requires dtype=bfloat16"),
+        (True, 2, "bfloat16", None, "set tp_size 1, not 2"),
+        (True, 1, "bfloat16", "NEXTN", "leave speculative_algorithm unset"),
     ],
-    ids=["float32", "float", "two-ranks", "mtp-draft"],
+    ids=["no-amx", "float32", "float16", "two-ranks", "mtp-draft"],
 )
 def test_cpu_server_refuses_unsupported_settings_at_startup(
     monkeypatch: pytest.MonkeyPatch,
+    has_amx: bool,
     tp_size: int,
     dtype: str,
     speculative_algorithm: str | None,
     message: str,
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     server_args = SimpleNamespace(
         dtype=dtype, speculative_algorithm=speculative_algorithm
     )
@@ -227,22 +230,24 @@ def test_cpu_server_refuses_unsupported_settings_at_startup(
 
 
 @pytest.mark.parametrize(
-    ("platform", "tp_size", "dtype", "speculative_algorithm"),
+    ("platform", "has_amx", "tp_size", "dtype", "speculative_algorithm"),
     [
-        (CPUOmniPlatform(), 1, "bfloat16", None),
-        (CUDAOmniPlatform(), 1, "float32", "NEXTN"),
-        (XPUOmniPlatform(), 4, "bfloat16", "NEXTN"),
+        (CPUOmniPlatform(), True, 1, "bfloat16", None),
+        (CUDAOmniPlatform(), False, 1, "float32", "NEXTN"),
+        (XPUOmniPlatform(), False, 4, "bfloat16", "NEXTN"),
     ],
     ids=["cpu-default", "cuda-float32-mtp", "xpu-four-ranks-mtp"],
 )
 def test_supported_settings_reach_the_shared_validation(
     monkeypatch: pytest.MonkeyPatch,
     platform: CPUOmniPlatform | CUDAOmniPlatform | XPUOmniPlatform,
+    has_amx: bool,
     tp_size: int,
     dtype: str,
     speculative_algorithm: str | None,
 ) -> None:
     monkeypatch.setattr(engine_builder, "current_platform", platform)
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     validated: list[SimpleNamespace] = []
     monkeypatch.setattr(
         AsrEngineBuilder,

@@ -18,6 +18,7 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.managers.mm_schedule import init_mm_embedding_cache
 from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
+from sglang.srt.utils import cpu_has_amx_support
 from torch import nn
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -325,9 +326,13 @@ class NemotronTranscribeEngineBuilder(AsrEngineBuilder[NemotronTranscribeRequest
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         if not current_platform.is_cpu():
             pass
-        elif resolved_view(server_args).dtype in ("float", "float32"):
+        elif not cpu_has_amx_support():
             raise ValueError(
-                "Nemotron Transcribe on CPU requires dtype=bfloat16 because SGLang's CPU attention and Mamba kernels have no float32 path."
+                "Nemotron Transcribe on CPU requires an Intel Xeon with AMX: SGLang's CPU convolution reads weights that only AMX loading packs."
+            )
+        elif resolved_view(server_args).dtype != "bfloat16":
+            raise ValueError(
+                "Nemotron Transcribe on CPU requires dtype=bfloat16 because SGLang's CPU convolution kernels take no other dtype."
             )
         elif self.tp_size > 1:
             raise ValueError(
