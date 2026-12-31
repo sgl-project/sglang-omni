@@ -911,29 +911,48 @@ struct KeyboardFullPadView: View {
                     .lineLimit(1)
             }
         } else if model.failedPolishRawText != nil {
-            Button {
-                VoxtHaptics.lightImpact()
-                model.repolishFailedTake()
-            } label: {
-                HStack(spacing: 6) {
-                    if model.isRepolishing {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .tint(theme.colors.onInk.color)
+            HStack(spacing: 12) {
+                if model.canUndo {
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        model.undo()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Circle())
                     }
-                    Text(K("Re-polish"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
+                    .buttonStyle(.plain)
+                    .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
+                    .accessibilityLabel(K("Undo"))
+                    .accessibilityIdentifier("keyboard.undo")
                 }
-                .foregroundStyle(theme.colors.onInk.color)
-                .padding(.horizontal, 18)
-                .frame(height: 38)
-                .contentShape(Capsule())
+
+                Button {
+                    VoxtHaptics.lightImpact()
+                    model.repolishFailedTake()
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.isRepolishing {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(theme.colors.onInk.color)
+                        }
+                        Text(K("Re-polish"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(theme.colors.onInk.color)
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isRepolishing)
+                .modifier(FullPadGlassModifier(style: glassStyle, prominent: true, pressAmount: pressAmount))
+                .accessibilityIdentifier("keyboard.repolish")
             }
-            .buttonStyle(.plain)
-            .disabled(model.isRepolishing)
-            .modifier(FullPadGlassModifier(style: glassStyle, prominent: true, pressAmount: pressAmount))
-            .accessibilityIdentifier("keyboard.repolish")
         } else if model.canUndo {
             Button {
                 VoxtHaptics.lightImpact()
@@ -1255,7 +1274,39 @@ private struct FullPadModeRail: View {
     }
 }
 
-// MARK: - Unified 3-Layer VoxtSiriWave Ribbon (Idle, Streaming, Non-Streaming)
+// MARK: - Unified 3-Layer VoxtSiriWave Ribbon (Single-Pass Canvas, ProMotion VSync, Exponential Smoother)
+
+/// Exponential attack/decay smoother eliminating discontinuous 15 Hz meter steps on ProMotion displays.
+public struct FullPadWaveSmoother: Sendable {
+    private var current: Double = 0
+    private var lastTime: Double = 0
+
+    public init() {}
+
+    public mutating func reset() {
+        current = 0
+        lastTime = 0
+    }
+
+    public mutating func advance(target: Double, time: Double) -> Double {
+        let clampedTarget = target.isFinite ? min(max(target, 0), 1) : 0
+        guard time > 0 else {
+            current = clampedTarget
+            return current
+        }
+        let dt = lastTime == 0 ? 1.0 / 120.0 : min(max(time - lastTime, 0.001), 0.08)
+        lastTime = time
+        let rate = clampedTarget > current ? 18.0 : 8.5
+        let alpha = 1.0 - exp(-rate * dt)
+        current += (clampedTarget - current) * alpha
+        return min(max(current, 0), 1)
+    }
+}
+
+private final class FullPadWaveLevelBox {
+    var target: Double = 0
+    var smoother = FullPadWaveSmoother()
+}
 
 private struct KeyboardFullPadWaveBand: View {
     let model: KeyboardModel
@@ -1264,93 +1315,90 @@ private struct KeyboardFullPadWaveBand: View {
     let reduceMotion: Bool
 
     @Environment(\.voxtTheme) private var theme
-    @State private var level: Float = 0
+    @State private var levelBox = FullPadWaveLevelBox()
     @State private var startDate = Date()
 
     var body: some View {
         let baseColor = theme.colors.ink.color
         let paused = reduceMotion || !isRecording
 
-        TimelineView(.animation(minimumInterval: VoxtSiriWave.frameInterval, paused: paused)) { timeline in
+        TimelineView(.animation(paused: paused)) { timeline in
             let elapsed = paused ? 0.9 : max(0, timeline.date.timeIntervalSince(startDate))
-            let clamped = level.isFinite ? Double(min(max(level, 0), 1)) : 0
-            let activeEnergy = isRecording ? pow(max(0.08, clamped), 0.55) : 0.0
+            let smoothed = paused ? 0.0 : levelBox.smoother.advance(target: levelBox.target, time: elapsed)
+            let activeEnergy = isRecording ? pow(max(0.08, smoothed), 0.55) : 0.0
             let strokeScale: CGFloat = isExpanded ? 1.15 : 1.0
             let alphaScale: Double = isRecording ? 1.0 : 0.26
 
-            GeometryReader { geo in
-                let bounds = CGRect(origin: .zero, size: geo.size)
-                ZStack {
-                    Rectangle()
-                        .fill(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: baseColor.opacity(0.0), location: 0.0),
-                                    .init(color: baseColor.opacity(0.16 * alphaScale), location: 0.5),
-                                    .init(color: baseColor.opacity(0.0), location: 1.0),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
+            Canvas(rendersAsynchronously: false) { context, size in
+                guard size.width > 4, size.height > 4 else { return }
+                let bounds = CGRect(origin: .zero, size: size)
+                let midY = size.height / 2
+
+                var horizon = Path()
+                horizon.move(to: CGPoint(x: 0, y: midY))
+                horizon.addLine(to: CGPoint(x: size.width, y: midY))
+                context.stroke(
+                    horizon,
+                    with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: baseColor.opacity(0.0), location: 0.0),
+                            .init(color: baseColor.opacity(0.16 * alphaScale), location: 0.5),
+                            .init(color: baseColor.opacity(0.0), location: 1.0),
+                        ]),
+                        startPoint: CGPoint(x: 0, y: midY),
+                        endPoint: CGPoint(x: size.width, y: midY)
+                    ),
+                    lineWidth: 0.6
+                )
+
+                for idx in 0..<3 {
+                    let paths = VoxtSiriWave.ribbonPaths(
+                        in: bounds,
+                        layerIndex: idx,
+                        elapsed: elapsed,
+                        active: activeEnergy
+                    )
+                    let layerOpacity: Double = [0.34, 0.60, 0.88][idx] * alphaScale
+                    let layerWidth: CGFloat = [1.25, 1.55, 2.0][idx] * strokeScale
+
+                    context.fill(
+                        paths.fill,
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: baseColor.opacity(0.0), location: 0.0),
+                                .init(color: baseColor.opacity(layerOpacity * 0.16), location: 0.5),
+                                .init(color: baseColor.opacity(0.0), location: 1.0),
+                            ]),
+                            startPoint: CGPoint(x: 0, y: midY),
+                            endPoint: CGPoint(x: size.width, y: midY)
                         )
-                        .frame(height: 0.6)
+                    )
 
-                    ForEach(0..<3, id: \.self) { idx in
-                        let paths = VoxtSiriWave.ribbonPaths(
-                            in: bounds,
-                            layerIndex: idx,
-                            elapsed: elapsed,
-                            active: activeEnergy
-                        )
-                        let layerOpacity: Double = [0.34, 0.60, 0.88][idx] * alphaScale
-                        let layerWidth: CGFloat = [1.25, 1.55, 2.0][idx] * strokeScale
-
-                        FullPadRibbonShape(path: paths.fill)
-                            .fill(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: baseColor.opacity(0.0), location: 0.0),
-                                        .init(color: baseColor.opacity(layerOpacity * 0.16), location: 0.5),
-                                        .init(color: baseColor.opacity(0.0), location: 1.0),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-
-                        FullPadRibbonShape(path: paths.stroke)
-                            .stroke(
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: baseColor.opacity(0.0), location: 0.0),
-                                        .init(color: baseColor.opacity(layerOpacity), location: 0.22),
-                                        .init(color: baseColor.opacity(layerOpacity), location: 0.78),
-                                        .init(color: baseColor.opacity(0.0), location: 1.0),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                ),
-                                style: StrokeStyle(lineWidth: layerWidth, lineCap: .round, lineJoin: .round)
-                            )
-                    }
+                    context.stroke(
+                        paths.stroke,
+                        with: .linearGradient(
+                            Gradient(stops: [
+                                .init(color: baseColor.opacity(0.0), location: 0.0),
+                                .init(color: baseColor.opacity(layerOpacity), location: 0.22),
+                                .init(color: baseColor.opacity(layerOpacity), location: 0.78),
+                                .init(color: baseColor.opacity(0.0), location: 1.0),
+                            ]),
+                            startPoint: CGPoint(x: 0, y: midY),
+                            endPoint: CGPoint(x: size.width, y: midY)
+                        ),
+                        style: StrokeStyle(lineWidth: layerWidth, lineCap: .round, lineJoin: .round)
+                    )
                 }
             }
         }
         .onReceive(model.$status) { status in
             if case .recording(let next) = status {
-                level = next
-            } else if level != 0 {
-                level = 0
+                levelBox.target = next.isFinite ? Double(min(max(next, 0), 1)) : 0
+            } else {
+                levelBox.target = 0
+                levelBox.smoother.reset()
             }
         }
-    }
-}
-
-private struct FullPadRibbonShape: Shape {
-    let path: Path
-
-    func path(in _: CGRect) -> Path {
-        path
     }
 }
 

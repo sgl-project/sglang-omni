@@ -838,7 +838,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
                         text: finalText,
                         documentID: nil,
-                        note: degradedNote
+                        note: degradedNote,
+                        polishFailed: transcribePolishDegraded
                     ))
                 }
                 await MainActor.run {
@@ -1336,7 +1337,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                     channelRef?.savePendingInKeyboardResult(PendingInKeyboardResult(
                         text: cleaned,
                         documentID: nil,
-                        note: degradedNote
+                        note: degradedNote,
+                        polishFailed: transcribePolishDegraded
                     ))
                 }
                 await MainActor.run {

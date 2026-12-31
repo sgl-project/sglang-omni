@@ -600,6 +600,40 @@ final class VoxtUITests: XCTestCase {
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: "1", timeout: 2.0), "recovery pass 8b expected insertedCount == 1")
             kbApp.terminate()
         }
+
+        // 9. Polish failure shows quiet Undo + prominent Re-polish side-by-side without overlap,
+        // and Re-polish replaces unedited raw ASR text in-place (zero duplication).
+        do {
+            let kbApp = XCUIApplication()
+            kbApp.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+            kbApp.launchEnvironment["VOXT_TEST_KEYBOARD_SCENE"] = "interactive-fullPad-polishFail"
+            kbApp.launchEnvironment["VOXT_DISABLE_UPDATE_CHECK"] = "1"
+            kbApp.launch()
+
+            let slot = kbApp.descendants(matching: .any)["audit.keyboardSlot"].firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 6), "polishFail missing audit.keyboardSlot")
+            let openPad = slot.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "polishFail failed to start recording")
+            openPad.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "原始识别文本", timeout: 3.0), "polishFail did not insert raw text")
+
+            let undoBtn = kbApp.buttons["keyboard.undo"].firstMatch
+            let repolishBtn = kbApp.buttons["keyboard.repolish"].firstMatch
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "polishFail must keep Undo accessible alongside Re-polish")
+            XCTAssertTrue(repolishBtn.waitForExistence(timeout: 2.0), "polishFail must show Re-polish button")
+            XCTAssertFalse(undoBtn.frame.intersects(repolishBtn.frame), "Undo and Re-polish must not overlap")
+            XCTAssertGreaterThanOrEqual(repolishBtn.frame.minX - undoBtn.frame.maxX, 8.0, "Undo and Re-polish need breathing gap")
+
+            snap("kb-audit-polish-fail-undo-repolish", in: kbApp)
+
+            repolishBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "整理后的文本", timeout: 3.0), "Re-polish must replace raw text in-place without duplication")
+            XCTAssertTrue(undoBtn.waitForExistence(timeout: 2.0), "Undo must remain available after in-place Re-polish")
+            undoBtn.tap()
+            XCTAssertTrue(waitForLabel(kbApp, id: "audit.docText", expected: "", timeout: 2.0), "Undo after Re-polish must clear docText")
+            kbApp.terminate()
+        }
     }
 
     func test0OnboardingStepsShowAllFourScreens() {

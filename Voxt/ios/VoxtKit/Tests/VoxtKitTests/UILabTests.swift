@@ -166,7 +166,7 @@ import VoxtBridge
         }
     }
 
-    @Test @MainActor func repolishAfterFailureOffersSafeRecoveryWithoutOverwriting() throws {
+    @Test @MainActor func repolishAfterFailureReplacesUneditedRawTextInPlace() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ui-lab-repolish-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -187,16 +187,18 @@ import VoxtBridge
         model.release()
         model.finish()
 
-        #expect(input.inserted == ["um raw spoken text"])
+        #expect(input.documentContextBeforeInput == "um raw spoken text")
         #expect(model.failedPolishRawText == "um raw spoken text")
         #expect(model.recoveryText == nil)
+        #expect(model.canUndo)
 
         model.repolishFailedTake()
         #expect(backend.repolishCalls == ["um raw spoken text"])
-        // Never overwrites already-typed text; offers polished text via recovery pill instead.
-        #expect(input.inserted == ["um raw spoken text"])
-        #expect(model.recoveryText == "Raw spoken text.")
+        // Replaces unedited raw ASR text in-place so the field never contains duplicate text.
+        #expect(input.documentContextBeforeInput == "Raw spoken text.")
+        #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
+        #expect(model.canUndo)
     }
 
     @Test @MainActor func polishFailureOffersRepolishEvenWhenUILabClassic() throws {
@@ -263,10 +265,11 @@ import VoxtBridge
         ))
         model.refresh()
 
-        // Must land in safe non-overwriting recovery pill rather than typing again.
-        #expect(input.inserted == ["raw route a text"])
-        #expect(model.recoveryText == "Clean Route A text.")
+        // Replaces unedited raw Route A text in-place instead of appending a second copy.
+        #expect(input.documentContextBeforeInput == "Clean Route A text.")
+        #expect(model.recoveryText == nil)
         #expect(model.failedPolishRawText == nil)
+        #expect(model.canUndo)
     }
 
     @Test @MainActor func undoSurvivesDelayedReadBackAndTrimmedContext() throws {
