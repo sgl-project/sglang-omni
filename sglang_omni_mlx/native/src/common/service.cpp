@@ -78,8 +78,7 @@ struct Arguments {
 
 // The kind the last --model-kind names, the first by default; nullptr for
 // another. Every flag but --supervised and --full-precision takes a value,
-// which is skipped; skipping one after --full-precision passed over
-// --model-kind itself, and the first kind was served whatever was named.
+// which is skipped.
 const ServedKind *NamedKind(int argc, char **argv,
                             const std::vector<ServedKind> &kinds) {
   std::optional<std::string> name;
