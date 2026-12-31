@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Sequence
 from types import ModuleType
 from typing import Protocol
@@ -279,14 +280,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         # Root KV is synchronized from canonical SessionStore.items per turn.
         return None
 
-    async def sync_root_from_state(
-        self, session_id: str, state: SessionState
-    ) -> list[SharedCacheBlock]:
-        root_key = f"{session_id}:root"
+    def root_token_ids(self, state: SessionState) -> list[int]:
         messages = build_qwen4_messages(
             state, self.extra_instructions, self.cua_system_addendum
         )
-        ids = list(
+        return list(
             self.encoder.render_tokens(
                 messages,
                 tools=self.chat_tools,
@@ -295,69 +293,12 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 preserve_thinking=True,
             )
         )
-        old_blocks = list(self.view_blocks.get(root_key, []))
-        if old_blocks and self.last_root_ids.get(session_id) == ids:
-            return old_blocks
-        else:
-            pass
-
-        chunks: list[list[int]] = []
-        for start in range(0, len(ids), self.root_chunk_tokens):
-            chunks.append(ids[start : start + self.root_chunk_tokens])
-        if not chunks:
-            chunks.append([self.control_ids.im_end])
-        else:
-            pass
-
-        chain: list[SharedCacheBlock] = []
-        prefix_reuse_ok = True
-        for idx, chunk in enumerate(chunks):
-            if (
-                prefix_reuse_ok
-                and idx < len(old_blocks)
-                and list(old_blocks[idx].token_ids) == chunk
-            ):
-                chain.append(old_blocks[idx])
-                self.stats["root_blocks_reused"] += 1
-                continue
-            else:
-                prefix_reuse_ok = False
-
-            new_block = await self.llm.create_block()
-            await asyncio.wait_for(
-                asyncio.shield(
-                    self.llm.prefill_block(
-                        chunk,
-                        cache_view=SharedCacheView(chain),
-                        write_to=new_block,
-                        return_logits=False,
-                    )
-                ),
-                timeout=120.0,
-            )
-            chain.append(new_block)
-            self.stats["root_prefills"] += 1
-            self.track_block(new_block, session_id)
-
-        self.view_blocks[root_key] = chain
-        self.last_root_ids[session_id] = ids
-
-        referenced_ids = {id(b) for blocks in self.view_blocks.values() for b in blocks}
-        for old_b in old_blocks:
-            if id(old_b) in referenced_ids:
-                continue
-            else:
-                pass
-            self.allocated_blocks.get(session_id, {}).pop(id(old_b), None)
-            try:
-                await self.llm.free_block(old_b)
-            except RuntimeError:
-                self.track_block(old_b, session_id)
-        return chain
 
     async def generate(
         self, view_id: str, input_text: str, epoch: int, sink: AgentStreamSink
     ) -> None:
+        pass
+
         if view_id in self.tombstoned_views:
             self.stats["stale_skips"] += 1
             return
@@ -378,14 +319,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         else:
             pass
 
-        root_blocks = await self.sync_root_from_state(session_id, snapshot)
-
-        fresh_snapshot = await self.snapshot_provider(session_id)
-        if fresh_snapshot.current_epoch != epoch:
-            self.stats["stale_skips"] += 1
-            return
-        else:
-            pass
+        root_ids = self.root_token_ids(snapshot)
+        prompt_all = root_ids + list(self.gen_prompt_ids)
 
         prior_branch_blocks = self.view_blocks.get(view_id, [])
         out_block = (
@@ -393,131 +328,148 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             if prior_branch_blocks
             else await self.llm.create_block()
         )
-        decode_blocks = [*root_blocks, out_block]
-        self.view_blocks[view_id] = decode_blocks
         self.track_block(out_block, session_id)
+        decode_blocks = [out_block]
 
+        t_pre0 = time.perf_counter()
+        prefill_s = 0.0
         last_feedback = ""
         total_steps = 0
         emitted_actions_this_turn = 0
         emitted_text_parts: list[str] = []
         last_invalid_count = 0
 
-        for attempt in range(self.max_internal_retries + 1):
-            if attempt == 0:
-                prompt_out = await asyncio.wait_for(
-                    asyncio.shield(
-                        self.llm.prefill_block(
-                            self.gen_prompt_ids,
-                            cache_view=SharedCacheView(root_blocks),
-                            write_to=out_block,
-                            return_logits=True,
+        try:
+            for attempt in range(self.max_internal_retries + 1):
+                if attempt == 0:
+                    logits = None
+                    for s_idx in range(0, len(prompt_all), self.root_chunk_tokens):
+                        chunk = prompt_all[s_idx : s_idx + self.root_chunk_tokens]
+                        is_last = s_idx + self.root_chunk_tokens >= len(prompt_all)
+                        prompt_out = await asyncio.wait_for(
+                            asyncio.shield(
+                                self.llm.prefill_block(
+                                    chunk,
+                                    cache_view=None,
+                                    write_to=out_block,
+                                    return_logits=is_last,
+                                )
+                            ),
+                            timeout=120.0,
                         )
-                    ),
-                    timeout=120.0,
-                )
-                logits = prompt_out.logits
-            else:
-                fb_ids = list(
-                    self.encoder.render_tokens(
-                        [{"role": "user", "content": last_feedback}],
-                        tools=None,
-                        add_generation_prompt=True,
-                        reasoning_effort=self.reasoning_effort,
+                        if is_last:
+                            logits = prompt_out.logits
+                        else:
+                            pass
+                    prefill_s = time.perf_counter() - t_pre0
+                else:
+                    fb_ids = list(
+                        self.encoder.render_tokens(
+                            [{"role": "user", "content": last_feedback}],
+                            tools=None,
+                            add_generation_prompt=True,
+                            reasoning_effort=self.reasoning_effort,
+                        )
                     )
-                )
-                fb_block = await self.llm.create_block()
-                fb_out = await asyncio.wait_for(
-                    asyncio.shield(
-                        self.llm.prefill_block(
-                            fb_ids,
-                            cache_view=SharedCacheView(decode_blocks),
-                            write_to=fb_block,
-                            return_logits=True,
-                        )
-                    ),
-                    timeout=120.0,
-                )
-                decode_blocks = [*decode_blocks, fb_block]
-                self.view_blocks[view_id] = decode_blocks
-                self.track_block(fb_block, session_id)
-                logits = fb_out.logits
+                    fb_out = await asyncio.wait_for(
+                        asyncio.shield(
+                            self.llm.prefill_block(
+                                fb_ids,
+                                cache_view=None,
+                                write_to=out_block,
+                                return_logits=True,
+                            )
+                        ),
+                        timeout=120.0,
+                    )
+                    logits = fb_out.logits
 
-            if logits is None:
-                raise RuntimeError("Generation prefill returned no logits")
-            else:
-                pass
-
-            parser, raw_calls, steps = await self.run_decode_attempt(
-                decode_blocks, out_block, logits
-            )
-            total_steps += steps
-            last_invalid_count = len(parser.invalid_drafts)
-            self.stats["invalid_drafts"] += last_invalid_count
-
-            clean_calls = [(self.normalize_tool_name(n), args) for n, args in raw_calls]
-            validated: list[tuple[str, str]] = []
-            err: str | None = None
-            if clean_calls:
-                validated, err = validate_parsed_tool_calls(
-                    clean_calls, self.tool_schemas
-                )
-            else:
-                pass
-            if not validated and err is None and parser.invalid_drafts:
-                err = "Malformed tool call: " + parser.invalid_drafts[0]
-            else:
-                pass
-
-            full_text = "".join(parser.text_parts).strip()
-            if validated:
-                if full_text:
-                    emitted_text_parts.append(full_text)
-                    await sink.emit_text(full_text, epoch)
+                if logits is None:
+                    raise RuntimeError("Generation prefill returned no logits")
                 else:
                     pass
-                for v_name, v_args_json in validated:
-                    self.stats["actions_emitted"] += 1
-                    emitted_actions_this_turn += 1
-                    await sink.emit_action(
-                        v_name,
-                        v_args_json,
-                        f"act_{uuid4().hex}",
-                        f"call_{uuid4().hex}",
-                        epoch,
-                    )
-                break
-            elif not raw_calls and not parser.invalid_drafts:
-                for chunk in sentence_chunks(full_text):
-                    emitted_text_parts.append(chunk)
-                    await sink.emit_text(chunk, epoch)
-                break
-            else:
-                last_feedback = build_retry_feedback(
-                    err or "Unknown tool draft validation failure"
-                )
-                if attempt < self.max_internal_retries:
-                    self.stats["internal_schema_retries"] += 1
-                    logger.warning(
-                        f"[Qwen4Retry] session={session_id} attempt={attempt + 1} "
-                        f"retrying invalid draft: {(err or '')[:180]}"
-                    )
-                    continue
-                else:
-                    self.stats["schema_rejected_after_retries"] += 1
-                    logger.warning(
-                        f"[Qwen4Retry] giving up after retries session={session_id}: "
-                        f"{(err or '')[:200]}"
-                    )
-                    break
 
-        self.stats["turns_generated"] += 1
-        logger.info(
-            f"[Qwen4Turn] session={session_id} epoch={epoch} steps={total_steps} "
-            f"actions={emitted_actions_this_turn} "
-            f"invalid_drafts={last_invalid_count} "
-            f"text={''.join(emitted_text_parts)[:240]!r}"
-        )
+                parser, raw_calls, steps = await self.run_decode_attempt(
+                    decode_blocks, out_block, logits
+                )
+                total_steps += steps
+                last_invalid_count = len(parser.invalid_drafts)
+                self.stats["invalid_drafts"] += last_invalid_count
+
+                clean_calls = [
+                    (self.normalize_tool_name(n), args) for n, args in raw_calls
+                ]
+                validated: list[tuple[str, str]] = []
+                err: str | None = None
+                if clean_calls:
+                    validated, err = validate_parsed_tool_calls(
+                        clean_calls, self.tool_schemas
+                    )
+                else:
+                    pass
+                if not validated and err is None and parser.invalid_drafts:
+                    err = "Malformed tool call: " + parser.invalid_drafts[0]
+                else:
+                    pass
+
+                full_text = "".join(parser.text_parts).strip()
+                if validated:
+                    if full_text:
+                        emitted_text_parts.append(full_text)
+                        await sink.emit_text(full_text, epoch)
+                    else:
+                        pass
+                    for v_name, v_args_json in validated:
+                        self.stats["actions_emitted"] += 1
+                        emitted_actions_this_turn += 1
+                        await sink.emit_action(
+                            v_name,
+                            v_args_json,
+                            f"act_{uuid4().hex}",
+                            f"call_{uuid4().hex}",
+                            epoch,
+                        )
+                    break
+                elif not raw_calls and not parser.invalid_drafts:
+                    for chunk in sentence_chunks(full_text):
+                        emitted_text_parts.append(chunk)
+                        await sink.emit_text(chunk, epoch)
+                    break
+                else:
+                    last_feedback = build_retry_feedback(
+                        err or "Unknown tool draft validation failure"
+                    )
+                    if attempt < self.max_internal_retries:
+                        self.stats["internal_schema_retries"] += 1
+                        logger.warning(
+                            f"[Qwen4Retry] session={session_id} attempt={attempt + 1} "
+                            f"retrying invalid draft: {(err or '')[:180]}"
+                        )
+                        continue
+                    else:
+                        self.stats["schema_rejected_after_retries"] += 1
+                        logger.warning(
+                            f"[Qwen4Retry] giving up after retries session={session_id}: "
+                            f"{(err or '')[:200]}"
+                        )
+                        break
+
+            self.stats["turns_generated"] += 1
+            decode_s = (time.perf_counter() - t_pre0) - prefill_s
+            logger.info(
+                f"[Qwen4Turn] session={session_id} epoch={epoch} steps={total_steps} "
+                f"prompt_tokens={len(prompt_all)} prefill_s={prefill_s:.2f} "
+                f"decode_s={decode_s:.2f} actions={emitted_actions_this_turn} "
+                f"invalid_drafts={last_invalid_count} "
+                f"text={''.join(emitted_text_parts)[:240]!r}"
+            )
+        finally:
+            self.view_blocks.pop(view_id, None)
+            self.allocated_blocks.get(session_id, {}).pop(id(out_block), None)
+            try:
+                await self.llm.free_block(out_block)
+            except RuntimeError:
+                self.track_block(out_block, session_id)
 
     async def run_decode_attempt(
         self,
