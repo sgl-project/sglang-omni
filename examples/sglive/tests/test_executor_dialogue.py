@@ -147,6 +147,12 @@ def test_browser_dialogue_rules_stay_on_their_command_lines() -> None:
     assert "never replaces the confirmation" in commands["question"]
 
 
+def test_the_model_reads_the_screen_before_it_scrolls() -> None:
+    """Asked to read the open chat, it scrolled around although the messages were on the screen."""
+    for prompt in (executor_prompts.SYSTEM_PROMPT, executor_prompts.DESKTOP_PROMPT):
+        assert "answer from it without scrolling" in prompt
+
+
 def test_desktop_rules_say_to_ask_instead_of_guessing() -> None:
     assert executor_prompts.COMMUNICATION_RULES in executor_prompts.DESKTOP_RULES
     assert "instead of guessing" in executor_prompts.COMMUNICATION_RULES
