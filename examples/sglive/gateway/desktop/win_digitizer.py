@@ -341,9 +341,9 @@ class Device:
         if width <= 0 or height <= 0 or not 1 <= info.orientation <= 4:
             return None
         x, y = position
-        # Undo the clockwise display rotation to map digitizer axes to desktop pixels.
+        # Rotate clockwise in screen coordinates, where Y increases downwards.
         for _ in range(info.orientation - 1):
-            x, y = y, 1 - x
+            x, y = 1 - y, x
         return process_at(
             display.left + round(x * (width - 1)), display.top + round(y * (height - 1))
         )

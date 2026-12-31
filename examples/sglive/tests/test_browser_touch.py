@@ -356,9 +356,24 @@ def tip_report(receiver: win_digitizer.Receiver) -> tuple[win_digitizer.Device, 
     return device, header.size
 
 
-@pytest.mark.parametrize("target", ["bar", "page", "unknown", "unmapped"])
-def test_tap_during_native_question(target: str) -> None:
-    """A reply bar tap can reach the digitizer before the promoted bar click."""
+@pytest.mark.parametrize(
+    "target,orientation,point",
+    [
+        ("bar", 1, (-1200, 899)),
+        ("bar", 2, (-1280, 350)),
+        ("bar", 3, (-401, 300)),
+        ("bar", 4, (-321, 849)),
+        ("page", 1, (-1200, 899)),
+        ("unknown", 1, (-1200, 899)),
+        ("unmapped", 1, None),
+        ("invalid", 0, None),
+        ("invalid", 5, None),
+    ],
+)
+def test_tap_during_native_question(
+    target: str, orientation: int, point: tuple[int, int] | None
+) -> None:
+    """In portrait, a tap on the reply bar used to stop the task at the mirrored point."""
     task = Mock(spec=asyncio.Task)
     gateway = Mock(
         task=task,
@@ -379,7 +394,7 @@ def test_tap_during_native_question(target: str) -> None:
     device.axes = {0x30: (0, 12000), 0x31: (0, 6000)}
 
     def pointer(handle, info):
-        info._obj.orientation = 1
+        info._obj.orientation = orientation
         return True
 
     def rects(handle, physical, display):
@@ -389,7 +404,7 @@ def test_tap_during_native_question(target: str) -> None:
 
     def value(kind, page, link, axis, output, data, address, length):
         assert page == 1 and link == 2
-        output._obj.value = {0x30: 3000, 0x31: 4500}[axis]
+        output._obj.value = {0x30: 3000, 0x31: 4800}[axis]
         return win_digitizer.HIDP_STATUS_SUCCESS
 
     def decode(address, length, link=0):
@@ -411,10 +426,10 @@ def test_tap_during_native_question(target: str) -> None:
     ):
         receiver.packet(1)
         receiver.packet(2)
-        if target == "unmapped":
+        if point is None:
             hit.assert_not_called()
         else:
-            hit.assert_called_once_with(-1200, 849)
+            hit.assert_called_once_with(*point)
         if target == "page":
             receiver.contact.assert_called_once_with(task, 55)
         else:
