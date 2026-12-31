@@ -383,16 +383,18 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         FakeExecutor.block = True
         await self.say_and_call("a", "computer", request="fill in my name")
         hooks = self.gateway.hooks
-        with (
-            patch.object(minicpm55, "REMIND_AFTER_S", 0.01),
-            patch("gateway.sophon.DECIDE_S", 0.01),
-        ):
-            hooks.on_speech_start()
-            hooks.on_utterance_end(time.perf_counter())
-            hooks.on_speech_end()
-            assert hooks.deciding
-            await asyncio.sleep(0.1)
-        assert hooks.wants_frame and not hooks.deciding
+        hooks.on_speech_start()
+        hooks.on_utterance_end(time.perf_counter())
+        hooks.on_speech_end()
+        hooks.show_again()
+        hooks.wants_frame = False
+        hooks.decide_timer.cancel()
+        hooks.decide_timeout()
+        await asyncio.sleep(0)
+        assert hooks.unanswered is not None and not self.results()
+        hooks.decide_timer.cancel()
+        hooks.decide_timeout()
+        assert not hooks.deciding
         await hooks.end_task("Filled in the name", True, "fill in my name")
         [(call, output)] = self.results()
         assert call == "a" and "Filled in the name" in output
@@ -402,6 +404,115 @@ class MiniCPMFrontTest(unittest.IsolatedAsyncioTestCase):
         await self.gateway.hooks.on_stop("screen")
         [(call, output)] = self.results()
         assert call == "a" and "needs an answer" in output
+
+    async def test_a_missed_stop_while_waiting_for_confirmation(self) -> None:
+        await self.say_and_call("a", "computer", request="submit the form")
+        hooks = self.gateway.hooks
+        hooks.on_speech_start()
+        hooks.on_utterance_end(time.perf_counter())
+        hooks.last_words = b"words"
+        hooks.on_speech_end()
+        with patch.object(hooks, "ask_chat", AsyncMock(return_value="停下来。")):
+            hooks.decide_timer.cancel()
+            hooks.decide_timeout()
+            await asyncio.wait({self.gateway.task}, timeout=0.5)
+        assert not hooks.running()
+        [(call, output)] = self.results()
+        assert call == "a" and "needs an answer" in output
+
+    async def test_side_talk_cannot_resume_a_step_while_checking_a_stop(self) -> None:
+        FakeExecutor.block = True
+        await self.say_and_call("a", "computer", request="sort the list")
+        gateway, hooks = self.gateway, self.gateway.hooks
+        hooks.on_speech_start()
+        hooks.on_utterance_end(time.perf_counter())
+        hooks.last_words = b"words"
+        hooks.whom = asyncio.get_running_loop().create_future()
+        hooks.on_speech_end()
+
+        checking = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def check_stop(*_) -> str:
+            checking.set()
+            await finish.wait()
+            return "stop"
+
+        with patch.object(hooks, "ask_chat", check_stop):
+            await hooks.on_front_event(
+                {
+                    "type": "response.function_call_arguments.done",
+                    "name": "stop",
+                    "call_id": "b",
+                    "arguments": json.dumps({"words": "No, wait. Call it Kitchen."}),
+                }
+            )
+            await asyncio.wait_for(checking.wait(), 1)
+            assert hooks.decide_timer is None
+            hooks.whom.set_result(minicpm55.OTHERS)
+            await asyncio.sleep(0)
+            assert not gateway.executor.may_act.is_set()
+            finish.set()
+            await asyncio.wait({gateway.task}, timeout=0.5)
+        assert not hooks.running()
+
+    async def test_unrecognized_task_verdict_is_not_side_talk(self) -> None:
+        FakeExecutor.block = True
+        await self.say_and_call("a", "computer", request="sort the list")
+        hooks = self.gateway.hooks
+        for transcript, answer in (
+            ("More words.", ""),
+            ("More words.", "unclear"),
+            ("More words.", "not task"),
+            ("", "person"),
+            ("停下来。", "person"),
+        ):
+            with patch.object(
+                hooks, "ask_chat", AsyncMock(side_effect=[transcript, answer])
+            ):
+                assert await hooks.whom_for(b"words") == minicpm55.UNKNOWN
+
+    async def test_new_speech_invalidates_the_previous_stop_transcript(self) -> None:
+        FakeExecutor.block = True
+        await self.say_and_call("a", "computer", request="sort the list")
+        hooks = self.gateway.hooks
+        hooks.on_speech_start()
+        hooks.on_utterance_end(time.perf_counter())
+        hooks.last_words = b"words"
+        hooks.on_speech_end()
+
+        async def transcribe(*_) -> str:
+            hooks.on_speech_start()
+            return "Stop."
+
+        with patch.object(hooks, "ask_chat", transcribe):
+            await hooks.stop_or_remind()
+        assert hooks.running() and not self.results()
+
+    async def test_only_a_transcript_of_the_same_utterance_can_be_reused(self) -> None:
+        FakeExecutor.block = True
+        await self.say_and_call("a", "computer", request="sort the list")
+        gateway, hooks = self.gateway, self.gateway.hooks
+        chat = AsyncMock(
+            side_effect=["Sort by date.", "task", "Sort by date. Stop.", "Stop."]
+        )
+        with (
+            patch.object(minicpm55, "VISION_MODEL", "minicpm-o-5.5"),
+            patch.object(hooks, "ask_chat", chat),
+        ):
+            for words, calls in ((b"first", 2), (b"second", 4)):
+                hooks.on_speech_start()
+                gateway.speech = [words]
+                gateway.speech_generation += 1
+                hooks.on_utterance_end(time.perf_counter())
+                gateway.speech = []
+                hooks.on_speech_end()
+                await hooks.whom
+                await hooks.stop_or_remind()
+                assert chat.await_count == calls
+        assert not hooks.running()
+        [(call, output)] = self.results()
+        assert call == "a" and output.startswith("Stopped")
 
     async def test_only_the_latest_side_talk_releases_the_task(self) -> None:
         FakeExecutor.block = True

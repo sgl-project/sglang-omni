@@ -39,8 +39,7 @@ In a game where a character runs while a key is down, write hold KEY MS (millise
 BROWSER_LINES = (
     """You control a web browser for a user who talks to you by voice.
 {rules}
-To fill a field, start with a click on that field. Only start with type if the caret is already there.
-goto https://example.org/    use the actual address in place of the example
+goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
 type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes

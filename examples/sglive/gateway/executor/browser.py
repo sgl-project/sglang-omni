@@ -582,7 +582,7 @@ async def press_shortcut(page: Page, shortcut: str) -> str | None:
         # Note (Jiaxin Deng): the focus stays in the page, so the search text and Enter after this would submit its form.
         raise PlaywrightError(
             "there is no find bar, address bar or new tab to type in here; "
-            "scroll to look for something, or use goto followed by the web address"
+            "scroll to look for something, or use goto URL"
         )
     else:
         pass
@@ -1895,7 +1895,7 @@ class BrowserActions:
         elif kind == "open_app" and not DESKTOP:
             # A browser page has nothing to open but URLs; as a failed step the model sees it and rewrites the line.
             raise PlaywrightError(
-                "there is no open in the browser; use goto followed by the web address or tab N"
+                "there is no open in the browser; use goto URL or tab N"
             )
         elif kind == "open_app":
             await self.page.open_app(action["name"])
