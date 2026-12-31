@@ -5,7 +5,7 @@ import logging
 import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -200,8 +200,11 @@ class PerceptionHooks(BatchedSessionHooks):
         )
 
     def append_batch(self, appends: list[SessionAppend]) -> list[StagePayload]:
-        """Prepare each session's unit, then compute the mel and encode the audio of equal-shaped chunks together."""
+        """Batch ready canvas frames by shape and audio chunks by compatible history."""
         pending_mel_units: list[PendingMelUnit] = []
+        ready_frames: dict[torch.Size, list[tuple[int, PreparedImageFeatures]]] = (
+            defaultdict(list)
+        )
         for append in appends:
             chunk, payload = append.chunk, append.payload
             if chunk.eos and chunk.duration_ms == 0:
@@ -231,9 +234,21 @@ class PerceptionHooks(BatchedSessionHooks):
                         logger.warning(
                             f"Dropping unprocessable image of unit {chunk.seq}: {exc}"
                         )
-                image_embeds, image_slice_tokens = state.encode_images(
-                    tuple(prepared_image_features)
-                )
+                if (
+                    self.canvas_token_grid
+                    and len(appends) > 1
+                    and len(prepared_image_features) == 1
+                    and len(prepared_image_features[0].pixel_values) == 1
+                ):
+                    frame = prepared_image_features[0]
+                    ready_frames[frame.pixel_values[0].shape].append(
+                        (len(pending_mel_units), frame)
+                    )
+                    image_embeds, image_slice_tokens = (), (frame.slice_tokens,)
+                else:
+                    image_embeds, image_slice_tokens = state.encode_images(
+                        tuple(prepared_image_features)
+                    )
                 waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
                 pending_mel_units.append(
                     PendingMelUnit(
@@ -247,6 +262,19 @@ class PerceptionHooks(BatchedSessionHooks):
                         ),
                     )
                 )
+        # The encoder pads before it chunks the tower. Group equal shapes and
+        # bound the input allocation as well as the number of slices per call.
+        for group in ready_frames.values():
+            limit = self.image_encoder.vision_batch_size
+            for start in range(0, len(group), limit):
+                indices, frames = zip(*group[start : start + limit], strict=True)
+                # encode_images uses only the shared encoder and splits by frame.
+                state = pending_mel_units[indices[0]].state
+                rows, _ = state.encode_images(frames)
+                for index, embeds in zip(indices, rows, strict=True):
+                    pending_mel_units[index] = replace(
+                        pending_mel_units[index], image_embeds=(embeds,)
+                    )
         windows: dict[int, list[PendingMelUnit]] = defaultdict(list)
         for unit in pending_mel_units:
             windows[unit.mel_window.size].append(unit)
