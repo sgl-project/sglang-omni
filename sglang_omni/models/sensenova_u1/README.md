@@ -174,4 +174,4 @@ Measured with `sensenova/SenseNova-U1.5-8B-MoT` on one idle socket of a Xeon 698
 
 The server is ready 27 s after launch with the checkpoint in the page cache, and the generation stage peaks at 34 GiB of host memory. A seeded request repeats byte for byte on one server; a different core count changes the image slightly. Cache-DiT, `n` above 1 and requests without guidance also run.
 
-Editing is not supported on CPU: an edit request fails in the worker with status 500, and the server keeps serving. Layerwise offload is refused at startup. `tp_size=2` generates, but a 512×512 request took 37 s against 5 s on one rank, so keep `tp_size=1`. The Docker image, CPUs without AMX and precisions other than bf16 are untested.
+Editing is not supported on CPU: an edit request is rejected with status 400. Layerwise offload is refused at startup. `tp_size=2` generates, but a 512×512 request took 37 s against 5 s on one rank, so keep `tp_size=1`. The Docker image, CPUs without AMX and precisions other than bf16 are untested.
