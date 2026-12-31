@@ -99,9 +99,19 @@ func TestRailClearsWindowControls(t *testing.T) {
 			a, _, tt := newTestApp(t)
 			setSnapshotMode(a, tt, dark)
 			tt.SetTitleBar(ui.TitleBar{Height: titleBarHeight, Left: controlsRight})
-			a.setRail(true)
+			a.setRail(false)
 			a.navigate("/history")
 			frames(tt)
+			hide, ok := tt.Find("Show icons only")
+			if !ok || hide.X < controlsRight {
+				t.Fatalf("the sidebar's button at %+v, over the window controls (to %d)", hide, controlsRight)
+			}
+			x, y := hide.X+hide.W/2, hide.Y+hide.H/2
+			tt.ClickAt(x, y)
+			frames(tt)
+			if !a.railMode() {
+				t.Fatal("no rail after the click")
+			}
 			img := tt.Image()
 			bar := img.RGBAAt(0, 0)
 			for py := range titleBarHeight {
@@ -111,21 +121,26 @@ func TestRailClearsWindowControls(t *testing.T) {
 					}
 				}
 			}
+			show, ok := tt.Find("Show sidebar")
+			if !ok || show != hide {
+				t.Errorf("the button moved from %+v to %+v", hide, show)
+			}
 			title := false
 			for _, shown := range shownTexts(tt) {
 				if shown.text == "History" && shown.box.Y+shown.box.H <= titleBarHeight && shown.box.X > railWidth {
 					title = true
-					if shown.box.X < controlsRight {
-						t.Errorf("the title at %+v, under the window controls (to %d)", shown.box, controlsRight)
+					if shown.box.X < show.X+show.W {
+						t.Errorf("the title at %+v, under the button at %+v", shown.box, show)
 					}
 				}
 			}
 			if !title {
 				t.Error("no title in the title bar")
 			}
-			click(t, tt, "Show sidebar")
+			tt.ClickAt(x, y)
+			frames(tt)
 			if a.railMode() {
-				t.Error("the rail's button did not bring the sidebar back")
+				t.Error("a second click in place did not bring the sidebar back")
 			}
 		})
 	}
@@ -146,7 +161,7 @@ func TestSidebarToggleWithoutWindowControls(t *testing.T) {
 		t.Errorf("the rail's top is %v, want the rail's %v, not the page's %v", top, rail, page)
 	}
 	show, ok := tt.Find("Show sidebar")
-	if want := (ui.Rect{X: (railWidth - 28) / 2, Y: titleBarHeight - sp1 - 24, W: 28, H: 24}); !ok || show != want {
+	if want := (ui.Rect{X: (railWidth - sidebarToggleWidth) / 2, Y: titleBarHeight - sp1 - 24, W: sidebarToggleWidth, H: 24}); !ok || show != want {
 		t.Errorf("the rail's button at %+v, want %+v", show, want)
 	}
 	buttons := 0
