@@ -464,7 +464,7 @@ def test_ming3_audio_runner_keeps_dspark_seed_guard_and_scopes_dflash(
     monkeypatch.setattr(
         platforms.current_platform, "get_device", lambda index: "cpu", raising=False
     )
-    monkeypatch.setattr(stages, "build_sglang_server_args", Mock())
+    monkeypatch.setattr(stages, "build_sglang_server_args", MagicMock())
     monkeypatch.setattr(
         stages, "get_tokenizer", Mock(return_value=SimpleNamespace(eos_token_id=1))
     )

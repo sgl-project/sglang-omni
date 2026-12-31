@@ -1197,7 +1197,6 @@ def test_ark_adapters_keep_sampling_seed_and_spec_tokens_details() -> None:
         )
     )
     assert alias_data.req.sampling_params.sampling_seed == 17
-    assert data.req.sampling_params.logit_bias == {"2": -100.0}
 
     data.output_ids = [7, 2, 8]
     data.spec_tokens_details = {

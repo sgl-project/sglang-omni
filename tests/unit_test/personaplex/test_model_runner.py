@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.runtime_context import get_context
 from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 
 from sglang_omni.model_runner.base import ModelRunner, PendingStep
@@ -632,26 +633,27 @@ def test_a_silenced_unit_pads_the_text_and_forces_silent_codes_for_its_row_only(
 
 
 def test_a_silenced_unit_is_penalized_for_the_pad_it_emits() -> None:
-    """The rest of a silenced unit was penalized for the sampled text token that the pad replaced."""
+    """Later tokens of a silenced unit are penalized for the pad it emitted, not for the sampled token the pad replaced."""
     vocab_size, sampled_token = 32000, 90
     runner = make_runner(FakeModel())
-    params_pool = SamplingParamsPool(1, vocab_size, "cpu")
-    runner.tp_worker = SimpleNamespace(
-        model_runner=SimpleNamespace(sampling_params_pool=params_pool)
-    )
     request = make_request(5, params={"repetition_penalty": 2.0})
     request.data.req.kv.req_pool_idx = 0
-    params_pool.admit([request.data.req])
-    slots = torch.tensor([0])
-    params_pool.gather(slots, slots).penalties.commit(torch.tensor([sampled_token]))
     request.data.talker_model_inputs["silences_agent"] = True
     request.data.talker_model_inputs["prefill_forced"] = torch.tensor(SILENCE_CODES)
-
-    result = SimpleNamespace(next_token_ids=torch.tensor([sampled_token]))
-    runner.post_prefill(result, None, SimpleNamespace(reqs=[]), [request])
-
+    slots = torch.tensor([0])
     logits = torch.ones(1, vocab_size)
-    params_pool.gather(slots, slots).penalties.apply(logits)
+
+    with get_context().override_server_args():
+        params_pool = SamplingParamsPool(1, vocab_size, "cpu")
+        params_pool.admit([request.data.req])
+        params_pool.gather(slots, slots).penalties.commit(torch.tensor([sampled_token]))
+        runner.tp_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(sampling_params_pool=params_pool)
+        )
+        result = SimpleNamespace(next_token_ids=torch.tensor([sampled_token]))
+        runner.post_prefill(result, None, SimpleNamespace(reqs=[]), [request])
+        params_pool.gather(slots, slots).penalties.apply(logits)
+
     assert logits[0, [sampled_token, TEXT_PAD_ID]].tolist() == [1.0, 0.5]
 
 

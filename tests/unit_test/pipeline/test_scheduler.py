@@ -7572,7 +7572,6 @@ def test_dflash_seeds_follow_rows_only_during_forward(
             reqs=list(requests),
             device="cpu",
             model_config=SimpleNamespace(is_encoder_decoder=False),
-            enable_overlap=overlap,
             forward_mode=forward_mode,
             spec_algorithm=SpeculativeAlgorithm.DFLASH,
             spec_info=draft_input,
