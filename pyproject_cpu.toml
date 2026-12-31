@@ -72,7 +72,11 @@ dependencies = [
     "omegaconf",              # Released AuK checkpoints use OmegaConf YAML
     "x-transformers",         # AuK DiT and Ming-Omni-TTS rotary embeddings
     "diffusers==0.37.0",      # Ming-Omni-TTS AudioVAE posterior
-
+    # MiniCPM-o vocoder weights and mel features, and timed video input
+    "onnx>=1.18.0",
+    "openai-whisper==20250625",
+    "audioread>=3.0.0",
+    "decord==0.6.0; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 
 [project.optional-dependencies]
