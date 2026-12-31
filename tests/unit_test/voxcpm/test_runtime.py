@@ -1835,3 +1835,34 @@ def test_reference_latent_cache_stats_count_lookups_evictions_and_resident_bytes
         entries=2,
         resident_bytes=2 * single_entry_bytes,
     ), "cache stats must track lookups, evictions and the latents still resident"
+
+
+def test_reference_latent_cache_keeps_one_copy_that_callers_cannot_change(
+    tmp_path: Path,
+) -> None:
+    """The cache held every reference twice, and on CPU a hit returned the entry itself."""
+    reference_cache = engine_io.ReferenceLatentCache()
+    vae = CountingAudioVAE()
+    wav_path = tmp_path / "reference.wav"
+    soundfile.write(
+        wav_path, np.linspace(-0.25, 0.25, 320, dtype=np.float32), vae.sample_rate
+    )
+
+    def encode() -> torch.Tensor:
+        patches, _ = engine_io.encode_reference(
+            str(wav_path),
+            vae=vae,
+            reference_cache=reference_cache,
+            device=torch.device("cpu"),
+            patch_size=2,
+            feat_dim=4,
+            padding_mode="left",
+            variant="voxcpm2",
+        )
+        return patches
+
+    encoded = encode().clone()
+    assert reference_cache.stats().resident_bytes == encoded.nbytes
+    encode().zero_()
+    torch.testing.assert_close(encode(), encoded, rtol=0, atol=0)
+    assert vae.encode_calls == 1

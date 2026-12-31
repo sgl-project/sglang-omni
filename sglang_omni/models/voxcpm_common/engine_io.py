@@ -69,34 +69,29 @@ class ReferenceLatentCache:
     def __init__(self, max_entries: int = REFERENCE_LATENT_CACHE_CAPACITY) -> None:
         self.max_entries = max_entries
         self.lock = threading.Lock()
-        self.entries: OrderedDict[
-            ReferenceCacheKey, tuple[torch.Tensor, torch.Tensor]
-        ] = OrderedDict()
+        self.entries: OrderedDict[ReferenceCacheKey, torch.Tensor] = OrderedDict()
         self.hits = 0
         self.misses = 0
         self.evictions = 0
 
-    def get(
-        self, reference_key: ReferenceCacheKey, device: torch.device
-    ) -> tuple[torch.Tensor, torch.Tensor] | None:
+    def get(self, reference_key: ReferenceCacheKey) -> torch.Tensor | None:
+        """Return a copy of the cached flat latents that the caller owns."""
         with self.lock:
             cached = self.entries.get(reference_key)
             if cached is None:
                 self.misses += 1
-                device_pair = None
             else:
                 self.hits += 1
                 self.entries.move_to_end(reference_key)
-                device_pair = (
-                    cached[0].to(device=device),
-                    cached[1].to(device=device),
-                )
             lookup_count = self.hits + self.misses
         if lookup_count % REFERENCE_LATENT_CACHE_LOG_EVERY_LOOKUPS == 0:
             logger.info(f"VoxCPM reference latent cache: {self.stats()}")
         else:
             pass
-        return device_pair
+        if cached is None:
+            return None
+        else:
+            return cached.clone()
 
     def stats(self) -> ReferenceLatentCacheStats:
         with self.lock:
@@ -106,23 +101,15 @@ class ReferenceLatentCache:
                 evictions=self.evictions,
                 entries=len(self.entries),
                 resident_bytes=sum(
-                    latents.nbytes
-                    for cached_pair in self.entries.values()
-                    for latents in cached_pair
+                    flat_latents.nbytes for flat_latents in self.entries.values()
                 ),
             )
 
-    def put(
-        self,
-        reference_key: ReferenceCacheKey,
-        encoded_latents: tuple[torch.Tensor, torch.Tensor],
-    ) -> None:
-        cpu_pair = (
-            encoded_latents[0].detach().cpu(),
-            encoded_latents[1].detach().cpu(),
-        )
+    def put(self, reference_key: ReferenceCacheKey, flat_latents: torch.Tensor) -> None:
+        """Store a copy of host latents, so later writes by the caller cannot reach the entry."""
+        cached = flat_latents.clone()
         with self.lock:
-            self.entries[reference_key] = cpu_pair
+            self.entries[reference_key] = cached
             self.entries.move_to_end(reference_key)
             while len(self.entries) > self.max_entries:
                 self.entries.popitem(last=False)
@@ -274,9 +261,9 @@ def encode_reference(
             int(patch_size),
             int(feat_dim),
         )
-        cached = reference_cache.get(reference_key, device)
+        cached = reference_cache.get(reference_key)
         if cached is not None:
-            return cached
+            return cached.reshape(-1, patch_size, feat_dim), cached
         else:
             pass
     else:
@@ -329,13 +316,13 @@ def encode_reference(
             .transpose(1, 2)
             .reshape(-1, feat_dim)
             .float()
+            .cpu()
         )
-    encoded_pair = (flat.reshape(-1, patch_size, feat_dim), flat)
     if reference_cache is not None and reference_key is not None:
-        reference_cache.put(reference_key, encoded_pair)
+        reference_cache.put(reference_key, flat)
     else:
         pass
-    return encoded_pair
+    return flat.reshape(-1, patch_size, feat_dim), flat
 
 
 def build_prompt_tensors(
