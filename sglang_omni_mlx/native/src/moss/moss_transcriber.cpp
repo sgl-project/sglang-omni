@@ -466,7 +466,26 @@ void MossTranscriber::WarmKernels() const {
        sample_count += kEncoderLengthStepSamples) {
     mx::eval(PromptEmbeddings(
         std::vector<float>(sample_count),
-        PromptIds(AudioTokenCount(sample_count), std::nullopt)));
+        PromptIds(AudioTokenCount(sample_count), std::nullopt, false)));
+  }
+}
+
+std::string RenderMossPrompt(const std::optional<std::string> &prompt,
+                             bool prime_plain_text) {
+  ValidatePrompt(prompt);
+  const std::string instruction =
+      StripUnicodeWhitespace(prompt.value_or("")).empty()
+          ? std::string(kDefaultPrompt)
+          : *prompt;
+  if (instruction.find(kAudioPad) != std::string::npos) {
+    return instruction;
+  } else {
+    return "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+           "<|im_start|>user\n" +
+           std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
+           instruction + "<|im_end|>\n<|im_start|>assistant\n" +
+           (prime_plain_text ? std::string(kPlainSpeakerPrefix)
+                             : std::string());
   }
 }
 
@@ -474,20 +493,7 @@ std::vector<int>
 MossTranscriber::PromptIds(int audio_token_count,
                            const std::optional<std::string> &prompt,
                            bool prime_plain_text) const {
-  ValidatePrompt(prompt);
-  const std::string instruction =
-      StripUnicodeWhitespace(prompt.value_or("")).empty()
-          ? std::string(kDefaultPrompt)
-          : *prompt;
-  const std::string rendered =
-      instruction.find(kAudioPad) != std::string::npos
-          ? instruction
-          : "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
-            "<|im_start|>user\n" +
-                std::string(kAudioStart) + kAudioPad + kAudioEnd + "\n" +
-                instruction + "<|im_end|>\n<|im_start|>assistant\n" +
-                (prime_plain_text ? std::string(kPlainSpeakerPrefix)
-                                  : std::string());
+  const std::string rendered = RenderMossPrompt(prompt, prime_plain_text);
   const size_t pad = rendered.find(kAudioPad);
   const std::string after =
       rendered.substr(pad + std::string(kAudioPad).size());
@@ -636,7 +642,7 @@ void MossTranscriber::PrefillWindow(const std::vector<float> &samples,
   window.samples.assign(samples.begin(),
                         samples.begin() + kWhisperWindowSampleCount);
   window.prompt_ids =
-      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt);
+      PromptIds(AudioTokenCount(kWhisperWindowSampleCount), prompt, false);
   while (window.prompt_ids.back() != model_.audio_token_id()) {
     window.prompt_ids.pop_back();
   }

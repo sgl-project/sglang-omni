@@ -119,7 +119,7 @@ public:
                      const std::atomic<bool> &cancel) const;
   std::vector<int> PromptIds(int audio_token_count,
                              const std::optional<std::string> &prompt,
-                             bool prime_plain_text = false) const;
+                             bool prime_plain_text) const;
   // Whether the request can decode together with others: one chunk, without
   // a guessed text, which a request keeps by decoding alone.
   bool CanBatch(const std::vector<float> &samples,
@@ -245,6 +245,12 @@ omni_server::BatchRunner BatchableTranscriptionRunner();
 // Throws std::invalid_argument for a prompt with more than one audio
 // placeholder, so the server can reject it before decoding.
 void ValidatePrompt(const std::optional<std::string> &prompt);
+
+// Renders the chat prompt carrying <|audio_pad|> for PromptIds, appending
+// [S01] to the assistant turn when prime_plain_text is true and prompt is not
+// already a raw template containing <|audio_pad|>.
+std::string RenderMossPrompt(const std::optional<std::string> &prompt,
+                             bool prime_plain_text);
 
 // Splits guessed text for a speaker-prefixed plain-text prompt around [S<digit>
 // boundaries (with a leading space for ASCII starts) so re-encoding emits

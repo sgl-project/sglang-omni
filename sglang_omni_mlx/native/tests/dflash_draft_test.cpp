@@ -1337,6 +1337,93 @@ void TestDraftProposalHint() {
                 prepend_stats.verify_round_count == 9 &&
                 prepend_stats.proposed_token_count == 23,
             "kPrepend must prepend tokens ahead of the draft block");
+
+    // When remaining budget leaves no room past the prepended prefix
+    // (remaining_tokens <= 1 + prefix.size()), kPrepend must skip ProposeBlocks
+    // completely; one token more must invoke ProposeBlocks. A shape-mismatched
+    // draft_logit_bias fails inside ProposeBlocks, proving whether it ran.
+    {
+      const mx::array bad_bias = mx::zeros({kBlockSize, 2}, mx::float32);
+      omni_common::DraftProposalHint round0_prepend_hint;
+      round0_prepend_hint.draft_logit_bias = &bad_bias;
+      round0_prepend_hint.propose = [&](int anchor_id,
+                                        std::span<const int> committed_ids)
+          -> omni_common::DraftProposalOverride {
+        if (anchor_id == plain[0] && committed_ids.size() == 1) {
+          return {omni_common::DraftProposalAction::kPrepend,
+                  {plain[1], plain[2]}};
+        } else {
+          return {};
+        }
+      };
+
+      for (const int budget : {3, 4}) {
+        auto tight_caches = target.NewCaches();
+        auto tight_draft_caches = draft.NewCaches();
+        std::vector<int> tight_committed;
+        const omni_common::DraftStatistics tight_stats = draft.Decode(
+            target, embeddings, {}, budget, 0,
+            [&](int token_id) {
+              tight_committed.push_back(token_id);
+              return static_cast<int>(tight_committed.size()) >= budget;
+            },
+            cancel, tight_caches, tight_draft_caches, 1.0f, nullptr, nullptr,
+            &round0_prepend_hint);
+        const std::vector<int> tight_expected(plain.begin(),
+                                              plain.begin() + budget);
+        RequireTokensEqual(tight_committed, tight_expected,
+                           "kPrepend tight budget decode");
+        VerifyCaches(target, draft, embeddings, tight_committed, tight_caches,
+                     tight_draft_caches,
+                     static_cast<int>(prompt_ids.size()) + budget - 1,
+                     "kPrepend tight budget decode");
+        Require(tight_stats.accepted_token_count == budget - 2 &&
+                    tight_stats.verify_round_count == 1,
+                "kPrepend tight budget must finish in one round without draft");
+      }
+
+      {
+        constexpr int kBoundaryPlusOne = 5;
+        bool draft_called = false;
+        try {
+          auto probe_caches = target.NewCaches();
+          auto probe_draft_caches = draft.NewCaches();
+          draft.Decode(
+              target, embeddings, {}, kBoundaryPlusOne, 0,
+              [&](int) { return false; }, cancel, probe_caches,
+              probe_draft_caches, 1.0f, nullptr, nullptr, &round0_prepend_hint);
+        } catch (const std::invalid_argument &) {
+          draft_called = true;
+        }
+        Require(draft_called, "kPrepend past tight budget boundary must invoke "
+                              "ProposeBlocks");
+
+        round0_prepend_hint.draft_logit_bias = nullptr;
+        auto boundary_caches = target.NewCaches();
+        auto boundary_draft_caches = draft.NewCaches();
+        std::vector<int> boundary_committed;
+        const omni_common::DraftStatistics boundary_stats = draft.Decode(
+            target, embeddings, {}, kBoundaryPlusOne, 0,
+            [&](int token_id) {
+              boundary_committed.push_back(token_id);
+              return static_cast<int>(boundary_committed.size()) >=
+                     kBoundaryPlusOne;
+            },
+            cancel, boundary_caches, boundary_draft_caches, 1.0f, nullptr,
+            nullptr, &round0_prepend_hint);
+        const std::vector<int> boundary_expected(
+            plain.begin(), plain.begin() + kBoundaryPlusOne);
+        RequireTokensEqual(boundary_committed, boundary_expected,
+                           "kPrepend boundary+1 decode");
+        VerifyCaches(target, draft, embeddings, boundary_committed,
+                     boundary_caches, boundary_draft_caches,
+                     static_cast<int>(prompt_ids.size()) + kBoundaryPlusOne - 1,
+                     "kPrepend boundary+1 decode");
+        Require(boundary_stats.accepted_token_count == 2 &&
+                    boundary_stats.verify_round_count == 2,
+                "kPrepend boundary+1 must verify draft token after prefix");
+      }
+    }
   }
 }
 

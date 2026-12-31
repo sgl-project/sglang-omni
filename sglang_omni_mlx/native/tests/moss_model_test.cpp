@@ -93,6 +93,28 @@ int main() {
               "[60.50][S01]see [1] and [62.25]",
           "a chunk's offset moves its timestamps, not a bare reference");
 
+  {
+    const std::string plain_instruction =
+        "Transcribe the audio as plain text without timestamps or speaker "
+        "labels.";
+    const std::string unprimed =
+        moss::RenderMossPrompt(plain_instruction, false);
+    const std::string primed = moss::RenderMossPrompt(plain_instruction, true);
+    Require(unprimed.ends_with("<|im_start|>assistant\n"),
+            "unprimed MOSS prompt must end at the assistant turn");
+    Require(primed == unprimed + "[S01]",
+            "prime_plain_text must append [S01] to the assistant turn");
+    const std::string raw_template =
+        "<|im_start|>user\n<|audio_pad|><|im_end|>\n<|im_start|>assistant\n";
+    Require(moss::RenderMossPrompt(raw_template, true) == raw_template,
+            "a raw template carrying <|audio_pad|> is left unchanged");
+    const std::string default_unprimed =
+        moss::RenderMossPrompt(std::nullopt, false);
+    Require(default_unprimed.find("Start each segment") != std::string::npos &&
+                default_unprimed.ends_with("<|im_start|>assistant\n"),
+            "empty prompt falls back to MOSS's default diarization prompt");
+  }
+
   Require(moss::SplitPlainTextGuessPieces("I am here,[S01] said he.") ==
               std::vector<std::string>{" I am here,", "[S", "01] said he."},
           "ASCII starts gain a leading space and [S01] splits cleanly");

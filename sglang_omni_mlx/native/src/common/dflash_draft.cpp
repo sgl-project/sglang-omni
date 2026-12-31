@@ -660,13 +660,19 @@ DraftStatistics DFlashDraft::Decode(
       proposal_override = proposal_hint->propose(anchor_id, committed_ids);
     } else {
     }
+    const int remaining_tokens = max_new_tokens - committed_token_count;
+    const bool prepend_fills_budget =
+        proposal_override.action == DraftProposalAction::kPrepend &&
+        remaining_tokens <=
+            1 + static_cast<int>(proposal_override.token_ids.size());
     mx::array proposed_ids = mx::array(0, mx::int32);
     int proposal_count = 0;
     if (from_guesses) {
       proposal_count = std::min(kGuessRoundTokens, guess_room);
       proposed_ids = mx::array(guessed_ids.data() + guess_cursor,
                                {proposal_count}, mx::int32);
-    } else if (proposal_override.action == DraftProposalAction::kReplace &&
+    } else if ((proposal_override.action == DraftProposalAction::kReplace ||
+                prepend_fills_budget) &&
                !proposal_override.token_ids.empty()) {
       proposal_count = static_cast<int>(proposal_override.token_ids.size());
       proposed_ids = mx::array(proposal_override.token_ids.data(),
