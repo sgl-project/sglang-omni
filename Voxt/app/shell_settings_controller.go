@@ -24,9 +24,10 @@ type settingsState struct {
 	aboutState   // settings_about_controller.go
 	settingsForm // shell_settings.go: the controls that edit a setting
 
-	settingsRevision uint64
-	scaleSave        chan struct{} // last queued interface size edit
-	generalCache     struct {
+	settingsRevision  uint64
+	scaleSave         chan struct{} // tail of the current queue
+	pendingScaleSaves int           // includes saves still publishing after a reset
+	generalCache      struct {
 		key   generalSettingsCacheKey
 		state settingsGeneralViewState
 		valid bool
@@ -77,6 +78,16 @@ func (a *app) savingSettings(change func(*settings.Settings)) func() {
 
 // settingsChanged applies saved settings to the app.
 func (a *app) settingsChanged(old, new settings.Settings) {
+	if a.pendingScaleSaves > 0 && old.Appearance.Scale != new.Appearance.Scale {
+		// A size-only notification can carry an entire pre-reset snapshot.
+		// The size and picker were already updated by the action.
+		before := old
+		before.Appearance.Scale = new.Appearance.Scale
+		if reflect.DeepEqual(before, new) {
+			a.overlayStyleChanged()
+			return
+		}
+	}
 	hotkey.Settle(&new.Features) // the file may have been written by hand
 	a.settingsRevision++
 	a.featureRevision++
@@ -98,8 +109,7 @@ func (a *app) settingsChanged(old, new settings.Settings) {
 		// An earlier background save can publish after a newer accent.
 		new.Appearance.Palette = a.prefs.Appearance.Palette
 	}
-	if a.scaleSave != nil {
-		// The next key must step from the latest press, even if an earlier save just arrived.
+	if a.pendingScaleSaves > 0 {
 		new.Appearance.Scale = a.prefs.Appearance.Scale
 	}
 	// The live detail width moves only on the main thread (a drag save or

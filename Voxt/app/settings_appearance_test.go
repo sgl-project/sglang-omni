@@ -351,6 +351,34 @@ func TestInterfaceSizeResetOrder(t *testing.T) {
 				hold(1.05, restore, zoom)
 			})
 		})
+		t.Run(reset.name+"/lateNotification", func(t *testing.T) {
+			a, _, _ := newTestApp(t)
+			a.setTheme(settings.ThemeDark)
+			var pending []func()
+			a.postQueue = func(fn func()) { pending = append(pending, fn) }
+			a.setInterfaceScale(1.05)
+			a.postQueue = nil
+			if len(pending) == 0 || a.settings.Get().Appearance.Scale != 1.05 {
+				t.Fatal("expected a committed zoom with its notification held")
+			}
+			reset.fn(a)
+			if a.scaleSave != nil || a.settings.Get().Appearance.Scale != 1 {
+				t.Fatal("reset did not finish before notification delivery")
+			}
+			for _, fn := range pending {
+				fn()
+			}
+			live, saved := a.prefs.Appearance, a.settings.Get().Appearance
+			if live.Scale != 1 || saved.Scale != 1 || live.Theme != saved.Theme {
+				t.Errorf("after delayed zoom: live %g/%s, saved %g/%s", live.Scale, live.Theme, saved.Scale, saved.Theme)
+			}
+			if err := a.settings.Update(context.Background(), func(s *settings.Settings) { s.Appearance.Scale = 1.1 }); err != nil {
+				t.Fatal(err)
+			}
+			if got := a.prefs.Appearance.Scale; got != 1.1 {
+				t.Errorf("a later settings change was ignored: got %g, want 1.1", got)
+			}
+		})
 	}
 }
 

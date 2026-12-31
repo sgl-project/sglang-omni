@@ -44,12 +44,14 @@ func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
 	a.scale, _, _ = scalePresets(a.prefs.Appearance.Scale)
 	before, done := a.scaleSave, make(chan struct{})
 	a.scaleSave = done
+	a.pendingScaleSaves++
 	a.async(func() {
 		if before != nil {
 			<-before
 		}
 		save()
 		a.post(func() {
+			a.pendingScaleSaves--
 			if a.scaleSave != done {
 				return
 			}
