@@ -22,11 +22,6 @@ type Setup struct {
 	// go back and forth (#4005). They stay on this Mac.
 	SessionSwitchTotal int `json:"sessionSwitchTotal,omitempty"`
 	SessionReturns     int `json:"sessionReturns,omitempty"`
-	// TabHintRecordings counts the recordings whose pill could show "Tab
-	// to switch mode" and TabHintSwitches the switches made, each up to
-	// where the hint stops showing for good (the pill's Tab hint).
-	TabHintRecordings int `json:"tabHintRecordings,omitempty"`
-	TabHintSwitches   int `json:"tabHintSwitches,omitempty"`
 	// SystemAudio is what Voxt last found of macOS's System Audio
 	// Recording, which no call reads: "" before it asked, "granted" or
 	// "denied" as the helper's self-test heard, "asked" when the test could

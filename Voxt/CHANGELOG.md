@@ -50,7 +50,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **The live text only goes on**: while you speak, the recording bar leaves out the punctuation at the very end, which the model guesses and then takes back with the next words.
 - **No gap before the result card**: with no text field to put the result in, the recording bar stays until the card takes its place. It used to disappear for about a second.
 - **The recording bar is as high as its text**: the size you drag it to is the most it grows to, so a short recording no longer opens a tall, empty bar. Past that size the text scrolls by whole lines, and the first line is no longer cut through.
-- **The Rewrite card keeps its place when you resize it**: its sides change its width and its height follows what is in it. Its top and bottom edges, which only moved the card's saved place, no longer take a drag.
+- **The Rewrite card keeps its place when you resize it**. Every edge and corner takes a drag. Its height follows what is in it until you drag it.
 - **Resize the meeting card**: drag its edges or corners, as on the other cards. A higher card shows more of what was said, and Voxt keeps the size for the next meeting.
 - **The live text stays while Voxt works on it**: the recording bar shows up to ten lines again, not three, and scrolls back to earlier ones. Its text is 480 points wide again, not 302. After you stop, it keeps its size and words until the result is in, instead of shrinking to a small capsule.
 - **The recording bar is near the bottom of the screen again**, 96 points up and in the middle, and lets the screen behind it show through as before. Cards open upwards from there. A place you dragged it to, or chose in Settings, stays.

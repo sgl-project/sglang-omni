@@ -199,7 +199,7 @@ type sessionOverlayLayoutInput struct {
 	// replaces the mode name.
 	StablePreview bool
 	// PreviewCard is the card whose configured size owns a recording preview.
-	// It is set only when the feature has a size or a dragged frame.
+	// It is set only when the feature has a size or the user dragged a width.
 	PreviewCard *sessionCardViewState
 }
 
@@ -278,7 +278,7 @@ func sessionOverlayLayoutFor(state *sessionOverlayViewState, input sessionOverla
 			if input.Overlay.LiveLines {
 				// Measure the wrapped preview at the answer card's width.
 				configuredPill := *pill
-				configuredPill.Frame.W, configuredPill.Frame.H = configuredWidth, 0
+				configuredPill.Frame.W = configuredWidth
 				pill = &configuredPill
 			}
 		}

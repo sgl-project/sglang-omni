@@ -66,8 +66,6 @@ type app struct {
 	// a system or transparent theme (systemThemeChanged).
 	systemDark bool
 	events     // events.go: the observers of sessions and the history
-	// tabHints counts what the pill's "Tab to switch mode" waits for (voice_pill.go).
-	tabHints tabHintCount
 
 	shellState
 	settingsState

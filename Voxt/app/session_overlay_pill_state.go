@@ -15,8 +15,8 @@ type sessionPillViewState struct {
 	// Quote is the selection the recording goes over, on one line, or
 	// "Selected text" when its text was not read; empty without one.
 	Quote string `json:"quote,omitempty"`
-	// TabHint is "Tab to switch mode" while the user is learning it
-	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
+	// TabHint is "Tab to switch mode" while a recording can switch;
+	// LangText Translate's "→ English"; CanSwitch: the
 	// recording may change: the mode's icon switches the mode, the
 	// language opens its menu.
 	TabHint   string `json:"tab_hint,omitempty"`
