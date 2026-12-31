@@ -90,6 +90,11 @@ def test_resolve_checkpoint_without_root_config(tmp_path: Path) -> None:
     restored = GlmTtsPipelineConfig.model_validate(pipeline.model_dump())
     assert restored.stage_named("tts_engine").engine is not None
     assert restored.stage_named("vocoder").terminal
+    assert len({stage.process for stage in restored.stages}) == 3
+    assert all(stage.gpu == 0 for stage in restored.stages)
+    assert sum(stage.gpu_memory_fraction for stage in restored.stages) == pytest.approx(
+        1
+    )
 
 
 def test_speech_request_roundtrip(

@@ -45,23 +45,25 @@ class GlmTtsPipelineConfig(PipelineConfig):
     stages: list[StageConfig] = [
         StageConfig(
             name="preprocessing",
-            process="pipeline",
+            process="preprocessing",
+            gpu_memory_fraction=0.20,
             factory_path=f"{FACTORIES}.create_preprocessing_executor",
             gpu=0,
             next="tts_engine",
         ),
         EngineStageConfig(
             name="tts_engine",
-            process="pipeline",
+            process="tts_engine",
+            gpu_memory_fraction=0.60,
             factory_path=f"{FACTORIES}.create_engine_executor",
-            # note (Haoyang Ping): Reserve headroom for the flow and vocoder loaded after Llama.
             engine=EngineArgs(kv_cache_bytes=2 * 1024**3),
             gpu=0,
             next="vocoder",
         ),
         StageConfig(
             name="vocoder",
-            process="pipeline",
+            process="vocoder",
+            gpu_memory_fraction=0.20,
             factory_path=f"{FACTORIES}.create_vocoder_executor",
             gpu=0,
             terminal=True,

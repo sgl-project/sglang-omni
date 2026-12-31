@@ -19,6 +19,8 @@ echo 'a6ac6a63997761ae2997373e2ee1c47040854b4b759ea41ec48e4e42df0f4d73  ./GLM-TT
 
 ## Start the server
 
+The reference encoder, Llama engine and acoustic decoder run in separate processes on GPU 0, with 20%, 60% and 20% of the memory budget respectively. The engine uses a 2 GiB KV cache. The separate workers allow audio decoding to overlap with generation and add CUDA context overhead.
+
 ```bash
 sgl-omni serve \
   --model-path ./GLM-TTS \
