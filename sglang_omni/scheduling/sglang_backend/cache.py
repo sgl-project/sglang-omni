@@ -15,6 +15,7 @@ from sglang.srt.mem_cache.radix_cache import RadixCache
 from sglang.srt.mem_cache.static_kv_storage import StaticPoolShape, kv_storage_of
 from sglang.srt.mem_cache.unified_radix_cache import UnifiedRadixCache
 from sglang.srt.runtime_context import (
+    get_exec,
     get_memory,
     get_schedule,
     get_serving,
@@ -33,9 +34,9 @@ def create_tree_cache(
     sliding_window_size: int | None,
 ) -> BasePrefixCache:
     """Select the pools' cache: upstream's for radix-disabled and session stages."""
-    if not get_memory().disable_radix_cache and isinstance(
-        req_to_token_pool, HybridReqToTokenPool
-    ):
+    has_state = isinstance(req_to_token_pool, HybridReqToTokenPool)
+    tracks_state = get_exec().mamba.enable_mamba_extra_buffer
+    if has_state and not get_memory().disable_radix_cache and not tracks_state:
         raise ValueError(
             "Radix cache restores attention KV but not hybrid linear-attention "
             "state; set disable_radix_cache=True for hybrid models"
@@ -54,6 +55,7 @@ def create_tree_cache(
         chunked_prefill_size=get_schedule().chunked_prefill_size,
         eviction_policy=get_memory().radix_eviction_policy,
         eviction_policy_config=get_memory().radix_eviction_policy_config,
+        enable_mamba_extra_buffer=tracks_state,
     )
 
     if (
@@ -62,10 +64,13 @@ def create_tree_cache(
         and isinstance(token_to_kv_pool_allocator, PureSWATokenToKVPoolAllocator)
     ):
         return PureSWARadixCache(params)
-    elif get_memory().disable_radix_cache or get_serving().enable_streaming_session:
+    elif (
+        get_memory().disable_radix_cache
+        or get_serving().enable_streaming_session
+        or has_state
+    ):
         # note (ratish): streaming sessions live inside the unified cache, so a
         # session stage takes it whether or not its radix tree is enabled.
-        has_state = isinstance(req_to_token_pool, HybridReqToTokenPool)
         storage = kv_storage_of(
             req_to_token_pool,
             token_to_kv_pool_allocator,

@@ -4,7 +4,7 @@
 
 Installation requirements, chat requests, [Text to speech](minicpm_o_4_5.md#text-to-speech), and the continuous-stream [Full duplex](minicpm_o_4_5.md#full-duplex) protocol are the same as for MiniCPM-o 4.5. See the [MiniCPM-o 4.5 cookbook](minicpm_o_4_5.md) for those sections. The [Realtime-Venus checkpoints](minicpm_o_4_5.md#realtime-venus-checkpoints) and the speculative decoding drafts in that cookbook are for MiniCPM-o 4.5 only and do not apply to MiniCPM-o 5.5. MiniCPM-o 5.5 has its own [speculative decoding draft](#speculative-decoding).
 
-MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights and cannot restore its linear-attention state from the radix cache, so the single-GPU configurations target a large-memory GPU, the TP=2 configurations spread the thinker across 2x H100 80GB servers, and every configuration disables the radix cache. Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
+MiniCPM-o 5.5 uses the example configurations under `examples/configs/minicpm_o5_5_*.yaml`. The hybrid backbone needs about 72 GB for BF16 weights, so the single-GPU configurations target a large-memory GPU and the TP=2 configurations spread the thinker across 2x H100 80GB servers. Only the single-GPU chat configuration turns on [prefix reuse](#prefix-reuse-in-chat). Replace each `model_path` placeholder with the local MiniCPM-o 5.5 checkpoint directory before launching.
 
 | Mode | Example configuration |
 |---|---|
@@ -35,6 +35,12 @@ sgl-omni serve --model-path openbmb/MiniCPM-o-5_5 --text-only --port 8000 \
 The draft has a 15-token block and verifies 16 tokens per step, so the thinker reserves 32 extra KV slots per request. Speculative thinker decoding turns mixed chunk off. The draft weights and its KV cache also need GPU memory beside the target model: on a single GPU, lower `--thinker.engine.max_total_tokens` or `--thinker.engine.max_running_requests` if the server runs out of memory. To serve without the draft, add `--thinker.engine.disable_speculative_decoding true`.
 
 Add `"return_spec_tokens_details": true` to a chat request to get the acceptance statistics in `sglext.spec_tokens_details`.
+
+## Prefix reuse in chat
+
+`examples/configs/minicpm_o5_5_chat.yaml` keeps the prefixes of earlier requests, so a follow-up turn only prefills its new tokens. The hybrid backbone restores its linear-attention state along with the attention KV. `max_mamba_cache_size: 160` holds those states for running requests and cached prefixes and takes about 8 GB more GPU memory than serving without reuse. SGLang reserves 5 states per running request, so raise it together with `max_running_requests`.
+
+Beam search does not work with the radix cache. To use `beam_width` above 1, or to save the memory, add `--thinker.engine.disable_radix_cache true --thinker.engine.max_mamba_cache_size 32`. The other configurations keep the radix cache off.
 
 ## Thinking in chat
 

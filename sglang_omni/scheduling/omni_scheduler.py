@@ -103,6 +103,7 @@ from sglang.srt.runtime_context import (
     get_parallel,
     get_serving,
     get_spec,
+    mamba_track_grid,
 )
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.session.session_controller import SessionController
@@ -6723,6 +6724,16 @@ class OmniScheduler(Generic[RequestDataT]):
                     self.handle_batch_failure(batch, exc)
                 else:
                     prev_pending = self.async_pending
+                    if batch.mamba_track_mask_cpu is not None:
+                        # note (Jiaxuan Huang): this step's result is processed after the next step launches, and SGLang then reads which rows that step checkpoints.
+                        checkpoint_interval = mamba_track_grid(
+                            self.tree_cache.page_size
+                        )
+                        batch.mamba_track_mask_next_cpu = (
+                            (batch.seq_lens_cpu + 1) % checkpoint_interval == 0
+                        ).tolist()
+                    else:
+                        pass
                     self.async_pending = PendingDecode(
                         batch=batch.copy(),
                         scheduler_output=sched_output,

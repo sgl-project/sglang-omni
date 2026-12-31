@@ -35,6 +35,7 @@ from sglang.srt.managers.scheduler_components.request_list import (
     move,
 )
 from sglang.srt.managers.scheduler_components.state_check import FailureReporter
+from sglang.srt.runtime_context import get_context
 
 from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.model_runner.sglang_execution import SGLangExecutionBridge
@@ -772,6 +773,8 @@ def test_batch_is_decode():
 
 
 class FakeBatch:
+    mamba_track_mask_cpu = None
+
     def __init__(self, n):
         # real ScheduleBatch.reqs are Reqs with .finished(); none finish here
         self.reqs = [
@@ -1096,6 +1099,8 @@ class DFBatch:
     .copy() does) and drops finished reqs on filter_batch() (as the real one
     does when keep_indices is None)."""
 
+    mamba_track_mask_cpu = None
+
     def __init__(self, reqs):
         self.reqs = list(reqs)
         self.beam_tail = None
@@ -1241,6 +1246,31 @@ def test_resolved_steps_are_released_before_the_next_launch_or_idle() -> None:
     scheduler.get_next_batch_to_run = batches().__next__
     scheduler.sleep_during_idle = idle
     scheduler.event_loop_async_decode()
+
+
+def test_a_launched_step_marks_the_next_linear_attention_checkpoint() -> None:
+    """The result of a step is read after the next one launched, when SGLang needs the later mask."""
+    scheduler = scaffold_async_loop()
+    batch = FakeBatch(3)
+    batch.mamba_track_mask_cpu = [False, True, False]
+    batch.seq_lens_cpu = torch.tensor([127, 128, 129])
+    scheduler.tree_cache = types.SimpleNamespace(page_size=1)
+    scheduler.run_batch_launch = lambda launched: ("sched_output", "pending_step")
+    scheduler.resolve_and_process = lambda *step: None
+    batches = iter([batch, None])
+
+    def get_next_batch_to_run() -> FakeBatch | None:
+        scheduled = next(batches)
+        scheduler.running = scheduled is not None
+        return scheduled
+
+    scheduler.get_next_batch_to_run = get_next_batch_to_run
+    with get_context().override_server_args(
+        mamba_track_interval=128, _mamba_cache_chunk_size=64
+    ):
+        scheduler.event_loop_async_decode()
+
+    assert batch.mamba_track_mask_next_cpu == [True, False, False]
 
 
 def test_a_small_beam_batch_launches_behind_the_pending_step():

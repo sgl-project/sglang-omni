@@ -76,7 +76,7 @@ def test_factory_passes_the_eviction_policy_config_to_the_strategy() -> None:
 
 @pytest.mark.parametrize("eviction_policy", ["lru"])
 def test_factory_refuses_radix_for_hybrid_state_pools(eviction_policy: str) -> None:
-    """A radix hit restores attention KV but never the linear-attention state."""
+    """Without state checkpoints a radix hit restores only the attention KV."""
     hybrid_pool = object.__new__(HybridReqToTokenPool)
     with get_context().override_server_args(
         disable_radix_cache=False,
@@ -92,10 +92,14 @@ def test_factory_refuses_radix_for_hybrid_state_pools(eviction_policy: str) -> N
             )
 
 
-def test_factory_serves_hybrid_state_pools_from_the_unified_cache() -> None:
+@pytest.mark.parametrize("disable_radix_cache", [True, False])
+def test_factory_serves_hybrid_state_pools_from_the_unified_cache(
+    disable_radix_cache: bool,
+) -> None:
     hybrid_pool = object.__new__(HybridReqToTokenPool)
     with get_context().override_server_args(
-        disable_radix_cache=True,
+        disable_radix_cache=disable_radix_cache,
+        mamba_radix_cache_strategy="extra_buffer",
         chunked_prefill_size=100,
         _mamba_cache_chunk_size=64,
     ):
@@ -114,6 +118,7 @@ def test_factory_serves_hybrid_state_pools_from_the_unified_cache() -> None:
 
     assert type(cache) is UnifiedRadixCache
     assert cache.tree_components == (ComponentType.FULL, ComponentType.MAMBA)
+    assert cache.enable_mamba_extra_buffer is not disable_radix_cache
 
 
 def make_window_cache(

@@ -26,6 +26,6 @@ stages:
     factory:
       max_seq_len: 32768
     engine:
-      # A hybrid backbone needs the radix cache off; the thinker builder also sets this.
+      # Prefix reuse is not validated with this configuration yet.
       disable_radix_cache: true
       max_running_requests: 32

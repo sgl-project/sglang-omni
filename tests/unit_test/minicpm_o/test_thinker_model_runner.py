@@ -16,6 +16,7 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 import torch
+from sglang.srt.configs.linear_attn_model_registry import get_linear_attn_spec
 from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsMetadata
 from sglang.srt.managers.schedule_batch import Req, ReqKvInfo
@@ -40,6 +41,7 @@ from sglang_omni.models.minicpm_o.duplex_sampler import (
     verify_drafts,
     verify_drafts_sequential,
 )
+from sglang_omni.models.minicpm_o.hf_config import MiniCPMOConfig
 from sglang_omni.models.minicpm_o.native_config import (
     DEFAULT_WINDOW_SETTINGS,
     MiniCPMODuplexSampling,
@@ -728,6 +730,32 @@ def test_the_thinker_stage_reports_whether_its_config_chose_the_prefill_backend(
     )
 
     assert built["operator_selected_prefill_backend"] is operator_selected
+
+
+def test_the_hybrid_thinker_registers_for_prefix_reuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the registration SGLang keeps no linear-attention state and the server refuses to start with the radix cache on."""
+    monkeypatch.setattr(
+        "sglang.srt.configs.linear_attn_model_registry._LINEAR_ATTN_MODEL_REGISTRY", []
+    )
+    monkeypatch.setattr(
+        stages_module, "checkpoint_uses_hybrid_backbone", lambda model_path: True
+    )
+
+    def stop_after_build(
+        model_path: str, *, disable_radix_cache: bool, **kwargs: object
+    ) -> None:
+        assert not disable_radix_cache
+        raise ServerArgsBuilt
+
+    monkeypatch.setattr(stages_module, "build_sglang_server_args", stop_after_build)
+    with pytest.raises(ServerArgsBuilt):
+        stages_module.create_sglang_thinker_executor_from_config(
+            "model", server_args_overrides={"disable_radix_cache": False}
+        )
+    spec = get_linear_attn_spec(MiniCPMOConfig(architectures=["MiniCPMO"]))
+    assert spec is not None and spec.support_mamba_cache_extra_buffer
 
 
 @pytest.mark.parametrize(

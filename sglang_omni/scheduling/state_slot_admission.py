@@ -111,6 +111,8 @@ class StateSlotAdmissionMixin:
         else:
             other_pending = 0
         pending = getattr(self, "omni_state_slot_pending", 0)
+        # note (Jiaxuan Huang): SGLang evicts cached states when it allocates the batch, so they count as free.
+        free += self.tree_cache.mamba_evictable_size()
         if need > free - pending - other_pending:
             return AddReqResult.NO_TOKEN
         else:

@@ -15,6 +15,10 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
+from sglang.srt.configs.linear_attn_model_registry import (
+    LinearAttnModelSpec,
+    register_linear_attn_model,
+)
 from sglang.srt.mem_cache.allocation_sizing import get_decode_reserve
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
@@ -38,6 +42,7 @@ from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerReferenceEncoder,
 )
 from sglang_omni.models.minicpm_o.hf_config import (
+    MiniCPMOConfig,
     checkpoint_uses_hybrid_backbone,
     is_qwen3_5_moe_backbone,
     load_checkpoint_config,
@@ -691,19 +696,16 @@ def create_sglang_thinker_executor_from_config(
     )
     overrides.setdefault("trust_remote_code", False)
     if checkpoint_uses_hybrid_backbone(model_path):
-        if (server_args_overrides or {}).get("disable_radix_cache") is False:
-            raise ValueError(
-                "MiniCPM-o hybrid backbone needs disable_radix_cache=True: "
-                "SGLang's radix cache restores attention KV but not linear-attention state"
+        # note (Jiaxuan Huang): SGLang only checkpoints linear-attention state for registered models, and 4.5 shares the architecture name, so register once the backbone is known.
+        register_linear_attn_model(
+            LinearAttnModelSpec(
+                config_class=MiniCPMOConfig,
+                backend_class_name="sglang.srt.layers.attention.linear.gdn_backend.GDNAttnBackend",
+                support_mamba_cache_extra_buffer=True,
             )
-        else:
-            pass
-        overrides["disable_radix_cache"] = True
-        logger.info(
-            "MiniCPM-o thinker: hybrid linear-attention backbone detected; "
-            "setting disable_radix_cache=True because radix cache cannot restore "
-            "linear-attention state"
         )
+        # Without max_mamba_cache_size SGLang fills about 30 GB with cached states, so a config opts in with a size.
+        overrides.setdefault("disable_radix_cache", True)
     else:
         pass
     overrides["tp_size"] = tp_size

@@ -1451,11 +1451,16 @@ def fake_base_add_one_req(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def make_admission_adder(
-    pool: SimpleNamespace, coordinator: OmniBeamCoordinator | None = None
+    pool: SimpleNamespace,
+    coordinator: OmniBeamCoordinator | None = None,
+    *,
+    cached_states: int = 0,
 ) -> StateSlotPrefillAdder:
     adder = object.__new__(StateSlotPrefillAdder)
     adder.can_run_list = []
-    adder.tree_cache = SimpleNamespace(req_to_token_pool=pool)
+    adder.tree_cache = SimpleNamespace(
+        req_to_token_pool=pool, mamba_evictable_size=lambda: cached_states
+    )
     adder.request_retirer = SimpleNamespace(beam_coordinator=coordinator)
     adder.omni_init_state_slot_admission()  # noqa: leading-underscore
     return adder
@@ -1523,6 +1528,20 @@ def test_state_slot_admission_queues_beam_while_slots_are_busy(
 
     assert adder.add_one_req(beam, False, None) == AddReqResult.NO_TOKEN
     assert adder.can_run_list == []
+
+
+def test_state_slot_admission_counts_cached_states_as_free(
+    fake_base_add_one_req: None,
+) -> None:
+    """A pool full of cached prefixes left every new request waiting."""
+    pool, _ = make_hybrid_pool(4, free=0)
+    adder = make_admission_adder(pool, cached_states=1)
+    first = make_gate_request("first")
+    second = make_gate_request("second")
+
+    assert adder.add_one_req(first, False, None) == AddReqResult.CONTINUE
+    assert adder.add_one_req(second, False, None) == AddReqResult.NO_TOKEN
+    assert adder.can_run_list == [first]
 
 
 def test_state_slot_admission_handles_two_beam3_groups(
