@@ -4,7 +4,7 @@
 // plain text. The terms live in the store (store.Dictionary); the
 // language model's glossary is the composer's (compose.Glossary).
 //
-// Imports: store.
+// Imports: lang, store.
 package dict
 
 import (

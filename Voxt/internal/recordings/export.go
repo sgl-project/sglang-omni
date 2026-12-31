@@ -32,9 +32,10 @@ func kindFolder(k store.Kind) string {
 
 // ExportName is where an entry's recording goes in an export, relative
 // to its folder: its feature's folder, then the local date and time
-// (Voxt's yyyyMMdd-HHmmss) and the first words of its text, letters and
-// digits only (Voxt's sanitising: anything else is "-"), or the feature
-// without a text: "transcription/20261017-143005-Lets-move-the-design.wav".
+// (Voxt's yyyyMMdd-HHmmss) and the first words of its text, letters (with
+// their marks) and digits only (Voxt's sanitising: anything else is "-"),
+// or the feature without a text:
+// "transcription/20261017-143005-Lets-move-the-design.wav".
 func ExportName(e store.Entry) string {
 	words := ""
 	for _, s := range []string{e.Result, e.RawText, e.PromptText, e.SourceText} {
@@ -48,9 +49,10 @@ func ExportName(e store.Entry) string {
 	return kindFolder(e.Kind) + "/" + e.CreatedAt.Local().Format("20060102-150405") + "-" + words + ".wav"
 }
 
-// sanitize keeps the start of s as a file name's words: letters and
-// digits, runs of anything else as one "-", at most nameWords
-// characters, cut after a whole word when one ends in the second half.
+// sanitize keeps the start of s as a file name's words: letters with
+// their marks and digits, runs of anything else as one "-", at most
+// nameWords characters, cut after a whole word when one ends in the
+// second half.
 func sanitize(s string) string {
 	var b []rune
 	dash := false
@@ -63,6 +65,8 @@ func sanitize(s string) string {
 				b = append(b, '-')
 			}
 			b, dash = append(b, r), false
+		case unicode.IsMark(r) && !dash:
+			b = append(b, r)
 		default:
 			dash = true
 		}
@@ -77,6 +81,9 @@ func sanitize(s string) string {
 				cut = i
 				break
 			}
+		}
+		for cut > 0 && unicode.IsMark(b[cut]) {
+			cut-- // not between a letter and its marks
 		}
 		b = b[:cut]
 	}

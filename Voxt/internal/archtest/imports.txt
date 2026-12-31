@@ -30,6 +30,7 @@ datadir snippet
 datadir store
 datadir store/sqlitestore
 deliver helper/proto
+dict lang
 dict store
 dictation asr
 dictation helper/proto

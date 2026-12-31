@@ -28,6 +28,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 )
 
@@ -126,7 +128,7 @@ func Whole(text string, snippets []Snippet) (Snippet, bool) {
 	if key == "" {
 		return Snippet{}, false
 	}
-	runes := []rune(text)
+	runes := []rune(norm.NFC.String(text))
 	if sentenceEnd(runes[slices.IndexFunc(runes, keep) : lastIndex(runes, keep)+1]) {
 		return Snippet{}, false // more than one sentence
 	}
@@ -145,9 +147,8 @@ func Expand(text string, snippets []Snippet) string { return expand("", text, sn
 
 // expand is Expand of text that follows prefix in the final text.
 func expand(prefix, text string, snippets []Snippet) string {
-	runes, found := find(text, snippets)
-	return rebuild(text, runes, found, func(m match, before string) string {
-		return place(m.snippet.Text, prefix+before, string(runes[m.end:]))
+	return rebuild(text, find(text, snippets), func(m match, before string) string {
+		return place(m.snippet.Text, prefix+before, text[m.end:])
 	})
 }
 
@@ -233,13 +234,13 @@ const (
 // Mark wraps each trigger in text, as Expand finds them, in Open and
 // Close, and returns the snippets marked, in order.
 func Mark(text string, snippets []Snippet) (string, []Snippet) {
-	runes, found := find(text, snippets)
+	found := find(text, snippets)
 	marked := make([]Snippet, len(found))
 	for i, m := range found {
 		marked[i] = m.snippet
 	}
-	return rebuild(text, runes, found, func(m match, _ string) string {
-		return Open + string(runes[m.start:m.end]) + Close
+	return rebuild(text, found, func(m match, _ string) string {
+		return Open + text[m.start:m.end] + Close
 	}), marked
 }
 
@@ -287,7 +288,7 @@ func unmark(s string) string {
 // Unmark is text without Mark's marks.
 func Unmark(text string) string { return unmark(text) }
 
-// match is a trigger in a text: runes[start:end].
+// match is a trigger in a text: text[start:end].
 type match struct {
 	start, end int
 	snippet    Snippet
@@ -296,7 +297,7 @@ type match struct {
 // find is text's triggers: the longest at each place, from left to
 // right, not overlapping; a trigger in a script that spaces its words
 // does not cut a word.
-func find(text string, snippets []Snippet) ([]rune, []match) {
+func find(text string, snippets []Snippet) []match {
 	type pattern struct {
 		key  []rune
 		word bool // starts or ends with a letter or digit of a spaced script
@@ -311,10 +312,10 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 		patterns = append(patterns, pattern{key, wordRune(key[0]) || wordRune(key[len(key)-1]), s})
 	}
 	if len(patterns) == 0 {
-		return nil, nil
+		return nil
 	}
 	sort.SliceStable(patterns, func(i, j int) bool { return len(patterns[i].key) > len(patterns[j].key) })
-	runes := []rune(text)
+	runes, from := compose(text)
 	folded := foldScript(runes)
 	// The kept characters, folded, and where each is in runes.
 	var kept []rune
@@ -332,13 +333,19 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 				continue
 			}
 			start, end := at[k], at[k+len(p.key)-1]+1
-			if p.word && (start > 0 && wordRune(runes[start-1]) || end < len(runes) && wordRune(runes[end])) {
+			for end < len(runes) && lang.OptionalSign(runes[end]) {
+				end++ // a sign on the trigger's last letter
+			}
+			if p.word && (start > 0 && wordRune(runes[start-1]) || end < len(runes) && (unicode.IsMark(runes[end]) || wordRune(runes[end]) && !unspaced(runes[end-1]))) {
 				continue // inside a longer word
+			}
+			if start > 0 && from[start-1] == from[start] || from[end-1] == from[end] {
+				continue // part of a letter
 			}
 			if sentenceEnd(runes[start:end]) {
 				continue // the end of one sentence and the start of the next
 			}
-			found = append(found, match{start, end, p.s})
+			found = append(found, match{from[start], from[end], p.s})
 			k, matched = k+len(p.key), true
 			break
 		}
@@ -346,31 +353,49 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 			k++
 		}
 	}
-	return runes, found
+	return found
+}
+
+// compose is text with one spelling of each letter (NFC), and where in text
+// each of these runes begins, or its letter where NFC wrote that otherwise;
+// the last place is text's end.
+func compose(text string) (runes []rune, from []int) {
+	for start := 0; start < len(text); {
+		end := start + norm.NFC.NextBoundaryInString(text[start:], true)
+		letter := norm.NFC.String(text[start:end])
+		for i, r := range letter {
+			if letter != text[start:end] {
+				i = 0
+			}
+			runes, from = append(runes, r), append(from, start+i)
+		}
+		start = end
+	}
+	return runes, append(from, len(text))
 }
 
 // rebuild is text with each match replaced by with(match, what is
 // before it in the new text).
-func rebuild(text string, runes []rune, found []match, with func(match, string) string) string {
+func rebuild(text string, found []match, with func(match, string) string) string {
 	if len(found) == 0 {
 		return text
 	}
 	var b strings.Builder
 	last := 0
 	for _, m := range found {
-		b.WriteString(string(runes[last:m.start]))
+		b.WriteString(text[last:m.start])
 		b.WriteString(with(m, b.String()))
 		last = m.end
 	}
-	b.WriteString(string(runes[last:]))
+	b.WriteString(text[last:])
 	return b.String()
 }
 
-// normalize is s's letters and digits, lowercase and in Simplified
-// Chinese: what a trigger is matched by.
+// normalize is what a trigger is matched by (keep), lowercase, in Simplified
+// Chinese and with one spelling of each letter (NFC).
 func normalize(s string) []rune {
 	var out []rune
-	for _, r := range foldScript([]rune(s)) {
+	for _, r := range foldScript([]rune(norm.NFC.String(s))) {
 		if keep(r) {
 			out = append(out, unicode.ToLower(r))
 		}
@@ -420,16 +445,26 @@ func lastIndex(runes []rune, f func(rune) bool) int {
 	return -1
 }
 
-func keep(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+// keep: a letter, a digit, or a mark that spells the word, as the vowel
+// signs of Hindi and Thai do ("पता" is an address, "पिता" a father).
+func keep(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) && !lang.OptionalSign(r)
+}
 
-// wordRune: a letter or digit of a script that separates its words with
-// spaces, where a match must not cut a word; not Chinese, Japanese or
+// wordRune: a letter, digit or mark of a script that separates its words
+// with spaces, where a match must not cut a word; not Chinese, Japanese or
 // Korean, which match anywhere (dict's wordRune).
 func wordRune(r rune) bool {
 	if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-		return false
+		return lang.WordMark(r)
 	}
 	return !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
+// unspaced: a mark of a script without spaces between words, so a trigger
+// that ends in it may be followed by the next word.
+func unspaced(r rune) bool {
+	return unicode.IsMark(r) && unicode.In(r, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
 }
 
 func equal(a, b []rune) bool {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +241,14 @@ func TestExportName(t *testing.T) {
 		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Status: store.StatusFailed, RawText: "../../etc/passwd"},
 			"transcription/20261017-143005-etc-passwd.wav"},
 		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Result: "…!?"},
+			"transcription/20261017-143005-transcription.wav"},
+		// A vowel sign or tone mark stays with its letter; the sign after ❤ has none.
+		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Result: "❤\ufe0f मेरी बैठक ❤\ufe0f ที่บ้าน"},
+			"transcription/20261017-143005-मेरी-बैठक-ที่บ้าน.wav"},
+		// The 32nd character is a vowel sign with a tone mark after it.
+		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Result: "พรุ่งนี้ประชุมทีมออกแบบตอนบ่ายที่ชั้นห้า"},
+			"transcription/20261017-143005-พรุ่งนี้ประชุมทีมออกแบบตอนบ่าย.wav"},
+		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Result: strings.Repeat("\u0301", 40)},
 			"transcription/20261017-143005-transcription.wav"},
 		{store.Entry{Kind: store.KindTranscribe, CreatedAt: at, Result: "Supercalifragilisticexpialidociousandmore words"},
 			"transcription/20261017-143005-Supercalifragilisticexpialidocio.wav"},

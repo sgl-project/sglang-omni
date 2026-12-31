@@ -6,6 +6,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/lang"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -134,6 +135,7 @@ func matchText(text string, terms []store.Term, highlight bool) (string, []Span)
 					b.WriteString(text[i : i+n])
 				} else {
 					b.WriteString(p.term)
+					n += leftOut(text[i+n:])
 				}
 				i += n
 				matched = true
@@ -156,7 +158,8 @@ func matchText(text string, terms []store.Term, highlight bool) (string, []Span)
 
 // matchAt is the length in bytes of words matched at text[i:] (0 for
 // none): the words in order, ignoring case, white space between them;
-// a word boundary at either end that is Latin.
+// a word boundary at either end that is Latin, and no mark after the
+// last letter that makes it another ("राम" is not in "रामायण").
 func matchAt(text string, i int, words []string) int {
 	j := i
 	for k, w := range words {
@@ -185,10 +188,19 @@ func matchAt(text string, i int, words []string) int {
 	if before, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && wordRune(first) && wordRune(before) {
 		return 0
 	}
-	if after, _ := utf8.DecodeRuneInString(text[j:]); j < len(text) && wordRune(last) && wordRune(after) {
+	if after, _ := utf8.DecodeRuneInString(text[j+leftOut(text[j:]):]); unicode.IsMark(after) || wordRune(last) && wordRune(after) {
 		return 0
 	}
 	return j - i
+}
+
+// leftOut is the length in bytes of the marks at the start of s that are
+// often left out, such as a point of Arabic; not a nasal sign of Hindi,
+// which can make another word ("मे", "में").
+func leftOut(s string) int {
+	return len(s) - len(strings.TrimLeftFunc(s, func(r rune) bool {
+		return unicode.IsMark(r) && lang.OptionalSign(r) && !lang.WordMark(r)
+	}))
 }
 
 // prefixFold is the length in bytes of the prefix of s equal to w,
@@ -230,11 +242,12 @@ func foldEqual(a, b rune) bool {
 	}
 }
 
-// wordRune: a letter or digit of a script that separates its words with
-// spaces (not Chinese, Japanese or Korean, whose aliases match anywhere).
+// wordRune: a letter, digit or mark of a script that separates its words
+// with spaces (not Chinese, Japanese or Korean, whose aliases match
+// anywhere).
 func wordRune(r rune) bool {
 	if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-		return false
+		return lang.WordMark(r)
 	}
 	return !unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }

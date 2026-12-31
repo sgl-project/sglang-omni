@@ -85,6 +85,6 @@ func Merge(l List, in []Snippet, newID func() string) (out List, added, updated 
 }
 
 // SameTrigger reports whether a and b are one trigger to dictation: equal
-// in letters and digits, ignoring case, spaces, punctuation and
-// Traditional or Simplified Chinese.
+// in letters, vowel signs and digits, ignoring case, spaces, punctuation
+// and Traditional or Simplified Chinese.
 func SameTrigger(a, b string) bool { return string(normalize(a)) == string(normalize(b)) }

@@ -44,6 +44,34 @@ func TestReplace(t *testing.T) {
 	}
 }
 
+// TestReplaceVowelSigns: a vowel sign, a mark in Unicode, is part of its
+// word too.
+func TestReplaceVowelSigns(t *testing.T) {
+	for _, c := range []struct{ alias, term, in, want string }{
+		{"राम", "Ram", "राम ने रामायण और रामू को श्रीराम कहा।", "Ram ने रामायण और रामू को श्रीराम कहा।"},
+		{"दिल्ली", "Delhi", "दिल्ली, दिल्लीवाला", "Delhi, दिल्लीवाला"},
+		{"मे", "May", "घर में", "घर में"}, // "at home": a nasal sign makes another word
+		{"রাম", "Ram", "রাম আর রামু", "Ram আর রামু"},
+		{"என்", "N", "என்ன, என்", "என்ன, N"},
+		{"ދިވެހި", "Dhivehi", "ދިވެހި، ދިވެހިން", "Dhivehi، ދިވެހިން"},
+		// A point of Arabic is often left out, and goes with the alias.
+		{"شكرا", "Thanks", "شكراً لك", "Thanks لك"},
+		{"آیفون", "iPhone", "آیفون\u200cها", "iPhone\u200cها"},
+		// Thai puts no spaces between words.
+		{"ไลน์", "LINE", "ไลน์มาหาผม", "LINEมาหาผม"},
+		{"ไลน", "LINE", "ไลน์มาหาผม ไลน์", "ไลน์มาหาผม LINE"}, // a silent sign, often left out
+		{"ที", "T", "ที่ ที", "ที่ T"},                        // "at": a tone mark makes another word
+	} {
+		terms := []store.Term{{Term: c.term, Aliases: []string{c.alias}, Enabled: true}}
+		if got := Replace(c.in, terms); got != c.want {
+			t.Errorf("%q for %q: %q, want %q", c.alias, c.in, got, c.want)
+		}
+	}
+	if got := FixCase("شكراً", []string{"شكرا"}); got != "شكراً" {
+		t.Errorf("FixCase dropped a point: %q", got)
+	}
+}
+
 // TestHighlightSpans: the highlighter uses Replace's case, alias,
 // whole-word, Chinese and longest-match rules, and includes terms without
 // aliases. Byte ranges keep multibyte text intact for the UI.
