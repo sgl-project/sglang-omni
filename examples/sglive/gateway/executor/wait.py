@@ -348,35 +348,51 @@ class WaitPace:
         released = None
         used_progress_credit = False
         observed_late_effect = False
+        confirmed_sample = None
         while True:
-            await sleep(max(0, min(next_poll, deadline) - monotonic()))
-            remaining = deadline - monotonic()
-            if remaining <= 0 or next_poll >= deadline:
-                break
-            probe_started = monotonic()
-            if release_not_before is not None and probe_started < release_not_before:
-                next_poll = release_not_before
-                continue
+            selected_preview = confirmed_sample is not None
+            if selected_preview:
+                sample, confirmed_sample = confirmed_sample, None
+                probe_started = monotonic()
+                accelerated_probe = False
+                strong_only = True
             else:
-                pass
-            accelerated_probe = (
-                accelerated_probe_pending
-                and probe_started + CREDIT_TOLERANCE_S < first_poll
-            )
-            accelerated_probe_pending = False
-            strong_only = accelerated_probe or (
-                fast_probe_pending
-                and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
-            )
-            fast_probe_pending = fast_probe_pending and accelerated_probe
-            try:
-                async with timeout(remaining):
-                    sample = await capture(deadline)
-            except TimeoutError:
-                break
+                await sleep(max(0, min(next_poll, deadline) - monotonic()))
+                remaining = deadline - monotonic()
+                if remaining <= 0 or next_poll >= deadline:
+                    break
+                probe_started = monotonic()
+                if (
+                    release_not_before is not None
+                    and probe_started < release_not_before
+                ):
+                    next_poll = release_not_before
+                    continue
+                else:
+                    pass
+                accelerated_probe = (
+                    accelerated_probe_pending
+                    and probe_started + CREDIT_TOLERANCE_S < first_poll
+                )
+                accelerated_probe_pending = False
+                strong_only = accelerated_probe or (
+                    fast_probe_pending
+                    and probe_started + CREDIT_TOLERANCE_S < regular_first_poll
+                )
+                fast_probe_pending = fast_probe_pending and accelerated_probe
+                try:
+                    async with timeout(remaining):
+                        sample = await capture(deadline)
+                except TimeoutError:
+                    break
             if monotonic() >= deadline:
                 break
             elif sample is not None:
+                effect_before = (
+                    self.action_effect_sample,
+                    self.effect_needs_spatial_change,
+                    observed_late_effect,
+                )
                 evidence = self.action_effect_sample
                 reference = baseline
                 if accelerated_probe:
@@ -393,7 +409,11 @@ class WaitPace:
                         reference = recovery_origin
                     else:
                         pass
-                    if (
+                    if selected_preview:
+                        change = classify_wait_change(
+                            reference, sample, strong_only=True
+                        )
+                    elif (
                         admission
                         and not strong_only
                         and monotonic() + CREDIT_TOLERANCE_S < weak_admissible_at
@@ -478,6 +498,9 @@ class WaitPace:
             elif change is VisualChange.UNCHANGED or (
                 strong_only and change is VisualChange.WEAK
             ):
+                if selected_preview:
+                    await sleep(max(0, deadline - monotonic()))
+                    break
                 continue
             else:
                 pass
@@ -533,19 +556,18 @@ class WaitPace:
                     and not self.last_wait_confirmed
                 ):
                     self.last_wait_confirmed = True
+                    (
+                        self.action_effect_sample,
+                        self.effect_needs_spatial_change,
+                        observed_late_effect,
+                    ) = effect_before
                     confirmed = await confirm_preview(sample, capture, deadline)
-                    now = monotonic()
-                    if confirmed is None or now >= deadline:
-                        next_poll = now + WAIT_POLL_S
-                        continue
-                    if not sample.same_image(confirmed):
-                        change = classify_wait_change(
-                            reference, confirmed, strong_only=True
-                        )
-                    if change is not VisualChange.STRONG:
-                        next_poll = now + WAIT_POLL_S
-                        continue
-                    sample = confirmed
+                    if confirmed is None:
+                        await sleep(max(0, deadline - monotonic()))
+                        break
+                    # Reevaluate tracking and admission using only the selected frame.
+                    confirmed_sample = confirmed
+                    continue
                 else:
                     pass
                 if confirms_existing_progress:
@@ -563,6 +585,9 @@ class WaitPace:
                     self.late_wake_used = True
                 else:
                     pass
+                break
+            elif selected_preview:
+                await sleep(max(0, deadline - monotonic()))
                 break
             elif not strong_only:
                 next_poll = min(next_poll, max(now, release_at))

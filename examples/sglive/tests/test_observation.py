@@ -331,12 +331,98 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             probes.append(now() - entered)
             return white if len(probes) == 1 or len(probes) >= 4 else black
 
-        assert await pacing.wait(transient) is white
-        assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42])
-        assert pacing.last_wait_confirmed
-        assert now() - entered == pytest.approx(0.42)
-        assert pacing.last_wake_change is VisualChange.STRONG
-        assert pacing.episode_saved_wait_s == pytest.approx(1.08)
+        assert await pacing.wait(transient) is None
+        assert probes == pytest.approx([0.12, 0.22, 0.32])
+        assert pacing.last_wait_confirmed and pacing.last_wait_deadline
+        assert now() - entered == pytest.approx(1.5)
+        assert pacing.last_wake_change is None
+        assert pacing.episode_saved_wait_s == pytest.approx(0)
+
+        # Strong observations remain fast while credit delays admission.
+        pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
+        pacing.decision("tab", black, remaining_steps=13)
+        entered, probes = now(), []
+
+        async def credit_limited(deadline):
+            probes.append(now() - entered)
+            return white
+
+        assert await pacing.wait(credit_limited) is white
+        assert probes == pytest.approx(
+            [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.75, 0.85]
+        )
+        assert pacing.episode_saved_wait_s == pytest.approx(2.65)
+        assert pacing.last_wait_confirmed and not pacing.late_wake_used
+
+        # The provisional frame must not become the retained action effect.
+        local = box_frame(40, (52, 28, 76, 52), (255, 255, 255))
+        assert action_visual_effect(black, local, CENTER_REGION)
+        assert not action_visual_effect(black, white, CENTER_REGION)
+        for provisional, final in ((local, white), (white, local)):
+            pacing = wait.WaitPace()
+            pacing.decision("tab", black, remaining_steps=24)
+            pacing.action_surface = "tab"
+            pacing.action_origin = black
+            pacing.action_region = CENTER_REGION
+            samples = iter((provisional, final, final))
+
+            async def action_preview(deadline):
+                assert pacing.action_effect_sample is None
+                return next(samples)
+
+            assert await pacing.wait(action_preview) is final
+            assert pacing.action_effect_sample is (local if final is local else None)
+
+        # A provisional local effect cannot borrow late wake credit for a
+        # final frame that has no localized or structural change.
+        pacing = wait.WaitPace(episode_saved_wait_s=3)
+        pacing.decision("tab", black, remaining_steps=8)
+        pacing.action_surface = "tab"
+        pacing.action_origin = black
+        pacing.action_region = CENTER_REGION
+        entered, probes = now(), []
+
+        async def late_preview(deadline):
+            elapsed = now() - entered
+            probes.append(elapsed)
+            if elapsed < 0.6:
+                return black
+            if elapsed < 0.7:
+                return local
+            assert pacing.action_effect_sample is None
+            return white
+
+        assert await pacing.wait(late_preview) is None
+        assert probes == pytest.approx([0.12, 0.37, 0.62, 0.72, 0.82])
+        assert now() - entered == pytest.approx(2.0)
+        assert not pacing.late_wake_used and pacing.last_wait_deadline
+        assert pacing.episode_saved_wait_s == pytest.approx(2.5)
+
+        # A retained effect can agree with either the provisional or final
+        # frame. Only the final frame may establish progress credit.
+        gray = plain_frame(128)
+        for evidence, resets in ((gray, True), (white, False)):
+            pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
+            pacing.decision("tab", black, remaining_steps=24)
+            pacing.action_surface = "tab"
+            pacing.action_origin = black
+            pacing.action_effect_sample = evidence
+            entered, probes = now(), []
+
+            async def changing_preview(deadline):
+                probes.append(now() - entered)
+                assert pacing.action_effect_sample is evidence
+                return gray if len(probes) == 1 else white
+
+            assert await pacing.wait(changing_preview) is white
+            assert probes == pytest.approx([0.12, 0.22, 0.32])
+            assert pacing.last_wake_change is VisualChange.STRONG
+            assert pacing.episode_saved_wait_s == pytest.approx(
+                0 if resets else 2 + 1.5 - 0.32
+            )
+            assert pacing.saved_wait_s == pytest.approx(
+                1.5 - 0.32 if resets else 0.5 + 1.5 - 0.32
+            )
 
         pacing = wait.WaitPace()
         pacing.decision("tab", black, remaining_steps=24)
@@ -350,7 +436,7 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
 
         assert await pacing.wait(failed_preview) is None
         assert pacing.last_wait_confirmed and pacing.last_wait_deadline
-        assert probes[:3] == pytest.approx([0.12, 0.22, 0.32])
+        assert probes == pytest.approx([0.12, 0.22])
         assert now() - entered == pytest.approx(1.5)
         assert pacing.episode_saved_wait_s == pytest.approx(0)
 
