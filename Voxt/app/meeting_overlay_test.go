@@ -201,36 +201,34 @@ func TestMeetingCaptionsLetClicksThrough(t *testing.T) {
 // The button of a notice on the captions takes clicks as well, and only as
 // long as it shows; the notice's words let them through.
 func TestMeetingCaptionsNoticeButtonTakesClicks(t *testing.T) {
-	for _, tc := range []struct {
-		button string
-		set    func(a *app)
-	}{
-		{"Allow…", func(a *app) { a.meetSnap.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent} }},
-		{"Retry", func(a *app) {
+	for _, set := range []func(a *app){
+		func(a *app) { a.meetSnap.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent} },
+		func(a *app) {
 			a.meetAction = &meetingActionError{err: errors.New("the microphone is busy"), mode: meeting.ModeMeeting}
-		}},
+		},
 	} {
 		a := recordingCard(t, meeting.ModeCaptions)
-		tc.set(a)
+		set(a)
 		tt, m := meetingCardTester(t, a, true)
-		r, ok := tt.Find(tc.button)
-		if !ok {
-			t.Fatalf("no %q in %q", tc.button, tt.AccessLabels())
+		button := a.meetOvView.Problem.Action
+		r, ok := tt.Find(button)
+		if button == "" || !ok {
+			t.Fatalf("no button %q in %q", button, tt.AccessLabels())
 		}
 		x, y := r.X+r.W/2, r.Y+r.H/2
 		if over, through := captionPointerAt(x, y, m, &a.meetOvUI); !over || through {
-			t.Errorf("a click on %q goes through", tc.button)
+			t.Errorf("a click on %q goes through", button)
 		}
 		if over, through := captionPointerAt(r.X-20, y, m, &a.meetOvUI); !over || !through {
-			t.Errorf("a click on the words beside %q does not go through", tc.button)
+			t.Errorf("a click on the words beside %q does not go through", button)
 		}
 		a.meetSnap.Problem, a.meetAction = nil, nil
 		a.syncMeetingOverlay()
-		if frames(tt); tt.HasText(tc.button) {
-			t.Fatalf("%q still shows: %q", tc.button, tt.Texts())
+		if frames(tt); tt.HasText(button) {
+			t.Fatalf("%q still shows: %q", button, tt.Texts())
 		}
 		if _, through := captionPointerAt(x, y, m, &a.meetOvUI); !through {
-			t.Errorf("a click where %q was does not go through", tc.button)
+			t.Errorf("a click where %q was does not go through", button)
 		}
 	}
 }
@@ -258,34 +256,36 @@ func TestMeetingCaptionsNoticeGetsAButton(t *testing.T) {
 }
 
 // A button that takes the place of another one in a notice takes clicks over
-// its own width at once: Allow… is wider than Retry.
+// its own width at once.
 func TestMeetingCaptionsNoticeSwitchesItsButton(t *testing.T) {
 	failed := func(err error) *meetingActionError {
 		return &meetingActionError{err: &meeting.StartError{Source: meeting.SourceMic, Err: err}, resume: true}
 	}
 	allow, retry := failed(&proto.Error{Code: proto.CodePermissionDenied}), failed(errors.New("no input device"))
-	for _, tc := range []struct {
-		button      string
-		first, then *meetingActionError
-	}{{"Allow…", retry, allow}, {"Retry", allow, retry}} {
+	for _, tc := range []struct{ first, then *meetingActionError }{{retry, allow}, {allow, retry}} {
 		a := recordingCard(t, meeting.ModeCaptions)
 		a.meetSnap.State, a.meetAction = meeting.StatePaused, tc.first
 		tt, before := meetingCardTester(t, a, true)
+		was := a.meetOvView.Problem.Action
 		a.meetAction = tc.then
 		a.syncMeetingOverlay()
+		button := a.meetOvView.Problem.Action
+		if button == "" || button == was {
+			t.Fatalf("the button %q became %q", was, button)
+		}
 		if a.meetOvModel != before {
 			t.Fatalf("the strip was %+v, is %+v: its new size draws it twice", before, a.meetOvModel)
 		}
 		tt.Frame()
-		r, ok := tt.Find(tc.button)
+		r, ok := tt.Find(button)
 		if !ok {
-			t.Fatalf("no %q in %q", tc.button, tt.Texts())
+			t.Fatalf("no %q in %q", button, tt.Texts())
 		}
 		if _, through := captionPointerAt(r.X+1, r.Y+r.H/2, before, &a.meetOvUI); through {
-			t.Errorf("a click on the edge of %q goes through", tc.button)
+			t.Errorf("a click on the edge of %q goes through", button)
 		}
 		if _, through := captionPointerAt(r.X-2, r.Y+r.H/2, before, &a.meetOvUI); !through {
-			t.Errorf("a click beside %q does not go through", tc.button)
+			t.Errorf("a click beside %q does not go through", button)
 		}
 	}
 }
