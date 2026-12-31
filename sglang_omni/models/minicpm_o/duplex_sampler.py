@@ -198,6 +198,60 @@ def append_fc_history(
     del history[: -thinker_state.sampling.repetition_window_size]
 
 
+def draw_non_spoken(
+    logits: torch.Tensor,
+    state: MiniCPMOThinkerSessionState,
+    special_tokens: MiniCPMOSpecialTokenIds,
+    forbidden_index: torch.Tensor | None,
+) -> int:
+    """Constrain generation before sampling, carrying unfinished spans across units."""
+    fc = special_tokens.fc
+    assert fc is not None
+    closer = state.fc_non_spoken_closer
+    if closer is None:
+        end = fc.non_spoken_eos if state.fc_non_spoken_eos_owed else fc.no_action
+        allowed = (end, fc.think_start, fc.tool_call_start)
+        scores = torch.full_like(logits, -torch.inf)
+        for index in allowed:
+            scores[index] = logits[index]
+    else:
+        scores = logits.clone()
+        if special_tokens.ordinary_end is not None:
+            scores[special_tokens.ordinary_end :] = -torch.inf
+        else:
+            for index in special_tokens.protocol_token_ids():
+                if 0 <= index < scores.numel():
+                    scores[index] = -torch.inf
+                else:
+                    pass
+        if forbidden_index is not None:
+            scores[forbidden_index] = -torch.inf
+        else:
+            pass
+        if closer != fc.tool_call_end or state.fc_non_spoken_has_payload:
+            scores[closer] = logits[closer]
+        else:
+            pass
+
+    token = fc_draw_token(scores, state)
+    if closer is None:
+        if token == fc.think_start:
+            state.fc_non_spoken_closer = fc.think_end
+        elif token == fc.tool_call_start:
+            state.fc_non_spoken_closer = fc.tool_call_end
+        else:
+            pass
+        state.fc_non_spoken_eos_owed = False
+        state.fc_non_spoken_has_payload = False
+    elif token == closer:
+        state.fc_non_spoken_closer = None
+        state.fc_non_spoken_eos_owed = True
+        state.fc_non_spoken_has_payload = False
+    else:
+        state.fc_non_spoken_has_payload = True
+    return token
+
+
 def fc_draw_token(
     logits: torch.Tensor,
     thinker_state: MiniCPMOThinkerSessionState,
@@ -403,6 +457,9 @@ def fc_sample_step(
             else sampling.non_spoken_budget_while_listening
         )
         if budget is not None and thinker_state.fc_non_spoken_count >= budget:
+            thinker_state.fc_non_spoken_eos_owed = (
+                thinker_state.fc_non_spoken_closer is None
+            )
             thinker_state.fc_close_queue = [
                 fc.non_spoken_budget_reached,
                 fc.ai_non_spoken_slot_end,
@@ -412,7 +469,9 @@ def fc_sample_step(
             return emit(token_id, "fc_non_spoken_term")
         else:
             pass
-        token_id = fc_draw_token(logits, thinker_state, forbidden_index=forbidden_index)
+        token_id = draw_non_spoken(
+            logits, thinker_state, special_tokens, forbidden_index
+        )
         thinker_state.fc_non_spoken_ids.append(token_id)
         if token_id == fc.ai_non_spoken_slot_end:
             thinker_state.fc_phase = "done"

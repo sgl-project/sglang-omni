@@ -184,8 +184,14 @@ class PerceptionHooks(BatchedSessionHooks):
             processor=self.processor,
             audio_encoder=self.audio_encoder,
             prompt=request.params["instructions"],
-            reference_embeds=self.reference_embeds(
-                request.params.get("reference_audio") or self.reference_audio
+            reference_embeds=(
+                self.reference_embeds(
+                    request.params.get("reference_audio") or self.reference_audio
+                )
+                if not fc_mode
+                or request.params.get("fc_include_reference_audio", True)
+                or request.params.get("reference_audio") is not None
+                else None
             ),
             image_encoder=self.image_encoder,
             max_slice_nums=request.params["max_slice_nums"],

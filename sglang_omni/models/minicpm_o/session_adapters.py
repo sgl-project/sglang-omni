@@ -334,6 +334,9 @@ class ThinkerAdapter(ARSessionAdapter):
                 # so the next unit listens instead of locking speak.
                 state.is_turn_ended = True
                 state.fc_in_tool_call = False
+                state.fc_non_spoken_closer = None
+                state.fc_non_spoken_has_payload = False
+                state.fc_non_spoken_eos_owed = False
                 state.fc_tool_call_buf = []
             else:
                 pass
@@ -1992,6 +1995,7 @@ def build_realtime_deployment(
         params: dict[str, object] = {
             "instructions": session.get("instructions") or default_instructions,
             **sampling,
+            "fc_include_reference_audio": config.fc_include_reference_audio,
             **{
                 field: reference.data
                 for field in ("reference_audio", "tts_reference_audio")

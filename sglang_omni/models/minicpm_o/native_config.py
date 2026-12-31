@@ -213,6 +213,8 @@ class MiniCPMODuplexPipelineConfig(PipelineConfig):
     }
     model_path: str
     reference_audio: str | None = None
+    fc_include_reference_audio: bool = True
+    "Include the default voice in the FC system prompt. TTS still uses it when disabled."
     max_sessions: int = Field(default=DEFAULT_MAX_SESSIONS, ge=1)
     batch_sessions: bool = True
     "Perception and speech run one unit of every ready session in one call; false runs each session's unit in a call of its own."

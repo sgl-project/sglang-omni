@@ -10,7 +10,10 @@ import numpy as np
 import torch
 
 from sglang_omni.audio.vad import StatelessVAD
-from sglang_omni.models.minicpm_o.components.streaming_perception import UNIT_SAMPLES
+from sglang_omni.models.minicpm_o.components.streaming_perception import (
+    UNIT_SAMPLES,
+    MiniCPMOPerceptionState,
+)
 from sglang_omni.models.minicpm_o.duplex_sampler import (
     build_fc_forbidden_token_index,
     fc_sample_step,
@@ -444,6 +447,8 @@ def test_fc_interrupt_holds_listen_through_silence_until_the_user_speaks() -> No
     state.is_turn_ended = False
     state.fc_in_tool_call = True
     state.fc_tool_call_buf = [PLAIN_TOKEN_ID]
+    state.fc_non_spoken_closer = SPECIAL_TOKENS.fc.tool_call_end
+    state.fc_non_spoken_has_payload = True
     adapter.control(
         SESSION,
         TimedChunk(CONTROL, 0, 0, 0, {"type": INTERRUPT}, format=SESSION_CONTROL),
@@ -452,6 +457,8 @@ def test_fc_interrupt_holds_listen_through_silence_until_the_user_speaks() -> No
     assert state.is_listen_held is True
     assert state.fc_in_tool_call is False
     assert state.fc_tool_call_buf == []
+    assert state.fc_non_spoken_closer is None
+    assert not state.fc_non_spoken_has_payload
 
     speak_logits = logits_for(
         **{str(SPECIAL_TOKENS.speak): 1.0, str(SPECIAL_TOKENS.listen): 0.0}
@@ -625,3 +632,84 @@ def test_barge_in_detector_requires_sustained_speech_and_resets_on_silence() -> 
     assert detector.hears_user(frame * 4, 0) is True
     detector.reset()
     assert detector.speech_frames == 0
+
+
+def test_fc_non_spoken_constrains_wrappers_before_sampling() -> None:
+    state = fc_state(non_spoken_budget_while_listening=16)
+    state.fc_phase = "non_spoken"
+    fc = SPECIAL_TOKENS.fc
+    for illegal, expected in (
+        (PLAIN_TOKEN_ID, fc.think_start),
+        (fc.tool_call_start, PLAIN_TOKEN_ID),
+        (fc.tool_call_end, fc.think_end),
+        (fc.no_action, fc.tool_call_start),
+        (fc.tool_call_end, PLAIN_TOKEN_ID),
+        (fc.no_action, fc.tool_call_end),
+        (PLAIN_TOKEN_ID, fc.non_spoken_eos),
+    ):
+        logits = logits_for(**{str(illegal): 10.0, str(expected): 9.0})
+        assert fc_sample_step(logits, state, SPECIAL_TOKENS) == expected
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.ai_non_spoken_slot_end
+    assert state.generated_history == state.fc_non_spoken_ids[:-1]
+
+
+def test_fc_non_spoken_budget_preserves_payload_and_owed_delimiter() -> None:
+    state = fc_state(non_spoken_budget_while_listening=1)
+    fc = SPECIAL_TOKENS.fc
+    for illegal, expected in (
+        (PLAIN_TOKEN_ID, fc.tool_call_start),
+        (fc.tool_call_end, PLAIN_TOKEN_ID),
+        (fc.no_action, fc.tool_call_end),
+        (fc.no_action, fc.non_spoken_eos),
+    ):
+        state.fc_phase = "non_spoken"
+        state.fc_non_spoken_count = 0
+        logits = logits_for(**{str(illegal): 10.0, str(expected): 9.0})
+        assert fc_sample_step(logits, state, SPECIAL_TOKENS) == expected
+        if expected != fc.non_spoken_eos:
+            assert (
+                fc_sample_step(logits, state, SPECIAL_TOKENS)
+                == fc.non_spoken_budget_reached
+            )
+        assert (
+            fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.ai_non_spoken_slot_end
+        )
+
+
+def test_fc_text_only_system_prompt_preserves_tool_block_boundary() -> None:
+    tokenizer = fc_tokenizer()
+    tokenizer.encode.side_effect = lambda text, **kwargs: [len(text)]
+    block = "<tools>\n[]\n</tools>\n"
+    state = MiniCPMOPerceptionState.open(
+        tokenizer=tokenizer,
+        processor=Mock(),
+        audio_encoder=Mock(),
+        image_encoder=Mock(),
+        prompt="agent",
+        max_slice_nums=1,
+        stack_frames=1,
+        mel_filter_bank=Mock(),
+        reference_embeds=None,
+        post_audio_prompt="tools:\n" + block + "\nnotes",
+        fc_mode=True,
+    )
+    assert state.prefix_schema == [("token", 6)]
+    assert state.prefix_token_ids == [
+        len("<|im_start|>system\n"),
+        len("agent"),
+        len("tools:\n"),
+        len(block),
+        len("\nnotes"),
+        len("<|im_end|>"),
+    ]
+
+
+def test_fc_sampled_tool_requires_payload_before_its_closer() -> None:
+    state = fc_state(greedy=False, temperature=1.0, top_k=1)
+    state.fc_phase = "non_spoken"
+    fc = SPECIAL_TOKENS.fc
+    logits = logits_for(**{str(PLAIN_TOKEN_ID): 5.0, str(fc.tool_call_start): 1.0})
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.tool_call_start
+    logits = logits_for(**{str(fc.tool_call_end): 5.0, str(PLAIN_TOKEN_ID): 1.0})
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == PLAIN_TOKEN_ID
+    assert fc_sample_step(logits, state, SPECIAL_TOKENS) == fc.tool_call_end
