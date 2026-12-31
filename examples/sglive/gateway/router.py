@@ -22,9 +22,11 @@ from gateway.executor.options import CLIENT, DESKTOP, MACOS
 from gateway.executor.prompts import tool
 from gateway.executor.requests import (
     MODEL_TIMING,
+    RequestOptions,
     executor_headers,
     least_reasoning,
     model_call,
+    request_options_kwargs,
     with_call_id,
     with_reasoning,
 )
@@ -617,15 +619,23 @@ def retry_wait_s(response: httpx.Response) -> float:
 
 
 async def ask_router(
-    http: httpx.AsyncClient, base_url: str, body: dict[str, object]
+    http: httpx.AsyncClient,
+    base_url: str,
+    body: dict[str, object],
+    *,
+    request_options: RequestOptions | None = None,
 ) -> object:
     try:
         async with model_call("route") as call_id, asyncio.timeout(ROUTE_LIMIT_S):
             for is_again in (False, True):
                 response = await http.post(
                     f"{base_url}/chat/completions",
-                    json=with_call_id(body, call_id, base_url),
-                    headers=executor_headers(),
+                    json=with_call_id(body, call_id, base_url, request_options),
+                    headers=(
+                        executor_headers(request_options.key_variable)
+                        if request_options is not None
+                        else executor_headers()
+                    ),
                 )
                 if response.status_code != 429 or is_again:
                     break
@@ -890,6 +900,20 @@ TALK_BEFORE_LINE = (
 )
 
 
+REPLY_PROMPT = (
+    "You listen while an agent, which the user calls {names}, does one task on the user's {target}. The agent has just "
+    "asked the user something and waits for the reply. The microphone hears everything in the room, and the user often "
+    "talks with other people (a meeting, a call), sometimes about the agent or its task. Decide only who the newly heard "
+    "words are said to. They are a speech transcript, so a word can be misheard (for example {vocabulary}) and the words "
+    "can break off mid-sentence. Answer with exactly one word: agent or other.\n"
+    "agent: said to the agent. A reply to what it asked is often short and has no name in it: a value, a choice, a yes or "
+    "a no, or an order about the task.\n"
+    "other: said to a person who is there or on the phone, or to nobody: words that go on to a person, that answer what a "
+    "person said, that tell a story or explain something, also when they contain a word that could reply to the agent.\n"
+    "When it is unclear who the words are for, other."
+)
+
+
 async def judge_for_task(
     http: httpx.AsyncClient,
     base_url: str,
@@ -904,15 +928,55 @@ async def judge_for_task(
     resume_question: bool = False,
     asked: str | None = None,
     talk_before: str | None = None,
+    to_agent: bool = False,
+    request_options: RequestOptions | None = None,
 ) -> str:
     """Classify words against the task and what it has asked the user, if anything.
 
     talk_before: the part heard just before these words, which was judged as talk among people.
+    to_agent: a change also needs a second reading, of who the words are said to, to name the agent; "unsure" when it
+    does not. That reading raises like the first when it fails, so words are never taken for a reply without it.
 
     Raises ValueError when the model gives no usable verdict twice: that is not an ignore, as the words may be a stop.
     "unsure" when the words as a whole are an ignore and their last sentence is a change, or by itself a stop.
     """
     context = (task_words, actions, screen, vocabulary, reasoning)
+    if to_agent:
+        # Note (Jiaxin Deng): one reading took words said to people for the reply when their content fitted the question,
+        # 72 times of 120. Read by itself, as the reading of the task without the question loses short true replies.
+        heard = f'The agent asked: "{asked}"\nHeard now: "{text}"'
+        who = asyncio.ensure_future(
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                REPLY_PROMPT,
+                heard,
+                *context,
+                **request_options_kwargs(request_options),
+            )
+        )
+        try:
+            verdict = await judge_for_task(
+                http,
+                base_url,
+                model,
+                text,
+                *context,
+                asked=asked,
+                talk_before=talk_before,
+                **request_options_kwargs(request_options),
+            )
+            if verdict != "change":
+                return verdict
+            else:
+                words = re.findall(r"[a-z]+", (await who)[0].lower())
+                return "change" if words == ["agent"] else "unsure"
+        finally:
+            who.cancel()
+            await asyncio.gather(who, return_exceptions=True)
+    else:
+        pass
     earlier, last = split_last_sentence(text)
     if asked:
         opening = f'The task waits for the user\'s reply to: "{asked}". Words that reply to it are a change.\n'
@@ -935,6 +999,7 @@ async def judge_for_task(
             f'{opening}Heard now: "{text}"',
             *context,
             resume_question=resume_question,
+            **request_options_kwargs(request_options),
         )
 
     if resume_question:
@@ -959,7 +1024,15 @@ async def judge_for_task(
 
     async def read(words: str | None) -> str | None:
         answer = await (
-            ask_about_task(http, base_url, model, TASK_PROMPT, words, *context)
+            ask_about_task(
+                http,
+                base_url,
+                model,
+                TASK_PROMPT,
+                words,
+                *context,
+                **request_options_kwargs(request_options),
+            )
             if words
             else whole()
         )
@@ -1052,6 +1125,7 @@ async def ask_about_task(
     reasoning: str | None,
     *,
     resume_question: bool = False,
+    request_options: RequestOptions | None = None,
 ) -> tuple[str, list[dict]]:
     """The model's answer without its reasoning, and the choices it came from."""
     target = (
@@ -1085,8 +1159,11 @@ async def ask_about_task(
             },
         ],
     }
-    body = with_reasoning(body, reasoning or least_reasoning(model), base_url)
-    reply = await ask_router(http, base_url, body)
+    reasoning = reasoning or least_reasoning(model, request_options)
+    body = with_reasoning(body, reasoning, base_url, request_options)
+    reply = await ask_router(
+        http, base_url, body, **request_options_kwargs(request_options)
+    )
     choices = reply.get("choices") if isinstance(reply, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise ValueError("Expected a routing choice")

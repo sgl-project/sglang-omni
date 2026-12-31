@@ -21,7 +21,7 @@ from gateway.executor.actions import RISKY
 from gateway.executor.browser import released_on_cancel
 from gateway.executor.executor import Executor
 from gateway.executor.options import DESKTOP, MACOS, STYLE
-from gateway.executor.page_scripts import ONE_WORD
+from gateway.executor.page_scripts import ANCESTOR_JS, INNERMOST_JS, ONE_WORD
 from gateway.executor.prefill import FramePrefill, HostedDraft
 from gateway.executor.requests import executor_headers, is_own_server, with_reasoning
 from gateway.executor.screen import ScreenSample, looks_same
@@ -50,8 +50,6 @@ OVERLAP_S = 0.5
 MIN_PARTIAL_CHARS = 4
 # Drafting stops once this many drafts in a row plan the same first action.
 STABLE_DRAFTS = 2
-# Only these are performed from a draft: the next step undoes each of them (refocus, retype, rescroll).
-SAFE_KINDS = ("click", "type", "select", "scroll")
 # Words that revise, cancel or put a condition on the action; a sentence with one goes to the verifier.
 REVISION = re.compile(
     r"不对|不是|而是|说错|算了|等等|等一下|先|改成|改为|取消|不要|(?<!特)别|停|之前|之后|以前|以后|如果|除非|要是|[?？]"
@@ -62,32 +60,26 @@ REVISION = re.compile(
 VERIFY_PROMPT = (
     "A voice agent controlling a web browser planned its first action from the beginning of the user's sentence, before "
     "the user finished. The action is only the first of several; later steps handle the rest of the sentence. Answer yes "
-    "when the full sentence still starts with this same action (the same control, and any typed text exactly what the "
-    "full sentence asks for there). Answer no when the rest of the sentence changes or cancels it, asks for something "
-    "else first, or is not a request at all. Reply with one word: yes or no."
+    "when the full sentence still starts with this same action on the same control. Answer no when the rest of the "
+    "sentence changes or cancels it, asks for something else first, or is not a request at all. Reply with one word: "
+    "yes or no."
 )
-# What a draft depends on, read from the live page: the address, the control at the point (tag, id and label), the
-# focused control, whether the control submits a form (any method), whether the focus takes typed text, and the text of
-# the row around the control, which tells one unlabelled checkbox from the next.
+# Check the live control and its row, including what clicking a label would activate.
 PAGE_JS = (
     "([x,y,point])=>{const d=e=>e?e.tagName+'#'+(e.id||'')+':'+(e.innerText||e.value||e.getAttribute('aria-label')"
-    f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?document.elementFromPoint(x,y):null;"
-    "const c=e&&(e.closest('button,a,input,select,textarea,label,[role=button]')||e);"
-    "const p=c&&c.tagName==='LABEL'&&c.control||e&&e.closest('button,input')||c;"
+    f"||e.name||''){ONE_WORD}.slice(0,30):'';const e=point?({INNERMOST_JS})([x,y]):null;"
+    f"{ANCESTOR_JS}const c=up(e,'button,a,input,select,textarea,label,[role=button]')||e;"
+    "const target=up(e,'button,a[href],input,select,textarea,label,summary');"
+    "const p=target?.tagName==='LABEL'?target.control:target;"
     "const submits=!!p&&!!p.form&&p.matches('button:not([type=button]):not([type=reset]),input[type=submit],input[type=image]');"
-    "const a=document.activeElement;const typing=!!a&&(a.isContentEditable||a.matches('textarea,input')&&"
-    "!a.matches('input[type=submit],input[type=button],input[type=reset],input[type=image],input[type=checkbox],input[type=radio]'));"
+    "const edits=!!(p?.matches('select,input[type=checkbox],input[type=radio],input[type=range],input[type=reset],button[type=reset]')"
+    "||up(e,'[role=checkbox],[role=switch],[role=radio],[role=option]')||e?.matches('iframe,frame'));"
     "const r=c&&(c.closest('li,tr,[role=row],[role=listitem]')||c.parentElement);"
     "const row=r?(r.innerText||'').slice(0,200):'';"
     "const field=c&&c.matches('textarea,input')&&['text','search','email','tel','url','textarea'].includes(c.type)"
     "&&!c.disabled&&!c.readOnly?(c.getAttribute('aria-label')||c.placeholder||'').slice(0,100):'';"
-    "return {url:location.href,elem:point?d(c):'',focus:d(a),submits,typing,row,field}}"
+    "return {url:location.href,elem:point?d(c):'',submits,edits,row,field}}"
 )
-
-
-def literal(text: str) -> str:
-    """Typed text and options are compared with their punctuation: 1.50 is not 150."""
-    return " ".join(text.split()).lower()
 
 
 @dataclass
@@ -99,7 +91,6 @@ class Draft:
     elem: str = ""
     row: str = ""
     url: str = ""
-    focus: str = ""
     ms: float = 0.0
     done: bool = False
     used: bool = False
@@ -246,7 +237,7 @@ class ListenAhead:
         return (
             len(done) >= STABLE_DRAFTS
             and len({draft.key() for draft in done[-STABLE_DRAFTS:]}) == 1
-            and done[-1].action["action"] in SAFE_KINDS
+            and done[-1].action["action"] in ("click", "type", "select", "scroll")
         )
 
     def agreeing(self, draft: Draft) -> int:
@@ -317,11 +308,10 @@ class ListenAhead:
             if draft.action:
                 state = await self.read_page(planner, draft.action)
                 draft.field = state["field"]
-                draft.url, draft.elem, draft.row, draft.focus = (
+                draft.url, draft.elem, draft.row = (
                     state["url"],
                     state["elem"],
                     state["row"],
-                    state["focus"],
                 )
             draft.done = True
         except (httpx.HTTPError, PlaywrightError, ValueError) as exc:
@@ -368,21 +358,15 @@ class ListenAhead:
         from gateway.session import options
 
         action = draft.action
-        if action["action"] not in SAFE_KINDS or "modifiers" in action:
+        # Choose form edits from the final transcript and the current page, even when the words match.
+        if action["action"] not in ("click", "scroll") or "modifiers" in action:
             return False, f"kind {action['action']}"
-        if action["action"] == "type" and literal(action["text"]) not in literal(text):
-            return False, "typed text not in the final transcript"
-        if action["action"] == "select" and literal(action["option"]) not in literal(
-            text
-        ):
-            return False, "option not in the final transcript"
         if norm(draft.text) == norm(text):
             return True, "same transcript"
         # Note (Jiaxin Deng): one draft from a few words can be a guess, so the rule needs two in a row that agree;
         # words that only continue the sentence add later steps, which the text verifier wrongly refused.
         if (
-            action["action"] != "type"
-            and (
+            (
                 action["action"] != "click"
                 or (norm(draft.field) and norm(draft.field) in norm(draft.text))
             )
@@ -424,8 +408,6 @@ class ListenAhead:
 
     async def live_check(self, executor: Executor, action: dict, draft: Draft) -> str:
         """Why the draft must not run on the page as it is now, or "" when it may."""
-        if action["action"] == "type" and re.search(r"[\r\n]", action["text"]):
-            return "typed text presses Enter"
         # The executor's own check; whatever it would ask about is never performed from a draft.
         if await executor.is_risky(dict(action)):
             return "risky target"
@@ -445,10 +427,8 @@ class ListenAhead:
             return "target changed"
         if state["submits"] or RISKY.search(state["elem"]):
             return "submits or risky"
-        if action["action"] == "type" and (
-            not state["typing"] or state["focus"] != draft.focus
-        ):
-            return "focus changed"
+        if action["action"] == "click" and state["edits"]:
+            return "form edit"
         return ""
 
     async def recheck(self, executor: Executor, draft: Draft) -> str:

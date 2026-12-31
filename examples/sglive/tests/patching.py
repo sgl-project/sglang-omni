@@ -69,6 +69,7 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
         resume_question: bool = False,
         asked: str | None = None,
         talk_before: str | None = None,
+        to_agent: bool = False,
     ) -> str:
         action = (await route(http, base_url, model, text, *context))["action"]
         return "change" if action == "look" else action
@@ -78,7 +79,7 @@ def judge_by(route: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[s
 
 def unfocused_page() -> AsyncMock:
     """A page without a focused control, as the executor asks for it before it types."""
-    page = AsyncMock()
+    page = AsyncMock(url="http://site/")
     page.evaluate_handle.return_value = AsyncMock(
         as_element=MagicMock(return_value=None)
     )

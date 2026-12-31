@@ -141,6 +141,9 @@ def test_executor_streams_desktop_annotations_and_finishes_in_one_step(
         url = "desktop://screen"
         mouse = StubMouse()
 
+        async def title(self) -> str:
+            return "Screen"
+
         async def screenshot(self, **kwargs) -> bytes:
             return frame
 
@@ -294,6 +297,7 @@ def test_bar_state_appends_describes_and_clears_annotations() -> None:
 
     cleared = bar.apply({"type": "clear_annotations"})
     assert cleared.annotations_json == ""
+    assert cleared.annotate_deadline is None
     assert cleared.annotate_revision == 3
 
     bar.apply({"type": "annotate", "items": first, "seconds": 0})
@@ -308,6 +312,42 @@ def test_bar_state_appends_describes_and_clears_annotations() -> None:
         describe({"action": "annotate", "kind": "circle", "note": "VGA port"}, False)
         == "annotate: VGA port"
     )
+
+
+@pytest.mark.parametrize(
+    "seconds, elapsed_seconds, clear_first, expected_labels",
+    [
+        (12, 5, False, ["A", "B"]),
+        (12, 12, False, ["B"]),
+        (12, 13, False, ["B"]),
+        (0, 13, False, ["A", "B"]),
+        (12, 5, True, ["B"]),
+    ],
+)
+def test_bar_appends_only_to_visible_annotations(
+    monkeypatch: pytest.MonkeyPatch,
+    seconds: int,
+    elapsed_seconds: int,
+    clear_first: bool,
+    expected_labels: list[str],
+) -> None:
+    """Adding a mark in the same task brought back marks that had disappeared."""
+    now = 0.0
+    monkeypatch.setattr("time.monotonic", lambda: now)
+    bar = Bar()
+    first = [{"kind": "arrow", "to": [100, 100], "label": "A"}]
+    second = [{"kind": "arrow", "to": [200, 200], "label": "B"}]
+    bar.apply({"type": "annotate", "items": first, "seconds": seconds})
+    if clear_first:
+        bar.apply({"type": "clear_annotations"})
+    else:
+        pass
+
+    now = elapsed_seconds
+    view = bar.apply({"type": "annotate", "items": second, "append": True})
+    marks = json.loads(view.annotations_json)
+    assert [mark["label"] for mark in marks] == expected_labels
+    assert view.annotate_deadline == now + 12
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows layered overlay check")

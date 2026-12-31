@@ -389,8 +389,10 @@ async def main() -> None:
     with patched_all(
         "session",
         EXECUTOR_URL=endpoint,
+        DECISION_URL=endpoint,
         VISION_URL=endpoint,
         EXECUTOR_MODEL=arguments.model,
+        DECISION_MODEL=arguments.model,
         VISION_MODEL=arguments.model,
         ASR_URL=arguments.asr_url.rstrip("/"),
         ASR_MODEL=arguments.asr_model,

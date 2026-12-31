@@ -474,33 +474,23 @@ def test_qwen3_asr_request_builder_records_inclusive_audio_offsets(monkeypatch) 
         "expected_temperature",
         "expected_sampling_temperature",
         "expected_top_k",
+        "expected_seed",
     ),
     [
-        ({}, 0.0, 1.0, 1),
-        ({"temperature": 0.1}, 0.1, 0.1, 1 << 30),
+        ({}, 0.0, 1.0, 1, None),
+        ({"temperature": 0.1, "seed": 2**31 + 7}, 0.1, 0.1, 1 << 30, 2**31 + 7),
+        ({"temperature": 0.1, "sampling_seed": 23}, 0.1, 0.1, 1 << 30, 23),
     ],
 )
 def test_qwen3_asr_request_builder_preserves_sampling_mode(
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
     params: dict[str, object],
     expected_temperature: float,
     expected_sampling_temperature: float,
     expected_top_k: int,
+    expected_seed: int | None,
 ) -> None:
-    feature_extractor = lambda *args, **kwargs: SimpleNamespace(
-        input_features=torch.zeros((1, 128, 3000)),
-        attention_mask=torch.ones((1, 101), dtype=torch.long),
-    )
-    monkeypatch.setattr(
-        transcription,
-        "load_audio",
-        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
-    )
-    request_builder, _ = make_qwen3_asr_scheduler_adapters(
-        tokenizer=FakeTokenizer(),
-        max_new_tokens=32,
-        feature_extractor=feature_extractor,
-    )
+    request_builder = budget_test_builder(monkeypatch, num_samples=1600)
     payload = StagePayload(
         request_id="req-asr-sampling",
         request=OmniRequest(inputs={"audio_bytes": b"wav"}, params=params),
@@ -512,6 +502,7 @@ def test_qwen3_asr_request_builder_preserves_sampling_mode(
     assert data.temperature == expected_temperature
     assert data.req.sampling_params.temperature == expected_sampling_temperature
     assert data.req.sampling_params.top_k == expected_top_k
+    assert data.req.sampling_params.sampling_seed == expected_seed
 
 
 def test_qwen3_asr_greedy_only_rejects_non_greedy_sampling(monkeypatch) -> None:

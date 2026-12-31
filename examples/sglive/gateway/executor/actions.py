@@ -201,9 +201,34 @@ ASK_IN_TEXT = re.compile(
 )
 
 
+# The commands that end in free text, which is kept as it is written.
+FREE_TEXT = ("type", "append", "question", "done", "cannot", "progress", "note")
+
+
+def unwrapped(line: str) -> str:
+    """A reply line without the code marks around its command."""
+    cleaned = line.strip()
+    opened = len(cleaned) - len(cleaned.lstrip("`"))
+    cleaned = cleaned[opened:].lstrip()
+    closing = len(cleaned) - len(cleaned.rstrip("`"))
+    words = cleaned.split(maxsplit=1)
+    if len(words) < 2 or words[0] not in FREE_TEXT or not words[1].strip(" `"):
+        # No other command ends in a mark, so there it is a closing fence glued to the line.
+        pass
+    elif opened:
+        # A wrapped line closes with as many marks as opened it. Any other mark is the text.
+        closing = min(closing, opened)
+    elif closing >= 3:
+        # A fence that closes the reply, glued to the text.
+        closing = 3
+    else:
+        closing = 0
+    return cleaned[: len(cleaned) - closing].rstrip()
+
+
 def is_command(line: str, in_text: bool = False) -> bool:
     # A prose line ("I'll play a few moves") is skipped instead of failing the step.
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, rest = cleaned.partition(" ")
     if not rest and kind.endswith((".", "。")):
         kind = kind[:-1]
@@ -250,7 +275,7 @@ def split_point(rest: str) -> tuple[str, str, str]:
 
 
 def parse_action(line: str) -> dict:
-    cleaned = line.strip().strip("`").strip()
+    cleaned = unwrapped(line)
     kind, _, payload = cleaned.partition(" ")
     if kind == "ask":
         action = parse_action(payload)
@@ -392,7 +417,7 @@ def parse_action(line: str) -> dict:
             raise ValueError(f"no option: {line!r}")
         else:
             return {"action": "select", "x": int(x), "y": int(y), "option": option}
-    elif kind == "scroll" and DESKTOP and (scroll_match := SCROLL_AT_LINE.match(rest)):
+    elif kind == "scroll" and (scroll_match := SCROLL_AT_LINE.match(rest)):
         # Note (Jiaxin Deng): a name after it is dropped. A scroll presses nothing, so "Buy" must not ask to confirm it.
         x, y, dy = map(int, scroll_match.groups())
         return {"action": "scroll", "x": x, "y": y, "dy": dy}
@@ -655,8 +680,10 @@ def risky_control(name: str, *, content: bool = False) -> bool:
                 re.I,
             )
         )
+    # note (Songyi Li): Closing a window or an app needs no question, as with Command+W. The app itself asks about unsaved work.
     if RISKY.fullmatch(name) and not re.fullmatch(
-        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論",
+        r"send|submit|delete|remove|publish|发送|傳送|送出|發送|提交|删除|刪除|post comment|发表评论|發表評論|张贴评论|張貼評論"
+        r"|close window|退出应用|退出應用|結束應用",
         name,
         re.I,
     ):
@@ -703,20 +730,30 @@ def shortcut_tokens(shortcut: str) -> list[str]:
 
 
 ENTER_KEYS = frozenset(("enter", "return", "numpadenter", "\n", "\r"))
+FORWARD_DELETE_KEYS = frozenset(("delete", "forwarddelete", "numpaddecimal"))
+DELETION_KEYS = frozenset(("backspace", *FORWARD_DELETE_KEYS))
+COMMAND_MODIFIERS = frozenset(
+    ("cmd", "command", "meta", "metaleft", "metaright", "controlormeta")
+)
+SHIFT_MODIFIERS = frozenset(("shift", "shiftleft", "shiftright"))
+OPTION_MODIFIERS = frozenset(("option", "alt", "altleft", "altright"))
 
 
 def is_deletion_key(combo: str) -> bool:
-    return bool({"delete", "backspace"} & set(shortcut_tokens(combo)))
+    return bool(DELETION_KEYS & set(shortcut_tokens(combo)))
 
 
 def is_risky_key(combo: str) -> bool:
     """Whether a shortcut deletes for good: Shift+Delete on Windows, or past or out of the Trash in the Finder."""
     # Note (Jiaxin Deng): Delete alone goes to the Trash, and an app asks itself before it closes with unsaved work.
     tokens = set(shortcut_tokens(combo))
-    has_command = bool(tokens & {"cmd", "command", "meta", "controlormeta"})
-    return is_deletion_key(combo) and (
-        ("shift" in tokens and (has_command or "delete" in tokens))
-        or (has_command and bool(tokens & {"option", "alt"}))
+    has_command = bool(tokens & COMMAND_MODIFIERS)
+    has_shift = bool(tokens & SHIFT_MODIFIERS)
+    has_option = bool(tokens & OPTION_MODIFIERS)
+    has_forward_delete = bool(tokens & FORWARD_DELETE_KEYS)
+    return bool(tokens & DELETION_KEYS) and (
+        (has_shift and (has_command or has_forward_delete))
+        or (has_command and has_option)
     )
 
 
