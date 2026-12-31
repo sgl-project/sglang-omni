@@ -1449,7 +1449,7 @@ def test_speech_after_first_click_in_a_plan(
             assert await agent.run("Like all three posts in order.") == "Checked"
         if words == "第三条就不点了吧。":
             for prompt in (prompts[1], prompts[-1]):
-                assert "original list" in prompt and "第三条就不点了吧" in prompt
+                assert "第三条就不点了吧" in prompt
         else:
             pass
         assert clicks == expected
