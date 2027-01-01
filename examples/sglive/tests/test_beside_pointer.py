@@ -552,7 +552,7 @@ def test_the_windows_reply_stays_where_it_opened(
         assert BOX_HEIGHT - 20 <= reply.frame[3] <= BOX_HEIGHT
         assert not reply.style & through
         first = reply.picture
-        reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": -120}))
+        reply.handlers["<MouseWheel>"](type("Wheel", (), {"delta": 120}))
         assert reply.picture != first
         opened = reply.frame
         scrolled = reply.picture

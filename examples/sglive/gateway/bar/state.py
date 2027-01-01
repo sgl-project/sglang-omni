@@ -436,7 +436,7 @@ def height_for_next_reply(chosen: float, before: float, screen_height: float) ->
 
 
 class ReplyTyping:
-    """Types a reply out at a steady pace. What the user has to answer or repair shows at once."""
+    """Types a reply out at a steady pace. A question shows at once, and so does an error, which is not in the typed text."""
 
     def __init__(self) -> None:
         self.text = ""
@@ -459,11 +459,12 @@ class ReplyTyping:
         elapsed = now_seconds - self.at_seconds
         self.at_seconds = now_seconds
         self.characters += elapsed * TYPED_CHARACTERS_PER_SECOND
-        if view.question_id is not None or view.notice:
+        if view.question_id is not None:
             self.characters = len(text)
         else:
             self.characters = min(len(text), max(1, self.characters))
-        return replace(view, assistant_text=text[: int(self.characters)])
+        # A line starts with its first letter.
+        return replace(view, assistant_text=text[: int(self.characters)].rstrip("\n"))
 
 
 class ReplyTimer:

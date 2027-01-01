@@ -40,6 +40,11 @@ APPEARANCE = (
 # NSCursorFrameResizePosition and NSCursorFrameResizeDirections of AppKit.
 RESIZE_TOP, RESIZE_LEFT, RESIZE_BOTTOM, RESIZE_RIGHT = 1, 2, 4, 8
 RESIZE_BOTH_WAYS = 3
+COPY_FONT_POINTS = 11
+COPY_HEIGHT = 19
+# From the copy button to the right edge of the box and to the close button over it.
+COPY_MARGIN, COPY_GAP = 7, 3
+COPIED_SECONDS = 2
 # From the close button to the edges of the box, which puts it in the middle of the first line.
 CLOSE_MARGIN = 19
 
@@ -135,6 +140,18 @@ def box_panel(
     panel.setAppearance_(AppKit.NSAppearance.appearanceNamed_(APPEARANCE))
     panel.contentView().addSubview_(background)
     return panel
+
+
+class CopyButton(AppKit.NSButton):
+    """Shows beside selected text and says that it was copied."""
+
+    box: TaskBox
+
+    def acceptsFirstMouse_(self, event: AppKit.NSEvent) -> bool:
+        return True
+
+    def copyText_(self, sender: AppKit.NSButton) -> None:
+        self.box.copy()
 
 
 class BarGrip:
@@ -260,6 +277,20 @@ class TaskBox:
         self.point: tuple[float, float] | None = None
         self.is_held = False
         self.panel.contentView().addSubview_(close_button)
+        self.copy_button = CopyButton.alloc().initWithFrame_(((0, 0), (1, 1)))
+        self.copy_button.box = self
+        self.copy_button.setTarget_(self.copy_button)
+        self.copy_button.setAction_("copyText:")
+        self.copy_button.setBordered_(False)
+        self.copy_button.setWantsLayer_(True)
+        self.copy_button.layer().setCornerRadius_(COPY_HEIGHT / 2)
+        self.copy_button.setHidden_(True)
+        self.panel.contentView().addSubview_(self.copy_button)
+        self.chinese = True
+        # Where the selection starts while the user drags over the text.
+        self.selected_from: int | None = None
+        self.is_copied = False
+        self.copied_at: float | None = None
         self.is_shown = False
         self.revision = -1
         self.placed: tuple[tuple[float, float], tuple[float, float]] | None = None
@@ -348,6 +379,13 @@ class TaskBox:
                 not self.is_shown or not is_draggable(self.panel.contentView(), event)
             ):
                 return False
+            elif edges is None and self.content.is_at_text(
+                self.panel.contentView(), event.locationInWindow()
+            ):
+                self.selected_from = self.selected_unit(event)
+                self.content.select(self.selected_from, self.selected_from)
+                self.copy_button.setHidden_(True)
+                return True
             elif edges is None and self.is_free:
                 edges = 0, 0
             elif edges is None:
@@ -356,7 +394,11 @@ class TaskBox:
             else:
                 pass
             origin, size = self.placed
-            self.kept_character = self.content.first_shown_character()
+            self.kept_character = (
+                None
+                if self.content.is_at_end()
+                else self.content.first_shown_character()
+            )
             self.drag = BoxDrag(
                 size=self.size,
                 frame=(*origin, *size),
@@ -371,6 +413,8 @@ class TaskBox:
             return True
         elif self.grip is not None and self.grip.follow(kind):
             return True
+        elif self.selected_from is not None:
+            return self.select(event)
         elif self.drag is None:
             return False
         elif kind == AppKit.NSEventTypeLeftMouseDragged:
@@ -384,15 +428,96 @@ class TaskBox:
         else:
             return False
 
+    def selected_unit(self, event: AppKit.NSEvent) -> int:
+        return self.content.unit_at(self.panel.contentView(), event.locationInWindow())
+
+    def select(self, event: AppKit.NSEvent) -> bool:
+        """Whether the event belongs to the drag over the text."""
+        if event.type() == AppKit.NSEventTypeLeftMouseDragged:
+            unit = self.selected_unit(event)
+            self.content.select(self.selected_from, unit)
+            self.content.action_view.scrollRangeToVisible_((unit, 0))
+            return True
+        elif event.type() == AppKit.NSEventTypeLeftMouseUp:
+            self.selected_from = None
+            self.is_copied, self.copied_at = False, None
+            self.show_copy_button()
+            return True
+        else:
+            return False
+
+    def selected_text(self) -> str:
+        return self.content.selected_text()
+
+    def show_copy_button(self) -> None:
+        """Under the cross, beside the text."""
+        if self.is_copied:
+            name = "已复制" if self.chinese else "Copied"
+        else:
+            name = "复制" if self.chinese else "Copy"
+        font = AppKit.NSFont.systemFontOfSize_(COPY_FONT_POINTS)
+        color = (
+            AppKit.NSColor.labelColor()
+            if self.is_copied
+            else AppKit.NSColor.whiteColor()
+        )
+        self.copy_button.setAttributedTitle_(
+            AppKit.NSAttributedString.alloc().initWithString_attributes_(
+                name,
+                {
+                    AppKit.NSFontAttributeName: font,
+                    AppKit.NSForegroundColorAttributeName: color,
+                },
+            )
+        )
+        blue = AppKit.NSColor.systemBlueColor()
+        self.copy_button.layer().setBackgroundColor_(
+            (blue.colorWithAlphaComponent_(0.15) if self.is_copied else blue).CGColor()
+        )
+        width = math.ceil(self.copy_button.attributedTitle().size().width) + 10
+        box_width, box_height = self.placed[1]
+        cross = self.close_button.frame().size
+        top = box_height - CLOSE_MARGIN - cross.height - COPY_GAP
+        self.copy_button.setFrame_(
+            (
+                (box_width - COPY_MARGIN - width, top - COPY_HEIGHT),
+                (width, COPY_HEIGHT),
+            )
+        )
+        self.copy_button.setHidden_(not self.selected_text())
+
+    def copy(self) -> None:
+        board = AppKit.NSPasteboard.generalPasteboard()
+        board.clearContents()
+        board.setString_forType_(self.selected_text(), AppKit.NSPasteboardTypeString)
+        self.is_copied, self.copied_at = True, None
+        self.show_copy_button()
+
+    def refresh_copy_button(self, now_seconds: float) -> None:
+        if self.copy_button.isHidden():
+            pass
+        elif not self.is_copied:
+            pass
+        elif self.copied_at is None:
+            self.copied_at = now_seconds
+        elif now_seconds - self.copied_at >= COPIED_SECONDS:
+            self.copy_button.setHidden_(True)
+        else:
+            pass
+
     def is_in_hand(self) -> bool:
-        return self.is_shown and (self.drag is not None or self.is_bar_in_hand())
+        return self.is_shown and (
+            self.drag is not None
+            or self.selected_from is not None
+            or self.is_bar_in_hand()
+        )
 
     def is_bar_in_hand(self) -> bool:
         return self.grip is not None and self.grip.offset is not None
 
     def follows(self, box_id: int, point: tuple[float, float]) -> bool:
         """Whether a free box goes to this point, which it does not while the user has it or is at it."""
-        if self.drag is not None:
+        if self.drag is not None or self.selected_from is not None:
             return False
         elif box_id != self.box_id:
             return True
@@ -454,13 +579,9 @@ class TaskBox:
             min(box_height_limit(self.size[1], screen[3]), self.room[1]),
             content.title,
             footer=content.needs,
-            # A new reply starts at its first line; more lines of the task leave the reader where they are.
-            first_character=(
-                min(content.reply_start, len(content.text) - 1)
-                if is_new
-                else self.kept_character
-            ),
-            corner_points=CROSS_ROOM if can_close else 0,
+            # A new reply shows its end; more lines of the task leave the reader where they are.
+            first_character=len(content.text) - 1 if is_new else self.kept_character,
+            corner_points=CROSS_ROOM,
         )
         if self.drag is None:
             self.kept_character = None
@@ -508,6 +629,10 @@ class TaskBox:
             )
         else:
             pass
+        if not self.copy_button.isHidden():
+            self.show_copy_button()
+        else:
+            pass
         self.close_button.setHidden_(not can_close)
         if not self.is_shown:
             self.is_shown = True
@@ -533,7 +658,9 @@ class TaskBox:
     def hide(self) -> None:
         if self.is_shown:
             self.is_shown = False
-            self.drag = None
+            self.drag = self.selected_from = None
+            self.content.select(0, 0)
+            self.copy_button.setHidden_(True)
             if self.grip is not None:
                 self.grip.offset = None
             else:

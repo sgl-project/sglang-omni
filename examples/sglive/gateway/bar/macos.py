@@ -1375,6 +1375,7 @@ def main() -> None:
             schedule_ack_flush()
             chinese = current_view.chinese
             for box in (task_box, reply_box):
+                box.chinese = chinese
                 box.close_button.setToolTip_("关闭" if chinese else "Close")
                 box.close_button.setAccessibilityLabel_(
                     "关闭进展和回复" if chinese else "Close the progress and the reply"
@@ -1509,6 +1510,8 @@ def main() -> None:
                 )
             else:
                 reply_box.hide()
+            for box in (task_box, reply_box):
+                box.refresh_copy_button(now)
             if not current_view.has_acted:
                 step_point = user_pointer() if current_view.step else None
             elif pointer is not None:

@@ -711,11 +711,11 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
         view = long_reply()
         windows.show(view)
         assert height() == LIMIT + GAP + BAR_HEIGHT
-        top = picture()
-        windows.mouse_wheel(-120)
-        assert picture() != top
-        windows.mouse_wheel(1200)
-        assert picture() == top
+        end = picture()
+        windows.mouse_wheel(120)
+        assert picture() != end
+        windows.mouse_wheel(-1200)
+        assert picture() == end
         windows.mouse("<ButtonPress-1>", WIDTH - 16, 16)
         windows.mouse("<ButtonRelease-1>", WIDTH - 16, 16)
         assert height() == HEIGHT
@@ -732,7 +732,7 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     windows.run(script)
 
 
-@pytest.mark.parametrize("delta", [-120, -30, -240])
+@pytest.mark.parametrize("delta", [120, 30, 240])
 def test_wheel_reaches_every_reply_line_when_the_task_title_returns(
     monkeypatch: pytest.MonkeyPatch,
     delta: int,
@@ -930,7 +930,7 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         assert windows.places[-1] == (left - 100, top - 100)
         assert not windows.field.close.called and windows.sent() == []
         before = windows.buffers[-1].raw
-        windows.mouse_wheel(-120)
+        windows.mouse_wheel(120)
         assert windows.buffers[-1].raw != before
         # A short text has no empty space under it, and a later reply gets the chosen size.
         windows.show(replace(view, assistant_text="好了。", assistant_revision=50))
@@ -991,17 +991,28 @@ def test_the_reader_keeps_the_place_while_the_windows_box_is_resized(
     windows = FakeWindows(monkeypatch)
     text = "".join(f"第{number}句话在这里说完了。" for number in range(300))
     first: list[str] = []
+    last: list[str] = []
     original = windows.module.draw_base
 
     def draw(view, scale, fonts, **kwargs):
-        first.append(kwargs["box"].lines[kwargs["first_line"]])
+        box, line = kwargs["box"], kwargs["first_line"]
+        first.append(box.lines[line])
+        last.append(box.lines[line : line + box.visible_lines][-1])
         return original(view, scale, fonts, **kwargs)
 
     monkeypatch.setattr(windows.module, "draw_base", draw)
 
     def script() -> None:
         windows.show(follow(TASK, {"type": "done", "answer": text})[1])
-        windows.mouse_wheel(-1200)
+        # A long reply shows its end, also while the user makes the box lower.
+        height = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cy
+        windows.mouse("<ButtonPress-1>", 300, 2)
+        windows.mouse("<B1-Motion>", 300, 102)
+        windows.mouse("<ButtonRelease-1>", 300, 2)
+        lower = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cy
+        assert lower == height - 100
+        assert all(text.endswith(line) for line in last)
+        windows.mouse_wheel(1200)
         start = text.index(first[-1])
         windows.mouse("<ButtonPress-1>", 2, 100)
         for _ in range(6):

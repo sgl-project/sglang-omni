@@ -300,7 +300,6 @@ class BoxLayout:
 
     lines: list[str]
     width: int
-    reply_line: int
     line_height: int
     header_height: int
     needs_height: int
@@ -348,7 +347,6 @@ def box_layout(
     return BoxLayout(
         lines=lines,
         width=round(box_size[0] * scale),
-        reply_line=len(before_lines),
         line_height=line_height,
         header_height=header_height,
         needs_height=needs_height,

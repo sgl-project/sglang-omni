@@ -356,7 +356,7 @@ class TextBox:
         self.kept_character: int | None = None
 
     def lay_out(self, view: BarView) -> BarView:
-        """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
+        """The view as the box shows it. A new reply shows its end, and new lines are followed only from the end."""
         layout = self.layout
         was_at_end = layout is None or self.first_line >= layout.last_first_line
         if view.assistant_revision != self.shown_revision and self.drag is None:
@@ -377,7 +377,7 @@ class TextBox:
         if layout is None:
             self.first_line = 0
         elif view.assistant_revision != self.shown_revision:
-            self.first_line = layout.reply_line
+            self.first_line = layout.last_first_line
             self.kept_character = None
         elif self.drag is not None and self.kept_character is not None:
             self.first_line = line_with(layout, self.kept_character)
@@ -425,7 +425,10 @@ class TextBox:
         center: float | None = None,
     ) -> None:
         """Begins a drag, with all lengths in points."""
-        self.kept_character = sum(map(len, self.layout.lines[: self.first_line]))
+        is_at_end = self.first_line >= self.layout.last_first_line
+        self.kept_character = (
+            None if is_at_end else sum(map(len, self.layout.lines[: self.first_line]))
+        )
         self.height_before = max(self.height_before, self.size[1])
         size = self.layout.width / self.scale, self.layout.height / self.scale
         self.drag = BoxDrag(
