@@ -116,10 +116,11 @@ def test_gpu_memory_fraction_does_not_reach_the_cpu_engine(
     [
         (CPUOmniPlatform(), "float32", True),
         (CPUOmniPlatform(), "float", True),
+        (CPUOmniPlatform(), "Float32", True),
         (CPUOmniPlatform(), "bfloat16", False),
         (CUDAOmniPlatform(), "float32", False),
     ],
-    ids=["cpu-float32", "cpu-float", "cpu-bfloat16", "cuda-float32"],
+    ids=["cpu-float32", "cpu-float", "cpu-mixed-case", "cpu-bfloat16", "cuda-float32"],
 )
 def test_cpu_engine_refuses_a_float32_backbone(
     monkeypatch: pytest.MonkeyPatch,

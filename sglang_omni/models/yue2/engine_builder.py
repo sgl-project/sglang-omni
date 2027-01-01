@@ -116,7 +116,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             pass
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
-        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+        if current_platform.is_cpu() and resolved_view(server_args).dtype.lower() in (
             "float",
             "float32",
         ):
