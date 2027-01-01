@@ -1,10 +1,16 @@
 {
   "changed": [
     {
+      "page": "cookbook/sophon_realtime_v2.html",
+      "title": "Sophon-Realtime v2",
+      "added": 2,
+      "removed": 2
+    },
+    {
       "page": "other_platforms/installation_xpu.html",
       "title": "Installation \u2014 Intel XPU",
-      "added": 10,
-      "removed": 5
+      "added": 11,
+      "removed": 6
     }
   ],
   "added": [],

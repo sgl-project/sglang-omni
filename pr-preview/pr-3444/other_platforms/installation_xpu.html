@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #3444 at commit d7fa14911b2a. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #3444 at commit 162c5fee664d. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -1078,7 +1078,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://localhost:8000/v1/a
 <span class="w">  </span>-F<span class="w"> </span><span class="s2">"response_format=json"</span>
 </pre></div>
 </div>
-<p>Decode graphs capture on XPU for this model and stay on by default, as on CUDA; the four ranks capture batch sizes 1 to 64 in 14 seconds. They are correct only with oneCCL 2022.1.2, as above. The pre-LM audio encoder stays off above one rank, because admission waits on each rank’s own encode and the ranks would otherwise admit a request in different steps; each rank encodes inside the forward instead, so a four-rank server encodes the same waveform four times. The audio embedding cache then holds 512 MiB per rank, enough for the longest accepted upload, because the forward would otherwise re-encode the whole upload on every prefill chunk; <code class="docutils literal notranslate"><span class="pre">--asr.factory.mm_embedding_cache_size_bytes</span></code> sets another budget and 0 turns the cache off.</p>
+<p>Decode graphs capture on XPU for this model and stay on by default, as on CUDA; the four ranks capture batch sizes 1 to 64 in 14 seconds. They need oneCCL 2022.1.2, as above. The pre-LM audio encoder stays off above one rank, because admission waits on each rank’s own encode and the ranks would otherwise admit a request in different steps; each rank encodes inside the forward instead, so a four-rank server encodes the same waveform four times. The audio embedding cache then holds 512 MiB per rank, enough for the longest accepted upload, because the forward would otherwise re-encode the whole upload on every prefill chunk; <code class="docutils literal notranslate"><span class="pre">--asr.factory.mm_embedding_cache_size_bytes</span></code> sets another budget and 0 turns the cache off.</p>
 <p>Triton compiles and tunes the decoder’s mamba kernels on the first requests, which costs 108 to 232 seconds on an idle host and is not a hang. Those results live in <code class="docutils literal notranslate"><span class="pre">~/.cache/sglang/triton</span></code>, so once it is populated a server reaches its steady-state latency within a few requests. Exclude the first requests of a fresh cache from any measurement.</p>
 <p><strong>Expected result:</strong> The JSON response contains <code class="docutils literal notranslate"><span class="pre">How</span> <span class="pre">many</span> <span class="pre">cars</span> <span class="pre">are</span> <span class="pre">there</span> <span class="pre">in</span> <span class="pre">the</span> <span class="pre">picture?</span></code> under <code class="docutils literal notranslate"><span class="pre">text</span></code>.</p>
 <p><strong>MTP draft (opt-in)</strong></p>
@@ -2038,7 +2038,7 @@ sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span c
 </pre></div>
 </div>
 <p><strong>Expected result:</strong> Check <code class="docutils literal notranslate"><span class="pre">choices[0].message.content</span></code> for a text reply.</p>
-<p>Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker, Code2Wav and both encoders cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker and the encoders do not fit beside one. On SGLang 1.0.1 the talker’s decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so the config serves the talker eagerly until that is fixed upstream:</p>
+<p>Speech output runs the thinker at TP=4 on cards 0-3 and gives the talker, Code2Wav and both encoders cards of their own, since a stage that shares a card with a thinker rank stalls the whole thinker. With the encoders on card 0, 10 of 32 image requests at 8 concurrent succeeded before the server stopped; on cards 6 and 7, all 32 did. On SGLang 1.0.1 the talker’s decode graph does not capture on XPU (its torch sampler assigns through a boolean mask), so the config serves the talker eagerly until that is fixed upstream:</p>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--config<span class="w"> </span>examples/configs/qwen3_omni_speech_xpu_b60.yaml<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--model-path<span class="w"> </span>/path/to/Qwen3-Omni-30B-A3B-Instruct<span class="w"> </span><span class="se">\</span>

@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #3444 at commit d7fa14911b2a. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #3444 at commit 162c5fee664d. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -719,7 +719,7 @@
 <h3>Intel XPU<a class="headerlink" href="#intel-xpu" title="Link to this heading">#</a></h3>
 <p><strong>Hardware.</strong> Five 24 GB Intel Arc Pro B60 cards. The 27B thinker does not fit one card and runs tensor-parallel over four (its 4 KV heads allow 1, 2 or 4 ranks); the talker and the vocoder share the fifth. The session logic runs on the CPU.</p>
 <p><strong>Install.</strong> Follow the <a class="reference internal" href="../other_platforms/installation_xpu.html"><span class="std std-doc">Intel XPU installation</span></a>, add the <code class="docutils literal notranslate"><span class="pre">qwen-tts</span></code> package from its <a class="reference internal" href="../other_platforms/installation_xpu.html#qwen3-tts-text-to-speech-single-xpu"><span class="std std-ref">Qwen3-TTS section</span></a>, and download the model (about 60 GB) with <code class="docutils literal notranslate"><span class="pre">hf</span> <span class="pre">download</span> <span class="pre">adventists-ai/Sophon-Realtime-v2-29B</span></code>.</p>
-<p><strong>oneCCL.</strong> Decode graphs need a oneCCL that records the all-reduce in a graph. The 2022.1.1 that <code class="docutils literal notranslate"><span class="pre">torch==2.14.0+xpu</span></code> pins drops it, and the replies are then wrong. Install 2022.1.2 as in the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe section</span></a>, or decode without graphs with <code class="docutils literal notranslate"><span class="pre">--thinker.engine.disable_cuda_graph</span> <span class="pre">true</span></code>.</p>
+<p><strong>oneCCL.</strong> Decode graphs need a oneCCL that records the all-reduce in a graph. The 2022.1.1 that <code class="docutils literal notranslate"><span class="pre">torch==2.14.0+xpu</span></code> pins drops it. The server detects this at startup, logs “serving decode eagerly” and decodes without graphs, which is slower. To keep the graphs, install 2022.1.2 as in the <a class="reference internal" href="../other_platforms/installation_xpu.html#nemotron-transcribe-speech-to-text-multi-xpu-tensor-parallel"><span class="std std-ref">Nemotron Transcribe section</span></a>.</p>
 <p><strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>sgl-omni<span class="w"> </span>serve<span class="w"> </span>--model-path<span class="w"> </span>adventists-ai/Sophon-Realtime-v2-29B<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--enable-realtime<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--thinker.process<span class="w"> </span>thinker_engine<span class="w"> </span>--thinker.tp_size<span class="w"> </span><span class="m">4</span><span class="w"> </span>--thinker.gpu<span class="w"> </span><span class="s2">"[0, 1, 2, 3]"</span><span class="w"> </span><span class="se">\</span>
@@ -853,7 +853,7 @@
 </tr>
 </thead>
 <tbody>
-<tr class="row-even"><td><p>One correct token, then nonsense; <code class="docutils literal notranslate"><span class="pre">ext_oneapi_get_graph()</span> <span class="pre">can</span> <span class="pre">only</span> <span class="pre">be</span> <span class="pre">called</span> <span class="pre">on</span> <span class="pre">recording</span> <span class="pre">queues</span></code> in the log</p></td>
+<tr class="row-even"><td><p>Slow decoding; “serving decode eagerly” in the log</p></td>
 <td><p>The oneCCL in use drops the all-reduce from the graph. See oneCCL above.</p></td>
 </tr>
 <tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">cannot</span> <span class="pre">be</span> <span class="pre">shared</span> <span class="pre">with</span></code> at launch</p></td>
