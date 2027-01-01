@@ -1319,14 +1319,15 @@ class BrowserActions:
     async def focused_kind(self) -> str:
         """Read the selection with the focus, before a rich editor can redraw the selected text."""
         try:
-            focus = await self.answered(
-                self.read_pressed(
-                    "e=>{if(!e)return ['text'];"
-                    f"if(e.isContentEditable&&{PART_SELECTED_JS}(e))return ['part'];"
-                    f"return [({FOCUS_JS})(e)]}}"
+            focused = await self.answered(self.innermost())
+            if not focused:
+                return "text"
+            else:
+                return await self.answered(
+                    focused.evaluate(
+                        f"e=>e.isContentEditable&&{PART_SELECTED_JS}(e)?'part':({FOCUS_JS})(e)"
+                    )
                 )
-            )
-            return focus[0]
         except PlaywrightError:
             return "text"
 
