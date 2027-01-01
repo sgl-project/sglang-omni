@@ -10,7 +10,7 @@ import difflib
 import re
 import shlex
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -33,42 +33,310 @@ class Command:
     allows_overrides: bool = False
 
 
-def configuration_fields(package: Path) -> tuple[set[str], set[str]]:
-    """Collect inherited fields independently of the order of source files."""
-    classes = [
-        node
-        for directory in (package / "config", package / "models")
-        for path in directory.rglob("*.py")
-        if "class " in (source := path.read_text(encoding="utf-8"))
-        and "Config" in source
-        for node in ast.parse(source).body
-        if isinstance(node, ast.ClassDef)
-    ]
+@dataclass(kw_only=True)
+class ModelSchema:
+    fields: dict[str, list[ast.expr]] = field(default_factory=dict)
+    allows_extra: bool = False
 
-    def fields(base_name: str) -> set[str]:
-        names = {base_name}
+
+@dataclass(kw_only=True)
+class ConfigSchema:
+    models: dict[str, ModelSchema]
+    internal_patterns: tuple[tuple[str, ...], ...]
+
+
+def load_internal_patterns(path_module: Path) -> tuple[tuple[str, ...], ...]:
+    """Read PathVisibility.INTERNAL patterns from sglang_omni/config/path.py."""
+    if not path_module.is_file():
+        return ()
+    else:
+        pass
+    tree = ast.parse(path_module.read_text(encoding="utf-8"))
+    patterns: list[tuple[str, ...]] = []
+    for node in tree.body:
+        match node:
+            case ast.AnnAssign(target=ast.Name(id="_VISIBILITY_RULES"), value=value):
+                pass
+            case ast.Assign(targets=[ast.Name(id="_VISIBILITY_RULES")], value=value):
+                pass
+            case _:
+                continue
+        if isinstance(value, (ast.Tuple, ast.List)):
+            for element in value.elts:
+                if (
+                    isinstance(element, ast.Tuple)
+                    and len(element.elts) >= 2
+                    and isinstance(element.elts[0], ast.Constant)
+                    and isinstance(element.elts[0].value, str)
+                    and "INTERNAL" in ast.unparse(element.elts[1])
+                ):
+                    patterns.append(tuple(element.elts[0].value.split(".")))
+                else:
+                    pass
+        else:
+            pass
+    return tuple(patterns)
+
+
+def load_config_schema(package: Path) -> ConfigSchema:
+    """Collect config model field schemas and internal visibility rules via AST."""
+    class_nodes: dict[str, list[ast.ClassDef]] = {}
+    for directory in (package / "config", package / "models"):
+        if not directory.is_dir():
+            continue
+        else:
+            pass
+        for path in sorted(directory.rglob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if "class " not in source or not any(
+                token in source for token in ("BaseModel", "Config", "Args", "Options")
+            ):
+                continue
+            else:
+                pass
+            for node in ast.parse(source).body:
+                if isinstance(node, ast.ClassDef):
+                    class_nodes.setdefault(node.name, []).append(node)
+                else:
+                    pass
+
+    bases_by_name: dict[str, set[str]] = {}
+    direct_fields: dict[str, dict[str, list[ast.expr]]] = {}
+    direct_extra: dict[str, bool] = {}
+    for name, nodes in class_nodes.items():
+        bases: set[str] = set()
+        fields: dict[str, list[ast.expr]] = {}
+        allows_extra = False
+        for node in nodes:
+            bases.update(ast.unparse(base).split(".")[-1] for base in node.bases)
+            for statement in node.body:
+                if (
+                    isinstance(statement, ast.AnnAssign)
+                    and isinstance(statement.target, ast.Name)
+                    and not statement.target.id.startswith("_")
+                    and "ClassVar" not in ast.unparse(statement.annotation)
+                ):
+                    fields.setdefault(statement.target.id, []).append(
+                        statement.annotation
+                    )
+                elif isinstance(statement, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "model_config"
+                    for target in statement.targets
+                ):
+                    rendered = ast.unparse(statement.value)
+                    allows_extra = (
+                        allows_extra
+                        or 'extra="allow"' in rendered
+                        or "extra='allow'" in rendered
+                    )
+                else:
+                    pass
+        bases_by_name[name] = bases
+        direct_fields[name] = fields
+        direct_extra[name] = allows_extra
+
+    def expand_family(root_name: str) -> set[str]:
+        ancestors = {root_name}
         while True:
-            subclasses = {
-                node.name
-                for node in classes
-                if any(ast.unparse(base).split(".")[-1] in names for base in node.bases)
+            parents = {
+                base
+                for name in ancestors
+                for base in bases_by_name.get(name, set())
+                if base in class_nodes
             }
-            if subclasses <= names:
+            if parents <= ancestors:
                 break
             else:
-                names.update(subclasses)
-        return {
-            statement.target.id
-            for node in classes
-            if node.name in names
-            for statement in node.body
-            if isinstance(statement, ast.AnnAssign)
-            and isinstance(statement.target, ast.Name)
-            and not statement.target.id.startswith("_")
-            and "ClassVar" not in ast.unparse(statement.annotation)
-        }
+                ancestors.update(parents)
+        descendants = {root_name}
+        while True:
+            children = {
+                candidate
+                for candidate, bases in bases_by_name.items()
+                if bases & descendants
+            }
+            if children <= descendants:
+                break
+            else:
+                descendants.update(children)
+        return ancestors | descendants
 
-    return fields("PipelineConfig"), fields("StageConfig")
+    models: dict[str, ModelSchema] = {}
+    for name in set(class_nodes) | {"PipelineConfig", "StageConfig"}:
+        family = expand_family(name)
+        merged_fields: dict[str, list[ast.expr]] = {}
+        for member in family:
+            for field_name, annotations in direct_fields.get(member, {}).items():
+                merged_fields.setdefault(field_name, []).extend(annotations)
+        if merged_fields or any(direct_extra.get(member, False) for member in family):
+            models[name] = ModelSchema(
+                fields=merged_fields,
+                allows_extra=any(direct_extra.get(member, False) for member in family),
+            )
+        else:
+            pass
+    return ConfigSchema(
+        models=models,
+        internal_patterns=load_internal_patterns(package / "config/path.py"),
+    )
+
+
+def annotation_alternatives(annotation: ast.expr) -> list[ast.expr]:
+    """Unwrap Annotated, Optional, and Union types into non-None AST nodes."""
+    if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+        return annotation_alternatives(annotation.left) + annotation_alternatives(
+            annotation.right
+        )
+    elif isinstance(annotation, ast.Constant) and annotation.value is None:
+        return []
+    elif isinstance(annotation, ast.Name) and annotation.id == "None":
+        return []
+    elif isinstance(annotation, ast.Subscript):
+        origin = ast.unparse(annotation.value).split(".")[-1]
+        elements = (
+            list(annotation.slice.elts)
+            if isinstance(annotation.slice, ast.Tuple)
+            else [annotation.slice]
+        )
+        if origin == "Annotated" and elements:
+            return annotation_alternatives(elements[0])
+        elif origin in {"Optional", "Union"}:
+            return [
+                member
+                for element in elements
+                for member in annotation_alternatives(element)
+            ]
+        else:
+            return [annotation]
+    else:
+        return [annotation]
+
+
+def can_descend(
+    annotation: ast.expr, parts: Sequence[str], models: dict[str, ModelSchema]
+) -> bool:
+    """Return whether every remaining dotted segment resolves against annotation."""
+    if not parts:
+        return True
+    else:
+        pass
+    for member in annotation_alternatives(annotation):
+        if isinstance(member, ast.Constant) and isinstance(member.value, str):
+            try:
+                member = ast.parse(member.value, mode="eval").body
+            except SyntaxError:
+                continue
+        else:
+            pass
+        if isinstance(member, (ast.Name, ast.Attribute)):
+            type_name = ast.unparse(member).split(".")[-1]
+            if type_name in {"Any", "object", "dict", "Mapping"}:
+                return True
+            elif type_name in models:
+                model = models[type_name]
+                if parts[0] in model.fields and any(
+                    can_descend(field_annotation, parts[1:], models)
+                    for field_annotation in model.fields[parts[0]]
+                ):
+                    return True
+                elif parts[0] not in model.fields and model.allows_extra:
+                    return True
+                else:
+                    pass
+            else:
+                pass
+        elif isinstance(member, ast.Subscript):
+            origin = ast.unparse(member.value).split(".")[-1]
+            arguments = (
+                list(member.slice.elts)
+                if isinstance(member.slice, ast.Tuple)
+                else [member.slice]
+            )
+            if (
+                origin in {"dict", "Mapping", "MutableMapping"}
+                and len(arguments) == 2
+                and can_descend(arguments[1], parts[1:], models)
+            ):
+                return True
+            elif (
+                origin in {"list", "Sequence", "tuple"}
+                and arguments
+                and not parts[0].isdigit()
+                and any(
+                    ast.unparse(candidate).split(".")[-1] in models
+                    for candidate in annotation_alternatives(arguments[0])
+                )
+                and can_descend(arguments[0], parts[1:], models)
+            ):
+                return True
+            else:
+                pass
+        else:
+            pass
+    return False
+
+
+def matches_pattern(pattern: tuple[str, ...], parts: tuple[str, ...]) -> bool:
+    """Match a visibility pattern (* = one segment, ** = zero or more segments)."""
+    if not pattern:
+        return not parts
+    elif pattern[0] == "**":
+        return matches_pattern(pattern[1:], parts) or (
+            bool(parts) and matches_pattern(pattern, parts[1:])
+        )
+    elif not parts:
+        return False
+    elif pattern[0] in {"*", parts[0]}:
+        return matches_pattern(pattern[1:], parts[1:])
+    else:
+        return False
+
+
+def is_internal_path(
+    canonical_parts: tuple[str, ...], patterns: tuple[tuple[str, ...], ...]
+) -> bool:
+    for pattern in patterns:
+        if matches_pattern(pattern, canonical_parts):
+            return True
+        elif (
+            pattern != ("stages",)
+            and len(canonical_parts) > len(pattern)
+            and matches_pattern(pattern, canonical_parts[: len(pattern)])
+        ):
+            return True
+        else:
+            pass
+    return False
+
+
+def is_valid_override(flag: str, config_schema: ConfigSchema) -> bool:
+    """Validate a dotted or top-level override flag against PipelineConfig/StageConfig."""
+    if not flag.startswith("--"):
+        return False
+    else:
+        pass
+    # Match sglang_omni.config.manager.normalize_flag_key: only segment 0 normalizes '-'.
+    head, separator, tail = flag.removeprefix("--").partition(".")
+    parts = tuple((head.replace("-", "_") + separator + tail).split("."))
+    if not all(parts) or parts[0] == "stages":
+        return False
+    else:
+        pass
+    if (
+        "PipelineConfig" in config_schema.models
+        and can_descend(ast.Name(id="PipelineConfig"), parts, config_schema.models)
+        and not is_internal_path(parts, config_schema.internal_patterns)
+    ):
+        return True
+    elif (
+        len(parts) >= 2
+        and "StageConfig" in config_schema.models
+        and can_descend(ast.Name(id="StageConfig"), parts[1:], config_schema.models)
+        and not is_internal_path(("stages", *parts), config_schema.internal_patterns)
+    ):
+        return True
+    else:
+        return False
 
 
 def command_options(function: ast.FunctionDef, registration: ast.Call) -> Command:
@@ -266,8 +534,14 @@ def cli_arguments(words: list[ShellWord]) -> list[ShellWord]:
 
 
 def check_source(
-    source: str, root: Command, pipeline_fields: set[str], stage_fields: set[str]
+    source: str, root: Command, config_schema: ConfigSchema
 ) -> Iterator[str]:
+    pipeline_model = config_schema.models.get("PipelineConfig", ModelSchema())
+    public_pipeline_flags = {
+        f"--{name.replace('_', '-')}"
+        for name in pipeline_model.fields
+        if not is_internal_path((name,), config_schema.internal_patterns)
+    }
     for words in shell_commands(source):
         command = root
         label = "sgl-omni"
@@ -296,24 +570,13 @@ def check_source(
                 continue
             else:
                 expects_value = flag in command.valued_flags and "=" not in word
-            first, *remaining = flag.removeprefix("--").replace("-", "_").split(".")
             if flag in command.flags:
                 continue
-            elif (
-                command.allows_overrides
-                and flag.startswith("--")
-                and first != "stages"
-                and all(remaining)
-                and (
-                    first in pipeline_fields
-                    or (remaining and remaining[0] in stage_fields)
-                )
-            ):
+            elif command.allows_overrides and is_valid_override(flag, config_schema):
                 expects_value = "=" not in word
             else:
                 candidates = (
-                    command.flags
-                    | {f"--{name.replace('_', '-')}" for name in pipeline_fields}
+                    command.flags | public_pipeline_flags
                     if command.allows_overrides
                     else command.flags
                 )
@@ -334,7 +597,7 @@ def main(
     ]
     package = repository_root / "sglang_omni"
     root = load_commands(package)
-    pipeline_fields, stage_fields = configuration_fields(package)
+    config_schema = load_config_schema(package)
     failed = False
     for path in paths:
         source = path.read_text(encoding="utf-8")
@@ -343,7 +606,7 @@ def main(
             if path.is_relative_to(repository_root)
             else path
         )
-        for violation in check_source(source, root, pipeline_fields, stage_fields):
+        for violation in check_source(source, root, config_schema):
             print(f"{display}:{violation}", file=sys.stderr)
             failed = True
     return int(failed)

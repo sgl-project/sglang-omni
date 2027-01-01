@@ -63,7 +63,8 @@ printf '%s' sgl-omni serve --not-a-command
 ./target/release/sgl-omni-router --config example.toml
 CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --model-path example --port=8000 --mps auto --weight-share on \
-  --thinker.engine.mem_fraction_static 0.6 --enable_realtime
+  --thinker.engine.mem_fraction_static 0.6 --thinker.env.MY-FLAG 1 \
+  --services.tts.env.CUDA_VISIBLE_DEVICES 0 --duplex.language zh --enable_realtime
 .venv/bin/sgl-omni serve --skip-server-warmup > server.log 2>&1
 env -u PRELOAD OMP_NUM_THREADS=1 taskset -c "$CPUS" python3.12 -u -m sglang_omni.cli serve --config example.yaml -h
 sgl-omni check-gpu --json --strict && sgl-omni --help
@@ -122,6 +123,13 @@ sgl-omni config \
         "serve --port -x",
         "serve --stages.thinker.tp_size 2",
         "serve --thinker.facotry.tp_size 2",
+        "serve --thinker.tp-size 2",
+        "serve --thinker.gpu.foo 1",
+        "serve --thinker.env.MY-FLAG.sub 1",
+        "serve --duplex.nonexistent_field 1",
+        "serve --thinker.next other",
+        "serve --entry-stage thinker",
+        "serve --config-cls custom",
     ],
 )
 def test_unsupported_overrides_and_positional_arguments(
