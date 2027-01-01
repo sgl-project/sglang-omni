@@ -4,10 +4,13 @@
 import asyncio
 import base64
 import binascii
+import hashlib
 import io
 import json
 import threading
 import wave
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -39,6 +42,7 @@ MAX_CONTEXT_TOKENS = 16384
 MAX_TEXT_CHARACTERS = 65536
 # note (zhaochenyang20): about 140 s of 16 kHz PCM16 WAV in base64, above MAX_UTTERANCE_SAMPLES so decode_pcm reports an overlong utterance.
 MAX_AUDIO_BASE64_CHARACTERS = 6_000_000
+MAX_AUDIO_CACHE_BYTES = 256 * 1024 * 1024
 PCM16_FULL_SCALE = 32768
 EXPECTED_AUDIO_FRONTEND = {
     "schema": 1,
@@ -76,7 +80,7 @@ class Completion(BaseModel):
     model_config = ConfigDict(extra="forbid")
     model: str = MODEL
     messages: list[Message] = Field(min_length=1, max_length=40)
-    stream: Literal[False] = False
+    stream: bool = False
     max_tokens: int = Field(default=512, gt=0, le=2048)
     temperature: float = Field(default=0.6, ge=0, le=2)
 
@@ -173,6 +177,13 @@ def load_audio_encoder(path: Path, module: nn.Module, device: str) -> None:
     module.to(device).eval()
 
 
+@dataclass(kw_only=True)
+class CachedAudioEmbeddings:
+    embeddings: torch.Tensor
+    sample_count: int
+    embedding_bytes: int
+
+
 class FishFrontend:
     """Fish chat template and audio encoder; the text model is served by native SGLang."""
 
@@ -184,7 +195,16 @@ class FishFrontend:
         *,
         device: str,
         enable_thinking: bool,
+        max_audio_cache_bytes: int = MAX_AUDIO_CACHE_BYTES,
     ) -> None:
+        if max_audio_cache_bytes < 0:
+            raise ValueError("max_audio_cache_bytes must be nonnegative")
+        else:
+            pass
+        self.max_audio_cache_bytes = max_audio_cache_bytes
+        self.audio_cache: OrderedDict[bytes, CachedAudioEmbeddings] = OrderedDict()
+        self.audio_cache_bytes = 0
+        self.audio_cache_lock = threading.Lock()
         checkpoint_config = json.loads((path / "config.json").read_text())
         if (
             checkpoint_config.get("audio_decoder_config") is not None
@@ -276,17 +296,72 @@ class FishFrontend:
                         raise ValueError("only user messages accept audio")
                     else:
                         pass
-                    pcm = decode_pcm(part.input_audio)
-                    total_samples += pcm.numel()
-                    if total_samples > MAX_HISTORY_SAMPLES:
-                        raise ValueError("audio history exceeds 10 minutes")
+                    audio_digest = hashlib.sha256(
+                        part.input_audio.data.encode("utf-8")
+                    ).digest()
+                    with self.audio_cache_lock:
+                        cached_entry = self.audio_cache.get(audio_digest)
+                        if cached_entry is not None:
+                            self.audio_cache.move_to_end(audio_digest)
+                        else:
+                            pass
+                    if cached_entry is not None:
+                        embeddings = cached_entry.embeddings
+                        total_samples += cached_entry.sample_count
+                        if total_samples > MAX_HISTORY_SAMPLES:
+                            raise ValueError("audio history exceeds 10 minutes")
+                        else:
+                            pass
                     else:
-                        pass
-                    pcm = F.pad(pcm, (0, (-pcm.numel()) % AUDIO_BLOCK_SAMPLES))
-                    mel = self.log_mel(pcm)
-                    embeddings = self.audio_encoder(
-                        mel, torch.tensor([mel.shape[-1]])
-                    ).hidden_states
+                        pcm = decode_pcm(part.input_audio)
+                        sample_count = pcm.numel()
+                        total_samples += sample_count
+                        if total_samples > MAX_HISTORY_SAMPLES:
+                            raise ValueError("audio history exceeds 10 minutes")
+                        else:
+                            pass
+                        pcm = F.pad(pcm, (0, (-pcm.numel()) % AUDIO_BLOCK_SAMPLES))
+                        mel = self.log_mel(pcm)
+                        embeddings = (
+                            self.audio_encoder(mel, torch.tensor([mel.shape[-1]]))
+                            .hidden_states.detach()
+                            .cpu()
+                            .contiguous()
+                        )
+                        embedding_bytes = embeddings.numel() * embeddings.element_size()
+                        if (
+                            self.max_audio_cache_bytes > 0
+                            and embedding_bytes <= self.max_audio_cache_bytes
+                        ):
+                            entry = CachedAudioEmbeddings(
+                                embeddings=embeddings,
+                                sample_count=sample_count,
+                                embedding_bytes=embedding_bytes,
+                            )
+                            with self.audio_cache_lock:
+                                existing_entry = self.audio_cache.pop(
+                                    audio_digest, None
+                                )
+                                if existing_entry is not None:
+                                    self.audio_cache_bytes -= (
+                                        existing_entry.embedding_bytes
+                                    )
+                                else:
+                                    pass
+                                while (
+                                    self.audio_cache_bytes + embedding_bytes
+                                    > self.max_audio_cache_bytes
+                                ):
+                                    _, evicted_entry = self.audio_cache.popitem(
+                                        last=False
+                                    )
+                                    self.audio_cache_bytes -= (
+                                        evicted_entry.embedding_bytes
+                                    )
+                                self.audio_cache[audio_digest] = entry
+                                self.audio_cache_bytes += embedding_bytes
+                        else:
+                            pass
                     audio_embedding_blocks.append(embeddings)
                     spans.extend(
                         "<|audio_start|>" + AUDIO_PAD * block.shape[0] + "<|audio_end|>"

@@ -19,6 +19,7 @@ from sglang_omni.models.fish_realtime.srt_backbone import (
 )
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto import StagePayload
+from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.native_chat_scheduler import (
     REQUEST_ERROR,
     native_chat_server_kwargs,
@@ -39,6 +40,27 @@ UNSPEAKABLE_MARKERS = (
     "</parameter",
     "<|",
 )
+MAX_UNSPEAKABLE_MARKER_LENGTH = max(len(marker) for marker in UNSPEAKABLE_MARKERS)
+
+
+def streamable_speech_prefix(speech: str) -> tuple[str, bool]:
+    """Return the safe spoken prefix to emit now and whether an unspeakable marker appeared."""
+    if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS):
+        return "", True
+    else:
+        pass
+    safe_end = len(speech.rstrip("\ufffd"))
+    search_start = max(0, safe_end - MAX_UNSPEAKABLE_MARKER_LENGTH)
+    tag_start = speech.rfind("<", search_start, safe_end)
+    if tag_start != -1:
+        trailing = speech[tag_start:safe_end].lower()
+        if any(marker.startswith(trailing) for marker in UNSPEAKABLE_MARKERS):
+            safe_end = tag_start
+        else:
+            pass
+    else:
+        pass
+    return speech[:safe_end].rstrip(), False
 
 
 class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
@@ -133,7 +155,7 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
                 "stop_token_ids": [self.frontend.eos_token_id],
                 "skip_special_tokens": False,
             },
-            stream=False,
+            stream=request.stream,
         )
 
     async def complete(self, payload: StagePayload) -> StagePayload:
@@ -147,22 +169,70 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
         finally:
             cancel.set()
         tokenizer_manager = self.engine.tokenizer_manager
+        is_incremental = bool(tokenizer_manager.incremental_streaming_output)
+        output_token_ids: list[int] = []
+        emitted_characters = 0
+        is_stream_blocked = False
+        finish_reason: str | None = None
+        prompt_tokens = 0
+        completion_tokens = 0
         try:
             async with aclosing(
                 tokenizer_manager.generate_request(generate_input, None)
             ) as outputs:
-                output = await anext(outputs)
+                async for output in outputs:
+                    chunk_token_ids = output["output_ids"]
+                    if generate_input.stream and is_incremental:
+                        output_token_ids.extend(chunk_token_ids)
+                    else:
+                        output_token_ids = list(chunk_token_ids)
+                    generation = output["meta_info"]
+                    finish_reason_payload = generation.get("finish_reason")
+                    if finish_reason_payload is not None:
+                        finish_reason = finish_reason_payload["type"]
+                    else:
+                        pass
+                    prompt_tokens = generation["prompt_tokens"]
+                    completion_tokens = generation["completion_tokens"]
+                    if not generate_input.stream or is_stream_blocked:
+                        continue
+                    else:
+                        pass
+                    partial_token_ids = (
+                        output_token_ids[:-1]
+                        if output_token_ids
+                        and output_token_ids[-1] == self.frontend.eos_token_id
+                        else output_token_ids
+                    )
+                    generated = self.frontend.tokenizer.decode(
+                        partial_token_ids, skip_special_tokens=False
+                    )
+                    speech = (
+                        generated.partition("</think>")[2]
+                        if self.frontend.enable_thinking
+                        else generated
+                    ).lstrip()
+                    safe_prefix, is_stream_blocked = streamable_speech_prefix(speech)
+                    if not is_stream_blocked and len(safe_prefix) > emitted_characters:
+                        delta = safe_prefix[emitted_characters:]
+                        emitted_characters = len(safe_prefix)
+                        self.outbox.put(
+                            OutgoingMessage(
+                                payload.request_id,
+                                "stream",
+                                {"text": delta, "modality": "text"},
+                            )
+                        )
+                    else:
+                        pass
         except BaseException:
             # note (wenyao): a cancelled or failed request must not keep running in native SGLang.
             tokenizer_manager.abort_request(payload.request_id)
             raise
-        generation = output["meta_info"]
-        finish_reason = generation["finish_reason"]["type"]
         if finish_reason not in ("length", "stop"):
             raise RuntimeError(f"Fish generation did not complete: {finish_reason}")
         else:
             pass
-        output_token_ids = output["output_ids"]
         if output_token_ids and output_token_ids[-1] == self.frontend.eos_token_id:
             output_token_ids = output_token_ids[:-1]
         else:
@@ -170,19 +240,33 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
         generated = self.frontend.tokenizer.decode(
             output_token_ids, skip_special_tokens=False
         )
-        prompt_tokens = generation["prompt_tokens"]
-        completion_tokens = generation["completion_tokens"]
         speech = (
             generated.partition("</think>")[2]
             if self.frontend.enable_thinking
             else generated
         )
+        final_text = (
+            ""
+            if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS)
+            else speech.strip()
+        )
+        if (
+            generate_input.stream
+            and not is_stream_blocked
+            and len(final_text) > emitted_characters
+            and final_text.startswith(speech.lstrip()[:emitted_characters])
+        ):
+            self.outbox.put(
+                OutgoingMessage(
+                    payload.request_id,
+                    "stream",
+                    {"text": final_text[emitted_characters:], "modality": "text"},
+                )
+            )
+        else:
+            pass
         payload.data = {
-            "text": (
-                ""
-                if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS)
-                else speech.strip()
-            ),
+            "text": final_text,
             "modality": "text",
             "finish_reason": finish_reason,
             "usage": {
