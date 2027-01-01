@@ -62,6 +62,18 @@ func TestExpand(t *testing.T) {
 	if got := Expand("вот мой адрес.", ru); got != "вот ADDRESS." {
 		t.Errorf("a Cyrillic trigger as words: %q", got)
 	}
+	// A trigger in both scripts is held to whole words only at its Latin end.
+	mixed := []Snippet{{ID: "m", Trigger: "我的LinkedIn", Text: "LINK"}, {ID: "e", Trigger: "email地址", Text: "ADDRESS"}}
+	for _, tc := range []struct{ text, want string }{
+		{"发给Tom我的LinkedIn链接", "发给Tom LINK 链接"},
+		{"发到email地址Tom会看", "发到 ADDRESS Tom会看"},
+		{"我的LinkedIns", "我的LinkedIns"},
+		{"Gemail地址", "Gemail地址"},
+	} {
+		if got := Expand(tc.text, mixed); got != tc.want {
+			t.Errorf("Expand(%q) = %q; want %q", tc.text, got, tc.want)
+		}
+	}
 }
 
 func TestCheck(t *testing.T) {
@@ -279,6 +291,11 @@ func TestPlace(t *testing.T) {
 		{"I am my name, hi", "I am 高睿临, hi"},
 		{"最后加签名档谢谢", "最后加高睿临 Ruilin\n谢谢"},
 		{"メールに送って", "zhao@example.comに送って"},
+		// A Latin word beside the trigger does not run into the address.
+		{"发给Tom我的邮箱", "发给Tom zhao@example.com"},
+		{"我的邮箱Tom知道", "zhao@example.com Tom知道"},
+		{"トムのiPhoneメールです", "トムのiPhone zhao@example.comです"},
+		{"关注@我的邮箱", "关注@zhao@example.com"},
 	} {
 		if got := Expand(tc.text, saved); got != tc.want {
 			t.Errorf("Expand(%q) = %q; want %q", tc.text, got, tc.want)

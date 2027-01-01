@@ -165,19 +165,19 @@ func place(text, before, after string) string {
 
 // spaced is text with a space added at each end where it meets Chinese
 // with Latin text, as the clean-up writes it ("a space between CJK and
-// Latin text"). Japanese is left alone: it puts no spaces there.
+// Latin text"). Japanese is left alone: it puts no spaces there. A Latin
+// word beside a Chinese or Japanese trigger always gets one, or it would
+// run into an address ("Tom我的邮箱" is "Tom a@b.com").
 func spaced(before, text, after string) string {
-	if kana(before) || kana(text) || kana(after) {
-		return text
-	}
 	last, _ := utf8.DecodeLastRuneInString(before)
 	first, _ := utf8.DecodeRuneInString(text)
 	end, _ := utf8.DecodeLastRuneInString(text)
 	next, _ := utf8.DecodeRuneInString(after)
-	if gap(last, first) {
+	japanese := kana(before) || kana(text) || kana(after)
+	if wordRune(last) && latin(first) || !japanese && gap(last, first) {
 		text = " " + text
 	}
-	if gap(end, next) {
+	if latin(end) && wordRune(next) || !japanese && gap(end, next) {
 		text += " "
 	}
 	return text
@@ -294,13 +294,12 @@ type match struct {
 }
 
 // find is text's triggers: the longest at each place, from left to
-// right, not overlapping; a trigger in a script that spaces its words
-// does not cut a word.
+// right, not overlapping; an end of a trigger in a script that spaces its
+// words does not cut a word.
 func find(text string, snippets []Snippet) ([]rune, []match) {
 	type pattern struct {
-		key  []rune
-		word bool // starts or ends with a letter or digit of a spaced script
-		s    Snippet
+		key []rune
+		s   Snippet
 	}
 	var patterns []pattern
 	for _, s := range snippets {
@@ -308,7 +307,7 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 		if len(key) == 0 || strings.TrimSpace(s.Text) == "" {
 			continue
 		}
-		patterns = append(patterns, pattern{key, wordRune(key[0]) || wordRune(key[len(key)-1]), s})
+		patterns = append(patterns, pattern{key, s})
 	}
 	if len(patterns) == 0 {
 		return nil, nil
@@ -332,7 +331,8 @@ func find(text string, snippets []Snippet) ([]rune, []match) {
 				continue
 			}
 			start, end := at[k], at[k+len(p.key)-1]+1
-			if p.word && (start > 0 && wordRune(runes[start-1]) || end < len(runes) && wordRune(runes[end])) {
+			if start > 0 && wordRune(runes[start-1]) && wordRune(runes[start]) ||
+				end < len(runes) && wordRune(runes[end-1]) && wordRune(runes[end]) {
 				continue // inside a longer word
 			}
 			if sentenceEnd(runes[start:end]) {
