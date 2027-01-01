@@ -51,6 +51,7 @@ from gateway.executor.checks import (
     PageChecks,
     SpeechChanged,
     SpeechCheck,
+    TaskPaused,
     Unanswered,
 )
 from gateway.executor.click_review import (
@@ -304,9 +305,22 @@ class ActionPermission(asyncio.Event):
         self.is_careful = False
         # Whether anything but a careful step keeps the executor from acting.
         self.is_held = True
+        # Cleared while the user has paused the task. A step that began before it went on was decided on an old screen.
+        self.unpaused = asyncio.Event()
+        self.unpaused.set()
+        self.resumed = 0
         # Speech in flight can still change the answer at the end of the task.
         self.understood = asyncio.Event()
         self.understood.set()
+
+    def stand_still(self) -> None:
+        self.unpaused.clear()
+        self.clear()
+
+    def go_on(self, *, look_again: bool) -> None:
+        """Ends the pause. Another reason to hold the task still does."""
+        self.resumed += look_again
+        self.unpaused.set()
 
     def user_speaks(self) -> None:
         if self.speech is not None:
@@ -832,6 +846,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
             steps_left = list(range(MAX_STEPS, self.step - 1, -1))
             while steps_left:
                 await self.drop_drawing()
+                await self.may_act.unpaused.wait()
+                pauses_over = self.may_act.resumed
                 step = self.step = steps_left.pop()
                 terminal_only = step == MAX_STEPS
                 if terminal_only:
@@ -2678,6 +2694,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 entry,
                                 read_only=read_only,
                                 can_remind=not read_only,
+                                resumed=pauses_over,
                             ):
                                 if read_only and not self.stopped.is_set():
                                     held = action.get("target") or planned
@@ -2692,6 +2709,10 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     pass
                                 return None
                         except (DropdownOpen, NeedlessMark, SpeechChanged) as exc:
+                            if isinstance(exc, TaskPaused):
+                                steps_left.append(step)
+                            else:
+                                pass
                             if not isinstance(exc, NeedlessMark):
                                 self.forget_press(action)
                                 history.append(f"SKIPPED: {planned}. {exc}")
