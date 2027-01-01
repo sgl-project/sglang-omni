@@ -4,10 +4,13 @@ import threading
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 from scipy.signal import resample_poly
 
 from sglang_omni.config.manager import ConfigManager
+from sglang_omni.models.ellsa2 import session as motion_session
+from sglang_omni.models.ellsa2.batching import BlockRequest, SessionCache
 from sglang_omni.models.ellsa2.formats import (
     FEATURES_PER_FRAME,
     MOTION,
@@ -54,6 +57,56 @@ class AudioHeard:
 class Rows:
     def decode(self, codes: torch.Tensor) -> np.ndarray:
         return np.zeros((FRAMES_PER_BLOCK, FEATURES_PER_FRAME), dtype="<f4")
+
+    @staticmethod
+    def decode_together(
+        decoders: list["Rows"], codes: torch.Tensor
+    ) -> list[np.ndarray]:
+        return [decoder.decode(block) for decoder, block in zip(decoders, codes)]
+
+
+class Blocks:
+    def __init__(self, generator, filterbank, *, max_batch: int) -> None:
+        self.generator = generator
+        self.filterbank = filterbank
+        self.max_batch = max_batch
+        self.free_slots: list[int] = []
+        self.slots = 0
+
+    def acquire(self) -> SessionCache:
+        if not self.free_slots:
+            self.free_slots.append(self.slots)
+            self.slots += 1
+        else:
+            pass
+        return SessionCache(slot=self.free_slots.pop())
+
+    def release(self, cache: SessionCache) -> None:
+        self.free_slots.append(cache.slot)
+
+    def generate(self, prompt, requests: list[BlockRequest]) -> torch.Tensor:
+        return torch.stack(
+            [
+                self.generator.generate_block(
+                    prompt,
+                    self.filterbank(
+                        torch.from_numpy(np.concatenate(request.target_audio))
+                    )[None],
+                    self.filterbank(
+                        torch.from_numpy(np.concatenate(request.partner_audio))
+                    )[None],
+                    request.known_codes,
+                    request.style_steps,
+                    request.num_blocks,
+                )
+                for request in requests
+            ]
+        )
+
+
+@pytest.fixture(autouse=True)
+def blocks_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(motion_session, "BatchedBlocks", Blocks)
 
 
 class Models:
@@ -293,6 +346,36 @@ def test_an_emit_that_raises_fails_its_session_and_the_next_session_is_served():
 
     assert str(error) == "session has no output reader"
     assert [chunk.turn for chunk in chunks] == [None]
+
+
+def test_a_closed_sessions_cache_goes_to_the_next_session_once_its_block_is_done():
+    """A cache freed from close could go to a Session in the batch still writing it."""
+    session = Session()
+    session.user(800)
+    session.motion(1)
+    slot = session.hooks.sessions[session.identity].cache.slot
+    session.close()
+    later = SessionIdentity("later")
+    outputs: queue.Queue[TimedChunk] = queue.Queue()
+    session.hooks.open(later, OmniRequest(None))
+    session.hooks.attach_output_stream(later, outputs.put)
+    session.hooks.append(
+        TimedChunk(
+            AUDIO,
+            0.0,
+            800.0,
+            0,
+            np.zeros(BLOCK_SAMPLES, dtype="<i2").tobytes(),
+            format=PCM16,
+        ),
+        StagePayload("x", OmniRequest(None), None),
+        SessionContext(
+            session_identity=later, cancelled=threading.Event(), emit=outputs.put
+        ),
+    )
+    outputs.get(timeout=WAIT_S)
+    assert session.hooks.sessions[later].cache.slot == slot
+    session.hooks.close(later)
 
 
 def test_the_warm_up_runs_every_history_length_on_the_worker_before_returning():
