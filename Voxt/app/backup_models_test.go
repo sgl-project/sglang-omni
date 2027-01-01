@@ -63,7 +63,7 @@ func TestBackupModelsTip(t *testing.T) {
 	tt.SetSize(windowWidth, 1700)
 	a.navigate(modelsPath)
 	frames(tt)
-	const words = "某个功能选的语言模型出错或打不开时，Voxt 按这里的顺序改问下一个，把这次的事做完。用于转录、翻译和改写，不用于会议和 SGLive。备用模型会收到同样的内容。ChatGPT 额度用完时不会自动换"
+	const words = "语言模型出错或打不开时，按这里的顺序换下一个。只用于转录、翻译和改写，不用于会议和 SGLive。"
 	tip, ok := tt.Find(words)
 	if !ok {
 		t.Fatal("no ⓘ")
