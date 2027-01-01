@@ -173,7 +173,9 @@ class StreamingVocoderBase(
     ) -> None:
         self.stream_states: dict[str, StreamStateT] = {}
         self.emitted_stream_ids: set[str] = set()
-        self.completed_stream_request_ids: dict[str, None] = {}
+        # Generation of the admission that completed each id, and of each live stream.
+        self.completed_stream_request_ids: dict[str, int] = {}
+        self.stream_generations: dict[str, int] = {}
         # Note (Junnan Li): A Session's appends reach the client as timed chunks in arrival order; a control unit waits for the units before it.
         self.session_appends: dict[str, SessionOperation] = {}
         # Note (Junnan Li): A unit that is a whole reply publishes turn.started before its first chunk and turn.done after its last.
@@ -231,6 +233,7 @@ class StreamingVocoderBase(
                     )
             self.emitted_stream_ids.clear()
             self.completed_stream_request_ids.clear()
+            self.stream_generations.clear()
             self.on_serving_stop()
 
     def handle_new_request_batch_with_loop(
@@ -305,6 +308,20 @@ class StreamingVocoderBase(
             return True
         else:
             return bool(params.get("stream", False))
+
+    def on_stream_chunk_generation(self, request_id: str, generation: int) -> None:
+        """A chunk of a newer admission than the one that completed the id starts it again, since a reused id's chunks can arrive before its payload."""
+        with self.state_lock:
+            completed_generation = self.completed_stream_request_ids.get(request_id)
+            if self.is_aborted(request_id):
+                pass
+            elif completed_generation is None:
+                self.stream_generations[request_id] = generation
+            elif generation > completed_generation:
+                self.completed_stream_request_ids.pop(request_id)
+                self.stream_generations[request_id] = generation
+            else:
+                pass
 
     def on_streaming_new_request(self, request_id: str, payload: StagePayload) -> None:
         self.completed_stream_request_ids.pop(request_id, None)
@@ -545,6 +562,7 @@ class StreamingVocoderBase(
         return released
 
     def clear_stream_state(self, request_id: str) -> None:
+        self.stream_generations.pop(request_id, None)
         self.emitted_stream_ids.discard(request_id)
         self.truncated_reply_units.discard(request_id)
         if request_id in self.pending_session_controls and not self.is_aborted(
@@ -602,7 +620,9 @@ class StreamingVocoderBase(
         self.emitted_stream_ids.add(request_id)
 
     def record_completed_stream_request_id(self, request_id: str) -> None:
-        self.completed_stream_request_ids[request_id] = None
+        self.completed_stream_request_ids[request_id] = self.stream_generations.pop(
+            request_id, 0
+        )
         if len(self.completed_stream_request_ids) <= _COMPLETED_STREAM_REQUEST_ID_LIMIT:
             return
         else:

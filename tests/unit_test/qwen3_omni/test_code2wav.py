@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gc
 import json
 import logging
@@ -42,7 +43,7 @@ from sglang_omni.models.qwen3_omni.components.codec_state_pool import (
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
-from sglang_omni.scheduling.message import IncomingMessage
+from sglang_omni.scheduling.message import IncomingMessage, OutgoingMessage
 from sglang_omni.utils import snake_beta
 from tests.unit_test.fixtures.qwen_fakes import (
     FakeCode2WavModel,
@@ -880,6 +881,55 @@ def test_eos_chunk_is_skipped_and_never_decoded() -> None:
     audio = np.frombuffer(message.data.data["audio_waveform"], dtype=np.float32)
     assert model.calls == [(1, 2, 2)]
     assert audio.shape == (4,)
+
+
+def test_qwen_code2wav_reused_request_id_decodes_its_new_codes() -> None:
+    model = FakeCode2WavModel(total_upsample=2)
+    scheduler = make_scheduler(model)
+    loop = asyncio.new_event_loop()
+
+    def run_request(request_id: str, generation: int) -> list[OutgoingMessage]:
+        for chunk_id, code in enumerate((1, 2, 3)):
+            item = StreamItem(
+                chunk_id,
+                torch.tensor([code, code * 10]),
+                "talker",
+                metadata={"stream": False},
+            )
+            scheduler.handle_message(
+                IncomingMessage(
+                    request_id, "stream_chunk", item, generation=generation
+                ),
+                loop,
+            )
+            while scheduler.has_ready_work():
+                scheduler.run_ready_step()
+        scheduler.handle_message(IncomingMessage(request_id, "stream_done"), loop)
+        scheduler.handle_message(
+            IncomingMessage(
+                request_id,
+                "new_request",
+                make_qwen_payload(request_id=request_id),
+                generation=generation,
+            ),
+            loop,
+        )
+        messages = []
+        while not scheduler.outbox.empty():
+            messages.append(scheduler.outbox.get_nowait())
+        return messages
+
+    try:
+        results = [
+            run_request(request_id, generation)
+            for generation, request_id in enumerate(("a", "b", "a"), start=1)
+        ]
+    finally:
+        loop.close()
+    for messages in results:
+        assert [message.type for message in messages] == ["result"]
+        audio = np.frombuffer(messages[0].data.data["audio_waveform"], dtype=np.float32)
+        assert audio.shape == (6,)
 
 
 class RecordingDecodeStream:
