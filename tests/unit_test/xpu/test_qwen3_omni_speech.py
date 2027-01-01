@@ -32,7 +32,7 @@ from tests.unit_test.fixtures.qwen_fakes import (
 )
 
 requires_xpu = pytest.mark.skipif(
-    not (hasattr(torch, "xpu") and torch.xpu.is_available()),
+    'not (hasattr(torch, "xpu") and torch.xpu.is_available())',
     reason="requires XPU",
 )
 
