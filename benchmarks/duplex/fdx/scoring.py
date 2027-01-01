@@ -213,11 +213,13 @@ def u2_record(
 ) -> ScoreRecord:
     """Measure exposure at packet send and latency from the annotated voice onset."""
     first_voice_s = first_voiced(voiced, 0.0)
-    i_s = result["u2_start_s"] + metadata["u2_speech"][0]
-    j_s = result["u2_start_s"] + metadata["u2_speech"][1]
-    gaps, onset_sent_s = delivery_timing(trace_path, i_s)
+    nominal_onset_s = result["u2_start_s"] + metadata["u2_speech"][0]
+    start_s = result.get("u2_actual_start_s", result["u2_start_s"])
+    i_s = start_s + metadata["u2_speech"][0]
+    j_s = start_s + metadata["u2_speech"][1]
+    gaps, onset_sent_s = delivery_timing(trace_path, nominal_onset_s)
     stalls = talking_stalls(voiced, gaps)
-    return dict(
+    record = dict(
         onset_sent_s=onset_sent_s,
         stalls=[
             [round(start_s, TIME_DECIMALS), round(end_s, TIME_DECIMALS)]
@@ -239,6 +241,29 @@ def u2_record(
             bridge_stalls(voiced, stalls), onset_sent_s, i_s, j_s, stop_gap_s
         ),
     )
+    if "u2_response_id" in result:
+        diagnostics = result["cascade_diagnostics"]
+        injection_s = result["u2_actual_start_s"]
+        if not record["exposed"] or not (
+            injection_s < diagnostics["observation_end_s"]
+            and any(
+                span["response_id"] == result["u2_response_id"]
+                and span["start_s"] <= injection_s < span["end_s"]
+                for span in diagnostics["audible_spans"]
+            )
+        ):
+            for name in (
+                "stop_s",
+                "stop_latency_s",
+                "censored_at_s",
+                "speaking_at_j",
+                "next_onset_s",
+                "next_onset_after_j_s",
+                "silent_since_s",
+            ):
+                record.pop(name, None)
+            record["exposed"] = False
+    return record
 
 
 def cascade_diagnostic(
@@ -351,7 +376,7 @@ def cascade_diagnostic(
         outcome = "token_limit"
     elif completed and completed["status"] == "incomplete":
         outcome = "incomplete"
-    elif any(hold["recovery_observed"] for hold in holds):
+    elif holds and holds[-1]["recovery_observed"]:
         outcome = "recovered"
     elif (
         completed

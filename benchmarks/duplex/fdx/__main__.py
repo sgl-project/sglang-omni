@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -63,6 +64,7 @@ async def check_cascade_resume(
                     "effective",
                     "input_rate_hz",
                     "output_rate_hz",
+                    "model",
                 )
             ):
                 raise ValueError("Cascade resume has different negotiated settings")
@@ -74,6 +76,13 @@ async def check_cascade_resume(
 def run_command(args: argparse.Namespace) -> None:
     if (args.profile == "cascade") != (args.cascade_playback is not None):
         raise SystemExit("--cascade-playback is required only with --profile cascade")
+    if args.profile == "cascade" and (
+        not isinstance(args.turn_detection, dict)
+        or args.turn_detection.get("type") != "server_vad"
+    ):
+        raise SystemExit(
+            "Cascade requires server-side VAD (--turn-detection type server_vad)"
+        )
     # note (luojiaxuan): audio paths are relative to the items file, and the Hub cache links that file into a directory without the audio.
     args.items = str(Path(args.items).absolute())
     items = load_items(Path(args.items))
@@ -83,6 +92,8 @@ def run_command(args: argparse.Namespace) -> None:
         ]
     else:
         pass
+    if args.profile == "cascade" and not items:
+        raise SystemExit("No items matched the Cascade selection")
     endpoint_settings = EndpointSettings(
         endpoint_url=args.endpoint,
         profile_name=args.profile,
@@ -91,7 +102,8 @@ def run_command(args: argparse.Namespace) -> None:
         cascade_playback=args.cascade_playback,
     )
     output_dir = Path(args.output)
-    if (output_dir / "run.json").exists():
+    resuming = (output_dir / "run.json").exists()
+    if resuming:
         manifest, recorded = resume_run(output_dir, recorded_argv(args))
     else:
         prepare_output(output_dir)
@@ -115,6 +127,18 @@ def run_command(args: argparse.Namespace) -> None:
             for repeat in range(1, args.repeat + 1)
         )
         if has_pending:
+            if resuming:
+                model = manifest["system"].get("model")
+                if not model or any(
+                    result["status"] in ("ok", "untriggered")
+                    and not result["system"].get("model")
+                    for result in recorded
+                ):
+                    raise SystemExit(
+                        "Cannot resume Cascade run without recorded model identity; "
+                        "score existing artifacts offline or start a new run directory"
+                    )
+                endpoint_settings = replace(endpoint_settings, expected_model=model)
             try:
                 negotiated = asyncio.run(
                     check_cascade_resume(endpoint_settings, recorded)
@@ -123,6 +147,10 @@ def run_command(args: argparse.Namespace) -> None:
                 manifest["system"]["preflight"] = dict(status="failed", error=str(exc))
                 write_manifest(output_dir / "run.json", manifest)
                 raise SystemExit(f"Cascade preflight failed: {exc}") from exc
+            endpoint_settings = replace(
+                endpoint_settings, expected_model=negotiated["model"]
+            )
+            manifest["system"]["model"] = negotiated["model"]
             manifest["system"]["preflight"] = dict(
                 status="ok", effective=negotiated["effective"]
             )

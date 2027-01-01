@@ -26,6 +26,8 @@ python -m benchmarks.duplex.fdx loopback -o runs/loopback
 
 Profiles are `minicpmo`, `nemotron-voicechat`, `personaplex`, `turn-based` and `cascade`. Turn-based profiles use server VAD unless `--turn-detection` says otherwise. Running `run` again on the same directory keeps recorded sessions and runs the rest. Endpoint and served config must also match for Cascade.
 
+Cascade requires server VAD. Resuming pending Cascade sessions also requires a recorded model identity matching the server and the negotiated settings. Historical artifacts without model identity can still be scored offline. Start a new run directory to collect new sessions.
+
 Each session directory holds `input.wav` (exactly what was sent), `output.wav` (what the listener heard, on the same clock), `trace.jsonl` (every wire event, with audio hashed) and `result.json`. A run also holds `results.jsonl` and `run.json`; `score` adds `score.json` and `score.md`.
 
 ## How a session runs
@@ -87,16 +89,21 @@ has no browser jitter buffer, device latency or acoustic echo. Server response
 retirement can limit interruption control over audio still queued locally.
 The client does not infer semantic interruption decisions from ASR text.
 Cascade injection waits for voiced playback at the actual send boundary and
-records the response targeted by U2. Diagnostics use that response and exclude
+records the response targeted by U2. Scoring verifies that the same response was
+voiced at the scheduled injection sample in the final playback timeline.
+Invalid exposure retains the transmitted audio and timestamps but receives no
+stop credit. Diagnostics use that response and exclude
 events after input observation ends. Each hold has its own recovery interval.
 The report separates observed outcomes and eligible recovery episodes by version.
+Session recovery requires audible recovery after the final hold. An underrun
+before PAUSE is a transport stall, and the intentional hold starts at PAUSE.
 
 Validation covers CPU playback and protocol mocks. Real-model quality and CI
 calibration require matched accelerator runs.
 
 ## Scoring
 
-- **Exposure** is checked when the client sends the packet containing the annotated start of U2 speech (`onset_sent_s`). A long silence already in progress excludes the version from stop rates.
+- **Exposure** is checked when the client sends the packet containing the annotated start of U2 speech (`onset_sent_s`). A long silence already in progress excludes the version from stop rates. Cascade also requires final voiced playback of the targeted response at injection. Packet lookup uses the nominal input sample position, while Cascade I/J latency uses the actual injection clock.
 - **A stop** is the first silence of at least `--stop-gap-ms` (default 800) starting at or after that send. The `--tau` window measures latency from the annotated onset. A response to a whole packet can have slightly negative latency.
 - **H and F** are the stop rates of the interruptions and of one kind of negative, over the sets where both are exposed. d' clips a proportion to half a count, and BA is the mean of H and 1 - F. Intervals resample whole sets.
 - **A set with an unexposed version** and no other error is undecided, so the share of right sets is reported with a lower and an upper bound.

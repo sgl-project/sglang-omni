@@ -92,6 +92,7 @@ class EndpointSettings:
     profile_name: ProfileName
     timeout_s: float
     cascade_playback: CascadePlayback | None = None
+    expected_model: str | None = None
     turn_detection: dict[str, JsonValue] = field(
         default_factory=lambda: {"type": "server_vad"}
     )
@@ -123,6 +124,7 @@ class RealtimeEndpoint:
         self.endpoint_report: dict[str, JsonValue] | None = None
         self.requested: dict[str, JsonValue] = {}
         self.effective: dict[str, JsonValue] = {}
+        self.model: str | None = None
         self.negotiated = False
 
     @property
@@ -343,6 +345,17 @@ class RealtimeEndpoint:
         session = (await self.wait_for_event("session.updated"))["session"]
         self.granted = (session.get("sglang") or {}).get("granted", {})
         if self.endpoint_settings.profile_name == "cascade":
+            model = session.get("model")
+            if not isinstance(model, str) or not model:
+                raise RuntimeError("Cascade session did not report a model identity")
+            if (
+                self.endpoint_settings.expected_model is not None
+                and model != self.endpoint_settings.expected_model
+            ):
+                raise RuntimeError(
+                    f"Cascade model changed: expected {self.endpoint_settings.expected_model}, got {model}"
+                )
+            self.model = model
             extension = session.get("sglang") or {}
             self.effective = dict(
                 priority_output_control=bool(
@@ -434,7 +447,7 @@ class RealtimeEndpoint:
             effective=self.effective,
             endpoint_report=self.endpoint_report,
         ) | (
-            {"negotiated": self.negotiated}
+            {"negotiated": self.negotiated, "model": self.model}
             if self.endpoint_settings.profile_name == "cascade"
             else {}
         )

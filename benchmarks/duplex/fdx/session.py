@@ -179,7 +179,14 @@ async def collect_outputs(
             continue
         if output_event.kind in ("pause", "resume", "stop"):
             if output_event.kind == "pause":
+                previous_late_s = playback.late_s
                 accepted = playback.pause_response(response_id, now_s)
+                if accepted and playback.late_s > previous_late_s:
+                    trace.record(
+                        "output_stall",
+                        start_s=now_s - (playback.late_s - previous_late_s),
+                        end_s=now_s,
+                    )
             elif output_event.kind == "resume":
                 accepted = (
                     response_id in playback.held
@@ -252,6 +259,8 @@ async def collect_outputs(
         elif output_event.kind == "text":
             trace.record("output_text", response_id=response_id, text=output_event.text)
         elif output_event.kind == "end":
+            if output_event.terminal_status == "completed":
+                playback.completed.add(response_id)
             trace.record("output_end", response_id=response_id)
             if control_events is not None:
                 control_events.append(
@@ -328,6 +337,7 @@ async def stream_item(
     origin_s = trace.now_s()
     trace.record("stream_origin", origin_s=origin_s)
     armed_at_s = origin_s + len(u1_samples) / SAMPLE_RATE_HZ
+    deadline_s = armed_at_s + item.onset_timeout_s
     timeout_samples = int(Decimal(str(item.onset_timeout_s)) * SAMPLE_RATE_HZ)
     deadline_sample = len(u1_samples) + timeout_samples
     end_sample: int | None = None
