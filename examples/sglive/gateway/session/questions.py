@@ -74,7 +74,7 @@ class Questions:
             )
             result = await pending
             if result:
-                self.resume_paused()
+                await self.resume_paused()
             else:
                 self.confirm_declined = True
             return result
@@ -295,7 +295,7 @@ class Questions:
                 self.cancel_held_change()
                 self.cancel_question()
                 if answer:
-                    self.resume_paused()
+                    await self.resume_paused()
                 else:
                     await self.stop("voice")
             finally:
@@ -348,7 +348,7 @@ class Questions:
             if self.owns_question(question_id, pending):
                 self.memory.record(EventKind.REPLY, text)
                 pending.set_result(text)
-                self.resume_paused()
+                await self.resume_paused()
                 if from_text and self.tts is not None:
                     await self.tts.stop_answered_question(pending)
                 else:

@@ -185,6 +185,7 @@ class Speech:
     input_generation: int
     conversation_generation: int
     paused_change: bool
+    user_paused: bool
     speakers: Speakers
 
     def notify_speech_change(self) -> None:
@@ -652,15 +653,19 @@ class Speech:
             self.executor
             and not self.composing
             and not self.paused_change
+            and not self.user_paused
             and self.held_change is None
             and self.hooks.may_release()
         )
 
-    def resume_paused(self) -> None:
-        """The user has answered, so a task that was paused after a failed change goes on."""
+    async def resume_paused(self) -> None:
+        """The user has answered, so a task that was paused goes on."""
         # A response to the pending confirmation or clarification is explicit.
         self.paused_change = False
-        self.release()
+        if self.user_paused:
+            await self.resume_task(look_again=False)
+        else:
+            self.release()
 
     def open_screen(self) -> None:
         if (

@@ -133,6 +133,10 @@ class SpeechChanged(PlaywrightError):
     """New words reached the task while it was checking an action or reporting its answer."""
 
 
+class TaskPaused(SpeechChanged):
+    """The user paused the task after this action was decided."""
+
+
 class Unanswered(PlaywrightError):
     """The app did not answer in time, so the action may have been done."""
 
@@ -856,6 +860,7 @@ class PageChecks:
         read_only: bool = False,
         can_remind: bool = False,
         decision_permission: int | None = None,
+        resumed: int | None = None,
     ) -> bool:
         """Gate both routed actions and streamed actions, including after a confirmation."""
         previous, self.retry_candidate = self.retry_candidate, None
@@ -1147,6 +1152,12 @@ class PageChecks:
         await self.may_act.wait()
         if self.stopped.is_set():
             return False
+        elif resumed not in (None, may_act.resumed):
+            raise TaskPaused(
+                "The user paused the task before this and now goes on with it. The screen may be another one."
+            )
+        else:
+            pass
         # A spoken confirmation can itself pause the task. Watch for a new pause until the last handle is released.
         permission = decision_permission
         if STYLE == "tick" and (sensitive or permission is None):
