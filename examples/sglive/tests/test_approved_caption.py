@@ -472,12 +472,12 @@ def test_a_caption_over_the_bar_never_goes_under_it(
     desktop.run(scenario)
 
 
-@pytest.mark.parametrize("bar_bottom", [668, 500])
+@pytest.mark.parametrize("bar_bottom", [668, 500, 400, 330])
 @pytest.mark.parametrize("point", [(700, 300), (700, 200), (250, 200), (1300, 250)])
 def test_the_caption_of_a_pointer_lower_than_the_bar_stays_lower_than_the_bar(
     desktop: Desktop, point: tuple[int, int], bar_bottom: int
 ) -> None:
-    """Chenyang confirmed this. It covers neither the bar nor the input box while it grows. This text fits under the bar."""
+    """Chenyang confirmed this. It covers neither the bar nor the input box while it grows. A text without room there scrolls."""
 
     def scenario() -> None:
         start(desktop)

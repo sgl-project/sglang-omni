@@ -24,6 +24,7 @@ from gateway.bar.state import (
     beside_pointer,
     box_edges,
     box_height_limit,
+    caption_area,
     clear_height,
     clear_of,
     grown_box,
@@ -559,11 +560,15 @@ class TaskBox:
             area = room_to_grow(shown, screen, capsule, self.capsule)
         else:
             area = screen
+        if point is not None and self.drag is None:
+            area = caption_area(point, screen, capsule) or area
+        else:
+            pass
         self.capsule, self.screen = capsule, screen
         if self.is_free and goes:
             self.room = (
                 screen[2] - 2 * SCREEN_MARGIN,
-                math.floor(clear_height(screen, capsule)),
+                math.floor(clear_height(area, capsule)),
             )
         elif self.is_free:
             self.room = min(self.room[0], screen[2]), min(self.room[1], screen[3])
@@ -606,7 +611,7 @@ class TaskBox:
         elif goes:
             self.point = point
             frame = (
-                beside_pointer(point, size, screen, capsule, others, gap=CAPTION_GAP),
+                beside_pointer(point, size, area, capsule, others, gap=CAPTION_GAP),
                 size,
             )
         elif point is not None and size != self.placed[1]:

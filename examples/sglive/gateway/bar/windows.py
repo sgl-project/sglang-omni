@@ -68,6 +68,7 @@ from gateway.bar.state import (
     box_height_limit,
     brief_at,
     button_command,
+    caption_area,
     clear_height,
     clear_of,
     grown_box,
@@ -1173,10 +1174,6 @@ def main() -> None:
         goes = follows and not grows
         if goes:
             caption_point = current.reply_point
-            reply.room = (
-                screen[2] - 2 * SCREEN_MARGIN,
-                clear_height(screen, capsule_frame()),
-            )
         else:
             pass
         if goes or reply.drag is not None or not reply_panel.is_shown:
@@ -1185,6 +1182,18 @@ def main() -> None:
             area = room_to_grow(
                 reply_frame(), screen, bar_frame(), bar_by_caption, is_y_down=True
             )
+        if follows:
+            point = points(*caption_point)
+            area = caption_area(point, screen, bar_frame(), is_y_down=True) or area
+        else:
+            pass
+        if goes:
+            reply.room = (
+                screen[2] - 2 * SCREEN_MARGIN,
+                clear_height(area, capsule_frame()),
+            )
+        else:
+            pass
         reply.lay_out(view, area[3])
         size = points(reply.layout.width, round(reply.layout.height))
         if follows and grows:
@@ -1195,7 +1204,7 @@ def main() -> None:
             place = beside_pointer(
                 points(*caption_point),
                 size,
-                screen,
+                area,
                 capsule_frame(),
                 (bar_frame(),),
                 is_y_down=True,
