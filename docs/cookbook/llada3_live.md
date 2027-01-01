@@ -30,6 +30,8 @@ stages:
 
 For memory-constrained GPUs, set `talker_compact_graphs: true` at the top level. This captures one batch width (up to two rows) at two cache lengths and pads single rows when needed. Longer inputs fall back to eager execution. It does not change the session limit or the context window. The default configuration captures more shapes for higher concurrency.
 
+On NVIDIA GPUs, pass `--thinker.engine.cuda_graph_backend_prefill breakable` to replay Thinker prefills of 10 to 180 tokens from CUDA graphs captured at startup. This covers the audio blocks of eight sessions in one batch. Longer prefills run eagerly. The capture makes startup longer, and it is off by default.
+
 The server warms up the prompt and audio paths before reporting readiness. Check the negotiated frame size and audio rates with `curl -fsS http://127.0.0.1:8080/v1/realtime/capabilities`.
 
 ## Stream a conversation

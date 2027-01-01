@@ -12,6 +12,7 @@ from sglang_omni.models.llada3_live.config import (
     BLOCK_MS,
     DECISION_FORMAT,
     OUTPUT_RATE_HZ,
+    PREFILL_CUDA_GRAPH_TOKEN_COUNTS,
     SAMPLE_RATE_HZ,
     SAMPLES_PER_BLOCK,
     TOOL_NAME,
@@ -162,6 +163,8 @@ async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
 
     limits = SessionLimits(operation_timeout_s=timeout_s)
     audio = {"input": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_HZ}}}
+    # note (buffett0323): The first eager prefill compiles for tens of seconds. With prefill graphs on only a prompt longer than every captured size reaches it, so the first session opens with one.
+    long_prompt = " ".join(["hello"] * (max(PREFILL_CUDA_GRAPH_TOKEN_COUNTS) + 1))
     sessions = []
     pcm = bytes(SAMPLES_PER_BLOCK * 2)
     try:
@@ -169,7 +172,12 @@ async def warmup(client: Client, capacity: int, timeout_s: float) -> None:
         for n in range(capacity):
             adapter = LiveSession(client, limits)
             sessions.append(adapter)
-            await adapter.open(f"llada-live-warmup-{n}", {"audio": audio}, discard)
+            session_config = {"audio": audio}
+            if n == 0:
+                session_config["instructions"] = long_prompt
+            else:
+                pass
+            await adapter.open(f"llada-live-warmup-{n}", session_config, discard)
             await asyncio.gather(
                 *(
                     session.process(
