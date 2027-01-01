@@ -121,7 +121,7 @@ def test_disconnect_during_microphone_start_reaps_child_and_drops_audio(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return process
@@ -168,7 +168,7 @@ def test_native_controls_loss_reaps_starting_or_active_microphone(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return process
@@ -276,7 +276,7 @@ def test_capture_error_stops_live_microphone_but_keeps_text_session(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return process
@@ -315,22 +315,6 @@ def test_capture_error_stops_live_microphone_but_keeps_text_session(
     asyncio.run(run())
 
 
-def test_native_session_rejects_inaudible_realtime_audio_before_startup(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Native sessions must reject realtime replies they cannot play."""
-    monkeypatch.setattr(server, "NATIVE_CLIENT", True)
-    patch_all(monkeypatch, "session", "FRONT_WS", "ws://127.0.0.1:28904/realtime")
-    monkeypatch.setattr(server, "gateway", None)
-
-    async def start() -> None:
-        async with server.lifespan(server.app):
-            pytest.fail("Unsupported native playback was accepted")
-
-    with pytest.raises(RuntimeError, match="--front-ws off"):
-        asyncio.run(start())
-
-
 @pytest.mark.parametrize("ready", [False, True])
 def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
     monkeypatch: pytest.MonkeyPatch, ready: bool
@@ -343,7 +327,7 @@ def test_bar_stdout_eof_alone_ends_starting_or_active_native_capture(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return microphone
@@ -456,7 +440,7 @@ def test_set_microphone_connection_closed_stops_capture_without_raising(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return process
@@ -632,6 +616,7 @@ def test_native_server_shuts_down_and_cleans_resources_when_session_ends(
         pointer_bar=None,
         hidden_process_id=None,
         initial_pointer=Mock(return_value={}),
+        stop_capture=AsyncMock(),
     )
     bar_process = Mock(pid=4242, poll=Mock(return_value=None))
     pending_triggers: list[asyncio.Task[None]] = []
@@ -670,7 +655,6 @@ def test_native_server_shuts_down_and_cleans_resources_when_session_ends(
     monkeypatch.setattr(server, "NATIVE_CLIENT", True)
     monkeypatch.setattr(server, "STATUS_BAR", True)
     monkeypatch.setattr(server, "FRONT_WS", "")
-    monkeypatch.setattr(server, "TTS_BASE_URL", "")
     monkeypatch.setattr(server, "warm_up", AsyncMock())
     monkeypatch.setattr(
         server, "InputMonitor", Mock(return_value=monitor), raising=False
@@ -707,7 +691,7 @@ def test_run_native_server_returns_startup_failure_when_uvicorn_does_not_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_server = Mock(started=False, should_exit=False, run=Mock())
-    monkeypatch.setattr(gateway_main.uvicorn, "Server", Mock(return_value=fake_server))
+    monkeypatch.setattr("uvicorn.Server", Mock(return_value=fake_server))
     assert (
         gateway_main.run_native_server("127.0.0.1", 8900)
         == gateway_main.STARTUP_FAILURE
@@ -801,7 +785,7 @@ def test_capture_error_kills_and_reaps_unresponsive_capture_before_reporting_ina
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> UnresponsiveMicrophoneProcess:
             spawned.set()
             return process
@@ -909,7 +893,7 @@ def test_capture_error_during_active_report_preserves_order_and_serializes_resta
         second_spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             if not spawned_processes:
                 spawned_processes.append(first_process)
@@ -991,7 +975,7 @@ def test_capture_error_kills_real_subprocess_ignoring_sigterm(
         spawned: list[asyncio.subprocess.Process] = []
 
         async def spawn_stubborn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> asyncio.subprocess.Process:
             process = await real_create(
                 sys.executable,
@@ -1073,7 +1057,7 @@ def test_capture_error_racing_queued_mic_control_never_deadlocks(
         second_spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             if not spawned_processes:
                 spawned_processes.append(first_process)
@@ -1180,7 +1164,7 @@ def test_direct_set_microphone_and_stop_capture_serialize_with_capture_failure(
         second_spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             if not spawned:
                 spawned.append(first_process)
@@ -1237,7 +1221,7 @@ def test_direct_set_microphone_and_stop_capture_serialize_with_capture_failure(
         third_spawned = asyncio.Event()
 
         async def spawn_third(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             third_spawned.set()
             return third_process
@@ -1284,7 +1268,7 @@ def test_capture_error_during_session_teardown_emits_no_mic_state(
         spawned = asyncio.Event()
 
         async def spawn(
-            executable: str, *, stdin: int, stdout: int, stderr: int
+            executable: str, *arguments: str, stdin: int, stdout: int, stderr: int
         ) -> MicrophoneProcess:
             spawned.set()
             return process

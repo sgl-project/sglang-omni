@@ -53,9 +53,11 @@ type sessionOverlayLocal struct {
 type sessionOverlayLayout struct {
 	Width, Height int
 	Radius, Alpha float32
+	CardTint      string
 	Palette       string
 	ReadingFont   string
 	DarkFace      bool // note (luojiaxuan): settings.Overlay.Dark
+	BlackFace     bool // settings.Appearance.Theme == black
 	ShowTime      bool
 	LiveLines     bool
 	AlignLeft     bool // settings.Overlay.Align
@@ -114,9 +116,7 @@ func sessionOverlayView(
 	onMeasured func([]sessionOverlayMeasurement),
 	onReveal func(),
 ) {
-	theme := overlayTheme(layoutState.Palette, layoutState.DarkFace)
-	theme.Scrollbar = ui.Transparent // a text that goes on fades at its foot (cardFade)
-	context.SetTheme(theme)
+	context.SetTheme(sessionCardTheme(layoutState.Palette, layoutState.CardTint, layoutState.DarkFace, layoutState.BlackFace, state.Mode == ovAnswer))
 	defer context.Root().Background(ui.Transparent)
 	sessionOverlayMeasure(context, state, layoutState, onMeasured)
 	if layoutState.Reveal && onReveal != nil {
@@ -134,6 +134,7 @@ func sessionOverlayView(
 	look := pillLook{lines: layoutState.LiveLines, left: layoutState.AlignLeft, font: layoutState.ReadingFont, scroll: &local.Overlay.lines,
 		motion: animation.Motion, phase: animation.Phase, wave: animation.Wave, w: layoutState.Width}
 	look.linesW, look.linesH = linesRoom(&state.Pill, layoutState.Width, layoutState.Height)
+	local.Overlay.face.liveLines = layoutState.LiveLines && (state.Mode == ovRecording || state.Mode == ovWorking)
 	root := ui.Column(context).Fill().Padding(layout.Pad)
 	if local.Overlay.face.up = !layoutState.Top; !layoutState.Top {
 		root.Justify(ui.End)
@@ -141,7 +142,7 @@ func sessionOverlayView(
 	root.Children(func() {
 		switch state.Mode {
 		case ovAnswer:
-			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha)
+			face := sessionFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha, layoutState.Height, state)
 			hover := face.Hovered()
 			drawn := layoutState
 			drawn.Height, drawn.Moving = paperFace(context, face, &local.Overlay.face, state.SessionID, layoutState.Width, layoutState.Height,
@@ -154,13 +155,13 @@ func sessionOverlayView(
 			overlayNotice(context, state.Notice, layoutState.Radius, layoutState.Alpha, actions)
 		default:
 			local.Overlay.face.pillFor = state.SessionID // the card that comes next rises from here (sheetFace)
-			face := voiceFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
+			face := sessionFace(context, ui.Column(context.Key("ov-face")), layoutState.Radius, layoutState.Alpha, layoutState.Height, state).DragWindow().ContextMenu(placeMenu(actions.resetVoicePlace))
 			if layoutState.LiveLines { // it grows by a line as the cards do
 				paperFace(context, face, &local.Overlay.face, "bar "+state.SessionID, layoutState.Width, layoutState.Height, false, local.Overlay.cardResizing, animation.Motion)
 			}
 			face.Children(func() {
 				overlayPill(context, state, look, actions)
-				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) { // the row alone has no lines to make room for
+				if layoutState.LiveLines && (layoutState.Height > layout.PillH || local.Overlay.cardResizing) {
 					cardResizeEdges(context, cardEdgesAll, actions.resizeCard, actions.endCardResize, &local.Overlay.cardResizing)
 				}
 			})
@@ -168,13 +169,23 @@ func sessionOverlayView(
 	})
 }
 
+// scaledSessionOverlayContent applies Appearance.Scale at draw time, so a
+// setting change does not require recreating the window.
+func scaledSessionOverlayContent(scale func() float64, content func(*ui.Context)) func(*ui.Context) {
+	return func(c *ui.Context) { scaledCardView(scale(), content)(c) }
+}
+
 // overlayTheme is the overlays' theme, whatever the window's: the same
 // colours (ui_tokens.go), in the appearance dark says (settings.Overlay.Dark).
 func overlayTheme(palette string, dark bool) *ui.Theme {
+	return overlayThemeMode(palette, dark, false)
+}
+
+func overlayThemeMode(palette string, dark, black bool) *ui.Theme {
 	theme := *ui.LightTheme()
-	if dark {
+	if dark || black {
 		theme = *ui.DarkTheme()
 	}
-	styleTheme(&theme, palette)
+	styleThemeMode(&theme, palette, black)
 	return &theme
 }

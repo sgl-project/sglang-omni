@@ -73,7 +73,7 @@ func TestSessionFrameFromTask(t *testing.T) {
 			b := hudTester(a.boxView, g.Width, g.Height)
 			frames(b)
 			_, ok = b.Find("Voxt")
-			if !ok || g.X != f.X || g.Width != f.Width || g.Y+layout.Pad < area.Y || g.Y+g.Height-layout.Pad > area.Y+area.Height || !a.box.open {
+			if !ok || g != f || g.Y+layout.Pad < area.Y || g.Y+g.Height-layout.Pad > area.Y+area.Height || !a.box.open {
 				t.Fatalf("task %v %v rewrite %v", f, title, g)
 			}
 			a.sessionShortcut(1, false)

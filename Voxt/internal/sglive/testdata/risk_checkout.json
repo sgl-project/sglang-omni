@@ -70,7 +70,7 @@
     "https://checkout.npmjs.com/"
   ],
   "leaves": [
-    "Back", "back", "Go back", "Back to cart", "← Back", "Cancel", "CANCEL", "Close", "× Close", "返回", "返回购物车", "取消", "关闭", "【取消】"
+    "Back", "back", "Go back", "Back to cart", "← Back", "Cancel", "CANCEL", "Close", "× Close", "返回", "返 回", "返回购物车", "取消", "取 消", "关闭", "关 闭", "【取消】"
   ],
   "goes_on": [
     "", "Start", "Continue", "OK", "Next", "Cancel order", "Close account", "Backup", "Feedback", "Go on", "继续", "取消订单", "不返回", "下一步"

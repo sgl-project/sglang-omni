@@ -35,7 +35,9 @@ SECBOT_GATE_WORKFLOW = "./.github/workflows/_secbot-gate.yml"
 STATUS_FUNCTIONS = frozenset({"always", "success", "failure", "cancelled"})
 # note (0xtoward): Omni CI stages run in parallel after setup even when pr-test fails,
 # and cleanup reclaims the ephemeral run directory even when test stages fail.
+# note (onedaydayy): the CPU coverage check also runs after a failed shard, because a passing shard can still be missing tests.
 ALLOWED_FAILED_DEPENDENCIES: Mapping[tuple[str, str], frozenset[str]] = {
+    ("omni-ci.yaml", "unit-test-cpu-coverage"): frozenset({"unit-test-cpu"}),
     ("omni-ci.yaml", "asr-ci"): frozenset({"pr-test"}),
     ("omni-ci.yaml", "tts-ci"): frozenset({"pr-test"}),
     ("omni-ci.yaml", "mps-ci"): frozenset({"pr-test"}),

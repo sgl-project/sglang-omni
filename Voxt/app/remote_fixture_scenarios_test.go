@@ -145,6 +145,7 @@ func remoteFixtureScenarios() []meetingFixtureScenario {
 	for _, streaming := range []bool{true, false} {
 		input := remoteFixtureDialogInput(local.ASR)
 		input.Dialog.id, input.Service.id = "fixture-speech", "fixture-speech"
+		input.Streaming = streaming
 		input.Service.name = "Fixture speech"
 		input.Service.speech = providers.Speech{Stream: true, Uploads: []string{"upload-model"}}
 		if !streaming {

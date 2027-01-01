@@ -37,15 +37,17 @@ type meetingItemViewState struct {
 }
 
 type meetingSummaryViewState struct {
-	Present bool     `json:"present"`
-	Title   string   `json:"title"`
-	Body    string   `json:"body"`
-	Todos   []string `json:"todos"`
-	// BodyParts and TodoParts split the text where a named speaker is
-	// mentioned, so the name shows in that speaker's colour; nil when no
-	// name appears.
-	BodyParts []meetingTextPart   `json:"body_parts,omitempty"`
-	TodoParts [][]meetingTextPart `json:"todo_parts,omitempty"`
+	Present   bool     `json:"present"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	Takeaways []string `json:"takeaways,omitempty"`
+	Todos     []string `json:"todos"`
+	// BodyParts, TakeawayParts and TodoParts split the text where a named
+	// speaker is mentioned, so the name shows in that speaker's colour; nil
+	// when no name appears.
+	BodyParts     []meetingTextPart   `json:"body_parts,omitempty"`
+	TakeawayParts [][]meetingTextPart `json:"takeaway_parts,omitempty"`
+	TodoParts     [][]meetingTextPart `json:"todo_parts,omitempty"`
 	// Pending: the meeting just ended and its summary is being written.
 	Pending bool `json:"pending,omitempty"`
 	// Draft is the summary as the model writes it (meetings_summary_typing.go),
@@ -131,6 +133,9 @@ type meetingDetailViewState struct {
 	Chat               []meetingChatViewState    `json:"chat"`
 	Segments           []meetingSegmentViewState `json:"segments"`
 	Playback           meetingPlaybackViewState  `json:"playback"`
+
+	CanFillSpeakers bool `json:"can_fill_speakers,omitempty"`
+	Filling         bool `json:"filling,omitempty"`
 	// Voices are the numbered voices of the other side, for naming them.
 	Voices []meetingVoiceViewState `json:"voices,omitempty"`
 	// NoSpeakers: only the microphone was heard, so lines name nobody.
@@ -171,6 +176,8 @@ type meetingPlaybackStateInput struct {
 }
 
 type meetingDetailStateInput struct {
+	VoiceMatching, Filling bool
+
 	Meeting       store.Meeting
 	Segments      []store.MeetingSegment
 	Chat          []meeting.ChatMessage
@@ -278,10 +285,13 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		ID: stored.ID, Title: meetingDisplayTitle(translator, stored, ""), Meta: meetingMeta(translator, stored, input.Now),
 		Loading: input.Loading, Error: input.Error, Correcting: input.Correcting,
 		Answering: input.Answering, CanUseLLM: input.CanUseLLM,
+		Filling:         input.Filling,
+		CanFillSpeakers: input.VoiceMatching && !input.Filling && !input.Correcting && meeting.CanFillSpeakers(stored, input.Segments),
+
 		// Transcribing again needs the recording, which a finished meeting
 		// keeps only in Recording mode or with Save each recording on.
-		CanReprocess:   stored.Status == store.MeetingDone && stored.Audio != "",
-		CanCorrect:     stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
+		CanReprocess:   !input.Filling && stored.Status == store.MeetingDone && stored.Audio != "",
+		CanCorrect:     !input.Filling && stored.Status == store.MeetingDone && input.CanUseLLM && !input.Correcting,
 		CanRevealAudio: stored.Audio != "",
 		// Not while the pass runs: the row above the button says so.
 		CanContinue:    (stored.Status == store.MeetingInterrupted || stored.Status == store.MeetingFinishing) && input.FinishingSince.IsZero(),
@@ -304,7 +314,7 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 		state.Playback.PositionText = meeting.FormatPlaybackTime(input.Playback.Position)
 	}
 	if summary, ok := meeting.ParseStoredSummary(stored.Summary); ok {
-		state.Summary = meetingSummaryViewState{Present: true, Title: summary.Title, Body: summary.Body, Todos: summary.Todos}
+		state.Summary = meetingSummaryViewState{Present: true, Title: summary.Title, Body: summary.Body, Takeaways: summary.Takeaways, Todos: summary.Todos}
 	}
 	for _, message := range input.Chat {
 		state.Chat = append(state.Chat, meetingChatViewState{User: message.Role == "user", Text: message.Content})
@@ -312,12 +322,8 @@ func buildMeetingDetailViewState(translator *i18n.Translator, input meetingDetai
 	names := meetingViewSpeakerNameMap(stored.Speakers)
 	if state.Summary.Present {
 		state.Summary.BodyParts = meetingNameParts(state.Summary.Body, names)
-		for _, todo := range state.Summary.Todos {
-			state.Summary.TodoParts = append(state.Summary.TodoParts, meetingNameParts(todo, names))
-		}
-		if !slices.ContainsFunc(state.Summary.TodoParts, func(parts []meetingTextPart) bool { return parts != nil }) {
-			state.Summary.TodoParts = nil
-		}
+		state.Summary.TakeawayParts = meetingListParts(state.Summary.Takeaways, names)
+		state.Summary.TodoParts = meetingListParts(state.Summary.Todos, names)
 	}
 	state.Segments = make([]meetingSegmentViewState, 0, len(input.Segments)+meetingLiveSegmentCap)
 	for _, segment := range input.Segments {
@@ -501,6 +507,19 @@ func meetingViewSpeakerText(translator *i18n.Translator, speaker string, names m
 	default:
 		return label
 	}
+}
+
+// meetingListParts is meetingNameParts for each item of a list; nil when no
+// name appears in any.
+func meetingListParts(items []string, names map[string]string) [][]meetingTextPart {
+	var parts [][]meetingTextPart
+	for _, item := range items {
+		parts = append(parts, meetingNameParts(item, names))
+	}
+	if !slices.ContainsFunc(parts, func(p []meetingTextPart) bool { return p != nil }) {
+		return nil
+	}
+	return parts
 }
 
 // meetingNameParts splits text at the names of numbered voices (two runes

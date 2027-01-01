@@ -72,3 +72,18 @@ func (a *app) hearForSGLive(ctx context.Context, wav []byte, words string) (stri
 		return "", ctx.Err()
 	}
 }
+
+// polishForSGLive cleans up a spoken request as a dictation (docs/sglive.md).
+func (a *app) polishForSGLive(ctx context.Context, words string) (string, error) {
+	picked := make(chan *session.Manager, 1)
+	a.post(func() { picked <- a.mgr })
+	select {
+	case manager := <-picked:
+		if manager == nil {
+			return "", session.ErrNoLLM
+		}
+		return manager.Polish(ctx, words)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}

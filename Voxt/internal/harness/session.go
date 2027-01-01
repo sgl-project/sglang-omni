@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 const (
@@ -45,6 +48,8 @@ type Session struct {
 
 	// Only the jobs use what follows.
 	turnUsage
+	trust        *trust.Task
+	chrome       ownChrome
 	seenMessages map[[2]string]bool
 
 	p        *process   // nil while none runs
@@ -56,13 +61,15 @@ type Session struct {
 	held     []string // words for that turn
 	passed   int      // how many of the Snapshot's Words dsh was given
 	end      endReason
-	looking  bool // a look is on its way
-	quiet    int  // looks in a row that found nothing running
-	missed   int  // looks in a row that got no answer
+	answer   string // root text after the most recent tool, pending completion
+	looking  bool   // a look is on its way
+	quiet    int    // looks in a row that found nothing running
+	missed   int    // looks in a row that got no answer
 	// After dsh read what the user said while it worked: owed until it
 	// said something, idle until it used a tool.
 	owed, idle bool
-	nudged     bool // it was asked to go on (goOn), which is done once
+	nudged     bool   // it was asked to go on (goOn), which is done once
+	given      string // the answer before that
 }
 
 // asked is an open ask of dsh's.
@@ -76,7 +83,7 @@ type asked struct {
 
 // New is a Session that has started nothing yet.
 func New(cfg Config) *Session {
-	return &Session{cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID, Tokens: cfg.PriorTokens}, asks: map[string]asked{}, startWait: startWait}
+	return &Session{trust: trust.New(), cfg: cfg, changes: make(chan struct{}, 1), snap: Snapshot{State: Waiting, ID: cfg.ID, Tokens: cfg.PriorTokens}, asks: map[string]asked{}, startWait: startWait}
 }
 
 // Start starts dsh before there is anything to say, which saves its
@@ -93,16 +100,13 @@ func (s *Session) Start() {
 // them ("" for none), as something to know and not to do: the chat so
 // far, the text selected on the screen.
 func (s *Session) Say(words, background string) error {
-	return s.SayWithBackup(words, background, s.cfg.BackupDir)
+	return s.SayWithBackup(words, background, s.cfg.BackupDir, "")
 }
 
 // SayWithBackup reads the backup choice for this request, so changing
 // the setting never closes the conversation or stops its services.
-func (s *Session) SayWithBackup(words, background, backupDir string) error {
-	text := words
-	if background != "" {
-		text = background + "\n\n" + words
-	}
+func (s *Session) SayWithBackup(words, background, backupDir string, resume ResumeFrom) error {
+	said := request{words, background}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closing != 0 || s.snap.State == Stopping {
@@ -112,21 +116,23 @@ func (s *Session) SayWithBackup(words, background, backupDir string) error {
 		s.snap.Words = append(s.snap.Words, words)
 		s.doLocked(func() {
 			s.reads = nil
-			s.tell(text)
+			s.tell(said)
 		})
 	} else {
+		reminder := ""
 		if s.snap.State == Stopped {
-			reminder := afterStop
+			reminder = afterStop
 			if s.snap.StoppedProcesses {
 				reminder += "\n" + servicesStopped
 			}
-			text = reminder + "\n\n" + text
+			reminder += "\n\n"
 		}
 		if s.started != nil {
 			s.started.baseline.Store(nil)
 		}
 		s.snap = Snapshot{State: Working, ID: s.snap.ID, HasVersions: s.snap.HasVersions, Agents: s.snap.Agents, Words: []string{words}, Tokens: s.snap.Tokens, Started: time.Now()}
-		s.doLocked(func() { s.begin(text, backupDir) })
+		mode := taskToolset(cmp.Or(string(resume), words), s.cfg.Computer)
+		s.doLocked(func() { s.begin(said, reminder, backupDir, mode) })
 	}
 	s.touch()
 	return nil
@@ -140,10 +146,16 @@ func (s *Session) Answer(ask string, answers map[string]string) error {
 
 // ForwardAnswer reports the result of writing the answer to the SDK.
 func (s *Session) ForwardAnswer(ask string, answers map[string]string, done func(bool)) error {
-	return s.settle(ask, done, func(a Ask) any {
-		if answers == nil {
-			return map[string]any{"cancelled": true}
-		}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.snap.Asks, func(a Ask) bool { return a.ID == ask })
+	if i < 0 || s.snap.State == Stopping || s.snap.Asks[i].Questions == nil {
+		return ErrNoAsk
+	}
+	a := s.snap.Asks[i]
+	var result any = map[string]any{"cancelled": true}
+	var own []string // what the user wrote: an option is the model's text
+	if answers != nil {
 		var items []map[string]any
 		for _, q := range a.Questions {
 			item := map[string]any{"id": q.ID, "selected": []string{}}
@@ -152,16 +164,38 @@ func (s *Session) ForwardAnswer(ask string, answers map[string]string, done func
 				item["selected"] = []string{answer}
 			} else if answer != "" {
 				item["custom"] = answer
+				own = append(own, answer)
 			}
 			items = append(items, item)
 		}
-		return map[string]any{"answers": items}
+		result = map[string]any{"answers": items}
+	}
+	s.dropLocked(i)
+	s.doLocked(func() {
+		// The plugin has to know the user's words before the model does.
+		ok := len(own) == 0 || s.more(request{words: strings.Join(own, "\n")})
+		if !ok {
+			s.askAgain(a)
+		} else if ok = s.reply(ask, result); ok && answers != nil {
+			s.trust.More("") // an option can also ask for what the user refused
+		}
+		if done != nil {
+			done(ok)
+		}
 	})
+	return nil
 }
 
-// Allow gives or refuses the permission an ask wants, for that one step.
-func (s *Session) Allow(ask string, yes bool) error {
-	return s.settle(ask, nil, func(Ask) any { return allowed(yes) })
+// askAgain shows a question whose answer did not get through once more.
+func (s *Session) askAgain(a Ask) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, open := s.asks[a.ID]; !open || s.snap.State != Working && s.snap.State != Asking {
+		return
+	}
+	s.snap.State = Asking
+	s.snap.Asks = append(slices.Clone(s.snap.Asks), a)
+	s.touch()
 }
 
 type permission struct {
@@ -173,49 +207,6 @@ func allowed(yes bool) permission {
 		return permission{"allowed-once"}
 	}
 	return permission{"rejected"}
-}
-
-// settle takes an ask off the Snapshot and sends its answer.
-func (s *Session) settle(id string, done func(bool), answer func(Ask) any) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	i := slices.IndexFunc(s.snap.Asks, func(a Ask) bool { return a.ID == id })
-	if i < 0 || s.snap.State == Stopping {
-		return ErrNoAsk
-	}
-	a := s.snap.Asks[i]
-	result := answer(a)
-	if _, permit := result.(permission); permit != (a.Questions == nil) {
-		return ErrNoAsk
-	}
-	if result == allowed(false) {
-		// Match the actual pending call. Helpers can reuse a call ID.
-		if j := slices.Index(s.snap.Steps, a.Step); j >= 0 {
-			s.snap.Steps[j].Denied = true
-		}
-	}
-	s.dropLocked(i)
-	s.doLocked(func() {
-		if choice, permissionAsk := result.(permission); permissionAsk && s.cfg.Approve {
-			if _, open := s.asks[id]; !open || s.Snapshot().State == Stopping {
-				return
-			}
-			if choice == allowed(true) {
-				if err := s.backupApproved(a.Step); err != nil {
-					s.backupErr = &turnError{ReasonVersion, err.Error()}
-					result = allowed(false)
-				}
-			}
-			if s.Snapshot().State == Stopping {
-				return
-			}
-		}
-		ok := s.reply(id, result)
-		if done != nil {
-			done(ok)
-		}
-	})
-	return nil
 }
 
 // Stop cancels the current turn without starting a new one. A later
@@ -337,9 +328,22 @@ func (s *Session) touch() {
 	}
 }
 
-// begin starts a turn with the user's words, from rest.
-func (s *Session) begin(text, backupDir string) {
+// request is what the user said, and the text that goes with it, such as what
+// was selected on the screen. Only the words are the user's own.
+type request struct{ words, selection string }
+
+func (r request) text() string {
+	if r.selection == "" {
+		return r.words
+	}
+	return r.selection + "\n\n" + r.words
+}
+
+// begin starts a turn with what the user said, from rest.
+func (s *Session) begin(said request, reminder, backupDir, mode string) {
 	s.turnUsage = turnUsage{}
+	s.trust.Begin(said.words)
+	s.answer = ""
 	s.backupErr = nil
 	s.owed, s.idle, s.nudged, s.passed = false, false, false, 1
 	if backupDir != "" {
@@ -354,7 +358,7 @@ func (s *Session) begin(text, backupDir string) {
 	}
 	// Only a fresh user request can lift a refusal, never an automatic retry.
 	if enabled := backupDir != ""; enabled || s.p.versions {
-		reply, err := s.p.plugin(2*time.Second, "versions", s.Snapshot().ID, strconv.FormatBool(enabled))
+		reply, err := s.p.plugin(2*time.Second, "versions", s.p.id, strconv.FormatBool(enabled))
 		if err != nil || !reply.OK {
 			s.giveUp()
 			s.fail(&turnError{ReasonBackup, "could not configure file backups"})
@@ -371,7 +375,7 @@ func (s *Session) begin(text, backupDir string) {
 	s.p.baseline.Store(&before)
 	cfg := s.cfg
 	cfg.BackupDir = backupDir
-	prompt, err := s.taskPrompt(text, cfg)
+	prompt, err := s.taskPrompt(said, reminder, cfg, mode)
 	if err != nil {
 		s.fail(err)
 		return
@@ -382,6 +386,7 @@ func (s *Session) begin(text, backupDir string) {
 // Cancel the turn itself. Answering an open question first would let
 // dsh start another model call before it received the cancellation.
 func (s *Session) stop(by time.Time, owned map[int]bool, scanErr error, finish func() bool) {
+	s.leaveChrome()
 	s.update(func(now *Snapshot) {
 		now.Asks = nil
 		for i := range now.Steps {
@@ -399,7 +404,7 @@ func (s *Session) stop(by time.Time, owned map[int]bool, scanErr error, finish f
 		var got status
 		err := error(context.DeadlineExceeded)
 		if left := time.Until(by); left > 0 {
-			got, err = p.plugin(left, "cancel", now.ID, "")
+			got, err = p.plugin(left, "cancel", p.id, "")
 		}
 		cleanedEarly := finish()
 		if err != nil || !got.OK {
@@ -496,6 +501,10 @@ func (s *Session) look() {
 
 // atRest is the end of the work: nothing of dsh's runs any more.
 func (s *Session) atRest() {
+	// A progress question cannot authorize another submission.
+	if s.idle && s.Snapshot().NeedsReview() {
+		s.idle = false
+	}
 	if s.backupErr != nil {
 		s.fail(s.backupErr)
 		return
@@ -509,8 +518,8 @@ func (s *Session) atRest() {
 		s.fail(err)
 		return
 	}
-	if s.idle && !s.nudged {
-		s.nudged = true
+	if s.idle && !s.nudged && !s.exhausted() {
+		s.nudged, s.given = true, s.answer
 		s.prompt(goOn)
 		return
 	}
@@ -549,6 +558,7 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		if state == Waiting && (now.State == Stopping || len(now.Words) > s.passed) {
 			return // a stop or more words are already queued
 		}
+		s.trust.EndTurn()
 		// A queued stop still needs the turn end to clean up its services.
 		s.end = endReason{}
 		if state == Stopped {
@@ -556,8 +566,8 @@ func (s *Session) rest(state State, reason Reason, err error) {
 		}
 		now.State, now.Reason, now.Err, now.Ended = state, reason, err, time.Now()
 		now.Background, now.Retrying = 0, false
-		if n := len(now.Said); n > 0 && state == Waiting {
-			now.Result = now.Said[n-1].Text
+		if state == Waiting {
+			now.Result = s.answer
 		}
 	})
 }

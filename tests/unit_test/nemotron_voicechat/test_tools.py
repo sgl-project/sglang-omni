@@ -8,6 +8,7 @@ import pytest
 from sglang_omni.config.manager import ConfigManager
 from sglang_omni.config.schema import PipelineConfig, StageConfig
 from sglang_omni.models.nemotron_voicechat.duplex_config import (
+    STAGES,
     TOOL_STAGE,
     VOICECHAT_NODE,
     NemotronVoiceChatDuplexPipelineConfig,
@@ -18,7 +19,10 @@ from sglang_omni.models.nemotron_voicechat.tools import (
     parse_tool_calls,
     tool_system_prompt,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.utils.imports import import_string
+
+MODEL_NODES = tuple(STAGES) if current_platform.is_cpu() else (VOICECHAT_NODE,)
 
 
 @pytest.mark.parametrize(
@@ -72,7 +76,7 @@ def test_tool_variant_stage_factories_and_tools_resolve() -> None:
     assert config.tools == {}
     assert config.stage_factory_kwargs(TOOL_STAGE)["tools"] == {}
     assert "tool_definitions" not in config.stage_named("thinker").factory.model_dump()
-    assert config.session_graph().order() == (VOICECHAT_NODE, TOOL_STAGE)
+    assert config.session_graph().order() == (*MODEL_NODES, TOOL_STAGE)
 
 
 def test_example_injects_tool_schema_and_function() -> None:
@@ -91,7 +95,7 @@ def test_example_injects_tool_schema_and_function() -> None:
     with pytest.raises(ValueError, match="min <= max"):
         generate_random_number({"min": 3, "max": 1})
     assert config.stage_named("thinker").factory.dtype == "bfloat16"
-    assert config.session_graph().order() == (VOICECHAT_NODE, TOOL_STAGE)
+    assert config.session_graph().order() == (*MODEL_NODES, TOOL_STAGE)
 
 
 def test_tool_registry_rejects_name_drift_and_unknown_selection():

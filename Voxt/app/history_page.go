@@ -174,7 +174,7 @@ func (state *historyViewState) blank() bool {
 
 func historyEmpty(c *ui.Context, state *historyEmptyViewState, actions historyActions) {
 	if state.Filter {
-		emptyState(c, icons.LineFilter, state.Title, "", func() {
+		emptyState(c, icons.Tuning2, state.Title, "", func() {
 			if ghostButton(c.Key("hist-clear-filter"), state.ActionLabel).Clicked() {
 				actions.setHistoryFilter(false, false)
 			}
@@ -182,14 +182,14 @@ func historyEmpty(c *ui.Context, state *historyEmptyViewState, actions historyAc
 		return
 	}
 	if state.Search {
-		emptyState(c, icons.LineSearch, state.Title, "", func() {
+		emptyState(c, icons.Magnifer, state.Title, "", func() {
 			if ghostButton(c.Key("hist-clear-search"), state.ActionLabel).Clicked() {
 				actions.searchHistory("")
 			}
 		})
 		return
 	}
-	icon := icons.LineHistory
+	icon := icons.History
 	key := "hist-go-transcribe"
 	switch state.Kind {
 	case "translate":

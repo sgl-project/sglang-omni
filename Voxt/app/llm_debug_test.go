@@ -129,13 +129,15 @@ func TestLLMDebugCloses(t *testing.T) {
 	a.readUnreadKeys()
 	a.navigate(llmDebugPath)
 	rewrites := func() int { return strings.Count("\x00"+strings.Join(tt.Texts(), "\x00")+"\x00", "\x00Rewrite\x00") }
+	frames(tt)
+	before := rewrites() // The sidebar can also show Rewrite.
 	click(t, tt, "Request")
-	if rewrites() != 1 { // the menu's
+	if rewrites() != before+1 {
 		t.Fatalf("menu not open: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
-	if p := a.router.Path(); p != llmDebugPath || rewrites() != 0 {
+	if p := a.router.Path(); p != llmDebugPath || rewrites() != before {
 		t.Fatalf("Esc in the menu: at %q, %q", p, tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)

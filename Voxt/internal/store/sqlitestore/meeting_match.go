@@ -87,3 +87,36 @@ WHERE seq = ? AND id = ? AND status = ? AND status IN ('finishing', 'interrupted
 		untilMS(until), before.Seq, before.ID, string(before.Status), before.Audio)
 	return wrap("interrupt meeting matching", err)
 }
+
+// Unlike SaveMatchedTracks this never finishes a meeting or clears audio_until.
+// A late translation can be kept verbatim because no row is replaced.
+func (r *meetingsRepo) FillSpeakerLabels(ctx context.Context, before store.Meeting, previous []store.MeetingSegment, labels map[int]string) (bool, error) {
+	if before.Status != store.MeetingDone || before.Audio == "" || len(labels) == 0 {
+		return false, nil
+	}
+	snapshot, err := json.Marshal(previous)
+	if err != nil {
+		return false, err
+	}
+	rows := make(map[int]store.MeetingSegment, len(previous))
+	for _, row := range previous {
+		rows[row.Idx] = row
+	}
+	stmts := []sqlite.Statement{{SQL: matchSnapshot, Args: []any{
+		before.Seq, before.ID, before.Audio, before.Speakers, string(before.Status), len(previous), string(snapshot),
+	}}}
+	for idx, label := range labels {
+		row, ok := rows[idx]
+		if !ok || row.Source != store.SegmentSystem || !row.Final || row.Speaker != "" || label == "" {
+			return false, core.ErrInvalid
+		}
+		stmts = append(stmts, sqlite.Statement{SQL: `UPDATE meeting_segments SET speaker = ?
+WHERE meeting_seq IN (SELECT seq FROM matched_meeting) AND source = ? AND idx = ? AND speaker = ''`, Args: []any{label, string(store.SegmentSystem), idx}})
+	}
+	stmts = append(stmts, sqlite.Statement{SQL: "DROP TABLE temp.matched_meeting"})
+	results, err := r.db.Transaction(ctx, stmts)
+	if err != nil {
+		return false, wrap("fill meeting speaker labels", err)
+	}
+	return results[1].Changes == 1, nil
+}

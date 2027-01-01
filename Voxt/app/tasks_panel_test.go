@@ -138,7 +138,7 @@ func TestTaskPanelDraft(t *testing.T) {
 		t.Errorf("the draft: %+v, %q", view.Draft, r.tt.Texts())
 	}
 	r.key(0, ui.KeyEscape)
-	if a.panelVisible() || a.panel.keyed || a.tasksUI.draft == "" || a.tasks.selection.Text == "" || a.notice == nil || a.notice.text != "Draft kept in Tasks" {
+	if a.panelVisible() || a.panel.keyed || a.tasksUI.draft == "" || a.tasks.selection.Text == "" || a.notice == nil || a.notice.text != "Draft kept in Vocode" {
 		t.Errorf("after Esc: panel %+v, draft %q, notice %+v", a.panel, a.tasksUI.draft, a.notice)
 	}
 	a.prefs.Features.TaskTold = false

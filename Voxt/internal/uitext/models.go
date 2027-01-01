@@ -118,10 +118,14 @@ func ModelErrorTextFor(translator *i18n.Translator, err error) (msg, more string
 			return translator.T("The remote model's address is not allowed. Use http:// or https:// without a user name or password."), more
 		case llm.CodeTimeout:
 			return translator.T("The language model did not answer in time."), more
+		case llm.CodeInvalidJSON:
+			return translator.T("The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again."), more
 		case llm.CodeNetwork, llm.CodeServer, llm.CodeOverloaded, llm.CodeRateLimited:
 			return translator.T("The language model stopped or did not answer. Try again in a moment."), more
 		case llm.CodeResponsesOnly:
 			return translator.T("This model needs the Responses API. For OpenAI and custom services, choose it under API format in Advanced."), more
+		case llm.CodeNoImages:
+			return translator.T("This model cannot see pictures. Choose another model in Settings."), more
 		case llm.CodeContextLength:
 			return translator.T("The text is too long for the language model."), more
 		case llm.CodeCancelled:

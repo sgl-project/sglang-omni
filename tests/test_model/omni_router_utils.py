@@ -413,7 +413,7 @@ def assert_workers_served_requests_since(
     handle: ManagedRouterHandle,
     before_snapshot: dict,
     label: str,
-    expected_workers: int = 2,
+    expected_workers: int | None = None,
     min_total_requests: int | None = None,
     min_worker_share: float = 0.10,
 ) -> dict:
@@ -422,7 +422,9 @@ def assert_workers_served_requests_since(
     print_router_snapshot(f"{label} /diagnostics delta", delta_snapshot)
     assert_workers_served_requests(
         delta_snapshot,
-        expected_workers=expected_workers,
+        expected_workers=(
+            len(handle.worker_ports) if expected_workers is None else expected_workers
+        ),
         min_total_requests=min_total_requests,
         min_worker_share=min_worker_share,
     )

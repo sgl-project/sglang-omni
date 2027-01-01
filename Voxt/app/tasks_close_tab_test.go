@@ -103,3 +103,18 @@ func TestTaskPanelDismissCapsule(t *testing.T) {
 		t.Fatal("dismissal lost the draft")
 	}
 }
+
+func TestTaskCloseHistoryReturnsToNewDraft(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	item := r.begin("history")
+	answer(a, item, "done")
+	a.newPanelTask()
+	a.tasksUI.draft = "leave this here"
+	a.panelShowTask(item.id)
+	frames(r.tt)
+	r.key(ui.Cmd, ui.KeyW)
+	if !a.panelVisible() || !a.panel.draft || !a.panel.keyed || a.panel.current != "" || a.tasksUI.draft != "leave this here" || len(a.panel.ids) != 0 {
+		t.Fatal("closing the history tab did not return to the new task")
+	}
+}

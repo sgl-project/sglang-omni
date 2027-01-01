@@ -46,23 +46,30 @@ class StartLine(BaseModel):
     token: str = Field(min_length=32, pattern=SECRET)
     key: str = Field("", pattern=SECRET)
     request: config.RequestShape | None = None
+    decision_key: str = Field("", pattern=SECRET)
+    decision_request: config.RequestShape | None = None
     # Here and not an argument, because its path can hold a secret.
     asr_base_url: str | None = Field(None, pattern=r"^https?://[\x21-\x7e]+$")
 
 
 class Command(BaseModel):
-    """Every later line: one of the three."""
+    """Every later line has one of these."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
     mic: bool | None = None
     hold: bool | None = None
+    # Another recording uses the microphone, and echo cancellation would make that one quiet.
+    raw_mic: bool | None = None
     stop: Literal[True] | None = None
+    # For a shortcut that both stops a task and turns the microphone on or off: the value is for the microphone.
+    stop_or_mic: bool | None = None
+    stop_keys: str | None = Field(None, max_length=100)
 
     @model_validator(mode="after")
     def validate_one(self) -> Command:
-        if [self.mic, self.hold, self.stop].count(None) != 2:
-            raise ValueError("Give one of mic, hold and stop")
+        if len(self.model_dump(exclude_none=True)) != 1:
+            raise ValueError("Give one command")
         else:
             return self
 
@@ -105,7 +112,7 @@ def read_start_line(standard_input: FileIO) -> StartLine:
         raise ValueError(f"--supervised: bad line on standard input: {names}") from None
 
 
-def set_credentials(key: str) -> None:
+def set_credentials(key: str, decision_key: str = "") -> None:
     """Puts the key where the model clients look for it, in place of any the supervisor had in its environment."""
     for name in list(os.environ):
         if is_credential(name):
@@ -114,6 +121,7 @@ def set_credentials(key: str) -> None:
             pass
     settings = config.settings
     os.environ["EXECUTOR_API_KEY"] = key
+    os.environ["DECISION_API_KEY"] = decision_key
     if model_profile(settings.vision_model).anthropic_api:
         os.environ["ANTHROPIC_API_KEY"] = key
         os.environ["ANTHROPIC_BASE_URL"] = settings.vision_base_url.removesuffix("/v1")
@@ -231,8 +239,25 @@ class SupervisedServer(uvicorn.Server):
         elif command.stop:
             # Past the queue: a stop does not wait for a microphone that opens or a hold that begins.
             self.loop.call_soon_threadsafe(self.gateway.on_input, True)
+        elif command.stop_or_mic is not None:
+            self.loop.call_soon_threadsafe(self.stop_or_set_mic, command.stop_or_mic)
+        elif command.stop_keys is not None:
+            self.loop.call_soon_threadsafe(
+                self.gateway.set_stop_keys, command.stop_keys
+            )
         else:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, command)
+
+    def stop_or_set_mic(self, on: bool) -> None:
+        if not self.gateway.is_working():
+            self.commands.put_nowait(Command(mic=on))
+            return
+        self.gateway.on_input(True)
+        # The supervisor expects to hear of the microphone, which stays as it is.
+        if self.gateway.mic_pending:
+            self.owes_mic_event = True
+        else:
+            self.report_mic(self.gateway.mic_active)
 
     def let_go_of_mouse(self) -> None:
         """For a stuck event loop, whose task cannot end its own click or drag."""
@@ -337,6 +362,8 @@ class SupervisedServer(uvicorn.Server):
             pass
         elif command.hold is not None:
             await self.gateway.hold_microphone(command.hold)
+        elif command.raw_mic is not None:
+            self.gateway.raw_microphone = command.raw_mic
         else:
             self.wanted_mic = command.mic
         if self.wanted_mic is None or self.gateway.mic_pending:
@@ -344,7 +371,7 @@ class SupervisedServer(uvicorn.Server):
         wanted, self.wanted_mic = self.wanted_mic, None
         self.owes_mic_event = True
         if wanted != self.gateway.mic_active:
-            await self.gateway.handle_bar_command("toggle_mic")
+            await self.gateway.handle_bar_command("toggle_mic", "Voxt")
         else:
             pass
         # Nothing to do, or refused during a hold: no mic_state will say so.
@@ -361,8 +388,9 @@ def run() -> int:
     except ValueError as error:
         print(error, file=sys.stderr)
         return BAD_INPUT
-    set_credentials(start.key)
+    set_credentials(start.key, start.decision_key)
     config.request_shape = start.request
+    config.decision_request_shape = start.decision_request
     if start.asr_base_url is not None:
         config.settings = config.settings.model_copy(
             update={"asr_base_url": start.asr_base_url.rstrip("/")}

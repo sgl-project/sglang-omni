@@ -12,7 +12,7 @@ func TestTaskResultLayouts(t *testing.T) {
 	for _, tc := range []struct{ kind, text, focus string }{
 		{"check", "✅ go test · 96 passed · 1.2 s\n❌ lint · 2 errors\n⏳ arm64 · pending", "2 errors"},
 		{"link", "https://github.com/acme/tool/pull/123", "PR #123"},
-		{"weather", "☀️ 北京 · 26°C · 晴\n最高 29° · 最低 18°", "26°C"},
+		{"weather", "☀️ 北京 · 26°C · 晴间多云，午后有短时阵雨，出门记得带伞\n最高 29° · 最低 18°", "26°C"},
 		{"place", "📍 图书馆 · 620 米 · 步行 8 分钟\n东门入口\n📍 书店 · 1.2 公里 · 步行 16 分钟", "1.2 公里"},
 		{"number", "🧮 3.5 km · 3,500 m", "3,500 m"},
 		{"event", "📅 设计评审 · 周二 10:00 · 会议室 A", "周二 10:00"},
@@ -23,12 +23,27 @@ func TestTaskResultLayouts(t *testing.T) {
 			if a.Give != tc.text || a.Result == nil || a.Result.Kind != tc.kind {
 				t.Fatalf("unexpected answer %+v", a)
 			}
-			for _, width := range []int{268, 460} {
+			for _, width := range []int{220, 268, 460} {
 				tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, nil, &a, tok(c.Theme()).Text, nil) }, width, 430)
 				frames(tt)
 				b, ok := tt.Find(tc.focus)
 				if !ok || b.W <= 0 || b.X < 0 || b.X+b.W > float32(width)+1 {
 					t.Fatalf("width %d, focus %+v, texts %q", width, b, tt.Texts())
+				}
+				switch tc.kind {
+				case "weather":
+					symbol, found := tt.Find(a.Result.Items[0].Symbol)
+					if !found || b.H > symbol.H*1.5 {
+						t.Fatalf("width %d: temperature split across lines: %+v, symbol %+v", width, b, symbol)
+					}
+				case "place":
+					title, found := tt.Find("图书馆")
+					for _, label := range []string{"620 米", "东门入口"} {
+						box, ok := tt.Find(label)
+						if !found || !ok || box.X != title.X {
+							t.Fatalf("width %d: %q at %+v does not align with title %+v", width, label, box, title)
+						}
+					}
 				}
 			}
 		})
@@ -54,6 +69,11 @@ func TestTaskResultSource(t *testing.T) {
 	answer := taskAnswer("📍 Library · 1 km\n" + source)
 	tt := ui.NewTester(func(c *ui.Context) { taskAnswerBlock(c, a, &answer, tok(c.Theme()).Text, nil) }, 360, 310)
 	frames(tt)
+	title, hasTitle := tt.Find("Library")
+	link, hasLink := tt.Find(source)
+	if !hasTitle || !hasLink || link.X != title.X {
+		t.Fatalf("source %+v does not align with place %+v", link, title)
+	}
 	click(t, tt, source)
 	openMenu(t, tt, source)
 	choose(t, tt, "Copy")

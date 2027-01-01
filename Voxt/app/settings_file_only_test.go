@@ -33,7 +33,7 @@ func TestFileOnlySettings(t *testing.T) {
 		{"general.copyResult", "true", "Also copy the result to the clipboard: On"},
 		{"history.keepCount", "50", "Most entries kept for each feature: 50"},
 		{"models.hidden", `["asr.fast"]`, "Speech models left out of the menus: [asr.fast]"},
-		{"models.llmWait", `"5m"`, "Longest wait for the AI service: 5m"},
+		{"models.llmWait", `"5m"`, "Longest wait for the LLM service: 5m"},
 		{"appearance.opening", "false", "Play the opening at start: Off"},
 	} {
 		prefs := settings.Defaults()

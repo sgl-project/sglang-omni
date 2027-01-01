@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -25,9 +27,24 @@ var settingsFind struct {
 	reveal bool
 }
 
-// settingsName is a row's or heading's name, the matches of Find in
-// settings marked.
+// settingsSearchResult is a row shown as a global result. text is the
+// one description or value with the match when the title itself has none.
+type settingsSearchResult struct {
+	title, text string
+}
+
+// settingsSearchIndexing builds another section invisibly for global results:
+// its controls stay hidden while the matching rows are collected.
+var (
+	settingsSearchIndexing     bool
+	settingsSearchIndexResults []settingsSearchResult
+)
+
+// settingsName is a row's, heading's or value's text, with Find's matches marked.
 func settingsName(c *ui.Context, name string) ui.Element {
+	if settingsSearchIndexing {
+		return ui.Text(c, name)
+	}
 	f := &settingsFind
 	m := len(findFolded(name, f.query))
 	if m == 0 {
@@ -45,16 +62,81 @@ func settingsName(c *ui.Context, name string) ui.Element {
 	return el
 }
 
-// settingsSearchShows reports whether a row or heading with these texts
+// settingsSearchShows reports whether a row or heading showing these texts
 // matches settingsSearchQuery, counting it in settingsSearchHits.
-func settingsSearchShows(parts ...string) bool {
-	if !settingsTextMatches(settingsSearchQuery, parts...) {
+func settingsSearchShows(parts ...string) bool { return settingsSearchShowsWith(nil, parts...) }
+
+// settingsSearchShowsWith is settingsSearchShows for a row also found by texts
+// it does not show, such as its tip. A global result never shows those.
+func settingsSearchShowsWith(hidden []string, parts ...string) bool {
+	if !settingsTextMatches(settingsSearchQuery, slices.Concat(parts, hidden)...) {
 		return false
 	}
 	if settingsSearchQuery != "" {
-		settingsSearchHits++
+		if settingsSearchIndexing {
+			result := settingsSearchResult{title: parts[0]}
+			if len(findFolded(parts[0], settingsSearchQuery)) == 0 {
+				for _, part := range parts[1:] {
+					if len(findFolded(part, settingsSearchQuery)) != 0 {
+						result.text = part
+						break
+					}
+				}
+			}
+			settingsSearchIndexResults = append(settingsSearchIndexResults, result)
+		} else {
+			settingsSearchHits++
+		}
 	}
 	return true
+}
+
+// settingsGlobalSearchResults lists matches from every section except the one
+// already showing. Choosing one keeps the query, so the destination shows and
+// locates the same row through the section's own search.
+func settingsGlobalSearchResults(c *ui.Context, state settingsDialogViewState, actions settingsDialogActions, local settingsDialogLocalUI) {
+	query := strings.TrimSpace(local.Form.search)
+	// Typing changes the form after this frame's model; the next frame has
+	// every other section's state.
+	if query == "" || state.SearchSectionStates == nil {
+		return
+	}
+	current := strings.TrimPrefix(state.Path, "/")
+	findQuery := settingsFind.query
+	for _, section := range state.Sections {
+		if section.ID == current {
+			continue
+		}
+		savedQuery := settingsSearchQuery
+		settingsSearchQuery = query
+		settingsSearchIndexing = true
+		settingsSearchIndexResults = nil
+		ui.Column(c.Key("settings-search-index-" + section.ID)).Invisible().Height(0).Children(func() {
+			settingsSectionContent(c, section.ID, state, actions, local)
+		})
+		results := settingsSearchIndexResults
+		settingsSearchIndexResults = nil
+		settingsSearchQuery = savedQuery
+		settingsSearchIndexing = false
+		settingsFind.query = query
+		if len(results) != 0 {
+			id := section.ID
+			settingGroup(c, section.Title, func() {
+				for i, result := range results {
+					navRowMark(c, "settings-search-result-"+id+"-"+strconv.Itoa(i), result.title, result.text, "", nil, func() {
+						local.Form.find.cur, local.Form.find.step = 0, 1
+						actions.navigate("/settings/" + id)
+					})
+				}
+			})
+		}
+	}
+	settingsFind.query = findQuery
+}
+
+// settingsCaption is a row's description in the settings search.
+func settingsCaption(c *ui.Context, text string) ui.Element {
+	return settingsName(c, text).FontSize(px(c.Theme(), fsCaption)).TextColor(tok(c.Theme()).Text2).LineHeight(1.4)
 }
 
 // settingsTextMatches reports whether every word of query is in parts, or

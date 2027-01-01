@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from threading import RLock
 from typing import Literal
 
 import msgspec
@@ -18,14 +19,20 @@ from sglang.srt.beam_search.beam_group import (
     CompletedBeam,
 )
 from sglang.srt.beam_search.coordinator import BeamCoordinator
-from sglang.srt.beam_search.fork import MEMBER_LENGTH_MARGIN, StagedOrphans
+from sglang.srt.beam_search.fork import (
+    MEMBER_LENGTH_MARGIN,
+    StagedOrphans,
+    free_member_rows,
+)
 from sglang.srt.beam_search.history import BeamNode
 from sglang.srt.beam_search.joint_select import FinalSelect, SelectResult
 from sglang.srt.beam_search.logits_capture import BeamLogitsCapture
 from sglang.srt.layers.dp_attention import is_dp_attention_enabled
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import schedule_batch as schedule_batch_module
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_ABORT
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.runtime_context import get_memory, get_parallel, get_schedule
 from sglang.srt.sampling.sampling_params import SamplingParams
@@ -35,6 +42,12 @@ from sglang_omni.scheduling.beam_host_copy import (
     HostCopyQueue,
     HostValues,
     StagedHostCopy,
+)
+from sglang_omni.scheduling.hybrid_state_slots import (
+    beam_group_state_slots,
+    request_state_slots_needed,
+    state_slot_capacity,
+    state_storage_of_table,
 )
 from sglang_omni.scheduling.types import (
     MAX_BEAM_LENGTH_PENALTY,
@@ -66,6 +79,10 @@ class OmniFinalSelect(FinalSelect):
     """Top beam_width candidates of a length-terminated step, with single-step log-probs."""
 
     token_logprobs: torch.Tensor
+
+
+class BeamStateSlotsExhausted(RuntimeError):
+    """A beam spawn found fewer recurrent state slots than it needs."""
 
 
 class OmniBeamNode(BeamNode):
@@ -302,6 +319,15 @@ class OmniBeamGroup(BeamGroup):
         self.host_copies = host_copies
         # Keyed by id(source); each entry holds its source, so the id stays unique while the entry waits.
         self.staged_reads: dict[int, StagedRead] = {}
+        # Recurrent-state slots for hybrid models. The group owns two slot sets
+        # (active and scratch) because a selection gather can alias row slots.
+        self.state_sub_pool: str | None = None
+        self.owned_state_slots: torch.Tensor | None = None
+        self.active_state_slots: torch.Tensor | None = None
+        self.scratch_state_slots: torch.Tensor | None = None
+        # note (0xtoward): parent rows of the final selection, kept so speech can pair
+        # the winner token with its row's hidden state.
+        self.last_final_parent_idx: torch.Tensor | None = None
 
     def stage_read(
         self,
@@ -506,12 +532,64 @@ class OmniBeamCoordinator(BeamCoordinator):
     """Beam groups for omni runners, which sample and relay next tokens themselves."""
 
     host_copies: HostCopyQueue = msgspec.field(default_factory=HostCopyQueue)
+    # Live groups by identity, for pending state-slot accounting and teardown.
+    live_groups: dict[int, OmniBeamGroup] = msgspec.field(default_factory=dict)
+    state_slot_lock: object = msgspec.field(default_factory=RLock)
 
     @property
     def has_live_groups(self) -> bool:
         return (
             self._num_live_groups > 0
         )  # noqa: leading-underscore  # SGLang BeamCoordinator counter
+
+    def pending_state_slots(self, exclude_ids: set[int] = frozenset()) -> int:
+        """State slots live beam groups still need on top of allocated slots.
+
+        A group whose member and scratch slots are allocated owns them already,
+        so only a group that has not spawned contributes: its leader's own
+        pending slots plus the member and scratch slots it will take.
+        exclude_ids skips groups already charged in the calling pass.
+        """
+        state = state_storage_of_table(self.req_to_token_pool)
+        if state is None:
+            return 0
+        else:
+            pass
+        with self.state_slot_lock:
+            groups = list(self.live_groups.values())
+        pending = 0
+        for group in groups:
+            if id(group) in exclude_ids or group.retired:
+                continue
+            else:
+                pass
+            if group.owned_state_slots is not None:
+                continue
+            else:
+                pass
+            leader = group.leader
+            if leader is not None and id(leader) in exclude_ids:
+                continue
+            else:
+                pass
+            # A leader still in the waiting queue has not been admitted, so its
+            # group must not reserve slots against other waiting candidates.
+            kv = getattr(leader, "kv", None) if leader is not None else None
+            if (
+                kv is not None
+                and not getattr(kv, "holds_kv", True)
+                and getattr(kv, "req_pool_idx", None) is None
+            ):
+                continue
+            else:
+                pass
+            leader_slots = (
+                request_state_slots_needed(self.req_to_token_pool, leader)
+                if leader is not None
+                else 0
+            )
+            pending += leader_slots + beam_group_state_slots(group.beam_width)
+        return pending
 
     def abort_group(self, req: Req) -> None:
         """End req's group outside the commit path; call it before the leader's own KV is released.
@@ -539,9 +617,14 @@ class OmniBeamCoordinator(BeamCoordinator):
             ("dp attention", is_dp_attention_enabled()),
             ("hierarchical cache", bool(get_memory().enable_hierarchical_cache)),
             ("hisparse", bool(get_memory().enable_hisparse)),
+            ("SWA caches", self.tree_cache.supports_swa()),
             (
-                "SWA or mamba caches",
-                self.tree_cache.supports_swa() or self.tree_cache.supports_mamba(),
+                "mamba caches without per-row state slots or with radix cache",
+                self.tree_cache.supports_mamba()
+                and (
+                    not getattr(self.req_to_token_pool, "holds_state_slots", False)
+                    or not get_memory().disable_radix_cache
+                ),
             ),
             ("diffusion decoding", self.dllm_enabled),
             ("sessions", req.session_id is not None),
@@ -602,14 +685,35 @@ class OmniBeamCoordinator(BeamCoordinator):
                 f"max_req_len={self.max_req_len})."
             )
         else:
-            return None
+            state = state_storage_of_table(self.req_to_token_pool)
+            if state is not None:
+                leader_state_slots = request_state_slots_needed(
+                    self.req_to_token_pool, req
+                )
+                needed_state_slots = leader_state_slots + beam_group_state_slots(
+                    beam_width
+                )
+                capacity = state_slot_capacity(state)
+                if capacity is not None and needed_state_slots > capacity:
+                    return (
+                        f"beam_width {beam_width} needs {needed_state_slots} "
+                        "recurrent state slots (the leader, its member rows and "
+                        f"scratch work), but the server holds only {capacity}; "
+                        "raise --max-mamba-cache-size or lower "
+                        "--max-running-requests."
+                    )
+                else:
+                    pass
+            else:
+                pass
+        return None
 
     def beam_max_new_tokens(self, req: Req) -> int:
         """The generation budget that keeps member rows inside the request's row width."""
         requested = req.sampling_params.max_new_tokens
         return min(
             requested if requested is not None else self.max_req_len,
-            self.max_req_len - len(req.origin_input_ids) - 1 - MEMBER_LENGTH_MARGIN,
+            self.max_req_len - len(req.origin_input_ids) - 2 - MEMBER_LENGTH_MARGIN,
         )
 
     def attach_group(self, req: Req, settings: BeamSearchSettings) -> None:
@@ -656,9 +760,11 @@ class OmniBeamCoordinator(BeamCoordinator):
         req.beam_group = group
         # The leader's decode suffix is a beam path, never a radix tree entry.
         req.skip_radix_cache_insert = True
-        self._num_live_groups += (  # noqa: leading-underscore  # SGLang BeamCoordinator counter
-            1
-        )
+        with self.state_slot_lock:
+            self.live_groups[id(group)] = group
+            self._num_live_groups += (  # noqa: leading-underscore  # SGLang BeamCoordinator counter
+                1
+            )
 
     @staticmethod
     def candidate_logprobs(
@@ -699,6 +805,7 @@ class OmniBeamCoordinator(BeamCoordinator):
                 group.diversity_rate,
                 group.diversity_mode,
             )
+            group.last_final_parent_idx = final_selection.parent_idx
             group.advance_final_frontier(final_selection, tick)
             return final_selection.tokens, None
         else:
@@ -738,29 +845,30 @@ class OmniBeamCoordinator(BeamCoordinator):
         )
         if is_final:
             # A one-token budget spawns no members; the relay slot still needs a token.
+            rows = async_h2d(
+                [req.kv.req_pool_idx],
+                dtype=torch.int64,
+                device=self.req_to_token_pool.device,
+            )
             self._stash_next_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                [req.kv.req_pool_idx], next_token_ids[:1]
+                rows, next_token_ids[:1]
             )
         else:
-            self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
-                group, req
-            )
+            try:
+                self._spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
+                    group, req
+                )
+            except BeamStateSlotsExhausted as exc:
+                # note (MayDomine): A concurrent request took the state slots admission counted as free; abort in commit_prefill instead of spawning a half-built group.
+                req.to_finish = FINISH_ABORT(str(exc))
+                req.omni_abort_error = exc  # noqa: leading-underscore  # OmniScheduler emits it during abort cleanup
+                return
+            else:
+                pass
             req.output_ids.append(0)
             self._stash_next_tokens(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
                 group.all_rows, next_token_ids
             )
-
-    def _apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
-        self,
-        group: OmniBeamGroup,
-        next_tokens: torch.Tensor,
-        parent_idx: torch.Tensor | None,
-        tick: int,
-    ) -> None:
-        remaps_before = len(group.pending_orphans)
-        super()._apply_survivors(group, next_tokens, parent_idx, tick)
-        for remap in group.pending_orphans[remaps_before:]:
-            group.stage_read(remap, remap.old_mapping, remap.new_mapping)
 
     def _reclaim_orphans(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
         self, group: OmniBeamGroup, up_to_tick: int | None = None
@@ -790,11 +898,161 @@ class OmniBeamCoordinator(BeamCoordinator):
             else:
                 pass
 
+    @staticmethod
+    def state_slot_spawn_error(group: OmniBeamGroup) -> str:
+        needed = beam_group_state_slots(group.beam_width)
+        return (
+            "beam member spawn needs recurrent state slots for member rows and "
+            f"scratch work ({needed} slots for beam width {group.beam_width}) "
+            "but found too few free; raise --max-mamba-cache-size or lower "
+            "--max-running-requests"
+        )
+
+    def _spawn_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self, group: OmniBeamGroup, leader: Req
+    ) -> None:
+        super()._spawn_member_rows(group, leader)
+        if state_storage_of_table(self.req_to_token_pool) is None:
+            return
+        else:
+            pass
+        storage = self._storage()  # noqa: leading-underscore
+        sub_pool = self.req_to_token_pool.state_sub_pool
+        member_count = group.member_rows.numel()
+        member_state_slots = None
+        scratch_state_slots = None
+        try:
+            member_state_slots = storage.take_state_slots(sub_pool, member_count)
+            if member_state_slots is None:
+                raise BeamStateSlotsExhausted(self.state_slot_spawn_error(group))
+            else:
+                pass
+            scratch_state_slots = storage.take_state_slots(sub_pool, group.beam_width)
+            if scratch_state_slots is None:
+                raise BeamStateSlotsExhausted(self.state_slot_spawn_error(group))
+            else:
+                pass
+            mapping = self.req_to_token_pool.req_index_to_mamba_index_mapping
+            leader_state_slot = mapping[leader.kv.req_pool_idx].to(torch.int64)
+            if int(leader_state_slot.item()) == 0:
+                raise BeamStateSlotsExhausted(
+                    "beam member spawn needs the leader's recurrent state slot, "
+                    "but the leader has none"
+                )
+            else:
+                pass
+            storage.copy_state(
+                sub_pool,
+                leader_state_slot.reshape(1).repeat(member_count),
+                member_state_slots,
+            )
+        except Exception as exc:
+            taken = [
+                slots
+                for slots in (member_state_slots, scratch_state_slots)
+                if slots is not None and slots.numel() > 0
+            ]
+            if taken:
+                storage.free_state_slots(sub_pool, torch.cat(taken))
+            else:
+                pass
+            free_member_rows(group, storage)
+            if isinstance(exc, BeamStateSlotsExhausted):
+                raise
+            else:
+                raise BeamStateSlotsExhausted(
+                    "beam member spawn failed while copying the leader's state "
+                    f"to its member rows: {exc}"
+                ) from exc
+        else:
+            pass
+        mapping = self.req_to_token_pool.req_index_to_mamba_index_mapping
+        mapping[group.member_rows] = member_state_slots.to(mapping.dtype)
+        group.state_sub_pool = sub_pool
+        group.active_state_slots = torch.cat(
+            [leader_state_slot.reshape(1), member_state_slots]
+        )
+        group.scratch_state_slots = scratch_state_slots
+        group.owned_state_slots = torch.cat(
+            [leader_state_slot.reshape(1), member_state_slots, scratch_state_slots]
+        )
+
+    def _apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self,
+        group: OmniBeamGroup,
+        next_tokens: torch.Tensor,
+        parent_idx: torch.Tensor | None,
+        tick: int,
+    ) -> None:
+        remaps_before = len(group.pending_orphans)
+        super()._apply_survivors(group, next_tokens, parent_idx, tick)
+        for remap in group.pending_orphans[remaps_before:]:
+            group.stage_read(remap, remap.old_mapping, remap.new_mapping)
+        if parent_idx is None or group.active_state_slots is None:
+            return
+        else:
+            pass
+        active = group.active_state_slots
+        scratch = group.scratch_state_slots
+        self._storage().copy_state(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
+            group.state_sub_pool, active[parent_idx], scratch
+        )
+        mapping = self.req_to_token_pool.req_index_to_mamba_index_mapping
+        mapping[group.all_rows] = scratch.to(mapping.dtype)
+        group.active_state_slots, group.scratch_state_slots = scratch, active
+
+    def release_owned_state_slots(self, group: OmniBeamGroup) -> None:
+        owned_state_slots = group.owned_state_slots
+        active_state_slots = group.active_state_slots
+        state_sub_pool = group.state_sub_pool
+        leader = group.leader
+        if owned_state_slots is None:
+            return
+        else:
+            pass
+        if active_state_slots is not None and active_state_slots.numel() > 0:
+            leader_state_slot = active_state_slots[0]
+            # note (MayDomine): SGLang stores a 0-d device tensor here and releases it with .unsqueeze(0); an int would break mamba state release.
+            if leader is not None and getattr(leader, "kv", None) is not None:
+                leader.kv.mamba_pool_idx = leader_state_slot
+            else:
+                pass
+            kept = owned_state_slots != leader_state_slot
+            slots_to_free = owned_state_slots[kept]
+        else:
+            slots_to_free = owned_state_slots
+        if slots_to_free.numel() > 0:
+            self._storage().free_state_slots(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
+                state_sub_pool, slots_to_free
+            )
+        else:
+            pass
+        group.owned_state_slots = None
+        group.active_state_slots = None
+        group.scratch_state_slots = None
+        group.state_sub_pool = None
+
+    def _free_member_rows(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
+        self, group: OmniBeamGroup
+    ) -> None:
+        try:
+            super()._free_member_rows(group)
+        finally:
+            self.release_owned_state_slots(group)
+
     def _retire_group(  # noqa: leading-underscore  # SGLang BeamCoordinator hook
         self, group: OmniBeamGroup
     ) -> None:
+        was_retired = group.retired
         super()._retire_group(group)
+        if was_retired:
+            return
+        else:
+            pass
+        with self.state_slot_lock:
+            self.live_groups.pop(id(group), None)
         group.discard_staged_reads()
+        self.release_owned_state_slots(group)
 
     def select_and_relay_decode(
         self, batch: ScheduleBatch, logits_output: LogitsProcessorOutput
@@ -817,12 +1075,54 @@ class OmniBeamCoordinator(BeamCoordinator):
                     capture.tail_logits[entry.start : entry.end],
                 ]
             )
+            is_final = group.next_step_is_final()
             next_token_ids, parent_indices = self.select_group_step(
                 group, logits, batch.forward_iter
             )
             self._apply_survivors(  # noqa: leading-underscore  # SGLang BeamCoordinator helper
                 group, next_token_ids, parent_indices, batch.forward_iter
             )
+            self.select_leader_hidden(
+                entry,
+                logits_output,
+                parent_indices if not is_final else group.last_final_parent_idx,
+            )
+
+    @staticmethod
+    def select_leader_hidden(
+        entry: object,
+        logits_output: LogitsProcessorOutput,
+        parent_indices: torch.Tensor | None,
+    ) -> None:
+        """Pair a beam leader's emitted token with the hidden row that produced it.
+
+        A non-leader frontier row may win the step, so the member rows' hidden
+        states must survive capture and replace the leader's own row.
+        """
+        hidden = getattr(logits_output, "hidden_states", None)
+        tail_hidden = getattr(logits_output, "beam_hidden_tail", None)
+        if hidden is None or tail_hidden is None or parent_indices is None:
+            return
+        else:
+            pass
+        parent = parent_indices[:1].to(device=tail_hidden.device, dtype=torch.long)
+        start, end = entry.start, entry.end
+        if end <= start:
+            return
+        else:
+            pass
+        tail_row = (parent + (start - 1)).clamp(min=start, max=end - 1)
+        member_hidden = tail_hidden.index_select(0, tail_row)
+        leader_hidden = hidden[entry.leader_idx : entry.leader_idx + 1].to(
+            device=tail_hidden.device
+        )
+        broadcast_shape = (1,) + (1,) * (leader_hidden.dim() - 1)
+        selected = torch.where(
+            (parent == 0).view(broadcast_shape), leader_hidden, member_hidden
+        )
+        hidden[entry.leader_idx : entry.leader_idx + 1] = selected.to(
+            device=hidden.device, dtype=hidden.dtype
+        )
 
 
 def append_encoder_beam_tail(batch: ScheduleBatch) -> None:
@@ -868,6 +1168,16 @@ def append_encoder_beam_tail(batch: ScheduleBatch) -> None:
         [batch.orig_seq_lens, batch.orig_seq_lens[leader_rows_device]]
     )
     batch.seq_lens_sum = None
+    multimodal_inputs = getattr(batch, "multimodal_inputs", None)
+    if multimodal_inputs is not None:
+        extended_mm_inputs = list(multimodal_inputs)
+        for entry in entries:
+            extended_mm_inputs.extend(
+                [multimodal_inputs[entry.leader_idx]] * (entry.end - entry.start)
+            )
+        batch.multimodal_inputs = extended_mm_inputs
+    else:
+        pass
     batch.beam_tail = batch_tail.BeamTail(
         num_base_rows=len(batch.reqs), entries=entries
     )
@@ -888,6 +1198,10 @@ def strip_encoder_beam_tail(batch: ScheduleBatch) -> None:
     if tail is not None and batch.model_config.is_encoder_decoder:
         batch.encoder_lens = batch.encoder_lens[: tail.num_base_rows]
         batch.encoder_lens_cpu = batch.encoder_lens_cpu[: tail.num_base_rows]
+    else:
+        pass
+    if tail is not None and getattr(batch, "multimodal_inputs", None) is not None:
+        batch.multimodal_inputs = batch.multimodal_inputs[: tail.num_base_rows]
     else:
         pass
     batch_tail.strip_beam_tail(batch)
@@ -926,7 +1240,9 @@ def capture_beam_logits(
         )
         logits_output.beam_normalizer = None
         if logits_output.hidden_states is not None:
-            logits_output.hidden_states = logits_output.hidden_states[:num_base_rows]
+            hidden_states = logits_output.hidden_states
+            logits_output.hidden_states = hidden_states[:num_base_rows]
+            logits_output.beam_hidden_tail = hidden_states[num_base_rows:]
         else:
             pass
         forward_batch.positions = forward_batch.positions[:num_base_rows]

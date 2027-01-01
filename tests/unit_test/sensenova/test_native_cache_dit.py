@@ -1,10 +1,11 @@
 """Exercise SenseNova Cache-DiT switching, overrides and mount lifecycle on CPU."""
 
 from collections.abc import Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Protocol
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -32,6 +33,7 @@ from sglang_omni.models.sensenova_u1.native.pipeline_config import (
     SenseNovaU1PipelineConfig,
 )
 from sglang_omni.models.sensenova_u1.native.sampling import SenseNovaU1SamplingParams
+from sglang_omni.vendor.sensenova_u1 import modeling_qwen3
 from tests.unit_test.fixtures.sensenova import (
     mock_cpu_device_memory,
     single_device_server_args,
@@ -103,6 +105,54 @@ def cpu_generation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def checkpoint_path(tmp_path: Path) -> str:
     tiny_sensenova_config(DECODER_LAYERS).save_pretrained(tmp_path)
     return str(tmp_path)
+
+
+@torch.inference_mode()
+def test_trailing_block_reuses_rotary_tables_on_cache_hit() -> None:
+    decoder = tiny_sensenova_model(num_hidden_layers=3).language_model.model
+    mount = sensenova_cache_dit.SenseNovaCacheDit()
+    config = sensenova_cache_dit.CacheDitConfig(
+        enabled=True,
+        num_inference_steps=STEPS,
+        **{**CACHE_EVERY_STEP, "Bn_compute_blocks": 1},
+    )
+    key = sensenova_cache_dit.CacheDitMountKey(
+        overrides=(), separate_cfg=False, max_warmup_steps=0
+    )
+    hidden = torch.randn(1, 5, 32)
+    executed = []
+    with ExitStack() as stack:
+        for layer in decoder.layers:
+            stack.enter_context(
+                layer.self_attn.register_forward_hook(
+                    lambda module, args, output: executed.append(module)
+                )
+            )
+        first, middle, last = (layer.self_attn for layer in decoder.layers)
+        mount.mount(decoder, config, key)
+        stack.callback(mount.unmount, decoder)
+        for step in range(2):
+            executed.clear()
+            with patch.object(
+                modeling_qwen3,
+                "apply_rotary_pos_emb",
+                wraps=modeling_qwen3.apply_rotary_pos_emb,
+            ) as apply:
+                decoder(
+                    inputs_embeds=hidden + step * 0.001,
+                    indexes=torch.arange(5) * torch.tensor([[1], [2], [3]]),
+                    image_gen_indicators=torch.ones(1, 5, dtype=torch.bool),
+                    attention_mask={"full_attention": None},
+                    use_cache=False,
+                    update_cache=False,
+                )
+            assert executed == ([first, middle, last] if step == 0 else [first, last])
+        assert apply.call_count == 6
+        for start, end in zip(
+            apply.call_args_list[:3], apply.call_args_list[3:], strict=True
+        ):
+            assert start.args[2] is end.args[2]
+            assert start.args[3] is end.args[3]
 
 
 def release(stage: SenseNovaU1GenerationStage) -> None:

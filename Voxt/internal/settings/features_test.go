@@ -99,3 +99,20 @@ func TestExplicitTaskOptOut(t *testing.T) {
 		t.Fatalf("explicit opt-out lost: %v", err)
 	}
 }
+
+// The switch for the Chrome extension became the choice of the browser for
+// sites that need an account.
+func TestTaskAccountMigration(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{}`: "",
+		`{"version":4,"features":{"taskExtension":false}}`:                       "",
+		`{"version":4,"features":{"taskExtension":true}}`:                        TaskAccountChrome,
+		`{"version":4,"features":{"taskExtension":true,"taskAccount":"voxt"}}`:   "voxt",
+		`{"version":4,"features":{"taskExtension":true,"taskAccount":"chrome"}}`: TaskAccountChrome,
+	} {
+		s, err := Migrate([]byte(doc))
+		if err != nil || s.Features.TaskAccount != want {
+			t.Errorf("%s: %q %v", doc, s.Features.TaskAccount, err)
+		}
+	}
+}

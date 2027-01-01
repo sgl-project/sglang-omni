@@ -26,8 +26,8 @@ async function tempHome(t) {
 
 test('mailbox profiles are private, exclusive, host-scoped and separate from disposable storage', async t => {
     const home = await tempHome(t);
-    for (const origin of ['http://mail.google.com', 'https://mail.google.com.example', gmail + ':8443', gmail + '/path']) {
-        await assert.rejects(acquireProfile(origin), /approved mailbox/);
+    for (const origin of ['http://mail.google.com', 'https://..', 'https://[::1]', gmail + ':8443', gmail + '/path']) {
+        await assert.rejects(acquireProfile(origin), /approved site/);
     }
     const profile = await acquireProfile(gmail);
     assert.equal(profile.dir, join(home, 'Library/Application Support/Voxt/TaskBrowser/mail.google.com'));
@@ -63,13 +63,13 @@ test('only an opted-in visible mailbox keeps its profile, and close waits for th
         [false, enabled, gmail, false], [true, labels, gmail, false],
         [true, enabled, undefined, false], [true, enabled, gmail, true], [true, enabled, gmail, true],
     ]) {
-        const browser = await launch(visible, config, origin);
+        const browser = await launch(visible, config, origin && { id: 'once:1', hosts: [new URL(origin).hostname] });
         const dir = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length);
         assert.ok(dir.startsWith(join(home, 'Library/Application Support/Voxt/TaskBrowser') + '/'));
         assert.ok(args.includes('--disk-cache-dir=' + join(dir, 'cache')));
         assert.equal(args.includes('--incognito'), !keep);
         assert.equal(args.includes('--headless=new'), !visible);
-        assert.equal(args.includes('--use-mock-keychain'), false);
+        assert.equal(args.includes('--use-mock-keychain'), !keep, 'only a kept profile has something for the keychain');
         const closing = browser.close();
         if (keep) await assert.rejects(acquireProfile(gmail), /busy/);
         child.exitCode = 0;
@@ -79,7 +79,7 @@ test('only an opted-in visible mailbox keeps its profile, and close waits for th
         else await assert.rejects(lstat(dir), { code: 'ENOENT' });
     }
     t.mock.method(childProcess, 'spawn', () => { throw Error('Failed to spawn'); });
-    await assert.rejects(launch(true, enabled, gmail), /Failed to spawn/);
+    await assert.rejects(launch(true, enabled, { id: 'once:1', hosts: ['mail.google.com'] }), /Failed to spawn/);
     const retry = await acquireProfile(gmail);
     await retry.release();
 });

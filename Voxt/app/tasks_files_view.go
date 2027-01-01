@@ -92,7 +92,7 @@ func taskFilesBlock(c *ui.Context, task *taskViewState, actions tasksActions) {
 						if canOpen && m.Item(i18n.T("Open")).Chosen() {
 							actions.openTaskFile(task.ID, path)
 						}
-						if m.Item(i18n.T("Show in Finder")).Chosen() {
+						if m.Item(i18n.Platform("Show in Finder", "Show in File Explorer")).Chosen() {
 							actions.showTaskFile(task.ID, path)
 						}
 						m.Separator()

@@ -179,6 +179,8 @@ func (host *meetingDemoHost) closeAnswer() {
 
 func (host *meetingDemoHost) switchTaskSession(id string) { host.record("switchTaskSession %s", id) }
 func (host *meetingDemoHost) switchSession(id int)        { host.record("switchSession %d", id) }
+func (host *meetingDemoHost) newRewriteSession()          { host.record("newRewriteSession") }
+func (host *meetingDemoHost) newTaskSession()             { host.record("newTaskSession") }
 func (host *meetingDemoHost) newSession()                 { host.record("newSession") }
 func (host *meetingDemoHost) askClearSessions()           { host.record("askClearSessions") }
 func (host *meetingDemoHost) deleteSession(id int)        { host.record("deleteSession %d", id) }

@@ -16,7 +16,7 @@ func modelGroup(c *ui.Context, choice modelChoiceViewState, actions featureActio
 			})
 		}
 		row("asr", i18n.T("Speech model"), choice.ASRLabel, &choice.ASR)
-		row("llm", i18n.T("AI service"), choice.LLMLabel, &choice.LLM)
+		row("llm", i18n.T("LLM service"), choice.LLMLabel, &choice.LLM)
 		for _, status := range choice.Problems {
 			featureModelStatus(c.Key("problem-"+status.Key), status, featurePackDownloads{actions})
 		}

@@ -7,8 +7,8 @@ import (
 )
 
 // bound are the ids with keys, the ones that keep them first: two of them
-// never have the same (Settle, TakenBy). SGLive is last: turning it on
-// takes no other feature's keys.
+// never have the same (Settle, TakenBy). SGLive is last: turning it on takes no
+// other feature's keys.
 var bound = slices.Concat([]string{Transcribe, Translate, Rewrite, Note, Meeting, Task, PasteLast, CancelID}, Sessions, []string{SGLive})
 
 // SetKeys gives feature's index-th shortcut keys, "" for none; a new one is
@@ -101,16 +101,20 @@ func TakenBy(f settings.Features, feature string, index int, c Chord) string {
 // refused, or written by hand) from the later one, which is then not set:
 // its page asks for a key.
 func Settle(f *settings.Features) {
-	var seen []Chord
+	type keys struct {
+		feature string
+		chord   Chord
+	}
+	var seen []keys
 	for _, feature := range bound {
 		for i := 0; i < len(HotkeysOf(*f, feature)); {
 			c, err := Parse(HotkeysOf(*f, feature)[i].Keys)
-			if err == nil && slices.ContainsFunc(seen, c.Overlaps) {
+			if err == nil && slices.ContainsFunc(seen, func(k keys) bool { return k.chord.Overlaps(c) }) {
 				SetKeys(f, feature, i, "")
 				continue
 			}
 			if err == nil {
-				seen = append(seen, c)
+				seen = append(seen, keys{feature, c})
 			}
 			i++
 		}

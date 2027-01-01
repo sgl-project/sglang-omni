@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verify your phone (local test page)</title>
+<!--
+note (luojiaxuan): a phone sign-in screen whose one-time code shows for a moment only: a message notification slides in at `at` ms,
+stays `for` ms and is gone. Query parameters: seed (the code and nothing else), at (default 3000), for (default 1200).
+window.getTaskResult() is true once the right code was verified.
+-->
+<style>
+  body { font: 17px system-ui, sans-serif; margin: 0; background: #f4f5f7; color: #1d1d1f; }
+  header { background: #1f6feb; color: #fff; padding: 18px 20px; font-size: 20px; font-weight: 600; }
+  main { padding: 24px 20px; }
+  p { line-height: 1.45; margin: 0 0 18px; }
+  input { font: 28px ui-monospace, monospace; letter-spacing: 6px; width: 100%; box-sizing: border-box; padding: 12px;
+          border: 2px solid #c7cbd1; border-radius: 10px; text-align: center; background: #fff; }
+  button { font: inherit; font-weight: 600; width: 100%; padding: 14px; margin-top: 18px; border: 0; border-radius: 10px;
+           background: #1f6feb; color: #fff; }
+  #result { margin-top: 20px; padding: 12px; border-radius: 10px; display: none; text-align: center; font-weight: 600; }
+  #result.ok { display: block; background: #dff3e4; color: #116329; }
+  #result.bad { display: block; background: #fde2e1; color: #a40e26; }
+  #note { position: fixed; left: 8px; right: 8px; top: -120px; padding: 12px 14px; border-radius: 14px;
+          background: rgba(32, 33, 36, 0.94); color: #fff; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+          transition: top 0.15s ease-out; }
+  #note.shown { top: 8px; }
+  #note small { display: block; opacity: 0.7; font-size: 13px; margin-bottom: 4px; }
+</style>
+<header>Verify your phone</header>
+<main>
+  <p>We sent a 6-digit code to your phone in a text message. Enter it below to finish signing in.</p>
+  <input id="code" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="------">
+  <button id="verify" type="button">Verify</button>
+  <div id="result"></div>
+</main>
+<div id="note"><small>Messages · now</small><span id="message"></span></div>
+<script>
+  const query = new URLSearchParams(location.search);
+  let state = Number(query.get("seed") || Math.floor(Math.random() * 2 ** 31));
+  const random = () => {  // note (luojiaxuan): mulberry32, so a seed fixes the code
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const code = String(100000 + Math.floor(random() * 900000));
+  const at = Number(query.get("at") || 3000), shown = Number(query.get("for") || 1200);
+  let verified = false;
+  document.getElementById("message").textContent = `Your sign-in code is ${code}. Do not share it with anyone.`;
+  const note = document.getElementById("note");
+  setTimeout(() => note.classList.add("shown"), at);
+  setTimeout(() => note.classList.remove("shown"), at + shown);
+  const check = () => {
+    const entered = document.getElementById("code").value.trim();
+    const result = document.getElementById("result");
+    verified = entered === code;
+    result.className = verified ? "ok" : "bad";
+    result.textContent = verified ? "Verified. You are signed in." : "That code is not right.";
+  };
+  document.getElementById("verify").addEventListener("click", check);
+  document.getElementById("code").addEventListener("keydown", (event) => { if (event.key === "Enter") check(); });
+  window.getTaskResult = () => verified;
+</script>
+</html>

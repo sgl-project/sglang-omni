@@ -20,8 +20,8 @@ var (
 	// The .html and the ;jsessionid=… of a path segment.
 	segmentEnd = regexp.MustCompile(`(?:\.[\p{L}\p{N}_]+)?(?:;.*)?$`)
 	// The whole label of a button that leaves a page.
-	leaves = regexp.MustCompile(strings.ReplaceAll(
-		`(?i)^W*(?:(?:go )?back(?: to .*)?|cancel|close|返回.*|取消|关闭)W*$`, "W", `[^\p{L}\p{N}_]`))
+	leaves = regexp.MustCompile(classes.Replace(
+		`(?i)^W*(?:(?:go )?back(?: to .*)?|cancel|close|返S*回.*|取S*消|关S*闭)W*$`))
 )
 
 // checkoutPage reports whether a page is a checkout or payment page, by its

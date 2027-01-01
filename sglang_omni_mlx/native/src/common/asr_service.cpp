@@ -18,7 +18,7 @@
 #include "common/worker.h"
 #include "nlohmann/json.hpp"
 
-#if defined(_WIN32)
+#if !defined(__APPLE__)
 #include <variant>
 
 #include "mlx/backend/gpu/device_info.h"
@@ -258,7 +258,7 @@ void SocketClosed(const mg_connection *connection, void *) {
 // Fails the load on a machine MLX's CUDA backend cannot run on; MLX itself
 // would fail later with an unrelated error.
 void RequireGpu() {
-#if defined(_WIN32)
+#if !defined(__APPLE__)
   if (mlx::core::gpu::device_count() == 0) {
     throw std::runtime_error("no usable NVIDIA GPU: none found, or its driver "
                              "is missing or older than CUDA 13's");
@@ -318,7 +318,7 @@ private:
 } // namespace
 
 void ServedModel::WarmKernels() {
-#if defined(_WIN32)
+#if !defined(__APPLE__)
   if (!Transcribes()) {
     return;
   } else {

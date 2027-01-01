@@ -110,7 +110,9 @@ func buildFeatureFixtureViewState(translator *i18n.Translator, input featureFixt
 			Current: input.Settings.Features.EndWord, Streaming: featureFixtureStreams(input), Local: &local.endWord,
 		})
 	}
-	shortcuts := buildFeatureShortcutsViewState(translator, feature, input.HotkeysInstalled, endWord)
+	shortcuts := buildFeatureShortcutsViewState(translator, featureShortcutStateInput{
+		Feature: feature, Features: input.Settings.Features, HotkeysInstalled: input.HotkeysInstalled, EndWord: endWord,
+	})
 	models := buildFeatureModelsViewState(translator, featureModelsStateInput{
 		Feature: feature, Settings: input.Settings, ReadyASR: input.ReadyASR, ShownASR: input.ShownASR, ReadyLLM: input.ReadyLLM, Local: &local,
 		ASRStatus: input.ASRStatus, LLMStatus: input.LLMStatus,

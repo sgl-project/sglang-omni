@@ -73,3 +73,31 @@ func TestStats(t *testing.T) {
 		t.Fatalf("empty: %+v", got)
 	}
 }
+
+// In Cuba and Chile summer time starts at midnight on a Sunday, so that
+// day has no midnight.
+func TestDayWithoutMidnight(t *testing.T) {
+	zone, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sunday := time.Date(2026, 3, 8, 15, 0, 0, 0, zone)
+	for _, ago := range []int{0, 1, 2} {
+		weeks := Weeks(sunday.AddDate(0, 0, 6-ago), 2)
+		for i, want := range []string{"2026-03-01", "2026-03-08"} {
+			if got := DayKey(weeks[i][0]); got != want {
+				t.Errorf("week %d starts %s, want Sunday %s", i, got, want)
+			}
+		}
+	}
+	var l Log
+	l.Add(sunday.AddDate(0, 0, -1), Result{Chars: 100})
+	l.Add(sunday, Result{Chars: 7})
+	if got := l.Stats(sunday); got.TodayChars != 7 || got.MonthChars != 107 || got.Streak != 2 {
+		t.Errorf("on the day itself: %+v", got)
+	}
+	l.Add(sunday.AddDate(0, 0, 1), Result{Chars: 1})
+	if got := l.Stats(sunday.AddDate(0, 0, 1)); got.MonthChars != 108 || got.Streak != 3 {
+		t.Errorf("the day after: %+v", got)
+	}
+}

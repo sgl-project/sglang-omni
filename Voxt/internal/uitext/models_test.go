@@ -40,6 +40,22 @@ func TestPlanErrorTexts(t *testing.T) {
 
 // TestNoGPUText: a local server that found no GPU to run on says so, not
 // "try again".
+func TestInvalidJSONErrorText(t *testing.T) {
+	err := &llm.Error{Code: llm.CodeInvalidJSON}
+	for _, tc := range []struct{ locale, want string }{
+		{"en", "The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again."},
+		{"zh-Hans", "语言模型返回的内容不是有效 JSON，Voxt 无法使用。请检查模型设置，然后重试。"},
+	} {
+		msg, more := ModelErrorTextFor(i18n.NewTranslator(tc.locale), err)
+		if msg != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.locale, msg, tc.want)
+		}
+		if !strings.Contains(more, llm.CodeInvalidJSON) {
+			t.Errorf("%s: technical detail %q omits %s", tc.locale, more, llm.CodeInvalidJSON)
+		}
+	}
+}
+
 func TestNoGPUText(t *testing.T) {
 	err := &asr.Error{Kind: asr.KindServer, Detail: "the local speech model did not start", Err: fmt.Errorf("%w: no usable NVIDIA GPU", asr.ErrNoGPU)}
 	for _, tc := range []struct{ locale, want string }{{"en", "NVIDIA GeForce RTX 20"}, {"zh-Hans", "RTX 20 系列"}} {

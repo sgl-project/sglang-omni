@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -171,7 +172,7 @@ func (a *app) meetingTrackASR(ctx context.Context, src meeting.Source) (meeting.
 	prompt := session.SpeechContext(a.prefs, i18n.Locale(), info.ID, hints)
 	// The pieces dictation cuts a long recording into, with the same rows.
 	pieces := session.PieceTuning(a.prefs.Tuning.ASR)
-	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, PieceTuning: pieces}}
+	ta := meeting.TrackASR{Caps: caps, Lang: l, Prompt: prompt, Hints: hints, Spoken: meetingSpoken(terms), StreamReq: asr.StreamRequest{Lang: l, Prompt: prompt, Hints: hints, NoPauseFinal: true, PieceTuning: pieces}}
 	if pc, ok := p.(asr.PieceCutter); ok {
 		if policy, ok := pc.Pieces(pieces); ok {
 			ta.Pieces = policy
@@ -222,5 +223,10 @@ func (a *app) liveMeetingSpeakers(mode meeting.Mode) bool {
 }
 
 func (a *app) meetingSpeakerReady() bool {
-	return a.models != nil && a.models.Installed(models.SpeakerDiarization)
+	return liveSpeakersOn(runtime.GOOS) && a.models != nil && a.models.Installed(models.SpeakerDiarization)
 }
+
+// liveSpeakersOn reports whether goos can label speakers as they speak.
+// The model is Core ML's, run by a Swift program in the app bundle
+// (Resources/speaker): Windows has neither.
+func liveSpeakersOn(goos string) bool { return goos != "windows" }

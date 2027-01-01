@@ -34,52 +34,34 @@ async function finish(f, counts, kind = 'tool-calls', options) {
   assert.fail('missing terminal chunk');
 }
 
-test('reserve blocks the tool and the next request before the host sees the finish', async () => {
+test('reported usage never blocks a tool or the next request', async () => {
   const f = fixture();
-  await finish(f, [12000, 21000]);
-  assert.equal((await f.check()).kind, 'allow');
-  const chunks = f.stream(async function* () {
-    yield { type: 'usage', usage: { totalTokens: 41000 } };
-    yield { type: 'finish', reason: { kind: 'tool-calls' } };
-  }, { sessionId: 'child' });
-  for await (const chunk of chunks) {
-    if (chunk.type !== 'finish') continue;
-    assert.equal((await f.check(() => assert.fail('reached approval'))).kind, 'cancel');
-    assert.ok(f.guard());
-    const blocked = f.stream(() => assert.fail('dispatched another request'));
-    assert.equal((await blocked.next()).value.reason.kind, 'aborted');
+  for (const tokens of [52000, 100000, 120000]) {
+    assert.equal(await finish(f, [tokens]), 'tool-calls');
+    assert.equal((await f.check()).kind, 'allow');
+    assert.equal(f.guard(), undefined);
   }
-  f.reset();
-  assert.equal(f.guard(), undefined);
-  assert.equal(await finish(f, [150]), 'tool-calls');
-  assert.equal((await f.check()).kind, 'allow');
-});
-
-test('latest usage replaces estimates and a response without tools needs no reserve', async () => {
-  const f = fixture();
-  await finish(f, [85000, 50000]);
-  assert.equal(f.guard(), undefined);
-  await finish(f, [49999], 'stop');
-  assert.equal(f.guard(), undefined);
-  await finish(f, [1], 'stop');
-  assert.ok(f.guard());
 });
 
 test('ignore auxiliary requests and stop the 25th unmetered tool before execution', async () => {
   const f = fixture();
-  await finish(f, [120000], 'stop', { purpose: 'title' });
+  await finish(f, [], 'stop', { purpose: 'title' });
   for (let i = 0; i < 24; i++) await finish(f, []);
   assert.equal((await f.check()).kind, 'allow');
   await finish(f, [0]);
   assert.equal((await f.check()).kind, 'cancel');
+  const blocked = f.stream(() => assert.fail('dispatched another request'));
+  assert.equal((await blocked.next()).value.reason.kind, 'aborted');
+  f.reset();
+  assert.equal(f.guard(), undefined);
 });
 
-test('preserve denials and recheck when another operation spends the budget', async () => {
+test('preserve denials and recheck when another operation hits the unmetered limit', async () => {
   const f = fixture();
   const refusal = { kind: 'deny', reason: 'outside folder' };
   assert.equal(await f.check(async () => refusal), refusal);
   const paused = await f.check(async () => {
-    await finish(f, [100000]);
+    for (let i = 0; i < 25; i++) await finish(f, [], 'tool-calls', { sessionId: 'child' });
     return { kind: 'allow' };
   });
   assert.equal(paused.kind, 'cancel');

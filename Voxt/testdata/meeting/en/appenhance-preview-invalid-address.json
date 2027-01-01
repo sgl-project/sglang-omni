@@ -122,7 +122,7 @@
           "text": "Transcribe, Rewrite"
         },
         {
-          "name": "AI polish",
+          "name": "LLM polish",
           "text": "Same as Transcribe"
         },
         {

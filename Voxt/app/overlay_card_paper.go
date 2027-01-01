@@ -21,6 +21,8 @@ var paperEase = ui.CubicBezier(0.22, 1, 0.36, 1)
 // one at once; the face goes there inside it, its left edge still and its top
 // one, or the bottom one where it opens up.
 type sheetFace struct {
+	liveLines bool // a growing recording preview rather than an answer
+
 	session  string // whose card it is
 	pillFor  string // the session the pill last showed for: its card rises from there
 	w, h     float32
@@ -49,7 +51,7 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 		}
 	case f.to != to:
 		took := layout.CardGrow
-		if to[0] > f.to[0] {
+		if to[0] > f.to[0] || f.liveLines && to[1] > f.to[1] {
 			took = layout.CardUnfold
 		}
 		took = max(took, f.dur-now.Sub(f.at))
@@ -64,6 +66,10 @@ func (f *sheetFace) step(now time.Time, session string, w, h int, long, still bo
 		f.at, f.dur = time.Time{}, 0
 	}
 	e := paperEase(u)
+	if f.liveLines {
+		// Ease into each new line instead of opening most of it in the first frames.
+		e = vEaseSwell(u)
+	}
 	f.w, f.h = f.from[0]+(to[0]-f.from[0])*e, f.from[1]+(to[1]-f.from[1])*e
 	return u < 1
 }

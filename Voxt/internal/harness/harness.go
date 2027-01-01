@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/foldersnap"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // Config says how a Session runs dsh.
@@ -50,6 +51,9 @@ type Config struct {
 	Approve       bool
 	BrowserLabels map[string]string
 	Computer      bool // Offer the optional macOS accessibility tool.
+	// Account is "chrome" if pages that need the user's account open in their
+	// own Chrome, and anything else for a browser of Voxt's.
+	Account string
 	// BaseURL and Model select a Chat Completions endpoint together.
 	// Leave both empty for the built-in DeepSeek route.
 	BaseURL, Model string
@@ -87,15 +91,18 @@ const (
 	ReasonBackup   Reason = "backup"   // the task folder could not be backed up
 	ReasonPath     Reason = "path"     // refused an ambiguous file target
 	ReasonVersion  Reason = "version"  // refused an edit because the original could not be saved
+	ReasonFollowUp Reason = "followup" // the runtime may have accepted the words
 	ReasonStop     Reason = "stop"     // some processes may still be running
 	ReasonBusy     Reason = "busy"     // DeepSeek cannot answer now
 	ReasonBudget   Reason = "budget"   // a turn hit the model usage guard
 	ReasonRepeated Reason = "repeated" // repeated unchanged tool results
+	ReasonRefused  Reason = "refused"  // the user refused maxRefusals steps
 	ReasonLength   Reason = "length"   // an answer reached its length limit: what is done stays
 )
 
 // Snapshot describes the work since the Session was last at rest.
-// ID, HasVersions, Agents and Tokens span the whole conversation.
+// ID, HasVersions, Agents and Tokens span the whole conversation. ID is
+// "" until dsh took its first request: before that it can resume nothing.
 type Snapshot struct {
 	State  State
 	Reason Reason
@@ -105,7 +112,9 @@ type Snapshot struct {
 	HasVersions bool
 	Backup      *foldersnap.Archive `json:"-"`
 
-	Agents []string // the IDs of its subagents' conversations, and of theirs
+	// Agents are the IDs of its subagents' conversations, and of theirs, and
+	// of one that never got to be this task's.
+	Agents []string
 	Words  []string // what the user said, the first words first
 	Said   []Said   // what dsh said, in order
 	// Result holds the final answer of a completed turn.
@@ -162,26 +171,51 @@ type Step struct {
 	Input     string // all of its arguments, as JSON
 	Done      bool
 	Failed    bool
+	Passive   bool `json:",omitempty"` // read/open, retained when history drops Input
 	Denied    bool `json:",omitempty"` // the user refused this call, even before its result arrives
 	Started   time.Time
+	Account   string `json:"-"` // the host whose sign-in it uses, once Voxt has seen what it does
+}
+
+// NeedsReview guards both automatic continuation and the Resume button.
+// A click can take effect before its reply arrives. Older checkpoints
+// without action metadata cannot prove that a screen step was passive.
+func (s Snapshot) NeedsReview() bool {
+	if s.Reason == ReasonFollowUp {
+		return true
+	}
+	for _, step := range s.Steps {
+		if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") && !step.Passive {
+			return true
+		}
+	}
+	return false
 }
 
 // Ask is what dsh waits for, however long it takes: the user's permission
 // for Step (Allow), or with Questions the user's answers (Answer). Words
 // said meanwhile (Say) answer the questions too.
 type Ask struct {
-	Matched       bool   `json:"-"` // verified tool and top-level session
-	BrowserOrigin string `json:"-"` // eligible read, verified against the plugin
-	ID            string
+	ID string
 	// Step is what it wants to do: show Step.Input whole, Detail is
 	// shortened.
-	Mail            *MailReview `json:"-"`
-	BrowserPage     string      `json:"-"` // eligible isolated open, never a read
-	MailProvider    string      `json:"-"`
-	MailResume      bool        `json:"-"`
-	ComputerConsent string      `json:",omitempty"`
-	Step            Step
-	Questions       []Question
+	Step      Step
+	Questions []Question
+
+	Matched bool          `json:"-"` // verified tool and top-level session
+	Facts   trust.Facts   `json:"-"` // Step is "" where the app keeps its own rules: documents and commands
+	Verdict trust.Verdict `json:"-"` // whether an answer can hold for the turn
+
+	// What the plugin saw of the step, checked against its arguments.
+	Op      string      `json:"-"` // "open", "read", "click", "fill", "sign_in", "mail_send" or "app"
+	Origin  string      `json:"-"`
+	Account string      `json:"-"` // the browser profile: "" is signed out, "once:..." a sign-in in Voxt's window, "chrome:..." the user's Chrome
+	Control string      `json:"-"` // the label of the control as the page shows it
+	Stage   string      `json:"-"` // of a sign-in: "ask", "done" once the window is open, "again" if it was not done yet
+	Mail    *MailReview `json:"-"`
+
+	MailRead        bool   `json:"-"` // an Apple Mail accessibility read
+	ComputerConsent string `json:",omitempty"`
 }
 
 // Question is one thing dsh asks.

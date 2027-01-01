@@ -90,6 +90,12 @@ func (p ChunkParams) overlapSamples() int {
 
 // PlanChunks splits speech regions into ASR-sized chunks with padding and overlap.
 func PlanChunks(speech []vad.Segment, totalSamples int, p ChunkParams) []Chunk {
+	return planChunks(speech, totalSamples, p, nil)
+}
+
+type pauseFinder func(from, limit int) (int, bool)
+
+func planChunks(speech []vad.Segment, totalSamples int, p ChunkParams, pause pauseFinder) []Chunk {
 	if len(speech) == 0 || totalSamples <= 0 {
 		return nil
 	}
@@ -107,14 +113,14 @@ func PlanChunks(speech []vad.Segment, totalSamples int, p ChunkParams) []Chunk {
 			spanEnd = segs[j].End
 			j++
 		}
-		out = append(out, splitSpan(segs[i:j], spanStart, spanEnd, totalSamples, p)...)
+		out = append(out, splitSpan(segs[i:j], spanStart, spanEnd, totalSamples, p, pause)...)
 		i = j
 	}
 	out = mergeShortChunks(out, p.minSamples())
 	return out
 }
 
-func splitSpan(parts []vad.Segment, spanStart, spanEnd, total int, p ChunkParams) []Chunk {
+func splitSpan(parts []vad.Segment, spanStart, spanEnd, total int, p ChunkParams, pause pauseFinder) []Chunk {
 	max := p.maxSamples()
 	var out []Chunk
 	cur := spanStart
@@ -125,6 +131,11 @@ func splitSpan(parts []vad.Segment, spanStart, spanEnd, total int, p ChunkParams
 			break
 		}
 		cut, hard := pickCut(parts, cur, lim, p.pauseSamples())
+		if hard && pause != nil {
+			if at, ok := pause(cur, lim); ok {
+				cut, hard = at, false
+			}
+		}
 		if cut <= cur {
 			cut = lim
 			hard = true

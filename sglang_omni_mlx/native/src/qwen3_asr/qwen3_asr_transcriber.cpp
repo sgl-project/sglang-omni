@@ -12,6 +12,7 @@
 #include "common/audio_chunks.h"
 #include "common/generation.h"
 #include "common/kv_cache.h"
+#include "common/qwen3_decoder.h"
 #include "common/text.h"
 #include "common/transcription.h"
 
@@ -165,14 +166,8 @@ void Qwen3ASRTranscriber::WarmKernels() const {
   // Note (Jiaxin Deng): the draft is quantized on load, often to other bits
   // than the model (0.6B: 4 vs 8): its matmuls and gathers compile apart.
   if (draft_bits_ != 0) {
-    const int group = omni_common::kDraftQuantizationGroupSize;
-    const std::vector<mx::array> weight = mx::quantize(
-        mx::zeros({256, 4 * group}, mx::bfloat16), group, draft_bits_);
-    for (int rows : {12, 24, 48}) {
-      mx::eval(mx::quantized_matmul(mx::zeros({rows, 4 * group}, mx::bfloat16),
-                                    weight[0], weight[1], weight[2], true,
-                                    group, draft_bits_));
-    }
+    omni_common::WarmQuantizedMatmul(omni_common::kDraftQuantizationGroupSize,
+                                     draft_bits_);
     const mx::array index = mx::array({0, 1}, mx::uint32);
     for (mx::Dtype dtype : {mx::bfloat16, mx::int64, mx::uint32}) {
       mx::eval(mx::take(mx::zeros({2, 4}, dtype), index, 0));
@@ -400,8 +395,7 @@ bool Qwen3ASRTranscriber::ExtendFinalPrefill(
     throw GenerationCancelled();
   } else {
   }
-  const bool uses_draft =
-      draft_.has_value() && options.repetition_penalty == 1.0f;
+  const bool uses_draft = draft_.has_value();
   const std::vector<int> head_ids = HeadIds(options);
   const int head_length = static_cast<int>(head_ids.size());
   const auto has_caches = [&](const RefreshReuse &reuse) {
@@ -608,11 +602,7 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   int reused_prompt_token_count = 0;
   int verified_guess_token_count = 0;
   int accepted_guess_token_count = 0;
-  // note (wilsonzheng0327): a penalty would have to be applied per block
-  // position with the block's own earlier tokens; a request that asks for one
-  // decodes without the draft.
-  const bool uses_draft =
-      draft_.has_value() && options.repetition_penalty == 1.0f;
+  const bool uses_draft = draft_.has_value();
   // A failed refresh leaves reuse empty, so the next one starts over.
   RefreshReuse held;
   std::optional<RefreshPrompt> refresh;
@@ -633,53 +623,19 @@ TranscriptionResult Qwen3ASRTranscriber::TranscribeChunk(
   if (uses_draft) {
     draft_statistics = draft_->Decode(
         model_.decoder(), embeddings, guessed_ids, max_new_tokens, 0, commit,
-        cancel, caches, held.draft_caches, &accepted_guess_token_count,
-        &verified_guess_token_count);
+        cancel, caches, held.draft_caches, options.repetition_penalty,
+        &accepted_guess_token_count, &verified_guess_token_count);
   } else {
-    // A penalty would have to apply to the guesses' logits too.
-    const int guessed_count = options.repetition_penalty == 1.0f
-                                  ? static_cast<int>(guessed_ids.size())
-                                  : 0;
-    verified_guess_token_count = guessed_count;
-    std::optional<mx::array> next_token;
-    bool finished = false;
-    if (guessed_count == 0) {
-      next_token = mx::argmax(model_.Decode(embeddings, caches));
-    } else {
-      // Note (XXXXRT666): the guesses ride in the prompt's pass; the logits
-      // of the prompt's last position and of each guess check them.
-      const mx::array hidden_states = model_.decoder().Forward(
-          mx::concatenate({embeddings, model_.EmbedTokens(mx::array(
-                                           guessed_ids.data(),
-                                           {1, guessed_count}, mx::int32))},
-                          1),
-          caches);
-      const int length = hidden_states.shape(1);
-      const mx::array predicted =
-          mx::argmax(model_.decoder().Logits(mx::slice(
-                         hidden_states, {0, length - guessed_count - 1, 0},
-                         {1, length, hidden_states.shape(2)})),
-                     -1);
-      mx::eval(predicted);
-      const uint32_t *predicted_ids = predicted.data<uint32_t>();
-      int accepted_count = 0;
-      while (!finished && accepted_count < guessed_count &&
-             static_cast<int>(predicted_ids[accepted_count]) ==
-                 guessed_ids[accepted_count]) {
-        finished = commit(guessed_ids[accepted_count]);
-        ++accepted_count;
-      }
-      accepted_guess_token_count = accepted_count;
-      for (KVCache &cache : caches) {
-        cache.Trim(guessed_count - accepted_count);
-      }
-      next_token = mx::reshape(
-          mx::slice(predicted, {accepted_count}, {accepted_count + 1}), {});
-    }
-    mx::async_eval({*next_token});
-    if (!finished) {
-      model_.decoder().DecodePlain(*next_token, caches,
-                                   options.repetition_penalty, commit, cancel);
+    omni_common::RepetitionPenalty penalty(
+        options.repetition_penalty, model_.decoder().config().vocab_size);
+    omni_common::GuessedPrefill prefill = model_.decoder().PrefillWithGuesses(
+        embeddings, guessed_ids, caches, penalty, commit);
+    verified_guess_token_count = static_cast<int>(guessed_ids.size());
+    accepted_guess_token_count = prefill.accepted_guess_count;
+    mx::async_eval({prefill.next_token});
+    if (!prefill.finished) {
+      model_.decoder().DecodePlain(prefill.next_token, caches, penalty, commit,
+                                   cancel);
     } else {
     }
   }

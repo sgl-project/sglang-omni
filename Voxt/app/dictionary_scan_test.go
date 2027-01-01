@@ -122,7 +122,7 @@ func TestScanButtonNeedsTheTranscribeLanguageModel(t *testing.T) {
 			frames(tt)
 			clickControl(t, tt, "更多操作")
 			frames(tt)
-			if err := tt.ChooseMenuItem("从历史里找词（需要 AI 服务）…"); err != nil {
+			if err := tt.ChooseMenuItem("从历史里找词（需要 LLM 服务）…"); err != nil {
 				t.Fatal(err)
 			}
 			frames(tt)

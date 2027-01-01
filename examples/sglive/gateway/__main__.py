@@ -3,8 +3,7 @@
 import json
 import sys
 
-import uvicorn
-from gateway import config, supervised
+from gateway import config
 
 STARTUP_FAILURE = 3
 
@@ -17,6 +16,7 @@ def print_permissions() -> None:
 
 
 def run_native_server(host: str, port: int) -> int:
+    import uvicorn
     from gateway import server
 
     uvicorn_server = uvicorn.Server(uvicorn.Config(server.app, host=host, port=port))
@@ -46,10 +46,14 @@ if __name__ == "__main__":
     if config.settings.permissions:
         print_permissions()
     elif config.settings.supervised:
+        from gateway import supervised
+
         sys.exit(supervised.run())
     elif config.settings.native_client:
         sys.exit(run_native_server(config.settings.host, config.settings.port))
     else:
+        import uvicorn
+
         uvicorn.run(
             "gateway.server:app", host=config.settings.host, port=config.settings.port
         )

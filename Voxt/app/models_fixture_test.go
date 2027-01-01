@@ -21,7 +21,7 @@ func TestModelsFixtureCoverage(t *testing.T) {
 		for _, model := range scenario.models.Catalog {
 			kinds[string(model.Kind)], runtimes[string(model.Runtime)] = true, true
 		}
-		if strings.HasPrefix(scenario.name, "models-keep-") && scenario.name != "models-keep-unknown" {
+		if strings.HasPrefix(scenario.name, "models-keep-") && !strings.HasPrefix(scenario.name, "models-keep-resident-") && scenario.name != "models-keep-unknown" {
 			keepValues[scenario.models.Settings.Models.KeepLoaded] = true
 		}
 		for _, status := range scenario.models.Status {
@@ -73,8 +73,12 @@ func TestModelsFixtureCoverage(t *testing.T) {
 				if len(assignment.Notices) > 0 {
 					assignments["notice"] = true
 				}
-				if len(assignment.Rows) != 4 {
-					t.Errorf("%s/%s: assignment has %d rows, want 4", locale, name, len(assignment.Rows))
+				wantRows := 4
+				if assignment.Kind == "llm" {
+					wantRows = 5 // SGLive is a language-model feature.
+				}
+				if len(assignment.Rows) != wantRows {
+					t.Errorf("%s/%s: assignment has %d rows, want %d", locale, name, len(assignment.Rows), wantRows)
 				}
 				for _, row := range assignment.Rows {
 					if row.Disabled {

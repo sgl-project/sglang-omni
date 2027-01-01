@@ -320,6 +320,73 @@ final class OpenAIAndMCPConnectorsTests: XCTestCase {
         XCTAssertTrue(model.settings.pinnedLanguageModels.isEmpty)
     }
 
+    func testLibraryImportPreservesPhoneKeyAndAddress() throws {
+        let keys = MemoryKeyStore()
+        let model = makeModel(core: FakeOpenAIMCPCore(), keys: keys)
+        let openai = try XCTUnwrap(AIProviderCatalog.entry(id: "openai"))
+        let (account, error) = model.createProviderAccount(
+            for: openai,
+            apiKey: "sk-phone",
+            llmBaseURL: "https://phone.example.test/v1"
+        )
+        XCTAssertNil(error)
+        model.activateLanguageModel(account: account, model: "phone-model")
+
+        var imported = Library()
+        imported.languageModel = CoreProvider(
+            preset: "openai",
+            baseURL: "https://mac.example.test/v1",
+            model: "mac-model"
+        )
+        imported.languageModels = [imported.languageModel!]
+        imported.keys = ["llm.openai": "sk-mac"]
+        _ = try model.applyLibrary(imported)
+
+        let provider = model.settings.languageModel.provider(keys: keys)
+        XCTAssertEqual(provider.baseURL, "https://phone.example.test/v1")
+        XCTAssertEqual(provider.model, "mac-model")
+        XCTAssertEqual(provider.key, "sk-phone")
+        XCTAssertEqual(keys.key(KeyAccount.languageModel("openai")), "sk-phone")
+    }
+
+    func testProviderEditUpdatesActiveExecutionProvider() throws {
+        let keys = MemoryKeyStore()
+        let model = makeModel(core: FakeOpenAIMCPCore(), keys: keys)
+        let openai = try XCTUnwrap(AIProviderCatalog.entry(id: "openai"))
+        let (account, error) = model.createProviderAccount(for: openai, apiKey: "sk-old")
+        XCTAssertNil(error)
+        model.activateLanguageModel(account: account, model: "phone-model")
+
+        var edited = try XCTUnwrap(model.configuredProviderAccounts.first(where: { $0.id == account.id }))
+        edited.llmBaseURL = "https://edited.example.test/v1"
+        _ = model.saveProviderAccount(edited, apiKey: "sk-new")
+
+        let provider = model.settings.languageModel.provider(keys: keys)
+        XCTAssertEqual(provider.baseURL, "https://edited.example.test/v1")
+        XCTAssertEqual(provider.model, "phone-model")
+        XCTAssertEqual(provider.key, "sk-new")
+    }
+
+    func testRecentsExcludeModelsRemovedFromAnExistingAccount() throws {
+        let model = makeModel(core: FakeOpenAIMCPCore(), keys: MemoryKeyStore())
+        let openrouter = try XCTUnwrap(AIProviderCatalog.entry(id: "openrouter"))
+        let (account, error) = model.createProviderAccount(for: openrouter, apiKey: "sk-test")
+        XCTAssertNil(error)
+        model.addCustomModelID("vendor/other-model", to: account.id)
+        model.addCustomModelID("vendor/recent-model", to: account.id)
+        model.activateLanguageModel(account: account, model: "vendor/recent-model")
+        let refKey = AppModel.modelRefKey(accountID: account.id, modelID: "vendor/recent-model")
+        XCTAssertEqual(model.settings.recentLanguageModels.first, refKey)
+
+        let sheet = ActiveLanguagePickerSheet(model: model)
+        XCTAssertTrue(sheet.quickAccessRefs.contains(refKey))
+
+        model.setModelEnabled(false, modelID: "vendor/recent-model", accountID: account.id)
+        XCTAssertFalse(sheet.quickAccessRefs.contains(refKey), "A disabled model must not remain in Recents")
+        model.removeProviderAccount(id: account.id)
+        XCTAssertFalse(sheet.quickAccessRefs.contains(refKey), "A removed provider must not remain in Recents")
+    }
+
     func testProviderFirstNavigationAndRetryIndicatorContract() throws {
         let uiRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

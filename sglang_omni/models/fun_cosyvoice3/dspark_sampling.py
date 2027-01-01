@@ -8,6 +8,7 @@ redraw, before rejection sampling against the draft.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -25,6 +26,11 @@ EMPTY_HISTORY_TOKEN = -1
 # note (YifanLi3): covers the stage default top_k of 20 and the SpeechSpec 15; a batch
 # with a larger top_k or a seed sorts the whole vocabulary.
 TOP_K_BOUND = 64
+
+
+def recent_token_window(output_ids: Sequence[int]) -> list[int]:
+    tokens = list(output_ids[-COSYVOICE3_RAS_WINDOW_SIZE:])
+    return [EMPTY_HISTORY_TOKEN] * (COSYVOICE3_RAS_WINDOW_SIZE - len(tokens)) + tokens
 
 
 @dataclass(kw_only=True)

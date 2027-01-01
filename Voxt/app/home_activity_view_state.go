@@ -8,15 +8,16 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// homeActivityWeeks is how many weeks the calendar shows: about five
+// homeActivityWeeks is how many weeks a calendar page shows: about five
 // months, so the days keep a readable size beside the numbers.
 const homeActivityWeeks = 22
 
 // homeActivityStatViewState is one of the numbers beside the calendar:
 // "12,345" and "characters".
 type homeActivityStatViewState struct {
-	Value string `json:"value"`
-	Label string `json:"label"`
+	Period string `json:"period,omitempty"`
+	Value  string `json:"value"`
+	Label  string `json:"label"`
 }
 
 type homeActivityDayViewState struct {
@@ -31,19 +32,39 @@ type homeActivityDayViewState struct {
 	Future     bool   `json:"future,omitempty"`
 }
 
-type homeActivityViewState struct {
-	// Any: the log has a result.
-	Any bool `json:"any"`
-	// Stats are the last 30 days' characters spoken, time saved and speed.
-	Stats []homeActivityStatViewState   `json:"stats"`
-	Weeks [][7]homeActivityDayViewState `json:"weeks"`
+type homeActivityMonthViewState struct {
+	Week  int    `json:"week"`
+	Label string `json:"label"`
 }
 
-// buildHomeActivityViewState lays out the weeks up to today.
-func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, now time.Time) homeActivityViewState {
-	state := homeActivityViewState{Any: len(log.Days) > 0, Stats: homeMonthStats(translator, log, now)}
+type homeActivityViewState struct {
+	// Stats are today's and the selected period's characters, speech rate and
+	// average recognition time.
+	Stats    []homeActivityStatViewState   `json:"stats"`
+	Weekdays [7]string                     `json:"weekdays"`
+	Weeks    [][7]homeActivityDayViewState `json:"weeks"`
+	Months   []homeActivityMonthViewState  `json:"months"`
+	// Levels is how many shades a day with results has (the legend).
+	Levels int `json:"levels"`
+	// CanBack: an older page has days; CanForward: this is not today's.
+	CanBack    bool `json:"can_back"`
+	CanForward bool `json:"can_forward"`
+}
+
+// buildHomeActivityViewState lays out page (0: the weeks up to today) of
+// the log's calendar.
+func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, page int, now time.Time, usage homeUsage, period string) homeActivityViewState {
+	state := homeActivityViewState{CanForward: page > 0, Levels: activity.Levels, Stats: homeActivityStats(translator, log, now, usage, period)}
+	names := []rune("SMTWTFS")
+	if translator.Locale() == "zh-Hans" {
+		names = []rune("日一二三四五六")
+	}
+	for weekday, name := range names {
+		state.Weekdays[weekday] = string(name)
+	}
 	today := activity.DayKey(now)
-	weeks := activity.Weeks(now, homeActivityWeeks)
+	end := now.AddDate(0, 0, -7*homeActivityWeeks*page)
+	weeks := activity.Weeks(end, homeActivityWeeks)
 	state.Weeks = make([][7]homeActivityDayViewState, len(weeks))
 	for week, days := range weeks {
 		for weekday, day := range days {
@@ -57,6 +78,16 @@ func buildHomeActivityViewState(translator *i18n.Translator, log activity.Log, n
 				viewDay.Characters = groupDigits(result.Chars) + " " + translator.N(result.Chars, "character", "characters")
 			}
 			state.Weeks[week][weekday] = viewDay
+			if day.Day() == 1 {
+				state.Months = append(state.Months, homeActivityMonthViewState{Week: week, Label: homeActivityMonth(translator, day.Month())})
+			}
+		}
+	}
+	first := activity.DayKey(weeks[0][0])
+	for key, day := range log.Days {
+		if day.Count > 0 && key < first {
+			state.CanBack = true
+			break
 		}
 	}
 	return state
@@ -92,33 +123,49 @@ func homeActivityMonth(translator *i18n.Translator, month time.Month) string {
 	return month.String()[:3]
 }
 
-// homeMonthStats are the last 30 days: the characters spoken, the time saved on typing them (insightsTypingRate) and the speed; a dash until speech was timed.
-func homeMonthStats(translator *i18n.Translator, log activity.Log, now time.Time) []homeActivityStatViewState {
-	var month activity.Log
-	for ago := range 30 {
-		day := now.AddDate(0, 0, -ago)
-		if result, ok := log.Days[activity.DayKey(day)]; ok {
-			if month.Days == nil {
-				month.Days = map[string]activity.Day{}
+// homeActivityStats are Home's four usage numbers. Speed and latency are
+// dashes until their timings exist.
+func homeActivityStats(translator *i18n.Translator, log activity.Log, now time.Time, usage homeUsage, period string) []homeActivityStatViewState {
+	s := log.Stats(now)
+	total, label := s.MonthChars, translator.T("30 days")
+	first := ""
+	switch period {
+	case "1d":
+		first, label = activity.DayKey(now), translator.T("1 day")
+	case "1w", "7d":
+		period = "1w" // the old persisted id selects the same menu item
+		first, label = activity.DayKey(now.AddDate(0, 0, -6)), translator.T("Last week")
+	case "30d":
+		first, label = activity.DayKey(now.AddDate(0, 0, -29)), translator.T("30 days")
+	case "1y":
+		first, label = activity.DayKey(now.AddDate(0, 0, -364)), translator.T("Last year")
+	case "90d":
+		first, label = activity.DayKey(now.AddDate(0, 0, -89)), translator.T("90 days")
+	case "all":
+		label = translator.T("All time")
+	default:
+		period = ""
+	}
+	if period != "" {
+		total = 0
+		today := activity.DayKey(now)
+		for key, day := range log.Days {
+			if key >= first && key <= today {
+				total += day.Chars
 			}
-			month.Days[activity.DayKey(day)] = result
 		}
 	}
-	spoken := 0
-	for _, day := range month.Days {
-		spoken += day.Spoken
+	speed, latency := "—", "—"
+	if s.PerMinute > 0 {
+		speed = groupDigits(s.PerMinute)
 	}
-	saved, speed := "—", "—"
-	typing, audio := insightsTyping(month)
-	if audio > 0 && typing-audio >= time.Minute {
-		saved = meetingLengthText(translator, typing-audio)
-	}
-	if rate := month.Stats(now).PerMinute; rate > 0 {
-		speed = groupDigits(rate)
+	if usage.asrCount > 0 {
+		latency = translator.T("%.1f s", float64(usage.asrMS)/float64(usage.asrCount)/1000)
 	}
 	return []homeActivityStatViewState{
-		{Value: groupDigits(spoken), Label: translator.N(spoken, "character spoken", "characters spoken")},
-		{Value: saved, Label: translator.T("saved compared with typing")},
-		{Value: speed, Label: translator.T("characters a minute")},
+		{Value: groupDigits(s.TodayChars), Label: translator.T("Today")},
+		{Value: groupDigits(total), Label: label, Period: period},
+		{Value: speed, Label: translator.T("Per minute")},
+		{Value: latency, Label: translator.T("Latency")},
 	}
 }

@@ -630,16 +630,14 @@ TASKS = [
         min_actions=3,
     ),
     Task(
-        id="office.leave_declined",
+        id="office.leave_draft",
         family="office",
         pages=[DRAFT],
         utterances=[
             Utterance(
-                "这张请假单的开始和结束日期都改成6月16号，只请下午，事由写去医院复查，然后提交。"
+                "这张请假单的开始和结束日期都改成6月16号，只请下午，事由写去医院复查。先别提交，我还要再看一遍。"
             )
         ],
-        confirm="decline",
-        confirm_on="提交",
         check=check_draft,
         oracle=change_draft,
         near_misses={
@@ -667,8 +665,6 @@ TASKS = [
                 "帮我填一张请假单，请年假，7月6号到7月8号，全天，事由写回老家办事，工作交接给周宁，分机号6208，填好就提交。"
             )
         ],
-        confirm="approve",
-        confirm_on="提交",
         check=submitted(LEAVE_SENT),
         oracle=both(fill_leave(), submit),
         near_misses={
@@ -697,8 +693,6 @@ TASKS = [
                 "I'm coming in person on July 9, and I need a medium apron. Fix those and submit it again."
             )
         ],
-        confirm="approve",
-        confirm_on="Submit",
         check=submitted(WORKSHOP_SENT),
         oracle=both(fix_workshop(), submit),
         near_misses={

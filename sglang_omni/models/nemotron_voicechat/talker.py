@@ -3,12 +3,14 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import torch
+from sglang.srt.layers.layernorm import Gemma3RMSNorm
 from sglang.srt.models.gemma3_causal import Gemma3ForCausalLM
 from sglang.srt.runtime_context import get_exec, get_schedule
 from torch import nn
 from transformers import T5GemmaConfig, T5GemmaEncoderModel, T5GemmaModuleConfig
 
 from sglang_omni.models.nemotron_voicechat.mog_head import MoGHead, RMSNorm
+from sglang_omni.platforms import current_platform
 
 
 class SubwordFlagEmbedding(nn.Module):
@@ -232,6 +234,18 @@ class EarTtsTalker(nn.Module):
         return torch.where((codes_LT < codebook_size)[..., None], rows_LTD, 0.0).sum(0)
 
 
+class HeadRMSNorm(Gemma3RMSNorm):
+    """Query and key norm whose [tokens, heads, head_dim] input fits SGLang's rank-2 CPU kernel."""
+
+    def forward_cpu(
+        self, x: torch.Tensor, residual: torch.Tensor | None = None
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        if residual is None:
+            return super().forward_cpu(x.flatten(0, 1)).view_as(x)
+        else:
+            return super().forward_cpu(x, residual)
+
+
 TALKER_ARCH = "NemotronVoiceChatTalker"
 TALKER_PREFIX = "tts_model.tts_model."
 
@@ -245,6 +259,13 @@ class NemotronVoiceChatTalker(nn.Module):
         tts_config = speech["tts_config"]
         codec_config = speech["codec_config"]
         self.llm = Gemma3ForCausalLM(config=config, quant_config=quant_config)
+        if current_platform.is_cpu():
+            for layer in self.llm.model.layers:
+                attention = layer.self_attn
+                attention.q_norm = HeadRMSNorm(attention.head_dim, config.rms_norm_eps)
+                attention.k_norm = HeadRMSNorm(attention.head_dim, config.rms_norm_eps)
+        else:
+            pass
         talker_config = dict(
             hidden_size=tts_config["backbone_config"]["hidden_size"],
             vocab_size=speech["text_vocab_size"],

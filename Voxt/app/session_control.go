@@ -100,7 +100,11 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		req.SpeechWait = n.text
 	}
 	focused := a.askFocused(req.Target)
-	inAsk := focused && req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
+	dictation := req.Kind == store.KindTranscribe && !req.Try && !req.Note && !req.Task
+	translationBesideBox := req.Kind == store.KindTranslate && !req.Try && !req.Note && !req.Task &&
+		a.box.open
+	keepGuest := dictation && a.rewriteBeside() || translationBesideBox
+	inAsk := req.Composer || focused && (dictation || (translationBesideBox && !a.prefs.Features.Translate.ShowCard))
 	if req.Try && (a.sess.State.Live() || a.bgID != "") {
 		return "", nil
 	}
@@ -113,7 +117,10 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 		}
 	}
 	if !req.Try && len(req.Previous) == 0 && req.Replaces == "" {
-		if !inAsk { // Ask's own answer goes on beside a dictation into it
+		// A dictation (as before) or a translation beside an open box keeps
+		// it: it runs in its own bar and gives its result as its settings say.
+		keepBeside := keepGuest
+		if !inAsk && !keepBeside { // Ask's own answer goes on beside a dictation into it
 			wasStreaming := a.bgID != "" && a.bgSlot == a.slot
 			if wasStreaming {
 				if a.box.open {
@@ -139,8 +146,15 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	} else if req.Try && !a.leavesCard(req.Kind, req.Try) {
 		a.setAside(true)
 	}
+	if keepGuest && !inAsk && focused && isSelf(req.Target) && a.box.target.PID != 0 {
+		req.Target = a.box.target // cursor in Ask's field: the app Ask was opened over
+		defer a.giveFrontBack(req.Target.PID)()
+	}
 	a.notice = nil
 	req.Composer = inAsk
+	if req.Box && req.Text == nil {
+		a.boxShare.takeSend() // an earlier recording's
+	}
 	if req.Task {
 		// A delayed synthetic Copy can land in chat as the user changes windows.
 		req.SelectionWithoutCopy = a.protectChat() || meetingApp(req.Target.BundleID)
@@ -152,6 +166,9 @@ func (a *app) startSessionID(req session.StartRequest) (string, *sessionNotice) 
 	}
 	if inAsk {
 		a.boxDictationID = id
+	}
+	if req.Text == nil {
+		a.boxSendQueued = false // a Send that waits for a file does not end what is said now
 	}
 	return id, nil
 }

@@ -15,7 +15,12 @@
       {
         "id": "go/language-models",
         "group": "Settings",
-        "title": "AI services"
+        "title": "LLM"
+      },
+      {
+        "id": "go/settings/tasks",
+        "group": "Settings",
+        "title": "Vocode"
       }
     ]
   }

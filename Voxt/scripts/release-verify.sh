@@ -99,6 +99,8 @@ if ((want_runtimes)); then
     check "the Omni runtime has $s" test -x "$res/omni/bin/$s"
   done
   check "the Omni server starts from the app (its libraries load)" bash -c "'$server' --model-kind none 2>&1 | grep -q -- '--model-kind must be'"
+  check "the pure-CPU runtime is inside" test -x "$res/omni/bin/cpu_asr_server" -a -f "$res/omni/bin/silero_vad_v5.onnx"
+  check "the pure-CPU server starts from the app (its libraries load)" bash -c "'$res/omni/bin/cpu_asr_server' --model-kind qwen3_asr --model-directory /dev/null --cache-limit-mb -2 2>&1 | grep -q -- '--cache-limit-mb must'"
   check "the SGLive gateway starts from the app and ends with its input" "$(dirname "$0")/sglive/check.sh" "$res/sglive"
   # Voxt runs no language model of its own any more: a voxtnew-llm left
   # staged by an older checkout (resources/darwin-arm64/llm) must not ship.

@@ -4,12 +4,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
+
+var addressScheme = regexp.MustCompile(`(?i)https?://`)
 
 // A click may outlive its card. Rebuild the current offer before using it.
 func (a *app) developerTarget(d *developerResult) *taskItem {
@@ -38,7 +41,8 @@ func (a *app) prepareDeveloperFollowUp(id, items string) {
 	if a.tasks.to != id || a.tasksUI.draft != "" || a.tasks.selection.Text != "" {
 		return
 	}
-	a.tasksUI.draft = i18n.T("Continue with these items:") + "\n" + items
+	// The task wrote the items. An address in the user's words would open that site without a question.
+	a.tasksUI.draft = i18n.T("Continue with these items:") + "\n" + addressScheme.ReplaceAllString(items, "")
 	a.tasksUI.focusDraft = true
 	a.syncTaskPanel()
 }

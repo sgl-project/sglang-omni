@@ -30,7 +30,11 @@ func TestDictationGoesIntoAsk(t *testing.T) {
 	if a.sess.Kind != store.KindTranscribe || a.boxDictationID != a.sess.ID || !a.box.open {
 		t.Fatalf("dictation in Ask: %s, box %v", a.sess.Kind, a.box.open)
 	}
-	tap(a, "transcribe/0", self)
+	tt := hudTester(a.boxView, boxWinW, boxWinH)
+	frames(tt)
+	if err := tt.ClickControl("Turn off the microphone"); err != nil {
+		t.Fatal(err)
+	}
 	a.pump("the dictation", func() bool { return a.sess.State.Ended() })
 	if a.box.text != "shorter" || a.answer.text != "one" || len(a.answer.turns) != 1 {
 		t.Fatalf("Ask draft=%q, answer=%q, turns=%d", a.box.text, a.answer.text, len(a.answer.turns))
@@ -172,8 +176,8 @@ func TestRewriteCardFirstAnswerIsAChat(t *testing.T) {
 }
 
 // TestRewriteCardHeardTextKeepsTheFooter: a long instruction heard after
-// Tab switched to Rewrite grows the field; it never covers + and the end
-// key, which still take a click.
+// Tab switched to Rewrite grows the voice preview; it never covers + and
+// the end key, which still take a click.
 func TestRewriteCardHeardTextKeepsTheFooter(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	a.box = rewriteBox{open: true, shown: true, session: "v1"}
@@ -220,14 +224,19 @@ func TestDictationIntoAskKeepsTheAnswerBeingWritten(t *testing.T) {
 }
 
 // Another feature's key with the cursor in Ask goes to the app Ask was
-// opened over: Voxt has nothing to write into once Ask gives its place.
+// opened over (the box itself stays open beside it); the app before gets
+// the result because Voxt's own field takes only Transcribe's dictation.
 func TestAnotherFeatureFromAskGoesToTheAppBefore(t *testing.T) {
 	a, tr, path := rewriteSelecting(t, &fakeChat{texts: []string{"one", "two"}}, chatA, "summarize")
 	selectNow(t, path, "")
 	a.box.ui.editorActive = true
 	before := a.box.target
 	startSaying(a, tr, "translate/0", proto.App{PID: os.Getpid(), BundleID: selfBundleID, Name: "Voxt"}, "hello")
-	if a.box.open || a.sess.Kind != store.KindTranslate || before.PID == 0 || a.sess.Target.PID != before.PID {
-		t.Fatalf("Ask %v, a %s session for %+v, want %+v", a.box.open, a.sess.Kind, a.sess.Target, before)
+	// Chenyang 1798680113.467849: default Translate inserts at the Rewrite
+	// caret. The old target-before assertion applied to the explicit
+	// ShowCard path and is not the default-path expectation.
+	if !a.box.open || a.sess.Kind != store.KindTranslate || a.sess.Target.PID != os.Getpid() {
+		t.Fatalf("Ask open %v (want kept beside), a %s session for %+v, want default caret target %d, previous target %+v",
+			a.box.open, a.sess.Kind, a.sess.Target, os.Getpid(), before)
 	}
 }

@@ -68,8 +68,34 @@ constexpr int kQuantizationGroupSize = 64;
 constexpr int kQuantizationBits = 8;
 constexpr int kSilenceFrames = 16;
 
-omni_common::WeightMap
-LoadWeights(const std::filesystem::path &model_directory) {
+// Joins the projections of one input into a single matrix per group, so each
+// group takes one matmul.
+void FuseProjections(omni_common::WeightMap &weights, int layer_count) {
+  const auto fuse = [&](const std::string &module, const std::string &fused,
+                        const std::vector<std::string> &projections) {
+    if (!weights.contains(module + projections.front() + ".weight")) {
+      return;
+    } else {
+    }
+    std::vector<mx::array> parts;
+    for (const std::string &projection : projections) {
+      const auto stored = weights.extract(module + projection + ".weight");
+      parts.push_back(stored.mapped());
+    }
+    weights.insert_or_assign(module + fused + ".weight",
+                             mx::concatenate(parts, 0));
+  };
+  for (int layer = 0; layer < layer_count; ++layer) {
+    const std::string prefix = "lm.layers." + std::to_string(layer);
+    fuse(prefix + ".linear_attn.", "in_proj",
+         {"in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a"});
+    fuse(prefix + ".self_attn.", "qkv", {"q_proj", "k_proj", "v_proj"});
+    fuse(prefix + ".mlp.", "gate_up", {"gate_proj", "up_proj"});
+  }
+}
+
+omni_common::WeightMap LoadWeights(const std::filesystem::path &model_directory,
+                                   int layer_count) {
   omni_common::WeightMap weights =
       omni_common::LoadSafetensors(model_directory);
   PrepareCodecWeights(weights);
@@ -85,6 +111,7 @@ LoadWeights(const std::filesystem::path &model_directory) {
     }
   }
   mx::eval(prepared);
+  FuseProjections(weights, layer_count);
   return weights;
 }
 
@@ -122,7 +149,8 @@ HaruModel::HaruModel(const std::filesystem::path &model_directory,
                      const nlohmann::json &parameters)
     : config_(HaruConfig::FromDict(parameters)),
       checkpoint_(omni_common::QuantizedCheckpoint(
-          LoadWeights(model_directory), parameters, kQuantizationGroupSize,
+          LoadWeights(model_directory, config_.lm.num_layers()), parameters,
+          kQuantizationGroupSize,
           [](const std::string &name) {
             return name.starts_with("lm.") ? kQuantizationBits : 0;
           })),
@@ -137,6 +165,28 @@ HaruModel::HaruModel(const std::filesystem::path &model_directory,
       speech_token_mask_(SpeechTokenMask(config_)) {
   for (const std::string &kind : config_.lm.layer_types) {
     linear_layers_.push_back(kind == kLinear);
+  }
+  for (int layer = 0; layer < layer_count_; ++layer) {
+    const std::string prefix = "lm.layers." + std::to_string(layer);
+    if (linear_layers_[layer]) {
+      compiled_linear_layers_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            return LinearLayer(inputs, prefix);
+          }));
+      compiled_attention_projects_.emplace_back();
+      compiled_attention_finishes_.emplace_back();
+    } else {
+      compiled_linear_layers_.emplace_back();
+      compiled_attention_projects_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            return AttentionProject(inputs[0], prefix);
+          }));
+      compiled_attention_finishes_.push_back(
+          mx::compile([this, prefix](const std::vector<mx::array> &inputs) {
+            return std::vector<mx::array>{
+                AttentionFinish(inputs[0], inputs[1], inputs[2], prefix)};
+          }));
+    }
   }
 }
 
@@ -209,9 +259,10 @@ mx::array HaruModel::Embed(const mx::array &tokens,
   return x;
 }
 
-mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
-                                     const std::string &prefix,
-                                     LayerCache &cache) const {
+std::vector<mx::array>
+HaruModel::GatedDeltaForward(const mx::array &x, const std::string &prefix,
+                             const mx::array &convolution_state,
+                             const mx::array &recurrent_state) const {
   const int batch = x.shape(0);
   const int time = x.shape(1);
   const int key_dim = config_.lm.key_dim();
@@ -221,20 +272,22 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
   const int key_head_dim = config_.lm.linear_key_head_dim;
   const int kernel = config_.lm.linear_conv_kernel_dim;
 
-  const mx::array qkv = checkpoint_.Linear(x, prefix + ".in_proj_qkv");
-  const mx::array z = mx::reshape(checkpoint_.Linear(x, prefix + ".in_proj_z"),
-                                  {batch, time, value_heads, value_head_dim});
-  const mx::array b = checkpoint_.Linear(x, prefix + ".in_proj_b");
-  const mx::array a = checkpoint_.Linear(x, prefix + ".in_proj_a");
+  const int value_dim = config_.lm.value_dim();
+  const mx::array projections = checkpoint_.Linear(x, prefix + ".in_proj");
+  const mx::array qkv = SliceLast(projections, 0, convolution_dim);
+  const mx::array z = mx::reshape(
+      SliceLast(projections, convolution_dim, convolution_dim + value_dim),
+      {batch, time, value_heads, value_head_dim});
+  const mx::array b = SliceLast(projections, convolution_dim + value_dim,
+                                convolution_dim + value_dim + value_heads);
+  const mx::array a =
+      SliceLast(projections, convolution_dim + value_dim + value_heads,
+                convolution_dim + value_dim + 2 * value_heads);
 
-  const mx::array convolution_state =
-      cache.convolution_state.has_value()
-          ? *cache.convolution_state
-          : mx::zeros({batch, kernel - 1, convolution_dim}, x.dtype());
   const mx::array convolution_input =
       mx::concatenate({convolution_state, qkv}, 1);
   const int kept = kernel - 1;
-  cache.convolution_state = mx::contiguous(
+  const mx::array next_convolution_state = mx::contiguous(
       SliceAxis(convolution_input, 1, convolution_input.shape(1) - kept,
                 convolution_input.shape(1)));
   const mx::array convolved = omni_common::Silu(checkpoint_.Conv1d(
@@ -260,33 +313,49 @@ mx::array HaruModel::GatedDeltaLayer(const mx::array &x,
   const mx::array beta = mx::sigmoid(b);
   const mx::array decay = Decay(checkpoint_.Weight(prefix + ".A_log"), a,
                                 checkpoint_.Weight(prefix + ".dt_bias"));
-  const mx::array state =
-      cache.recurrent_state.has_value()
-          ? *cache.recurrent_state
-          : mx::zeros({batch, value_heads, value_head_dim, key_head_dim},
-                      mx::float32);
   const std::vector<mx::array> updated =
-      mx::fast::gated_delta_update(q, k, v, decay, beta, state);
-  cache.recurrent_state = updated[1];
-
+      mx::fast::gated_delta_update(q, k, v, decay, beta, recurrent_state);
   const mx::array normed = mx::fast::rms_norm(
       updated[0], checkpoint_.Weight(prefix + ".norm.weight"),
       config_.lm.rms_norm_eps);
   const mx::array gated = PreciseSwiglu(updated[0], z, normed);
-  return checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
-                            prefix + ".out_proj");
+  return {checkpoint_.Linear(mx::reshape(gated, {batch, time, -1}),
+                             prefix + ".out_proj"),
+          next_convolution_state, updated[1]};
 }
 
-mx::array HaruModel::AttentionLayer(const mx::array &x,
-                                    const std::string &prefix,
-                                    omni_common::KVCache &cache) const {
+std::vector<mx::array>
+HaruModel::LinearLayer(const std::vector<mx::array> &inputs,
+                       const std::string &prefix) const {
+  const mx::array &hidden = inputs[0];
+  const mx::array normed =
+      Fp32Norm(hidden, prefix + ".input_layernorm", config_.lm.rms_norm_eps);
+  std::vector<mx::array> mixed =
+      GatedDeltaForward(normed, prefix + ".linear_attn", inputs[1], inputs[2]);
+  const mx::array residual = mx::add(hidden, mixed[0]);
+  return {mx::add(residual,
+                  MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                               config_.lm.rms_norm_eps),
+                      prefix + ".mlp")),
+          mixed[1], mixed[2]};
+}
+
+std::vector<mx::array>
+HaruModel::AttentionProject(const mx::array &hidden,
+                            const std::string &layer_prefix) const {
+  const std::string prefix = layer_prefix + ".self_attn";
+  const mx::array x = Fp32Norm(hidden, layer_prefix + ".input_layernorm",
+                               config_.lm.rms_norm_eps);
   const int batch = x.shape(0);
   const int time = x.shape(1);
   const int heads = config_.lm.num_attention_heads;
   const int kv_heads = config_.lm.num_key_value_heads;
   const int head_dim = config_.lm.head_dim;
+  const int query_width = heads * head_dim;
+  const int key_value_width = kv_heads * head_dim;
+  const mx::array stacked = checkpoint_.Linear(x, prefix + ".qkv");
   const mx::array projected =
-      mx::reshape(checkpoint_.Linear(x, prefix + ".q_proj"),
+      mx::reshape(SliceLast(stacked, 0, 2 * query_width),
                   {batch, time, heads, 2 * head_dim});
   mx::array queries = SliceLast(projected, 0, head_dim);
   const mx::array gate = mx::reshape(
@@ -295,32 +364,41 @@ mx::array HaruModel::AttentionLayer(const mx::array &x,
       Fp32Norm(queries, prefix + ".q_norm", config_.lm.rms_norm_eps),
       {0, 2, 1, 3});
   mx::array keys = mx::transpose(
-      Fp32Norm(mx::reshape(checkpoint_.Linear(x, prefix + ".k_proj"),
+      Fp32Norm(mx::reshape(SliceLast(stacked, 2 * query_width,
+                                     2 * query_width + key_value_width),
                            {batch, time, kv_heads, head_dim}),
                prefix + ".k_norm", config_.lm.rms_norm_eps),
       {0, 2, 1, 3});
-  const mx::array values =
-      mx::transpose(mx::reshape(checkpoint_.Linear(x, prefix + ".v_proj"),
-                                {batch, time, kv_heads, head_dim}),
-                    {0, 2, 1, 3});
-  queries = mx::fast::rope(queries, rotary_dims_, false, config_.lm.rope_theta,
-                           1.0f, cache.offset());
-  keys = mx::fast::rope(keys, rotary_dims_, false, config_.lm.rope_theta, 1.0f,
-                        cache.offset());
-  const auto [cached_keys, cached_values] = cache.UpdateAndFetch(keys, values);
-  const mx::array attended = mx::fast::scaled_dot_product_attention(
-      queries, cached_keys, cached_values,
-      static_cast<float>(std::pow(static_cast<double>(head_dim), -0.5)),
-      /*window_size=*/-1, time > 1 ? "causal" : "");
+  const mx::array values = mx::transpose(
+      mx::reshape(SliceLast(stacked, 2 * query_width + key_value_width,
+                            2 * query_width + 2 * key_value_width),
+                  {batch, time, kv_heads, head_dim}),
+      {0, 2, 1, 3});
+  return {queries, keys, values, gate};
+}
+
+mx::array HaruModel::AttentionFinish(const mx::array &x,
+                                     const mx::array &attended,
+                                     const mx::array &gate,
+                                     const std::string &prefix) const {
+  const int batch = x.shape(0);
+  const int time = x.shape(1);
   const mx::array output =
       mx::reshape(mx::transpose(attended, {0, 2, 1, 3}), {batch, time, -1});
-  return checkpoint_.Linear(mx::multiply(output, mx::sigmoid(gate)),
-                            prefix + ".o_proj");
+  const mx::array residual =
+      mx::add(x, checkpoint_.Linear(mx::multiply(output, mx::sigmoid(gate)),
+                                    prefix + ".self_attn.o_proj"));
+  return mx::add(residual,
+                 MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
+                              config_.lm.rms_norm_eps),
+                     prefix + ".mlp"));
 }
 
 mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
-  const mx::array gate = checkpoint_.Linear(x, prefix + ".gate_proj");
-  const mx::array up = checkpoint_.Linear(x, prefix + ".up_proj");
+  const int intermediate = config_.lm.intermediate_size;
+  const mx::array gate_up = checkpoint_.Linear(x, prefix + ".gate_up");
+  const mx::array gate = SliceLast(gate_up, 0, intermediate);
+  const mx::array up = SliceLast(gate_up, intermediate, 2 * intermediate);
   return checkpoint_.Linear(mx::multiply(omni_common::Silu(gate), up),
                             prefix + ".down_proj");
 }
@@ -328,20 +406,43 @@ mx::array HaruModel::MLP(const mx::array &x, const std::string &prefix) const {
 mx::array HaruModel::Backbone(const mx::array &embeddings,
                               std::vector<LayerCache> &caches) const {
   mx::array hidden = embeddings;
+  // Only the one-position shape repeats, so a prompt runs uncompiled.
+  const bool is_compiled = embeddings.shape(1) == 1;
+  const float attention_scale = static_cast<float>(
+      std::pow(static_cast<double>(config_.lm.head_dim), -0.5));
   for (int layer = 0; layer < layer_count_; ++layer) {
     const std::string prefix = "lm.layers." + std::to_string(layer);
-    const mx::array normed =
-        Fp32Norm(hidden, prefix + ".input_layernorm", config_.lm.rms_norm_eps);
-    const mx::array mixed =
-        linear_layers_[layer]
-            ? GatedDeltaLayer(normed, prefix + ".linear_attn", caches[layer])
-            : AttentionLayer(normed, prefix + ".self_attn",
-                             caches[layer].attention);
-    const mx::array residual = mx::add(hidden, mixed);
-    hidden = mx::add(
-        residual, MLP(Fp32Norm(residual, prefix + ".post_attention_layernorm",
-                               config_.lm.rms_norm_eps),
-                      prefix + ".mlp"));
+    LayerCache &cache = caches[layer];
+    if (linear_layers_[layer]) {
+      const std::vector<mx::array> inputs = {hidden, *cache.convolution_state,
+                                             *cache.recurrent_state};
+      const std::vector<mx::array> outputs =
+          is_compiled ? compiled_linear_layers_[layer](inputs)
+                      : LinearLayer(inputs, prefix);
+      hidden = outputs[0];
+      cache.convolution_state = outputs[1];
+      cache.recurrent_state = outputs[2];
+    } else {
+      const std::vector<mx::array> projected =
+          is_compiled ? compiled_attention_projects_[layer]({hidden})
+                      : AttentionProject(hidden, prefix);
+      const int offset = cache.attention.offset();
+      const mx::array queries =
+          mx::fast::rope(projected[0], rotary_dims_, false,
+                         config_.lm.rope_theta, 1.0f, offset);
+      const mx::array keys =
+          mx::fast::rope(projected[1], rotary_dims_, false,
+                         config_.lm.rope_theta, 1.0f, offset);
+      const auto [cached_keys, cached_values] =
+          cache.attention.UpdateAndFetch(keys, projected[2]);
+      const mx::array attended = mx::fast::scaled_dot_product_attention(
+          queries, cached_keys, cached_values, attention_scale,
+          /*window_size=*/-1, is_compiled ? "" : "causal");
+      hidden = is_compiled
+                   ? compiled_attention_finishes_[layer](
+                         {hidden, attended, projected[3]})[0]
+                   : AttentionFinish(hidden, attended, projected[3], prefix);
+    }
   }
   return Fp32Norm(hidden, "lm.norm", config_.lm.rms_norm_eps);
 }

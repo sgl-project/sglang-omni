@@ -24,6 +24,7 @@ type providerDialogLocalUI struct {
 	key, endpoint      string
 	model, customModel string // model: the select's label
 	recognitionPrompt  string
+	stream             *bool  // the speech card's route choice
 	err, errMore       string // a save or check error
 	removeKey          bool
 	showKey            bool // the typed key in clear
@@ -60,13 +61,15 @@ func (a *app) openProviderDialog(kind local.Kind, id string) {
 	sv := lookupService(kind, id)
 	p, exists := a.setupOf(kind, id)
 	d := providerDialog{kind: kind, id: id, exists: exists, was: settings.Provider{}}
-	d.providerDialogLocalUI = providerDialogLocalUI{open: true, endpoint: p.Endpoint, appID: p.AppID, recognitionPrompt: p.RecognitionPrompt, gen: genFormOf(p.Generation)}
+	d.providerDialogLocalUI = providerDialogLocalUI{open: true, endpoint: p.Endpoint, appID: p.AppID, recognitionPrompt: p.RecognitionPrompt, stream: p.Stream, gen: genFormOf(p.Generation)}
 	d.gen.api = apiFormatTitle(p.APIFormat)
 	d.model = setupModel(kind, p)
 	if d.model == "" || !slices.Contains(sv.models, d.model) {
 		d.model, d.customModel = otherModel(), d.model
 	}
-	d.gen.fit(providers.Capabilities(id, d.setup().Model))
+	if kind == local.LLM {
+		d.gen.fit(providers.Capabilities(id, setupModel(kind, d.setup())))
+	}
 	d.was = d.setup()
 	a.provDlg = d
 	if acct := providers.Account(kind, id); !a.keyRead(acct) {
@@ -167,6 +170,7 @@ func (d *providerDialog) setup() settings.Provider {
 		p.APIFormat = valueOf(d.gen.api, apiFormats, apiFormatTitle)
 	case local.ASR:
 		p.RecognitionPrompt = strings.TrimSpace(d.recognitionPrompt)
+		p.Stream = d.stream
 	}
 	return p
 }
@@ -261,7 +265,7 @@ func (a *app) saveProviderDialog() {
 		a.post(func() {
 			a.provDlg.saving = false
 			if err != nil {
-				a.provDlg.err, a.provDlg.errMore = i18n.T("Could not save the key in the Keychain."), err.Error()
+				a.provDlg.err, a.provDlg.errMore = i18n.Platform("Could not save the key in the Keychain.", "Could not save the key in the Credential Manager."), err.Error()
 				return
 			}
 			switch {
@@ -318,7 +322,7 @@ func (a *app) removeProvider() {
 		a.post(func() {
 			a.provDlg.saving = false
 			if err != nil {
-				a.provDlg.err, a.provDlg.errMore = i18n.T("Could not remove the key from the Keychain."), err.Error()
+				a.provDlg.err, a.provDlg.errMore = i18n.Platform("Could not remove the key from the Keychain.", "Could not remove the key from the Credential Manager."), err.Error()
 				return
 			}
 			a.keyMasks[acct] = ""

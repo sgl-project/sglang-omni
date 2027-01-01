@@ -5,6 +5,7 @@
 // with identical results.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,10 @@
 namespace haru {
 
 namespace mx = mlx::core;
+
+// A function of arrays compiled by mx::compile.
+using CompiledGraph =
+    std::function<std::vector<mx::array>(const std::vector<mx::array> &)>;
 
 // Rewrites the stored codec weights as the codec multiplies by them: dense
 // convolutions as [kernel * in, out], and depthwise ones as [channels, kernel,
@@ -58,6 +63,10 @@ private:
   State InitState(const std::vector<Layer> &layers) const;
   mx::array Run(const std::vector<Layer> &layers, mx::array x,
                 State &state) const;
+  // Run on {x, state...}, returning {output, next state...}.
+  CompiledGraph Compile(const std::vector<Layer> &layers) const;
+  static mx::array RunCompiled(const CompiledGraph &graph, const mx::array &x,
+                               State &state);
   // One causal dense convolution as a matmul over its input windows.
   LayerOutput Convolve(const mx::array &x, const mx::array &state,
                        const Layer &layer) const;
@@ -72,6 +81,8 @@ private:
   CodecConfig config_;
   std::vector<Layer> encoder_layers_;
   std::vector<Layer> decoder_layers_;
+  CompiledGraph encode_frame_;
+  CompiledGraph decode_frame_;
 };
 
 } // namespace haru

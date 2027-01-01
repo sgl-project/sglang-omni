@@ -27,9 +27,15 @@ func (p Preset) Shape(model string) (maxTokensField string, patch map[string]any
 		}
 		patch = joinPatch(base, patch)
 		claudeThinkingOff(patch, model)
+		if p.ID == "gemini" {
+			geminiDefaultEffort(patch, model)
+		}
 	}
 	if _, set := patch["temperature"]; p.ID == "openai" && !set && !strings.HasPrefix(model, "gpt-4") {
 		patch["temperature"] = nil // the models that reason take only their default
+	}
+	if p.ID == "gemini" {
+		geminiClearThinkingConflict(patch, extra)
 	}
 	maxTokensField = p.MaxTokensField
 	if maxTokensField == "" {

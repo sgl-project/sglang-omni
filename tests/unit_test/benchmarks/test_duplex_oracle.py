@@ -91,6 +91,45 @@ def test_native_unit_receipt_identity(unit_id: str, violation: str) -> None:
     assert violation in result["violations"]
 
 
+def test_unit_decision_is_a_valid_observation() -> None:
+    trace = trace_fixture()
+    trace.insert(
+        3,
+        {
+            "direction": "receive",
+            "time_s": 100.09,
+            "event": {
+                "type": "sglang.unit.decision",
+                "event_id": "decision0",
+                "speak_probability": 0.25,
+            },
+        },
+    )
+    result = evaluate_trace(trace)
+    assert result["status"] == "pass"
+    assert result["violations"] == []
+
+
+@pytest.mark.parametrize("probability", [1.5, -0.1, "0.25", True, None])
+def test_unit_decision_requires_a_probability(probability: JsonValue) -> None:
+    trace = trace_fixture()
+    trace.insert(
+        3,
+        {
+            "direction": "receive",
+            "time_s": 100.09,
+            "event": {
+                "type": "sglang.unit.decision",
+                "event_id": "decision0",
+                "speak_probability": probability,
+            },
+        },
+    )
+    result = evaluate_trace(trace)
+    assert result["status"] == "fail"
+    assert "invalid speak probability" in result["violations"]
+
+
 @pytest.mark.parametrize(
     "event_type",
     [

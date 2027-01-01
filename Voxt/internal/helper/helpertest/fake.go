@@ -100,13 +100,13 @@ package helpertest
 //	no-screen        no Screen Recording until permissions.request asks for it:
 //	                 screen.window fails with permission_denied (else it answers
 //	                 Shot(pid) for any pid but 0); screen.look too (screen.go)
+//	deny-screen      the same, and permissions.request does not change it
 //	screen-act=R     screen.act comes to R (default done): user_input (the user's input
 //	                 comes first, with screen.userInput) or hang (until job.cancel)
 //	screen-page=URL  a click on any control of the look presses the button Start of
 //	                 the page URL too
 //	screen-icon=1    that button has no name
 //	clipboard-image  clipboard.image answers ClipImage (else no picture)
-//	clipboard-too-large  clipboard.image rejects the source as too large
 //	clipboard-error  clipboard.image fails
 //
 // A capture.start whose first device is "crash" exits 3 after its first
@@ -267,7 +267,7 @@ func Run(optString string) {
 	if v, ok := opts["speech-perm"]; ok {
 		f.speechPerm = v
 	}
-	if f.has("no-screen") {
+	if f.has("no-screen") || f.has("deny-screen") {
 		f.screen = false
 	}
 	if v, ok := opts["system-audio"]; ok {
@@ -520,7 +520,6 @@ func (f *fake) serve(m proto.Message) {
 		if f.has("clipboard-image") {
 			r.JPEG = ClipImage
 		}
-		r.TooLarge = f.has("clipboard-too-large")
 		f.result(m.ID, r)
 	case proto.MethodAppIcons:
 		var p proto.AppIconsParams

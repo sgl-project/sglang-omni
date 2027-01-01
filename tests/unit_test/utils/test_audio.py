@@ -10,11 +10,13 @@ import wave
 from pathlib import Path
 from types import ModuleType
 
+import av
 import numpy as np
 import pybase64
 import pytest
 import soundfile as sf
 
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.utils import audio
 from sglang_omni.utils.audio import AudioDecodeError, load_audio
 from sglang_omni.utils.g711 import ALAW, MULAW, wrap_g711_as_wav
@@ -150,6 +152,33 @@ def test_load_audio_classifies_corrupt_local_path(monkeypatch, tmp_path) -> None
 
     with pytest.raises(AudioDecodeError, match="Could not decode Test"):
         load_audio(str(corrupt_path), source_name="Test")
+
+
+def test_audio_cut_before_its_codec_description_is_invalid_media(monkeypatch) -> None:
+    """An audio track without a codec context must be a bad request, not a crash in PyAV."""
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("aac", rate=16000)
+        frame = av.AudioFrame.from_ndarray(
+            np.zeros((1, 1024), dtype=np.float32), format="fltp", layout="mono"
+        )
+        frame.sample_rate = 16000
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    media = buffer.getvalue()
+    cut_media = media[: media.index(b"soun") + 13]
+    with av.open(io.BytesIO(cut_media)) as container:
+        assert container.streams.audio[0].codec_context is None
+
+    def raise_decode_error(source):
+        raise RuntimeError("invalid audio data")
+
+    monkeypatch.setattr(audio, "check_torchcodec_ready", lambda: True)
+    monkeypatch.setattr(audio.torchaudio, "load", raise_decode_error)
+
+    with pytest.raises(AudioDecodeError) as caught:
+        load_audio(cut_media)
+    assert is_bad_request_error(caught.value)
 
 
 def test_load_audio_can_preserve_channels() -> None:

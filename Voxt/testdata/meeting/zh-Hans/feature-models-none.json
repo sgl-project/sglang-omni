@@ -9,7 +9,33 @@
     "shortcuts": {
       "prefix": "tr",
       "no_tap_notice": "没有辅助功能权限时，只能用 ⌃⌥空格 这类组合键。fn、单个修饰键、双击和长按都需要这个权限。",
-      "hotkeys_installed": true
+      "hotkeys_installed": true,
+      "rows": [
+        {
+          "feature": "transcribe",
+          "index": 0,
+          "while_recording": false,
+          "title": "快捷键",
+          "icon": "transcribe",
+          "key_text": "右 ⌥",
+          "trigger_text": "点按",
+          "trigger": 0,
+          "triggers": true,
+          "key": {
+            "id": "transcribe/0",
+            "label": "快捷键",
+            "text": "右 ⌥"
+          },
+          "second": {
+            "id": "transcribe/0/second",
+            "label": "快捷键 1: 转录",
+            "text": "右 ⌥"
+          },
+          "has_shortcut": true,
+          "needs_accessibility": true,
+          "problems": null
+        }
+      ]
     },
     "models": {
       "prefix": "tr",
@@ -27,14 +53,14 @@
         {
           "key": "tr-no-llm",
           "text": "按听到的内容输入",
-          "note": "连接 AI 服务后，可以去掉语气词和说错重来的部分",
+          "note": "连接 LLM 服务后，可以去掉语气词和说错重来的部分",
           "warning": false,
           "action": "language",
           "action_label": "设置…"
         }
       ],
       "asr_label": "转录使用的语音识别模型",
-      "llm_label": "转录用的 AI 服务",
+      "llm_label": "转录用的 LLM 服务",
       "asr": {
         "value": "自动",
         "options": [

@@ -48,8 +48,17 @@ def convert(source: Path, destination: Path) -> None:
         ("encoder.layer_norm.", "encoder.ln_post."),
         ("decoder.layer_norm.", "decoder.ln."),
     )
+    default_checkpoint = source / "model.safetensors"
+    index_path = source / "model.safetensors.index.json"
+    if default_checkpoint.is_file():
+        checkpoints = [default_checkpoint]
+    elif index_path.is_file():
+        weight_map = json.loads(index_path.read_text())["weight_map"]
+        checkpoints = [source / shard for shard in sorted(set(weight_map.values()))]
+    else:
+        checkpoints = sorted(source.glob("*.safetensors"))
     weights: dict[str, mx.array] = {}
-    for checkpoint in sorted(source.glob("*.safetensors")):
+    for checkpoint in checkpoints:
         for name, weight in mx.load(str(checkpoint)).items():
             if name == "proj_out.weight":
                 continue

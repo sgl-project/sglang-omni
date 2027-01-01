@@ -16,9 +16,9 @@ import (
 )
 
 type taskAskViewState struct {
-	Mail      *taskMailDraft `json:"-"`
-	MailLogin bool           `json:"-"`
-	ID        string         `json:"id"`
+	Mail   *taskMailDraft `json:"-"`
+	SignIn bool           `json:"-"`
+	ID     string         `json:"id"`
 	// Questions are what it asks, Answered how many have an answer.
 	Questions []taskQuestionViewState `json:"questions"`
 	Answered  int                     `json:"answered"`
@@ -38,8 +38,7 @@ type taskAskViewState struct {
 	ToolDetails bool               `json:"toolDetails,omitempty"`
 	Checking    bool               `json:"checking,omitempty"`
 	ShowCommand bool               `json:"showCommand,omitempty"`
-	OpenPage    bool               `json:"-"`
-	ReadOrigin  string             `json:"-"`
+	OfferMore   string             `json:"-"` // the button that allows more than this step, "" for none
 	ForFolder   bool               `json:"-"`
 	Reusable    bool               `json:"reusable,omitempty"`
 }
@@ -133,20 +132,38 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 	}
 	switch {
 	case step.Tool == "voxt_browser":
+		if ask.Op == "read" { // of the page that an open loaded
+			args.Action = "read"
+		}
+		if ask.Control != "" { // the page's own words: the task can leave them out or write them in another way
+			args.Label = ask.Control
+		}
 		view.describeBrowser(translator, step, args)
 		view.describeMailBrowser(translator, ask)
-		if ask.BrowserPage != "" && len(in.Snapshot.Asks) <= 1 {
-			view.OpenPage = true
-			view.Confirm = translator.T("Open only")
-			view.Impact = translator.T("Open and read lets the task model read text and controls on this exact page for this turn.")
+		if ask.Op == "open" { // the read that follows has no card of its own
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + translator.T("Your task model gets the page’s text and controls."))
 		}
-		if ask.BrowserOrigin != "" && len(in.Snapshot.Asks) <= 1 {
-			view.ReadOrigin = ask.BrowserOrigin
-			view.Impact = translator.T("If you allow reads for this turn, the task model can read text and controls on other pages at %s.", ask.BrowserOrigin)
+		if ask.Verdict.Offer {
+			if ask.Facts.Clear {
+				view.Warning = ""
+			}
+			view.OfferMore = translator.T("Allow this site for this task")
+			impact := siteImpact(translator, ask.Origin)
+			if ask.Verdict.Page {
+				view.OfferMore, impact = translator.T("Allow typing on this page for this task"), ""
+			}
+			if ask.Facts.Page.Key != "" {
+				impact = translator.T("This page can save text as it is typed. If you allow more than this step, the task can type here again without asking. Sending, submitting and deleting still ask.") + "\n" + impact
+			}
+			view.Impact = strings.TrimSpace(view.Impact + "\n" + impact)
 			view.Confirm = translator.T("Allow once")
 		}
 	case step.Tool == "voxt_computer":
 		view.describeComputer(translator, ask, args)
+		if ask.Verdict.Offer {
+			view.OfferMore = translator.T("Allow reads for this turn")
+			view.Impact = translator.T("If you allow reads for this turn, the task model can see text and controls in Apple Mail, including other messages you open.")
+		}
 	case file && args.FilePath != "":
 		// The file by its name in the title, its folder in the line under it.
 		path := args.FilePath
@@ -197,12 +214,16 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 		view.Reusable = true
 		view.ForFolder = filepath.Dir(in.PathChecks[ask.ID].file.Path) != in.Home
 		if view.ForFolder {
-			view.Impact += " " + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
+			view.Impact += "\n" + translator.T("Folder access allows this operation on other text documents in this folder for this turn, including overwrites. Subfolders are excluded.")
 		}
 	case in.PathChecks[ask.ID].runs:
 		view.Warning = translator.T("This file may run automatically or control other programs. Changes could affect your account.")
 	}
 	return view
+}
+
+func siteImpact(translator *i18n.Translator, site string) string {
+	return translator.T("If you allow this site for this task, it can open pages at %s, read them, type and click there. Sending, submitting, buying, deleting, other changes and signing in still ask.", site)
 }
 
 // taskRunsPlaces are where a file is run or trusted without the user
@@ -211,6 +232,7 @@ func buildTaskAsk(translator *i18n.Translator, ask harness.Ask, in taskStateInpu
 // commands on the PATH. Compared without case, as APFS names are.
 var taskRunsPlaces = []string{
 	"library/launchagents/", ".ssh/", ".config/autostart/", ".config/fish/", ".config/git/", "bin/", ".local/bin/",
+	".cargo/bin/", "go/bin/", ".nvm/versions/node/", ".pyenv/versions/",
 	".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile",
 	".gitconfig",
 }
@@ -348,9 +370,24 @@ func (a *app) checkTaskPaths(item *taskItem) {
 // A folded panel waits for the path check. An automatic reply should
 // never pull the user back into the task.
 func (item *taskItem) needsTaskReply(id string) bool {
-	if id != "" && item.permissions.browserAnswered == id {
-		return false
-	}
 	check := item.pathChecks[id]
 	return check == nil || check.ready && !check.answered
+}
+
+// Do not redirect attention or voice input during a file check or while
+// waiting for the SDK to reflect a decision. The real request stays intact.
+func (item *taskItem) visibleSnapshot() harness.Snapshot {
+	s := item.snap
+	if s.State != harness.Asking || len(s.Asks) != 1 {
+		return s
+	}
+	id := s.Asks[0].ID
+	if !item.needsTaskReply(id) {
+		s.State = harness.Working
+		// An open card can still show the file check in progress.
+		if check := item.pathChecks[id]; check == nil || check.ready {
+			s.Asks = nil
+		}
+	}
+	return s
 }

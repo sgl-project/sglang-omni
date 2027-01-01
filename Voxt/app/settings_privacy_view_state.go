@@ -6,10 +6,7 @@ import (
 )
 
 type settingsPrivacyViewState struct {
-	SendWindow                 bool `json:"send_window"`
-	SendClipboard              bool `json:"send_clipboard"`
-	SendClipboardWithSelection bool `json:"send_clipboard_with_selection"`
-	KeepHistory                bool `json:"keep_history"`
+	KeepHistory bool `json:"keep_history"`
 	// SessionsOn: Experimental's Sessions switch is on, which Keep a history
 	// then says it covers.
 	SessionsOn       bool                     `json:"sessions_on,omitempty"`
@@ -42,9 +39,7 @@ func buildSettingsPrivacyViewState(translator *i18n.Translator, input settingsPr
 	}
 	return settingsPrivacyViewState{
 		KeepFor: keepFor, KeepForOptions: options,
-		SendWindow: input.Privacy.SendWindow, SendClipboard: input.Privacy.SendClipboardImage,
-		SendClipboardWithSelection: input.Privacy.SendClipboardImageWithSelection,
-		KeepHistory:                input.Privacy.KeepHistory, KeepAudio: input.Privacy.KeepAudio, KeepAudioEnabled: input.Privacy.KeepHistory,
+		KeepHistory: input.Privacy.KeepHistory, KeepAudio: input.Privacy.KeepAudio, KeepAudioEnabled: input.Privacy.KeepHistory,
 		SessionsOn: input.SessionsOn,
 		LogText:    input.Privacy.LogText, ClearHistoryAsk: input.ClearHistoryAsk, HistoryAccess: input.HistoryAccess,
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 
@@ -12,10 +13,12 @@ import (
 )
 
 type voicePass struct {
-	model      *VoiceModel
-	labels     map[int]string
-	liveLabels map[int]string
-	head       int // the system lines a merged meeting kept from its stream, speakers and all
+	independent bool
+	matchFailed bool
+	model       *VoiceModel
+	labels      map[int]string
+	liveLabels  map[int]string
+	head        int // the system lines a merged meeting kept from its stream, speakers and all
 }
 
 func trackRows(src Source, segs []Segment) []store.MeetingSegment {
@@ -30,28 +33,102 @@ func trackRows(src Source, segs []Segment) []store.MeetingSegment {
 // Commit both tracks against the same snapshot, including on encoder failure.
 func (v voicePass) save(ctx context.Context, cfg Config, mt store.Meeting, previous []store.MeetingSegment, done map[Source][]Segment) error {
 	tracks := make(map[store.SegmentSource]store.MatchedTrack)
+	fallback := false
 	for src, segs := range done {
 		var track store.MatchedTrack
+		if src == SourceSystem {
+			segs = slices.Clone(segs)
+		}
 		if src == SourceSystem && v.liveLabels != nil {
 			track.LiveLabels = v.liveLabels
-		} else if src == SourceSystem && len(v.labels) != 0 && v.model.consent.Err() == nil {
+		} else if src == SourceSystem && len(v.labels) != 0 && v.model != nil && v.model.consent.Err() == nil {
 			for i, id := range v.labels {
 				segs[i].Speaker = id
 			}
+			// Number the final track, including unmatched short turns, in transcript order.
+			numbers := map[string]string{}
+			for i, row := range segs {
+				if !IsNumberedSpeaker(row.Speaker) {
+					continue
+				}
+				if numbers[row.Speaker] == "" {
+					numbers[row.Speaker] = "s" + strconv.Itoa(len(numbers)+1)
+				}
+				segs[i].Speaker = numbers[row.Speaker]
+			}
 		} else if src == SourceSystem {
+			if v.independent {
+				fallback = clearIsolatedSpeakers(segs)
+			}
 			keepLiveSpeakers(segs[min(v.head, len(segs)):], src, previous, speakerNames(mt.Speakers))
 		}
 		track.Rows = trackRows(src, segs)
 		tracks[toSegmentSource(src)] = track
 	}
+	parent := ctx
+	if len(v.labels) > 0 && v.liveLabels == nil && v.model != nil {
+		// The picker can be replaced while a long transcript is assembled.
+		// A stale proposal must never modify the decoder's original rows.
+		if cfg.VoiceModel == nil || cfg.VoiceModel() != v.model || v.model.consent.Err() != nil {
+			v.labels = nil
+			return v.save(ctx, cfg, mt, previous, done)
+		}
+		saveCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(v.model.consent, cancel)
+		defer stop()
+		if v.model.consent.Err() != nil {
+			v.labels = nil
+			return v.save(ctx, cfg, mt, previous, done)
+		}
+		ctx = saveCtx
+	}
 	saved, err := cfg.Store.SaveMatchedTracks(ctx, mt, previous, tracks)
 	if err != nil {
+		// Only a consent cancellation can retry. Keep the same snapshot so a
+		// concurrent user edit still rejects the write.
+		if len(v.labels) > 0 && v.model != nil && v.model.consent.Err() != nil && parent.Err() == nil && errors.Is(err, context.Canceled) {
+			v.labels = nil
+			return v.save(parent, cfg, mt, previous, done)
+		}
 		return err
 	}
 	if !saved {
 		return ErrFinalizeRetry
 	}
+	if cfg.Warn != nil {
+		switch {
+		case fallback:
+			cfg.Warn("Voice matching unavailable. Left unconfirmed speakers in later independent segments blank.")
+		case v.matchFailed:
+			// An overlap can already anchor every turn, even if the encoder failed.
+			cfg.Warn("Voice matching failed. Kept the original speaker labels.")
+		}
+	}
 	return nil
+}
+
+// Later windows reuse a first-window ID only when the overlap anchored it.
+// Never present an isolated decoder ID as a new person on matching failure.
+func clearIsolatedSpeakers(rows []Segment) bool {
+	first := -1
+	known := map[string]bool{}
+	cleared := false
+	for i, r := range rows {
+		if r.Speaker == "" {
+			continue
+		}
+		if first < 0 {
+			first = r.mtdChunk
+		}
+		if r.mtdChunk == first {
+			known[r.Speaker] = true
+		} else if !known[r.Speaker] {
+			rows[i].Speaker = ""
+			cleared = true
+		}
+	}
+	return cleared
 }
 
 type voiceVector [192]float32
@@ -72,106 +149,53 @@ func (v *voiceVector) normalize() bool {
 }
 
 type voiceGroup struct {
+	batch int
 	chunk int
 	id    string
 	rows  []int
 	pcm   []byte
 }
 
-// Pool a local speaker's turns in transcript order. Cap each inference:
-// CAM++'s intermediate tensors grow with the length of the utterance.
-func voiceGroups(rows []Segment, pcm []byte) []voiceGroup {
-	const limit = 12 * asr.BytesPerSecond
-	var groups []voiceGroup
-	local := map[string]int{}
-	for i, row := range rows {
-		if row.Source != SourceSystem || speakerNumber(row.Speaker) == 0 {
-			continue
-		}
-		if len(groups) > 0 && groups[len(groups)-1].chunk != row.mtdChunk {
-			clear(local)
-		}
-		pos, found := local[row.Speaker]
-		if !found {
-			if len(local) == 8 || len(groups) == 512 {
-				return nil
-			}
-			pos = len(groups)
-			local[row.Speaker] = pos
-			groups = append(groups, voiceGroup{chunk: row.mtdChunk, id: row.Speaker})
-		}
-		g := &groups[pos]
-		g.rows = append(g.rows, i)
-		const bytesPerMS = asr.BytesPerSecond / 1000
-		start, end := row.Start.Milliseconds()*bytesPerMS, row.End.Milliseconds()*bytesPerMS
-		if start < 0 || start >= int64(len(pcm)) || end <= start || len(g.pcm) == limit {
-			continue
-		}
-		end = min(end, int64(len(pcm)), start+int64(limit-len(g.pcm)))
-		g.pcm = append(g.pcm, pcm[start:end]...)
-	}
-	return groups
-}
-
-// The mask records which of a request's (at most eight) voices have been
-// matched. Walking masks backwards lets each existing voice win at most once.
-// Maximize total evidence above the threshold, not the first plausible pair.
-func assignVoices(local, sums []voiceVector) [8]int {
-	const threshold = 0.60
-	type assignment struct {
-		score float64
-		ids   [8]int // one-based; zero starts a new speaker
-	}
-	states := make([]assignment, 1<<len(local))
-	var best assignment
-	for j, center := range sums {
-		if !center.normalize() {
-			continue
-		}
-		var gain [8]float64
-		for i, v := range local {
-			for k, x := range v {
-				gain[i] += float64(x) * float64(center[k])
-			}
-			gain[i] -= threshold
-		}
-		for mask := len(states) - 1; mask >= 0; mask-- {
-			if mask != 0 && states[mask].score == 0 {
-				continue
-			}
-			for i := range local {
-				if mask&(1<<i) != 0 || gain[i] <= 0 {
-					continue
-				}
-				next := states[mask]
-				next.score += gain[i]
-				next.ids[i] = j + 1
-				target := mask | (1 << i)
-				if next.score > states[target].score {
-					states[target] = next
-					if next.score > best.score {
-						best = next
-					}
-				}
-			}
-		}
-	}
-	return best.ids
-}
-
 // Return a complete proposal, never partially rewrite the MOSS fallback.
 func (m *VoiceModel) match(ctx context.Context, rows []Segment, pcm []byte) (map[int]string, error) {
+	return m.matchLimited(ctx, rows, pcm, voiceLimit, false)
+}
+
+// A local number can recur in every independently decoded window. Bound
+// the optional encoder work even on a busy machine. Expiry only discards
+// the proposal, leaving the transcript and overlap anchors available.
+func (m *VoiceModel) matchIndependent(ctx context.Context, rows []Segment, pcm []byte) (map[int]string, error) {
+	length := time.Duration(len(pcm)/asr.BytesPerSecond) * time.Second
+	limited, cancel := context.WithTimeout(ctx, min(90*time.Second, max(30*time.Second, length/6)))
+	defer cancel()
+	labels, err := m.matchLimited(limited, rows, pcm, voiceLimit, true)
+	if limited.Err() != nil {
+		return nil, limited.Err()
+	}
+	return labels, err
+}
+
+func (m *VoiceModel) matchLimited(ctx context.Context, rows []Segment, pcm []byte, limit int, independent bool) (map[int]string, error) {
 	if m == nil || m.consent.Err() != nil || ctx.Err() != nil || len(pcm)%2 != 0 {
 		return nil, nil
 	}
-	groups := voiceGroups(rows, pcm)
+	// No cross-window evidence means no possible proposal. Avoid
+	// sorting or materializing samples on short meetings.
+	if len(rows) < 2 || !slices.ContainsFunc(rows[1:], func(r Segment) bool { return r.mtdChunk != rows[0].mtdChunk }) {
+		return nil, nil
+	}
+	fragmented := fragmentedVoices(rows)
+	groups, probes, err := voiceGroups(rows, pcm, fragmented)
+	if err != nil {
+		return nil, err
+	}
 	reserved := map[string]bool{}
 	var eligible []voiceGroup
 	var audio [][]byte
 	highest := 0
 	for _, g := range groups {
 		highest = max(highest, speakerNumber(g.id))
-		if len(g.pcm) < 2*asr.BytesPerSecond {
+		if len(g.pcm) < voiceMinimum {
 			reserved[g.id] = true
 			continue
 		}
@@ -181,34 +205,32 @@ func (m *VoiceModel) match(ctx context.Context, rows []Segment, pcm []byte) (map
 	if len(eligible) < 2 || eligible[0].chunk == eligible[len(eligible)-1].chunk || highest > math.MaxInt-len(eligible) {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	stop := context.AfterFunc(m.consent, cancel)
-	defer stop()
-	if m.consent.Err() != nil {
-		return nil, nil
+	for _, probe := range probes {
+		audio = append(audio, probe.pcm)
 	}
-	vectors, err := m.encode(ctx, audio)
-	if err != nil || ctx.Err() != nil || m.consent.Err() != nil {
+	var fragments []voiceGroup
+	if fragmented {
+		fragments, audio = fragmentAudio(groups, rows, audio)
+	}
+	var queries []voiceGroup
+	revisit := independent && !fragmented && eligible[len(eligible)-1].chunk-eligible[0].chunk >= 2
+	if revisit {
+		queries, audio = returnQueries(groups, rows, audio, limit)
+	}
+	vectors, err := m.embeddings(ctx, audio, fragmented, limit)
+	if err != nil || len(vectors) == 0 {
 		return nil, err
-	}
-	if len(vectors) != len(audio) {
-		return nil, errors.New("incomplete voice results")
-	}
-	for i := range vectors {
-		if !vectors[i].normalize() {
-			return nil, errors.New("invalid voice vector")
-		}
 	}
 	labels := map[int]string{}
 	var sums []voiceVector
 	var ids []string
 	for start := 0; start < len(eligible); {
 		end := start + 1
-		for end < len(eligible) && eligible[end].chunk == eligible[start].chunk {
+		for end < len(eligible) && eligible[end].batch == eligible[start].batch {
 			end++
 		}
-		matches := assignVoices(vectors[start:end], sums)
+		blocked := blockedVoices(rows, eligible[start:end], labels, ids)
+		matches := assignVoices(vectors[start:end], sums, blocked)
 		for i := start; i < end; i++ {
 			g := eligible[i]
 			index := matches[i-start] - 1
@@ -223,7 +245,7 @@ func (m *VoiceModel) match(ctx context.Context, rows []Segment, pcm []byte) (map
 				ids = append(ids, id)
 				sums = append(sums, voiceVector{})
 			}
-			seconds := float32(len(g.pcm)) / asr.BytesPerSecond
+			seconds := float32(len(audio[i])) / asr.BytesPerSecond
 			for k, x := range vectors[i] {
 				sums[index][k] += seconds * x
 			}
@@ -233,8 +255,15 @@ func (m *VoiceModel) match(ctx context.Context, rows []Segment, pcm []byte) (map
 		}
 		start = end
 	}
-	if len(eligible) != len(groups) {
+	reconcileVoices(labels, rows, eligible, vectors)
+	if !fragmented && len(eligible) != len(groups) {
 		matchShortTurns(groups, labels)
+	}
+	recoverVoiceLabels(labels, probes, eligible, vectors)
+	matchVoiceFragments(labels, rows, eligible, fragments, vectors)
+	if revisit {
+		repairVoiceSplits(rows, labels, eligible, vectors)
+		reconnectVoices(rows, labels, eligible, queries, vectors)
 	}
 	return labels, nil
 }
@@ -266,4 +295,46 @@ func matchShortTurns(groups []voiceGroup, labels map[int]string) {
 			labels[row] = id
 		}
 	}
+}
+
+func (m *VoiceModel) embeddings(ctx context.Context, audio [][]byte, fragmented bool, limit int) ([]voiceVector, error) {
+	if len(audio) == 0 || ctx.Err() != nil || m.consent.Err() != nil {
+		return nil, nil
+	}
+	// Share the encoding budget across fragmented meetings. Center the
+	// crop away from turn boundaries and keep whole PCM16 samples.
+	if fragmented {
+		limit = min(limit, max(5*asr.BytesPerSecond, 120*asr.BytesPerSecond/len(audio))&^1)
+	}
+	var inputBytes int64
+	for i, clip := range audio {
+		audio[i] = centerVoiceClip(clip, limit)
+		inputBytes += int64(len(audio[i]))
+	}
+	// Allow up to real time on a busy machine, bounded by the parent
+	// deadline and the revocable consent even for a long recording.
+	budget := time.Duration(inputBytes) * time.Second / asr.BytesPerSecond
+	ctx, cancel := context.WithTimeout(ctx, min(5*time.Minute, max(2*time.Minute, budget)))
+	defer cancel()
+	stop := context.AfterFunc(m.consent, cancel)
+	defer stop()
+	if m.consent.Err() != nil {
+		return nil, nil
+	}
+	vectors, err := m.encode(ctx, audio)
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, context.DeadlineExceeded
+	}
+	if err != nil || ctx.Err() != nil || m.consent.Err() != nil {
+		return nil, err
+	}
+	if len(vectors) != len(audio) {
+		return nil, errors.New("incomplete voice results")
+	}
+	for i := range vectors {
+		if !vectors[i].normalize() {
+			return nil, errors.New("invalid voice vector")
+		}
+	}
+	return vectors, nil
 }

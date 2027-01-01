@@ -60,7 +60,7 @@ Install the matching CPU SGLang build:
 ```bash
 git clone https://github.com/sgl-project/sglang ../sglang
 cd ../sglang
-git checkout v1.0.0
+git checkout v1.0.1
 
 cd python
 cp pyproject_cpu.toml pyproject.toml
@@ -76,6 +76,17 @@ Install `sglang-omni` with the CPU pyproject:
 ```bash
 cd "$OMNI_DIR"
 bash scripts/cpu/install_cpu.sh
+```
+
+<a id="preload"></a>
+
+### Preload tcmalloc and Intel OpenMP
+
+Set this for every server in a manual install, as SGLang's CPU server guide does. The Docker image already sets it. On Ubuntu 24.04 and later, install `libtcmalloc-minimal4t64` and `libtbbmalloc2`; `libiomp5.so` comes with SGLang's CPU install.
+
+```bash
+LIB=/usr/lib/x86_64-linux-gnu
+export LD_PRELOAD=$LIB/libtcmalloc_minimal.so.4:$LIB/libtbbmalloc.so.2:$VIRTUAL_ENV/lib/libiomp5.so
 ```
 
 <a id="verify"></a>
@@ -95,9 +106,11 @@ suites:
 SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu -v
 ```
 
-> **`SGLANG_USE_CPU_ENGINE=1` is required at runtime.** Without it the platform
-> layer reports `device_type == "cpu"` while `is_cpu()` stays `False`, so code
-> that branches on the platform silently takes the accelerator path.
+> SGLang selects its CPU platform when it was installed from
+> `python/pyproject_cpu.toml` (the `sglang-cpu` distribution) or when
+> `SGLANG_USE_CPU_ENGINE=1` is set. Set the variable when SGLang came from
+> another install. Otherwise code that branches on the platform takes the
+> accelerator path.
 
 ### Audio decoding fails with `libtorchcodec_core*.so`
 
@@ -143,6 +156,18 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
 
 The Base checkpoint requires reference audio for synthesis. The reference transcript is optional. See the [Qwen3-TTS cookbook](../cookbook/qwen3_tts.md) for request examples and other checkpoints.
 
+### Ming-Omni-TTS (text-to-speech and voice cloning, Intel Xeon CPU)
+
+Ming-Omni-TTS-16.8B-A3B has been validated on an AMX-capable Intel Xeon CPU. The server needs about 54 GiB of memory.
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path inclusionAI/Ming-omni-tts-16.8B-A3B \
+  --port 8000
+```
+
+See [Intel CPU in the Ming-Omni-TTS cookbook](../cookbook/ming_tts.md#intel-cpu) for request examples, tuning and measurements.
+
 ### Audar-TTS-V1 Turbo (Arabic and English TTS with voice cloning, Intel Xeon CPU)
 
 Audar-TTS-V1 Turbo has been validated on an Intel Xeon CPU: its GGUF backbone runs on the llama.cpp CPU backend and its NeuCodec codec on CPU torch. The `audar-tts` extra exists only in the CUDA `pyproject.toml`, so `pip install -e '.[audar-tts]'` can replace your CPU torch build. Install the same pins into the CPU environment instead:
@@ -180,6 +205,16 @@ curl http://localhost:8000/v1/audio/speech \
 ```
 
 The response is 24 kHz mono audio. A request with `stream: true` is accepted, but the audio arrives in one piece after generation finishes.
+
+### MiniCPM-o 4.5 (chat, speech and full duplex, Intel Xeon CPU)
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path openbmb/MiniCPM-o-4_5 \
+  --port 8000
+```
+
+See the [MiniCPM-o cookbook](../cookbook/minicpm_o_4_5.md#intel-cpu) for the full-duplex server, measured speed and limits.
 
 <a id="numa"></a>
 

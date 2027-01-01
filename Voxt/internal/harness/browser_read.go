@@ -3,78 +3,59 @@ package harness
 import (
 	"encoding/json"
 	"net/url"
-	"regexp"
+	"slices"
 	"strings"
 )
 
-const browserReadPrefix = "voxt-browser-read:"
-
-// Parse the actual call without trusting descriptions, extra keys or duplicate fields.
-func (a *Ask) browserTarget() (string, *url.URL) {
-	if !json.Valid([]byte(a.Step.Input)) {
-		return "", nil
+// stringArgs are the arguments of a call, nil if one is not a string, comes
+// twice or has another name. The plugin and encoding/json could each take
+// another value from such a call.
+func stringArgs(input string, names ...string) map[string]string {
+	if !json.Valid([]byte(input)) {
+		return nil
 	}
-	d := json.NewDecoder(strings.NewReader(a.Step.Input))
+	d := json.NewDecoder(strings.NewReader(input))
 	if token, _ := d.Token(); token != json.Delim('{') {
-		return "", nil
+		return nil
 	}
 	fields := map[string]string{}
 	for d.More() {
 		key, _ := d.Token()
 		k, ok := key.(string)
-		if !ok || (k != "action" && k != "url" && k != "description") {
-			return "", nil
+		if !ok || !slices.Contains(names, k) {
+			return nil
 		}
 		if _, dup := fields[k]; dup {
-			return "", nil
+			return nil
 		}
-		value, _ := d.Token()
-		s, ok := value.(string)
+		token, _ := d.Token()
+		s, ok := token.(string)
 		if !ok {
-			return "", nil
+			return nil
 		}
 		fields[k] = s
+	}
+	return fields
+}
+
+// browserTarget is the actual call, without trusting its description.
+func (a *Ask) browserTarget() (fields map[string]string, u *url.URL) {
+	fields = stringArgs(a.Step.Input, "action", "url", "part", "description", "element", "label", "value", "changes")
+	action := fields["action"]
+	control := action == "click" || action == "fill"
+	// The plugin looks up what is missing. The card names the control by its facts.
+	if control && fields["element"] == "" && fields["label"] == "" {
+		return nil, nil
+	}
+	for _, k := range []string{"element", "label", "value", "changes"} {
+		if _, ok := fields[k]; ok && !control && (k != "changes" || action != "open") {
+			return nil, nil
+		}
 	}
 	raw := fields["url"]
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") || strings.ContainsAny(raw, "\\\r\n\t") {
-		return "", nil
+		return nil, nil
 	}
-	return fields["action"], u
-}
-
-// The plugin supplies the origin independently of the tool input.
-func (a *Ask) browserRead(origin string) bool {
-	action, u := a.browserTarget()
-	if action != "read" {
-		return false
-	}
-	host := strings.ToLower(u.Host)
-	if u.Scheme == "https" && u.Port() == "443" || u.Scheme == "http" && u.Port() == "80" {
-		host = strings.TrimSuffix(host, ":"+u.Port())
-	}
-	if origin != u.Scheme+"://"+host {
-		return false
-	}
-	// A valid read can still require a separate one-time decision.
-	if a.Matched && reusableBrowserURL(*u) {
-		a.BrowserOrigin = origin
-	}
-	return true
-}
-
-var sensitiveBrowserPage = regexp.MustCompile(`(?i)(?:accounts?\.|log[-_]?in|sign[-_]?in|sign[-_]?up|auth|password|passkey|verify|verification|security|checkout|payment|billing|token|secret|oauth|two.factor|/mfa|/otp)`)
-var mailboxFragment = regexp.MustCompile(`^inbox(?:/[a-zA-Z0-9_-]+)?$`)
-
-func reusableBrowserURL(u url.URL) bool {
-	if u.Scheme != "https" || u.RawPath != "" || strings.Contains(u.Path, "%") || sensitiveBrowserPage.MatchString(u.Host+u.Path) {
-		return false
-	}
-	switch u.Hostname() {
-	case "mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com":
-		if mailboxFragment.MatchString(u.Fragment) {
-			u.Fragment = ""
-		}
-	}
-	return plainBrowserURL(&u)
+	return fields, u
 }

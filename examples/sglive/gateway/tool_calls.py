@@ -5,9 +5,18 @@ from __future__ import annotations
 import json
 from typing import Literal, TypedDict
 
-from pydantic import BaseModel, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, field_validator
 
 TAB_INDEX = TypeAdapter(int)
+
+
+def action_choices(choices: list[dict[str, JsonValue]]) -> list[dict[str, JsonValue]]:
+    """Only choice zero supplies actions, even when alternatives stream out of order."""
+    return [
+        choice
+        for index, choice in enumerate(choices)
+        if choice.get("index", index) == 0
+    ]
 
 
 class Parameters(TypedDict):
@@ -57,7 +66,11 @@ def parse_tool_integer(
 def tool_action(name: str, arguments: dict[str, str | int]) -> dict[str, str | int]:
     if name == "answer":
         return {"action": "done", "answer": arguments.get("content", "")}
-    elif name == "key" and str(arguments["key"]).lower() == "enter":
+    elif name == "key" and str(arguments["key"]).strip().lower() in (
+        "enter",
+        "return",
+        "numpadenter",
+    ):
         return {"action": "enter"}
     else:
         return {"action": name, **arguments}
@@ -76,15 +89,27 @@ def validate_tool_call(
     if not fields:
         # Note (Jiaxin Deng): Qwen4-35B repeats the request in an argument of look, and the task ended with an error.
         arguments = {}
+    elif name == "look":
+        # The same model also adds arguments of its own to a tool that takes some, and may write a boolean.
+        arguments = {
+            key: str(value).strip().lower()
+            for key, value in arguments.items()
+            if key in fields
+        }
     else:
         pass
-    # Desktop clicks may omit the target description, open_app an empty rest, and dictate an empty skip.
-    required = fields.keys() - {"element", "rest", "skip"}
+    # Desktop clicks may omit the target description, open_app an empty rest, dictate an empty skip, and look its answer.
+    required = fields.keys() - {"element", "rest", "skip", "look_back"}
     if not required <= arguments.keys() <= fields.keys():
         raise ValueError(f"Unexpected or missing arguments for {name}")
     else:
         validated: dict[str, str | int] = {}
-        for key, value in arguments.items():
+        # History puts the optional desktop label after the coordinates, even though the schema lists it first.
+        for key in sorted(fields, key=lambda field: field not in required):
+            if key not in arguments:
+                continue
+            else:
+                value = arguments[key]
             if fields[key] == "integer" and type(value) in (int, float, str):
                 validated[key] = parse_tool_integer(name, key, value)
             elif fields[key] == "string" and isinstance(value, str):

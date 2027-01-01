@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "silero_vad/vad_service.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -74,11 +73,6 @@ int HandleSpeechTimestamps(mg_connection *connection, void *data) {
   TimestampOptions options = service->defaults();
   try {
     samples = omni_common::DecodeWav(form->at("file").value);
-    if (!std::all_of(samples.begin(), samples.end(),
-                     [](float sample) { return std::isfinite(sample); })) {
-      throw std::invalid_argument("Audio must be finite.");
-    } else {
-    }
     options.threshold = OptionalProbability(
         omni_server::Field(*form, "threshold"), options.threshold, "threshold");
     options.min_speech_ms =

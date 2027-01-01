@@ -22,7 +22,7 @@ func TestStopAnswerEndToEnd(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			chat := &fakeChat{text: `{"title":"Plan","content":"先订会议室 then email Ann。"}`, stall: true}
 			set, keys, _ := fileSetup(t, "plan the offsite", chat)
-			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger))
+			ev := script(t, hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger))
 			a := newSessionApp(t, ev, func(s *settings.Settings) { set(s); s.Features.Rewrite.ShowCard = true }, keys)
 			a.pump("the answer in the card", func() bool {
 				return a.sess.CanStop() && a.ov.mode == ovAnswer
@@ -69,7 +69,7 @@ func TestStopFollowUpAnswer(t *testing.T) {
 	a.pump("the follow-up's audio", func() bool {
 		return a.sess.ID != first && a.sess.State == session.Recording && len(a.sess.Levels) >= 5
 	})
-	a.stopSession()
+	a.boxSend()
 	a.pump("the follow-up's answer", func() bool { return a.sess.CanStop() })
 	if v := a.cachedCard(); !v.Conversation || !v.CanStopAnswer {
 		t.Fatalf("the writing follow-up %+v", v)

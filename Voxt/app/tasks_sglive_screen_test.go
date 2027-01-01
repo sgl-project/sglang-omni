@@ -239,7 +239,7 @@ func TestSGLiveEndsBeforeItTypes(t *testing.T) {
 	}{
 		"another card": {nil, func(t *testing.T, run *sgliveRun) {
 			other := &sgliveRun{link: run.link, changes: make(chan struct{}, 1)}
-			if err := other.SayWithBackup("开始听写，明天下雨", "", ""); err != nil {
+			if err := other.SayWithBackup("开始听写，明天下雨", "", "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}},

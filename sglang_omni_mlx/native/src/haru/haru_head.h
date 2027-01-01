@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/layers.h"
+#include "haru/haru_codec.h"
 #include "haru/haru_config.h"
 #include "mlx/mlx.h"
 
@@ -22,8 +23,12 @@ public:
                    float guidance) const;
 
 private:
+  // Sample on {hidden, noise, guidance strength 1 - 1 / guidance}.
+  mx::array SampleGraph(const mx::array &hidden, const mx::array &noise,
+                        const mx::array &guidance_strength) const;
   // A scalar -> [1, hidden] via sinusoidal features and a two-layer MLP.
-  mx::array ScalarEmbed(const std::string &prefix, float value) const;
+  mx::array ScalarEmbed(const std::string &prefix,
+                        const mx::array &value) const;
   // The mean velocity u(z, t, h | c): z [B, D] and summed conditioning
   // c [B, H] -> [B, D].
   mx::array Velocity(const mx::array &z, const mx::array &c) const;
@@ -35,6 +40,7 @@ private:
   mx::array time_embedding_;
   mx::array interval_embedding_;
   mx::array step_embedding_;
+  CompiledGraph sample_;
 };
 
 } // namespace haru

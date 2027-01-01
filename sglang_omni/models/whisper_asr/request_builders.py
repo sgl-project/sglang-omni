@@ -6,18 +6,16 @@ from __future__ import annotations
 import math
 import numbers
 import time
+from array import array
 from dataclasses import dataclass
 from functools import partial
 from threading import Lock
-from typing import Callable, Literal
+from typing import Callable
 
 import torch
-from sglang.srt.managers.schedule_batch import (
-    Modality,
-    MultimodalDataItem,
-    MultimodalInputs,
-    Req,
-)
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import MultimodalDataItem, MultimodalInputs
+from sglang.srt.multimodal.modality import Modality
 from sglang.srt.sampling.sampling_params import SamplingParams
 from transformers import GenerationConfig, WhisperProcessor, WhisperTokenizer
 
@@ -39,8 +37,9 @@ from sglang_omni.scheduling.sglang_backend import SGLangARRequestData
 from sglang_omni.scheduling.types import (
     BeamSearchSettings,
     DeferredResult,
-    DiversityMode,
     PreparedResult,
+    parse_beam_diversity_mode,
+    parse_beam_early_stopping,
 )
 
 _WHISPER_SAMPLE_RATE = 16000
@@ -120,13 +119,12 @@ def resolve_language(value: object) -> str:
     return _LANGUAGE_ALIASES.get(language, language)
 
 
-def build_logit_bias(generation_config: GenerationConfig) -> dict[str, float] | None:
-    suppress_tokens = generation_config.suppress_tokens
-    if not suppress_tokens:
-        return None
-    else:
-        pass
-    return {str(int(token_id)): -1.0e9 for token_id in suppress_tokens if token_id >= 0}
+def suppressed_token_ids(generation_config: GenerationConfig) -> list[int]:
+    return [
+        int(token_id)
+        for token_id in generation_config.suppress_tokens or []
+        if token_id >= 0
+    ]
 
 
 def build_prefix_tokens(
@@ -183,42 +181,6 @@ def build_prev_context_tokens(
     return [sot_prev_id] + text_ids[-(max_prev_tokens - 1) :]
 
 
-DIVERSITY_MODES: tuple[DiversityMode, ...] = ("parent", "rank")
-
-
-def parse_beam_diversity_mode(raw: object) -> DiversityMode:
-    """beam_search_diversity_mode: "parent" (the default, TensorRT-LLM's beam kernel) or "rank" (the rule #4331 gave)."""
-    if raw is None:
-        return "parent"
-    elif isinstance(raw, str) and raw.strip().lower() in DIVERSITY_MODES:
-        return raw.strip().lower()  # type: ignore[return-value]
-    else:
-        raise ValueError(
-            f'beam_search_diversity_mode must be "parent" or "rank", got {raw!r}'
-        )
-
-
-EARLY_STOPPING_VALUES: dict[str, bool | Literal["never"]] = {
-    "true": True,
-    "false": False,
-    "never": "never",
-}
-
-
-def parse_beam_early_stopping(raw: object) -> bool | Literal["never"]:
-    """Hugging Face's early_stopping values, True, False or "never"; form fields send them as the strings "true", "false" and "never"."""
-    if raw is None:
-        return False
-    elif isinstance(raw, bool):
-        return raw
-    elif isinstance(raw, str) and raw.strip().lower() in EARLY_STOPPING_VALUES:
-        return EARLY_STOPPING_VALUES[raw.strip().lower()]
-    else:
-        raise ValueError(
-            'beam_search_early_stopping must be true, false or "never", ' f"got {raw!r}"
-        )
-
-
 class WordAlignmentUnavailable(ImportError):
     """The optional packages for word timestamps could not be imported."""
 
@@ -243,12 +205,13 @@ def make_whisper_scheduler_adapters(
     Callable[[StagePayload], WhisperASRRequestData],
     Callable[[WhisperASRRequestData], StagePayload | DeferredResult],
 ]:
-    logit_bias = build_logit_bias(generation_config)
-    suppress_token_ids = [
-        int(token_id)
-        for token_id in generation_config.suppress_tokens or []
-        if token_id >= 0
-    ]
+    suppress_token_ids = suppressed_token_ids(generation_config)
+    # note (ratish): the model runner masks these for the whole batch; only a draft reads them from the request.
+    logit_bias = (
+        {str(token_id): -1.0e9 for token_id in suppress_token_ids}
+        if speculative_num_steps and suppress_token_ids
+        else None
+    )
     begin_suppress_token_ids = [
         int(token_id) for token_id in generation_config.begin_suppress_tokens or []
     ]
@@ -499,7 +462,7 @@ def make_whisper_scheduler_adapters(
         req = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=vocab_size,
             extra_key=fingerprint,

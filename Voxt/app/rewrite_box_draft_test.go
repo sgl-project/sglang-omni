@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -45,6 +46,34 @@ func TestAskDraftSurvivesRestartWithHistory(t *testing.T) {
 	}
 }
 
+// Voxt quits while a question is on its way: the question, its picture and
+// what was typed after it are in the draft of the next start.
+func TestQuitKeepsTheTurnBeingSent(t *testing.T) {
+	dir := t.TempDir()
+	jpeg := boxJPEG(t)
+	chat := &fakeChat{text: "unused", delay: 10 * time.Second}
+	t.Run("quit", func(t *testing.T) {
+		set, keys, _ := fileSetup(t, "", chat)
+		a := newSessionAppIn(t, dir, "", func(s *settings.Settings) {
+			set(s)
+			s.Privacy.KeepHistory = true
+		}, keys)
+		a.boxIn(textEditApp)
+		a.box.text = "Asked"
+		a.boxAttach(jpeg)
+		a.boxSendNow()
+		a.pump("the request", func() bool { return a.boxSent() && len(chat.requests()) == 1 })
+		a.typeNextInCard("next")
+		a.quit()
+	})
+	a := newSessionAppIn(t, dir, "", func(s *settings.Settings) { s.Privacy.KeepHistory = true }, nil)
+	a.loadAskDraft()
+	a.pump("the saved draft", func() bool { return a.askDraft.Text != "" })
+	if a.askDraft.Text != "Asked\nnext" || len(a.askDraft.Images) != 1 || !bytes.Equal(a.askDraft.Images[0], jpeg) {
+		t.Errorf("the draft has %q and %d pictures", a.askDraft.Text, len(a.askDraft.Images))
+	}
+}
+
 func TestSessionDraftClicks(t *testing.T) {
 	r := newPanelRig(t)
 	a := r.a
@@ -65,7 +94,8 @@ func TestSessionDraftClicks(t *testing.T) {
 	if !strings.Contains(first, "first") || !strings.Contains(first, "paragraph") {
 		t.Fatal(first)
 	}
-	a.newSession()
+	click(t, b, "New session")
+	click(t, b, "New rewrite")
 	frames(b)
 	if a.boxTextContent() != "" {
 		t.Fatal("new session inherited input")

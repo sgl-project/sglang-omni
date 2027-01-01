@@ -356,3 +356,76 @@ func TestRealtimeOpenUsesWSClientStrippingClientTimeout(t *testing.T) {
 	}
 	stream.Close()
 }
+
+// TestStreamOptionRequestShape drives the same route decision a session
+// makes and asserts the request on the wire, without using the real API.
+func TestStreamOptionRequestShape(t *testing.T) {
+	var uploads, realtimeDials atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "" {
+			realtimeDials.Add(1)
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "ok")
+			_, _, _ = conn.Read(r.Context()) // session.update
+			return
+		}
+		uploads.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"uploaded"}`))
+	}))
+	defer srv.Close()
+
+	on, off := true, false
+	for _, tc := range []struct {
+		name       string
+		choice     *bool
+		wantStream bool
+	}{
+		{"old configuration keeps realtime", nil, true},
+		{"streaming on", &on, true},
+		{"streaming off", &off, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := New(asr.Config{
+				Endpoint:   srv.URL + "/v1/audio/transcriptions",
+				Key:        "sk-test-key",
+				Stream:     tc.choice,
+				HTTPClient: srv.Client(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.realtimeEndpoint = "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime?intent=transcription"
+			beforeUploads, beforeDials := uploads.Load(), realtimeDials.Load()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if tc.wantStream {
+				if !client.Caps().Stream {
+					t.Fatal("streaming choice did not expose Stream capability")
+				}
+				stream, err := client.Open(ctx, asr.StreamRequest{SampleRate: asr.SampleRate})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream.Close()
+			} else {
+				if client.Caps().Stream {
+					t.Fatal("non-streaming choice still exposes Stream capability")
+				}
+				if _, err := asr.Recognize(ctx, client, asr.Silence(100*time.Millisecond), "", nil, "", asr.Feed{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gotUploads, gotDials := uploads.Load()-beforeUploads, realtimeDials.Load()-beforeDials
+			if tc.wantStream && (gotDials != 1 || gotUploads != 0) {
+				t.Fatalf("streaming choice sent %d realtime dials and %d uploads", gotDials, gotUploads)
+			}
+			if !tc.wantStream && (gotDials != 0 || gotUploads != 1) {
+				t.Fatalf("non-streaming choice sent %d realtime dials and %d uploads", gotDials, gotUploads)
+			}
+		})
+	}
+}

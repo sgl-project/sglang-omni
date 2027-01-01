@@ -1,0 +1,421 @@
+diff --git a/mlx/backend/cuda/allocator.cpp b/mlx/backend/cuda/allocator.cpp
+index 4c44ed3..ff06f5a 100644
+--- a/mlx/backend/cuda/allocator.cpp
++++ b/mlx/backend/cuda/allocator.cpp
+@@ -16,6 +16,7 @@
+ #include <cuda_runtime.h>
+ #include <fmt/format.h>
+ 
++#include <algorithm>
+ #include <cassert>
+ #include <fstream>
+ #include <string>
+@@ -26,6 +27,11 @@ namespace cu {
+ 
+ constexpr int page_size = 16384;
+ 
++namespace {
++// The stream whose primitive this thread evaluates, or -1.
++thread_local int allocation_stream = -1;
++} // namespace
++
+ // Any allocations smaller than this will try to use the small pool
+ constexpr int small_block_size = 8;
+ 
+@@ -125,9 +131,8 @@ CudaBuffer* SmallSizePool::malloc() {
+   Block* b = next_free_;
+   uint64_t i = next_free_ - buffer_;
+   next_free_ = next_free_->next;
+-  b->buf.data = static_cast<char*>(data_) + i * small_block_size;
+-  b->buf.size = small_block_size;
+-  b->buf.device = -1;
++  b->buf = CudaBuffer{
++      static_cast<char*>(data_) + i * small_block_size, small_block_size, -1};
+   return &b->buf;
+ }
+ 
+@@ -167,8 +172,15 @@ CudaAllocator::CudaAllocator()
+   }
+ }
+ 
+-Buffer
+-CudaAllocator::malloc_async(size_t size, int device, cudaStream_t stream) {
++int CudaAllocator::set_allocation_stream(int stream_index) {
++  return std::exchange(allocation_stream, stream_index);
++}
++
++Buffer CudaAllocator::malloc_async(
++    size_t size,
++    int device,
++    cudaStream_t stream,
++    int stream_index) {
+   if (size == 0) {
+     return Buffer{new CudaBuffer{nullptr, 0, -1}};
+   }
+@@ -187,6 +199,21 @@ CudaAllocator::malloc_async(size_t size, int device, cudaStream_t stream) {
+ 
+   // Find available buffer from cache.
+   std::unique_lock lock(mutex_);
++  if (auto pending = pending_buffers_.find(stream_index);
++      pending != pending_buffers_.end()) {
++    auto it = pending->second.lower_bound(size);
++    if (it != pending->second.end() &&
++        it->first < std::min(2 * size, size + 2 * page_size) &&
++        (it->second->device == -1 || it->second->device == device)) {
++      CudaBuffer* buf = it->second;
++      pending->second.erase(it);
++      buf->released = false;
++#ifndef NDEBUG
++      track_allocation(buf->data, size);
++#endif
++      return Buffer{buf};
++    }
++  }
+   CudaBuffer* buf = buffer_cache_.reuse_from_cache(size);
+   if (!buf) {
+     // If we have a lot of memory pressure try to reclaim memory from the cache.
+@@ -276,6 +303,18 @@ void CudaAllocator::free(Buffer buffer) {
+ #endif
+ 
+   std::unique_lock lock(mutex_);
++  if (buf->uses > 0) {
++    buf->released = true;
++    if (is_pending(*buf)) {
++      pending_buffers_[buf->stream].emplace(buf->size, buf);
++    }
++    return;
++  }
++  recycle_buffer(buf);
++}
++
++// This must be called with mutex_ acquired
++void CudaAllocator::recycle_buffer(CudaBuffer* buf) {
+   active_memory_ -= buf->size;
+   if (get_cache_memory() < max_pool_size_) {
+     buffer_cache_.recycle_to_cache(buf);
+@@ -284,6 +323,70 @@ void CudaAllocator::free(Buffer buffer) {
+   }
+ }
+ 
++bool CudaAllocator::is_donatable(Buffer buffer) {
++  auto* buf = static_cast<CudaBuffer*>(buffer.ptr());
++  if (!buf) {
++    return true;
++  }
++  std::lock_guard lock(mutex_);
++  return buf->uses == 0 ||
++      (buf->encoding == 0 && buf->stream >= 0 &&
++       buf->stream == allocation_stream);
++}
++
++// This must be called with mutex_ acquired
++void CudaAllocator::remove_pending_buffer(CudaBuffer* buf) {
++  auto pending = pending_buffers_.find(buf->stream);
++  auto [begin, end] = pending->second.equal_range(buf->size);
++  auto it = std::find_if(
++      begin, end, [buf](const auto& entry) { return entry.second == buf; });
++  assert(it != end);
++  pending->second.erase(it);
++}
++
++bool CudaAllocator::retain_buffer(
++    CudaBuffer* buf,
++    int stream_index,
++    uint64_t graph) {
++  std::lock_guard lock(mutex_);
++  if (buf->graph == graph) {
++    return false;
++  }
++  assert(!buf->released);
++  buf->graph = graph;
++  buf->stream =
++      buf->uses == 0 || buf->stream == stream_index ? stream_index : -1;
++  ++buf->uses;
++  ++buf->encoding;
++  return true;
++}
++
++void CudaAllocator::commit_buffers(const std::vector<CudaBuffer*>& buffers) {
++  std::lock_guard lock(mutex_);
++  for (auto* buf : buffers) {
++    --buf->encoding;
++    if (is_pending(*buf)) {
++      pending_buffers_[buf->stream].emplace(buf->size, buf);
++    }
++  }
++}
++
++void CudaAllocator::release_buffers(const std::vector<CudaBuffer*>& buffers) {
++  std::lock_guard lock(mutex_);
++  for (auto* buf : buffers) {
++    if (--buf->uses > 0) {
++      continue;
++    }
++    if (buf->released) {
++      if (buf->stream >= 0) {
++        remove_pending_buffer(buf);
++      }
++      buf->released = false;
++      recycle_buffer(buf);
++    }
++  }
++}
++
+ size_t CudaAllocator::size(Buffer buffer) const {
+   auto* buf = static_cast<CudaBuffer*>(buffer.ptr());
+   if (!buf) {
+@@ -409,7 +512,10 @@ CudaAllocator& allocator() {
+ allocator::Data malloc_async(size_t size, CommandEncoder& encoder) {
+   return allocator::Data(
+       allocator().malloc_async(
+-          size, encoder.device().cuda_device(), encoder.stream()));
++          size,
++          encoder.device().cuda_device(),
++          encoder.stream(),
++          encoder.stream_index()));
+ }
+ 
+ } // namespace cu
+diff --git a/mlx/backend/cuda/allocator.h b/mlx/backend/cuda/allocator.h
+index f0416c0..99c2663 100644
+--- a/mlx/backend/cuda/allocator.h
++++ b/mlx/backend/cuda/allocator.h
+@@ -7,9 +7,12 @@
+ #include "mlx/backend/cuda/cuda_utils.h"
+ 
+ #include <cuda_runtime.h>
++#include <map>
+ #include <mutex>
+ #include <set>
++#include <unordered_map>
+ #include <utility>
++#include <vector>
+ 
+ namespace mlx::core::cu {
+ 
+@@ -22,6 +25,13 @@ struct CudaBuffer {
+   void* data;
+   size_t size;
+   int device; // -1 for managed
++
++  // The work using the memory, guarded by the allocator mutex.
++  int uses; // graphs that have not finished
++  int encoding; // of those, the graphs not committed yet
++  int stream; // the stream of all of them, or -1 when there are several
++  bool released; // no array owns the memory any more
++  uint64_t graph; // the last graph that retained it
+ };
+ 
+ class SmallSizePool {
+@@ -50,9 +60,24 @@ class SmallSizePool {
+ class CudaAllocator : public allocator::Allocator {
+  public:
+   Buffer malloc(size_t size) override;
+-  Buffer malloc_async(size_t size, int device, cudaStream_t stream);
++  // A non-negative |stream_index| lets the allocation reuse a freed buffer that
++  // committed work of that stream still uses.
++  Buffer malloc_async(
++      size_t size,
++      int device,
++      cudaStream_t stream,
++      int stream_index = -1);
+   void free(Buffer buffer) override;
+   size_t size(Buffer buffer) const override;
++  bool is_donatable(Buffer buffer) override;
++  int set_allocation_stream(int stream_index) override;
++
++  // Buffers used by the work of a stream. A buffer is retained once by each
++  // graph using it, which is being encoded until commit_buffers and running
++  // until release_buffers. Returns false if |graph| already retains |buf|.
++  bool retain_buffer(CudaBuffer* buf, int stream_index, uint64_t graph);
++  void commit_buffers(const std::vector<CudaBuffer*>& buffers);
++  void release_buffers(const std::vector<CudaBuffer*>& buffers);
+ 
+   // Replace the memory of |buf| with unified memory (managed memory or pinned
+   // host memory), and copy the data over. Pass |stream| to copy asynchronously.
+@@ -68,6 +93,14 @@ class CudaAllocator : public allocator::Allocator {
+   void clear_cache();
+ 
+  private:
++  // Work of one stream runs in commit order, so a freed buffer can be written
++  // by a later graph of the only stream using it. The graph being encoded
++  // orders its nodes by last writer only, so its own buffers have to wait.
++  static bool is_pending(const CudaBuffer& buf) {
++    return buf.released && buf.uses > 0 && buf.encoding == 0 && buf.stream >= 0;
++  }
++  void remove_pending_buffer(CudaBuffer* buf);
++  void recycle_buffer(CudaBuffer* buf);
+   void free_cuda_buffer(CudaBuffer* buf);
+   void free_async(CudaBuffer& buf, cudaStream_t stream = nullptr);
+ 
+@@ -80,6 +113,7 @@ class CudaAllocator : public allocator::Allocator {
+   size_t total_memory_;
+   size_t max_pool_size_;
+   BufferCache<CudaBuffer> buffer_cache_;
++  std::unordered_map<int, std::multimap<size_t, CudaBuffer*>> pending_buffers_;
+   size_t active_memory_{0};
+   size_t peak_memory_{0};
+   std::vector<CudaStream> free_streams_;
+diff --git a/mlx/backend/cuda/device.cpp b/mlx/backend/cuda/device.cpp
+index 8f1ba25..c467d02 100644
+--- a/mlx/backend/cuda/device.cpp
++++ b/mlx/backend/cuda/device.cpp
+@@ -5,6 +5,7 @@
+ #include "mlx/backend/gpu/device_info.h"
+ #include "mlx/utils.h"
+ 
++#include <atomic>
+ #include <fmt/format.h>
+ #include <nvtx3/nvtx3.hpp>
+ #include <future>
+@@ -210,8 +211,17 @@ std::pair<int, int> get_graph_limits(Device& d) {
+   return {env::max_ops_per_buffer(ops), env::max_mb_per_buffer(mb)};
+ }
+ 
+-CommandEncoder::CommandEncoder(Device& d)
++namespace {
++uint64_t next_graph_id() {
++  static std::atomic<uint64_t> id{0};
++  return ++id;
++}
++} // namespace
++
++CommandEncoder::CommandEncoder(Device& d, int stream_index)
+     : device_(d),
++      stream_index_(stream_index),
++      graph_id_(next_graph_id()),
+       stream_(d),
+       graph_(d),
+       worker_(std::make_shared<Worker>(d)),
+@@ -234,6 +244,19 @@ CommandEncoder::~CommandEncoder() {
+   worker_->stop();
+ }
+ 
++void CommandEncoder::add_temporary(const array& arr) {
++  const auto& data = arr.data_shared_ptr();
++  if (!data) {
++    return;
++  }
++  auto* buf = static_cast<CudaBuffer*>(arr.buffer().ptr());
++  if (!data->is_owned() || !buf || buf->size == 0) {
++    retained_data_.push_back(data);
++  } else if (allocator().retain_buffer(buf, stream_index_, graph_id_)) {
++    retained_buffers_.push_back(buf);
++  }
++}
++
+ void CommandEncoder::add_completed_handler(std::function<void()> task) {
+   worker_->add_task(std::move(task));
+ }
+@@ -537,9 +560,6 @@ void CommandEncoder::verify_graph(const char* primitive_name) {
+ #endif
+ 
+ void CommandEncoder::commit_impl() {
+-  if (!temporaries_.empty()) {
+-    add_completed_handler([temporaries = std::move(temporaries_)]() {});
+-  }
+   if (use_cuda_graphs() && node_count_ > 0) {
+     // Give a graph with several roots a single no-op root.
+     if (roots_.size() > 1) {
+@@ -613,6 +633,17 @@ void CommandEncoder::commit_impl() {
+     graph_ = CudaGraph(device_);
+   }
+ 
++  // The graph is launched: the stream orders its work before what follows. A
++  // graph that failed to launch leaves its buffers to the next one.
++  if (!retained_buffers_.empty() || !retained_data_.empty()) {
++    allocator().commit_buffers(retained_buffers_);
++    add_completed_handler([buffers = std::exchange(retained_buffers_, {}),
++                           data = std::exchange(retained_data_, {})]() {
++      allocator().release_buffers(buffers);
++    });
++  }
++  graph_id_ = next_graph_id();
++
+   // Put completion handlers in a batch.
+   worker_->commit(stream_);
+   node_count_ = 0;
+diff --git a/mlx/backend/cuda/device.h b/mlx/backend/cuda/device.h
+index 56e7cee..7e68453 100644
+--- a/mlx/backend/cuda/device.h
++++ b/mlx/backend/cuda/device.h
+@@ -33,7 +33,7 @@ class MLX_API CommandEncoder {
+     CommandEncoder& enc;
+   };
+ 
+-  explicit CommandEncoder(Device& d);
++  CommandEncoder(Device& d, int stream_index);
+   ~CommandEncoder();
+ 
+   CommandEncoder(const CommandEncoder&) = delete;
+@@ -105,9 +105,8 @@ class MLX_API CommandEncoder {
+       const std::string& subgraph_key,
+       bool is_updatable);
+ 
+-  void add_temporary(const array& arr) {
+-    temporaries_.push_back(arr.data_shared_ptr());
+-  }
++  // Keep the memory of |arr| until the kernels encoded so far finish running.
++  void add_temporary(const array& arr);
+ 
+   void add_completed_handler(std::function<void()> task);
+   bool needs_commit();
+@@ -125,6 +124,10 @@ class MLX_API CommandEncoder {
+     return stream_;
+   }
+ 
++  int stream_index() const {
++    return stream_index_;
++  }
++
+  private:
+   cudaGraphNode_t add_kernel_node_raw(const cudaKernelNodeParams& params);
+   CUgraphNode add_kernel_node_raw(const CUDA_KERNEL_NODE_PARAMS& params);
+@@ -145,6 +148,7 @@ class MLX_API CommandEncoder {
+   void insert_graph_dependencies(std::vector<GraphNode> nodes);
+ 
+   Device& device_;
++  int stream_index_;
+   CudaStream stream_;
+   CudaGraph graph_;
+   std::shared_ptr<Worker> worker_;
+@@ -155,7 +159,9 @@ class MLX_API CommandEncoder {
+   std::string graph_nodes_key_;
+   std::string graph_deps_key_;
+   std::vector<GraphNode> concurrent_nodes_;
+-  std::vector<std::shared_ptr<array::Data>> temporaries_;
++  uint64_t graph_id_;
++  std::vector<CudaBuffer*> retained_buffers_;
++  std::vector<std::shared_ptr<array::Data>> retained_data_;
+   LRUCache<std::string, CudaGraphExec> graph_cache_;
+   std::vector<std::uintptr_t> active_deps_;
+   std::vector<std::uintptr_t> active_outputs_;
+diff --git a/mlx/backend/cuda/eval.cpp b/mlx/backend/cuda/eval.cpp
+index 9f8d24e..88d3368 100644
+--- a/mlx/backend/cuda/eval.cpp
++++ b/mlx/backend/cuda/eval.cpp
+@@ -30,14 +30,14 @@ void new_stream(Stream s) {
+   assert(s.device == Device::gpu);
+   auto& encoders = cu::get_command_encoders();
+   auto& d = cu::device(s.device);
+-  encoders.try_emplace(s.index, d);
++  encoders.try_emplace(s.index, d, s.index);
+ }
+ 
+ void new_thread_unsafe_stream(Stream s) {
+   assert(s.device == Device::gpu);
+   auto& encoders = cu::get_global_command_encoders();
+   auto& d = cu::device(s.device);
+-  encoders.try_emplace(s.index, d);
++  encoders.try_emplace(s.index, d, s.index);
+ }
+ 
+ void eval(array& arr) {
+@@ -46,6 +46,7 @@ void eval(array& arr) {
+   // from threads that have not yet established a CUDA context (e.g. thread
+   // pools, language runtimes that migrate work across OS threads).
+   cu::device(arr.primitive().stream().device).make_current();
++  allocator::AllocationScope allocation_scope(arr.primitive().stream().index);
+   auto outputs = arr.outputs();
+   {
+     // If the array is a tracer hold a reference

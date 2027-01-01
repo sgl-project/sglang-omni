@@ -55,6 +55,7 @@ func (p *sglivePress) open() bool { return p != nil }
 func (a *app) watchForSGLive(l *sgliveLink) {
 	l.hand.Idle = func() { l.unwatch(a) }
 	l.joined = func() { a.post(a.syncTaskComposing) }
+	l.maySee = a.mayRecordScreen
 	a.sgliveUnwatched = l.unwatched
 	a.sgliveUserInput = func() {
 		l.watch.live.Store(false)
@@ -87,6 +88,19 @@ func (a *app) askHelper(ctx context.Context, method string, params, out any) err
 		return err
 	}
 	return json.Unmarshal(raw, out)
+}
+
+// mayRecordScreen has macOS ask the user for Screen Recording if Voxt does not
+// have it. macOS asks only once, and the user allows it in System Settings.
+func (a *app) mayRecordScreen() bool {
+	ctx, done := context.WithTimeout(context.Background(), sgliveAskWait)
+	defer done()
+	var has proto.PermissionsResult
+	err := a.askHelper(ctx, proto.MethodPermissionsStatus, nil, &has)
+	if err == nil && !has.ScreenRecording {
+		err = a.askHelper(ctx, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: proto.PermissionScreenRecording}, &has)
+	}
+	return err != nil || has.ScreenRecording // without an answer, the look says what is wrong
 }
 
 // listTrees has the helper turn on the pages of the user's browsers, or leaves

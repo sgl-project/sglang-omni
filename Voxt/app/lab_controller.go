@@ -27,15 +27,28 @@ func (a *app) labModel() *labViewState {
 		names[feature] = labModels{ASR: asr.Name, LLM: llm.Name}
 	}
 	names[settings.HideMeetings] = names[hotkey.Meeting]
-	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: taskModelLabel(a.prefs.Features.TaskModel)}
+	names[labNotes] = names[hotkey.Transcribe]
+	names[labSGLive] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.sgliveLabModel()}
+	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.taskModelDisplayLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)
 	unused := a.speechContextUnused()
-	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%s", i18n.Locale(), unused, a.settingsRevision, len(a.glossaryTerms), a.aeSaveSeq, names, folder)
+	words := dictionaryWordCount(a.prefs, a.glossaryTerms)
+	key := fmt.Sprintf("%s|%t|%d|%d|%d|%v|%s", i18n.Locale(), unused, a.settingsRevision, words, a.aeSaveSeq, names, folder)
 	if a.lab.viewKey != key || len(a.aeRules.Groups) == 0 {
-		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Words: len(a.glossaryTerms), Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
+		a.lab.view = buildLabViewState(i18n.CurrentTranslator(), labViewStateInput{Settings: a.prefs, Models: names, Words: words, Groups: a.aeRules.Groups, SpeechContextUnused: unused, TaskFolder: folder})
 		a.lab.viewKey = key
 	}
 	return &a.lab.view
+}
+
+// sgliveLabModel uses the Apply to dialog's selection of SGLive's gateway
+// model. SGLive has no Automatic choice: its recognizer is Transcribe's.
+func (a *app) sgliveLabModel() string {
+	model := a.prefs.Features.SGLive.Model
+	if model.Provider == "" {
+		return ""
+	}
+	return pictureModelLabel(model)
 }
 
 func (a *app) revertLabChange(id string) {

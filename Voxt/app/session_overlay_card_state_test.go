@@ -217,6 +217,36 @@ func TestSessionOverlayProjectionUpdatesWritingTitle(t *testing.T) {
 	}
 }
 
+func TestSessionCardScreenshotAttachmentOnlyForRewrite(t *testing.T) {
+	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate, store.KindRewrite} {
+		for _, streaming := range []bool{false, true} {
+			name := string(kind)
+			if streaming {
+				name += "-writing"
+			}
+			t.Run(name, func(t *testing.T) {
+				input := sessionCardProjectionInput{
+					Snapshot: session.Snapshot{ID: "s1", Kind: kind, State: session.Done, ImageHint: "window"},
+				}
+				if streaming {
+					input.Snapshot.State = session.Composing
+					input.Writing = true
+				} else {
+					input.Answer = answerCard{open: true, id: "s1", kind: kind, attach: "window"}
+				}
+				state := buildSessionCardViewState(i18n.NewTranslator("en"), input)
+				want := ""
+				if kind == store.KindRewrite {
+					want = "window"
+				}
+				if state.Attachment != want {
+					t.Fatalf("%s attachment = %q, want %q", kind, state.Attachment, want)
+				}
+			})
+		}
+	}
+}
+
 func TestSessionCardBuilderUsesTranslatorForModelErrors(t *testing.T) {
 	i18n.SetLocale("en")
 	t.Cleanup(func() { i18n.SetLocale("en") })

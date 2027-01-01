@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/trust"
 )
 
 // event is what is used of a session.event of dsh's: its subagents send
@@ -156,13 +158,29 @@ func (s *Session) handle(p *process, m incoming) {
 
 // take adds an event to the Snapshot.
 func (s *Session) take(e event) {
-	now := s.Snapshot()
+	// Snapshot clones the full turn history. Only inspect slices under
+	// the lock here, then use the scalar fields for routing and budget.
+	s.mu.Lock()
+	now := s.snap
 	if now.State == Stopped || now.State == Stopping {
+		s.mu.Unlock()
 		return
 	}
-	data, own := e.Event.Data, e.SessionID == now.ID
+	own := e.SessionID == now.ID
 	if !own && e.SessionID != "" && !slices.Contains(now.Agents, e.SessionID) {
-		s.update(func(now *Snapshot) { now.Agents = append(now.Agents, e.SessionID) })
+		s.snap.Agents = append(s.snap.Agents, e.SessionID)
+		s.touch()
+	}
+	s.mu.Unlock()
+
+	data := e.Event.Data
+	// DSH can start another turn for a background job or accept more
+	// user input before settling. Earlier progress cannot answer it.
+	if own {
+		switch e.Event.Type {
+		case "turn/start", "user/message", "tool/call":
+			s.answer = ""
+		}
 	}
 	switch e.Event.Type {
 	case "turn/start":
@@ -191,7 +209,7 @@ func (s *Session) take(e event) {
 			s.heard(strings.TrimSpace(string(data.Message.Content)), e.SessionID, data.Usage.TotalTokens)
 		}
 	case "tool/call":
-		if s.reserveExceeded(now) {
+		if s.exhausted() {
 			s.update(func(now *Snapshot) { s.limitLocked(now) })
 			return
 		}
@@ -220,6 +238,7 @@ func (s *Session) take(e event) {
 				}
 			}
 		})
+		s.endGrant(completed)
 		if !replay && completed.ID != "" && s.repeatedRead(completed, string(data.Message.Content)) {
 			s.mu.Lock()
 			if s.snap.State == Working && len(s.snap.Words) == s.passed {
@@ -242,16 +261,32 @@ func (s *Session) take(e event) {
 	}
 }
 
+var justDone = regexp.MustCompile(`(?i)^\s*(?:已完成|已經完成|done|completed|finished)[。.!！]?\s*$`)
+
 // heard is something dsh said.
 func (s *Session) heard(text, sessionID string, tokens int) {
 	s.update(func(now *Snapshot) {
 		s.recordUsageLocked(now, sessionID, tokens)
+		// A root text response can be the final answer. Let turn/end confirm
+		// completion. The SDK guard blocks further calls immediately.
+		if s.exhausted() && (sessionID != now.ID || text == "" || now.State == Asking) {
+			s.limitLocked(now)
+		}
 		now.Retrying = false
+		short := s.nudged && s.idle && sessionID == now.ID && len([]rune(text)) < 8
+		if s.nudged && s.given != "" && sessionID == now.ID && justDone.MatchString(text) {
+			s.answer = s.given // what goOn asks for
+			return
+		}
+		if sessionID == now.ID {
+			s.answer = ""
+		}
 		switch {
 		case sessionID != now.ID || text == "":
-		case s.nudged && s.idle && strings.HasPrefix(text, "好的") && len([]rune(text)) < 8:
+		case short && strings.HasPrefix(text, "好的"):
 			// The "ok" that goOn asks for: the user did not.
 		default:
+			s.answer = text
 			now.Said = append(now.Said, Said{text, time.Now(), s.owed})
 			s.owed = false
 		}
@@ -272,9 +307,15 @@ func (s *Session) used(sessionID, id, tool, input string, own bool) {
 	if own {
 		s.idle = false
 	}
+	step := Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()}
+	if tool == "voxt_browser" || tool == "voxt_computer" {
+		var args struct{ Action string }
+		step.Passive = json.Unmarshal([]byte(input), &args) == nil &&
+			(args.Action == "read" || tool == "voxt_browser" && args.Action == "open")
+	}
 	s.update(func(now *Snapshot) {
 		now.Retrying = false
-		now.Steps = append(now.Steps, Step{sessionID: sessionID, ID: id, Tool: tool, Detail: detail(input, s.cfg.Dir), Input: input, Started: time.Now()})
+		now.Steps = append(now.Steps, step)
 	})
 }
 
@@ -380,42 +421,23 @@ func (s *Session) askPermission(p *process, m incoming) {
 		}
 	}
 	ask := Ask{Step: step, Matched: want.SessionID != "" && want.SessionID == now.ID && want.ToolName != ""}
-	if step.Tool == "voxt_browser" {
-		var reason string
-		if !s.cfg.Computer || want.SessionID == "" || want.ToolName != step.Tool || json.Unmarshal(want.Reason, &reason) != nil {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		if s.cfg.BrowserLabels["extension"] == "true" {
-			// Only route to the extension. Chrome must approve the task in its
-			// popup before opening a tab or reading its pinned document.
-			action, u := ask.browserTarget()
-			route := reason == "voxt-extension-action" && ask.Matched && now.State == Working && len(now.Asks) == 0 &&
-				(action == "open" || action == "read") && u.Scheme == "https" && u.Port() == "" && u.RawQuery == "" && !u.ForceQuery &&
-				(u.Fragment == "" || u.Fragment == "inbox")
-			p.reply(m.ID, allowed(route))
-			return
-		}
-		if !ask.browserReason(reason) {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		if requestedBrowserOpen(now, step) {
-			p.reply(m.ID, allowed(true))
-			return
-		}
+	open := asked{p: p, rpc: m.ID, params: m.Params, step: &step}
+	var reason string
+	_ = json.Unmarshal(want.Reason, &reason) // no string is no reason
+	known := true
+	switch {
+	case step.Tool == "voxt_browser":
+		known = s.cfg.Computer && ask.takeFacts(reason)
+	case step.Tool == "voxt_computer":
+		known = s.cfg.Computer && ask.takeApp(reason)
+	case step.Tool == "cua_run_code": // of the user's own computer tool, for one call at a time
+		ask.Facts = trust.Facts{Verified: true, Line: true, Place: trust.Place{Key: step.Tool}, Step: step.Tool + "\x00" + step.Input}
 	}
-	if step.Tool == "voxt_computer" {
-		var reason string
-		validCall := s.cfg.Computer && want.SessionID != "" && want.ToolName == step.Tool
-		const appPrompt = "voxt-session:Allow computer use to launch if needed, read, capture, and control "
-		if !validCall || json.Unmarshal(want.Reason, &reason) != nil || (reason != "voxt-action" && !strings.HasPrefix(reason, appPrompt)) {
-			p.reply(m.ID, allowed(false))
-			return
-		}
-		ask.ComputerConsent = strings.TrimPrefix(reason, "voxt-session:")
+	if !known {
+		s.refuse(step, whyUnclear, open)
+		return
 	}
-	s.ask(ask, asked{p: p, rpc: m.ID, params: m.Params, step: &step})
+	s.present(ask, open)
 }
 
 func (s *Session) askQuestions(p *process, m incoming) {

@@ -99,7 +99,7 @@ func remoteProviderDialogView(c *ui.Context, state *remoteDialogViewState, actio
 // remoteLink matches MyGo's link presentation while routing the intent
 // through the area's actions instead of performing I/O in the view.
 func remoteLink(c *ui.Context, key, label string) bool {
-	element := ui.Text(c.Key(key), label).FontSize(px(c.Theme(), fsCaption)).TextColor(c.Theme().Accent).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleLink)
+	element := ui.Text(c.Key(key), label).FontSize(px(c.Theme(), fsCaption)).TextColor(tok(c.Theme()).AccentInk).Cursor(ui.CursorPointer).Focusable().Role(ui.RoleLink)
 	if element.Hovered() {
 		element.Underline()
 	}

@@ -18,8 +18,8 @@ func TestLiveLinesStayWhileWorking(t *testing.T) {
 	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Partial: words}
 	a.overlaySync()
 	frame := a.ov.frame
-	if ten := layout.LiveH + 9*layout.LineH; a.ov.h != ten {
-		t.Fatalf("a long recording is %d high, want ten lines (%d)", a.ov.h, ten)
+	if eight := layout.LiveH + 7*layout.LineH; a.ov.h != eight {
+		t.Fatalf("a long recording is %d high, want eight lines (%d)", a.ov.h, eight)
 	}
 	tt := hudTester(a.overlayView, frame.Width, frame.Height)
 	frames(tt)

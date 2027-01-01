@@ -3,6 +3,7 @@ package llm
 import (
 	"bytes"
 	"context"
+	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -14,8 +15,36 @@ import (
 	"unicode"
 )
 
-// CodeNoImages: the model does not see pictures. Only Sight returns it.
-const CodeNoImages = "llm.no_images"
+// CodeNoImages: the model does not see pictures.
+const CodeNoImages = "llm.no_images" // provider, detail
+
+// refusedImages is err, with CodeNoImages where a service with many models
+// answers 404 because none of its routes takes pictures (OpenRouter).
+func refusedImages(err error) error {
+	var e *Error
+	if !errors.As(err, &e) || e.Status != 404 || !strings.Contains(strings.ToLower(e.Params["detail"]), "image") {
+		return err
+	}
+	return noImages(e)
+}
+
+// blamePictures is a refusal of the user's own pictures, with CodeNoImages
+// where a Sight finds that the model takes none: services say it in many ways.
+func (c *Client) blamePictures(ctx context.Context, req Request, e *Error) *Error {
+	if !req.ImagesRequired || len(req.Images) == 0 || e.Code != CodeBadRequest && e.Code != CodeContextLength {
+		return e
+	}
+	if _, err := Sight(ctx, c.Backend); Code(err) != CodeNoImages {
+		return e
+	}
+	return noImages(e)
+}
+
+func noImages(e *Error) *Error {
+	out := newErr(CodeNoImages, "provider", e.Params["provider"], "detail", e.Params["detail"])
+	out.Status, out.Err = e.Status, e.Err
+	return out
+}
 
 // SightTimeout bounds a Sight.
 const SightTimeout = 45 * time.Second
@@ -83,19 +112,12 @@ func namesOnly(text string, names, shown []string) bool {
 	})
 }
 
-// sightError tells a refused key or picture apart where a service answers with another status.
+// sightError tells a refused key apart where a service answers with another status.
 func sightError(err *Error) error {
-	detail := strings.ToLower(err.Params["detail"])
-	var code string
-	switch {
-	case err.Code == CodeBadRequest && strings.Contains(detail, "api key"): // Gemini, xAI
-		code = CodeAuth
-	case err.Status == 404 && strings.Contains(detail, "image"): // OpenRouter
-		code = CodeNoImages
-	default:
+	if err.Code != CodeBadRequest || !strings.Contains(strings.ToLower(err.Params["detail"]), "api key") { // Gemini, xAI
 		return err
 	}
-	out := newErr(code, "provider", err.Params["provider"], "detail", err.Params["detail"])
+	out := newErr(CodeAuth, "provider", err.Params["provider"], "detail", err.Params["detail"])
 	out.Status, out.Err = err.Status, err.Err
 	return out
 }

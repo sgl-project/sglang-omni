@@ -5,11 +5,17 @@
 anthropic
 fastapi
 httpx
+huggingface_hub
+kaldi-native-fbank
+numpy
+onnxruntime
 pillow
 playwright
 pydantic
 pyobjc-framework-ApplicationServices
 pyobjc-framework-Cocoa
+pyobjc-framework-CoreMedia
+pyobjc-framework-libdispatch
 pyobjc-framework-Quartz
 pyobjc-framework-ScreenCaptureKit
 pyyaml

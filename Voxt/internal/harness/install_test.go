@@ -90,20 +90,26 @@ func TestDesktopSearchUsesCompatibleCopy(t *testing.T) {
 		}
 		return bin
 	}
-	for _, version := range []string{"0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"} {
+	for _, version := range []string{"0.2.3", "0.3.0-beta.12", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"} {
 		old := makeApp(system, version)
 		if got, err := FindRuntime(system, personal); got != old || err != ErrDesktopOld {
 			t.Fatalf("update target for %s: %q, %v", version, got, err)
 		}
 	}
-	for _, version := range []string{"0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1"} {
+	for _, version := range []string{"0.3.0-rc.5", "0.3.0-rc.6", "0.3.0-rc.10", "0.3.0", "0.3.1", DesktopVersion, "1.0.0+mac"} {
+		want := makeApp(system, version)
+		if got, err := FindRuntime(system, personal); got != want || err != nil {
+			t.Fatalf("compatible version %s: %q, %v", version, got, err)
+		}
+	}
+	for _, version := range []string{"unknown", "1.0", "0.3.0-rc.05", "0.4.0-rc.1 extra"} {
 		makeApp(system, version)
 		if got, err := FindRuntime(system, personal); got != "" || err != ErrDesktopUnknown {
 			t.Fatalf("unexpected update target for %s: %q, %v", version, got, err)
 		}
 	}
 	want := makeApp(personal, DesktopVersion)
-	for _, version := range []string{"0.3.0-rc.1", "0.3.1"} {
+	for _, version := range []string{"0.3.0-rc.1", "unknown"} {
 		makeApp(system, version)
 		if got, err := FindRuntime(system, personal); got != want || err != nil {
 			t.Fatalf("system %s: %q, %v", version, got, err)

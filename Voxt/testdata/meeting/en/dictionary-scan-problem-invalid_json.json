@@ -54,7 +54,7 @@
       "stage": "ended",
       "model_name": "Fixture model",
       "body": "Found 0 suggestions",
-      "warning": "The language model answered something Voxt does not understand.",
+      "warning": "The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again.",
       "error_code": "llm.invalid_json",
       "can_start": false,
       "stop_disabled": false

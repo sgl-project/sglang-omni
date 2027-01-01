@@ -105,6 +105,7 @@ github.com/sgl-project/sglang-omni/Voxt
 │   │                     its follow-ups
 │   ├── fileasr/          `Voxt transcribe` (docs/transcribe.md): the command sends a file's PCM to
 │   │                     the running app, which cuts it as a meeting does and recognises it
+│   │                     (--speakers: meeting.DiarizeFile, with speaker labels)
 │   ├── dictation/        System dictation (macOS's SFSpeechRecognizer over the helper) as a speech model
 │   ├── announce/         Voxt's announcements (Voxt 1.x's manifest and list; sends only the revision)
 │   ├── learn/            dictionary suggestions from what the user does with Voxt's text
@@ -124,7 +125,9 @@ github.com/sgl-project/sglang-omni/Voxt
 │   ├── harness/          tasks in the signed DeepSeek Harness desktop app, with a separate home in the data folder
 │   │                     (one `<runtime> --profile sdk` process per Session, one Session per conversation): words
 │   │                     into a running turn, plan, steps, questions, cancellation without a new model call, full
-│   │                     access, or with Config.Approve a permission request beyond the folder         (leaf)
+│   │                     access, or with Config.Approve a permission request beyond the folder
+│   ├── trust/            whether a task may take a step in the browser or a Mac app without asking: what the user
+│   │                     allowed or named in this task, or refused in this turn                       (leaf)
 │   ├── hotkey/           the shortcuts' grammar, bindings for hotkey.configure and the Carbon
 │   │                     fallback, conflict checks, routing an event to an action
 │   ├── appctx/           app enhancement: groups (document appctx:rules), URL rules and their

@@ -66,7 +66,7 @@ def test_hold_only_a_repeated_prefix(
         return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         # The executor may take another screenshot between clicks in one reply.
         page.screenshot = AsyncMock(
@@ -74,6 +74,11 @@ def test_hold_only_a_repeated_prefix(
         )
         page.wait_for_load_state = AsyncMock()
         page.evaluate = AsyncMock(return_value=[])
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
@@ -89,6 +94,7 @@ def test_hold_only_a_repeated_prefix(
             agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
+            agent.may_lose = AsyncMock(return_value=False)
             with (
                 patch.object(agent, "snap", AsyncMock()),
                 patch.object(
@@ -141,12 +147,17 @@ def test_review_replaces_the_old_stream_once(
     """A replacement may repeat intentionally, but a cancelled or failed review must not replay the old click."""
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         page.screenshot = AsyncMock(return_value=frame(100))
         page.wait_for_load_state = AsyncMock()
         page.mouse.click = AsyncMock()
         page.evaluate = AsyncMock(return_value=False)
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         requests = []
 
         def respond(request: httpx.Request) -> httpx.Response:
@@ -187,6 +198,7 @@ def test_review_replaces_the_old_stream_once(
             agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
+            agent.may_lose = AsyncMock(return_value=False)
             with (
                 patch.object(agent, "snap", AsyncMock()),
                 patch.object(
@@ -419,13 +431,18 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
         return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
 
     async def run() -> None:
-        page = MagicMock()
+        page = MagicMock(url="http://site/", title=AsyncMock(return_value=""))
         page.url = "https://example.org"
         page.screenshot = AsyncMock(
             side_effect=lambda **kw: frame((0, 50, 200)[len(bodies)])
         )
         page.wait_for_load_state = AsyncMock()
         page.evaluate = AsyncMock(return_value=[])
+        page.evaluate_handle = AsyncMock(
+            return_value=MagicMock(
+                as_element=MagicMock(return_value=None), dispose=AsyncMock()
+            )
+        )
         page.mouse.click = AsyncMock()
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
             agent = Executor(
@@ -441,6 +458,7 @@ def test_repeat_review_reports_proposed_clicks_in_pixels_for_deepseek(
             agent.read_page_lines = AsyncMock(return_value=None)
             agent.read_focus = MagicMock(return_value=None)
             agent.moved_on = AsyncMock(return_value=False)
+            agent.may_lose = AsyncMock(return_value=False)
             with (
                 patch.object(agent, "snap", AsyncMock()),
                 patch.object(

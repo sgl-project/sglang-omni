@@ -96,9 +96,9 @@
       "state": "failure",
       "code": "llm.invalid_json",
       "text": "Failed",
-      "long_text": "The language model answered something Voxt does not understand.",
-      "tooltip": "The language model answered something Voxt does not understand.\n\nredacted fixture detail",
-      "long_tooltip": "The language model answered something Voxt does not understand.\n\nredacted fixture detail"
+      "long_text": "The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again.",
+      "tooltip": "The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again.\n\nredacted fixture detail",
+      "long_tooltip": "The language model returned a response that is not valid JSON, so Voxt could not use it. Check the model's settings, then try again.\n\nredacted fixture detail"
     },
     "show_remove": true,
     "saving": false,

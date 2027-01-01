@@ -7,8 +7,8 @@ import threading
 import types
 from collections import deque
 from collections.abc import Sequence
-from multiprocessing.queues import Queue
 from pathlib import Path
+from queue import Queue
 
 import numpy as np
 import pytest

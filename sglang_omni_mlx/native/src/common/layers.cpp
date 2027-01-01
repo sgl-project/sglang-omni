@@ -537,6 +537,16 @@ mx::array ConvolveTransposed(const mx::array &x, const mx::array &phases,
                    {batch, (length - 1) * stride + kernel_size - padding, out});
 }
 
+void WarmQuantizedMatmul(int group_size, int bits) {
+  const std::vector<mx::array> weight = mx::quantize(
+      mx::zeros({256, 4 * group_size}, mx::bfloat16), group_size, bits);
+  for (int rows : {12, 24, 48}) {
+    mx::eval(mx::quantized_matmul(
+        mx::zeros({rows, 4 * group_size}, mx::bfloat16), weight[0], weight[1],
+        weight[2], true, group_size, bits));
+  }
+}
+
 void FoldBatchNorms(WeightMap &weights, const std::string &norm_name,
                     float eps) {
   const std::string suffix = "." + norm_name + ".running_mean";

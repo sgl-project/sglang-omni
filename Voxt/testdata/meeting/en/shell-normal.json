@@ -4,9 +4,28 @@
   "shell": {
     "theme": "system",
     "scale": 1,
+    "reading_font": "Charter, Songti SC",
     "accent_palette": "#0d9384",
     "still": true,
     "nav": {
+      "scale_keys": [
+        {
+          "keys": "CmdOrCtrl+=",
+          "step": 1
+        },
+        {
+          "keys": "CmdOrCtrl+Shift+=",
+          "step": 1
+        },
+        {
+          "keys": "CmdOrCtrl+-",
+          "step": -1
+        },
+        {
+          "keys": "CmdOrCtrl+0",
+          "step": 0
+        }
+      ],
       "footer": [
         {
           "path": "/settings",
@@ -44,6 +63,21 @@
               "selected": false
             },
             {
+              "path": "/transcribe",
+              "title": "Transcribe",
+              "selected": false
+            },
+            {
+              "path": "/translate",
+              "title": "Translate",
+              "selected": false
+            },
+            {
+              "path": "/rewrite",
+              "title": "Rewrite",
+              "selected": false
+            },
+            {
               "path": "/meetings",
               "title": "Meetings",
               "keys": "⌘4",
@@ -51,7 +85,7 @@
             },
             {
               "path": "/tasks",
-              "title": "Tasks",
+              "title": "Vocode",
               "selected": false
             }
           ]

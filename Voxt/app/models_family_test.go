@@ -257,7 +257,6 @@ func TestModelDeleteShared(t *testing.T) {
 
 func TestModelDeleteCancelShared(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	tt.SetSize(windowWidth, 4800) // the retired models under every speech model's card
 	seedModels(t, a, models.LLMTranslate)
 	useModels(t, a, models.LLMTranslate)
 	claimFor(t, a, dictaID, models.LLMTranslate)
@@ -411,7 +410,7 @@ func TestModelFamilyText(t *testing.T) {
 		{asr, models.Status{DeletedBy: dictaID}, "Deleted in Dicta"},
 		{asr, models.Status{Installed: true, OnDisk: true, DeletedBy: dictaID}, ""},
 		{qwen, models.Status{OnDisk: true, Users: []string{"Dicta"}}, "Installed by Dicta"},
-		{qwen, models.Status{OnDisk: true}, "Already on this Mac"},
+		{qwen, models.Status{OnDisk: true}, i18n.Platform("Already on this Mac", "Already on this PC")},
 		{qwen, models.Status{OnDisk: true, Installed: true, Mine: true, Users: []string{"Dicta"}}, "Shared with Dicta"},
 	} {
 		if got := modelFamilyTextFor(i18n.CurrentTranslator(), c.m, c.st); got != c.want {

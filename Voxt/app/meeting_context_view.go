@@ -26,7 +26,7 @@ func meetingContextRow(c *ui.Context, title, label, empty, text string, open fun
 			if text == "" {
 				ui.Text(c, i18n.T("None")).FontSize(px(t, fsCaption)).TextColor(k.Text2).SingleLine().Shrink(0)
 			}
-			ui.Icon(c, icons.LineForward.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
+			ui.Icon(c, icons.AltArrowRight.Linear).Size(px(t, 13), px(t, 13)).TextColor(k.Text3).Shrink(0)
 		})
 		if row.Clicked() {
 			open()

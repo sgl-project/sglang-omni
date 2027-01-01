@@ -15,6 +15,7 @@ package meeting
 import (
 	"context"
 	"maps"
+	"slices"
 	"sync"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -36,6 +37,7 @@ type correctionOverlap struct {
 	asked   map[string]bool   // line texts already asked, or being asked
 	tail    chan struct{}     // closed when the last round asked is done: rounds go in the order asked
 	sum     *liveSummary      // the summary asked while it records (summary_live.go), nil for none
+	changed func()            // a batch landed: put its text back on the meeting card
 }
 
 // startCorrectOverlap arms the overlap for a meeting, or returns nil when
@@ -52,6 +54,7 @@ func (m *Manager) startCorrectOverlap(id string) *correctionOverlap {
 	ctx, cancel := context.WithCancel(context.Background())
 	o := &correctionOverlap{meeting: id, ctx: ctx, fixed: map[string]string{},
 		sum: newLiveSummary(m.cfg.tuning(), m.cfg.Settings().Prompt, m.mainLanguage)}
+	o.changed = func() { m.publishCorrections(id) }
 	o.cancel = func() {
 		cancel()
 		if s := o.takeSummary(); s != nil {
@@ -167,11 +170,17 @@ func (o *correctionOverlap) ask(cfg Config, batches [][]store.MeetingSegment) {
 		llm.Together(len(batches), c.at(), func(i int) {
 			got, err := c.batch(ctx, batches[i])
 			o.mu.Lock()
-			defer o.mu.Unlock()
+			landed := false
 			for _, s := range batches[i] {
 				if t, ok := got[s.Idx]; ok && err == nil {
 					o.fixed[s.Text] = t
+					landed = true
 				}
+			}
+			changed := o.changed
+			o.mu.Unlock()
+			if landed && changed != nil {
+				changed()
 			}
 		})
 		o.mu.Lock()
@@ -188,4 +197,41 @@ func (o *correctionOverlap) take() map[string]string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.fixed
+}
+
+// publishCorrections puts landed corrections on the recording meeting's own
+// rows. It changes no storage: the final pass still reuses fixed and writes
+// the same text to history, the summary and exports. Other rows, and rows
+// already corrected, stay as they are.
+func (m *Manager) publishCorrections(id string) {
+	o := m.overlapFor(id)
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	fixed := maps.Clone(o.fixed)
+	o.mu.Unlock()
+
+	m.mu.Lock()
+	if m.id != id {
+		m.mu.Unlock()
+		return
+	}
+	m.snap.Segments = slices.Clone(m.snap.Segments)
+	changed := false
+	for i := range m.snap.Segments {
+		seg := &m.snap.Segments[i]
+		if seg.polished {
+			continue
+		}
+		if text, ok := fixed[seg.Text]; ok && text != seg.Text {
+			seg.Text, seg.polished = text, true
+			changed = true
+		}
+	}
+	s := m.snap
+	m.mu.Unlock()
+	if changed {
+		m.notify(s)
+	}
 }

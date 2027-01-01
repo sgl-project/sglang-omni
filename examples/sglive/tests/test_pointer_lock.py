@@ -124,7 +124,6 @@ def test_panel_is_on_screen_ignores_overlay_windows_and_other_pids(
     windows = [
         {"kCGWindowOwnerPID": 99, "kCGWindowName": ""},
         {"kCGWindowOwnerPID": 42, "kCGWindowName": "SGLive Agent Pointer"},
-        {"kCGWindowOwnerPID": 42, "kCGWindowName": "SGLive Agent Subtitle"},
     ]
     monkeypatch.setattr(
         bar_macos.Quartz, "CGWindowListCopyWindowInfo", lambda *args: windows

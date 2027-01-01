@@ -1,4 +1,4 @@
-"""Bounded session memory: what the executor is told about the session so far, and the newest of it for the router."""
+"""Bounded session memory with recent events and folded requests."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ from enum import Enum
 # Note (Yanchuan Tang): events leave the recent window in batches so that the folded lines change once per batch and a server that caches the prompt prefix can reuse it in between.
 FOLD_EVENTS = 8
 FOLDED_DICTATION_CHARACTERS = 200
+# A later line of an event that is not a request stands this far in, deeper than any prefix of the log.
+CONTINUATION = "\n      "
 
 
 class EventKind(Enum):
@@ -21,6 +23,15 @@ class EventKind(Enum):
     DIALOGUE = "  conversation: {}"
     QUESTION = "  conversation: Question: {}"
     REPLY = "  conversation: User reply: {}"
+
+
+def action_words(action: dict) -> str:
+    """What an action does, without its coordinates."""
+    return " ".join(
+        str(value)
+        for name, value in action.items()
+        if name not in ("x", "y", "to_x", "to_y", "path")
+    )
 
 
 @dataclass(kw_only=True)
@@ -117,6 +128,11 @@ class SessionMemory:
             return
         elif kind is EventKind.REPLY and not self.retains(EventKind.QUESTION):
             return
+        else:
+            pass
+        if kind not in (EventKind.INSTRUCTION, EventKind.DICTATION):
+            # Only the first line gets the prefix, so a later line read from a page would stand in the log like a request of the user.
+            text = CONTINUATION.join(text.splitlines())
         else:
             pass
         self.events.append(
@@ -248,9 +264,40 @@ class SessionMemory:
             event.kind.value.format(event.text) for event in self.events
         ]
 
+    @property
+    def is_settled(self) -> bool:
+        """Whether the newest request ran its course; after a stop or a question, the next words are likely about it."""
+        return bool(self.events) and self.events[-1].kind not in (
+            EventKind.INTERRUPTION,
+            EventKind.QUESTION,
+            EventKind.REPLY,
+        )
+
     def recent_lines(self) -> list[str]:
-        """The newest events alone, for the routing call: every request waits for it, and its time follows the prompt size."""
+        """The newest events plus earlier user instructions, for the routing call."""
+        recent = self.events[-self.recent_events :]
+        earlier_instructions = [
+            *[
+                request
+                for request in self.folded
+                if request.kind in (EventKind.INSTRUCTION, EventKind.DICTATION)
+            ],
+            *[
+                event
+                for event in self.events[: -self.recent_events]
+                if event.kind in (EventKind.INSTRUCTION, EventKind.DICTATION)
+            ],
+        ]
+        earlier_instructions.sort(key=lambda request: request.request_number)
+        instructions = [
+            (
+                request.kind.value.format(request.text)
+                if isinstance(request, Event)
+                else request.lines()[0]
+            )
+            for request in earlier_instructions[-3:]
+        ]
         return [
-            event.kind.value.format(event.text)
-            for event in self.events[-self.recent_events :]
+            *instructions,
+            *(event.kind.value.format(event.text) for event in recent),
         ]

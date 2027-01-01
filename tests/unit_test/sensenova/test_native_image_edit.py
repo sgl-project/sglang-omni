@@ -5,6 +5,7 @@ import pickle
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -19,8 +20,8 @@ from pydantic import ValidationError
 from sglang.multimodal_gen.runtime.entrypoints.openai import image_api
 from sglang.multimodal_gen.runtime.entrypoints.openai import utils as image_api_utils
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload_components import (
-    RESIDENCY_LIFETIME_FORWARD,
     RESIDENCY_LIFETIME_PERMANENT,
+    RESIDENCY_LIFETIME_STAGE,
 )
 from sglang.multimodal_gen.runtime.pipelines_core.schedule_batch import Req
 from sglang.multimodal_gen.runtime.pipelines_core.stages import base as stage_base
@@ -183,21 +184,26 @@ def test_edit_reference_count_limit() -> None:
 
 
 @pytest.mark.parametrize(
-    "is_xpu,prompt,error_message",
+    "device_type,prompt,error_message",
     [
         (
-            False,
+            "cuda",
             "<image><image> edit",
             "Prompt has more image placeholders than reference images",
         ),
         (
-            False,
+            "cuda",
             "Write <IMG_CONTEXT> on the sign",
             "SenseNova editing prompts must not contain <IMG_CONTEXT>; "
             "use <image> to reference an input image",
         ),
         (
-            True,
+            "xpu",
+            "Change the background to blue.",
+            "input_reference is not supported for T2I models.",
+        ),
+        (
+            "cpu",
             "Change the background to blue.",
             "input_reference is not supported for T2I models.",
         ),
@@ -206,11 +212,12 @@ def test_edit_reference_count_limit() -> None:
 def test_edit_api_rejects_invalid_requests_before_dispatch(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    is_xpu: bool,
+    device_type: Literal["cuda", "xpu", "cpu"],
     prompt: str,
     error_message: str,
 ) -> None:
-    monkeypatch.setattr(current_platform, "is_xpu", lambda: is_xpu)
+    monkeypatch.setattr(current_platform, "is_xpu", lambda: device_type == "xpu")
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: device_type == "cpu")
     server_args = SimpleNamespace(
         model_path=str(tmp_path),
         pipeline_class_name="SenseNovaU1Pipeline",
@@ -316,8 +323,8 @@ def test_edit_parameters_reach_each_sequential_output(
 @pytest.mark.parametrize(
     ("prefetch_size", "resident_layers", "residency_lifetime", "expected_budget_bytes"),
     [
-        (1, 0, RESIDENCY_LIFETIME_FORWARD, 1280),
-        (2, 1, RESIDENCY_LIFETIME_FORWARD, 512),
+        (1, 0, RESIDENCY_LIFETIME_STAGE, 1280),
+        (2, 1, RESIDENCY_LIFETIME_STAGE, 512),
         (2, 1, RESIDENCY_LIFETIME_PERMANENT, 896),
     ],
 )
@@ -440,6 +447,7 @@ def test_pipeline_overrides_preserve_edit_task_routing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(current_platform, "is_xpu", lambda: False)
+    monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
     config = SenseNovaU1PipelineConfig()
     config.update_pipeline_config(
         {"supported_task_types": ["T2I"], "model_precision": "fp32"}

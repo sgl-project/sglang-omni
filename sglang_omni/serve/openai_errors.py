@@ -7,6 +7,9 @@ import re
 
 from sglang_omni.admission import QueueFullError
 
+# A request ID that a live, retired or aborting request still holds; the caller can send again with another ID.
+REQUEST_ID_CONFLICT = re.compile(r"^Request .+ already exists$", re.DOTALL)
+
 _BAD_REQUEST_MARKERS = (
     "Invalid Index-Translate request.",
     "Unsupported language:",
@@ -83,6 +86,7 @@ _BAD_REQUEST_MARKERS = (
     "PersonaPlex sampling parameters must be",
     "PersonaPlex takes one caller recording",
     "Unsupported PersonaPlex audio input",
+    "Moshi takes no ",
     "Drama 3 request:",
     "Zonos3 request:",
     "Ming 3 ASR request:",
@@ -103,7 +107,10 @@ _BAD_REQUEST_PATTERNS = (
     re.compile(r"^Request\s+\S+\s+exceeds the maximum number of tokens:"),
     re.compile(r"Request requires more tokens than the \S+ KV cache can hold"),
     re.compile(r"^Request\s+\S+\s+requires too many SWA KV tokens for"),
-    re.compile(r"^Request .+ already exists$", re.DOTALL),
+    REQUEST_ID_CONFLICT,
+    re.compile(r"^seed must be an integer, got \w+$"),
+    re.compile(r"^Request integer exceeds the MessagePack range$"),
+    re.compile(r"^sampling_seed must be in \[-2\*\*63, 2\*\*63 - 1\], got -?\d+\.$"),
     re.compile(r"^stop_regex is \d+ bytes, over the \d+-byte limit"),
     re.compile(r"^Media URL returned HTTP 404: "),
     re.compile(r"^S2-Pro top_k must be -1 or between 1 and \d+; got -?\d+$"),
@@ -139,9 +146,11 @@ def is_bad_request_error(exc: BaseException) -> bool:
 
 
 def generation_error_status_code(exc: BaseException) -> int:
-    """Map a failure to 503 for a full queue, 400 for a caller error, else 500."""
+    """Map a failure to 503 for a full queue, 409 for a request ID in use, 400 for another caller error, else 500."""
     if QueueFullError.matches(exc):
         return 503
+    elif REQUEST_ID_CONFLICT.search(str(exc)) is not None:
+        return 409
     elif is_bad_request_error(exc):
         return 400
     else:

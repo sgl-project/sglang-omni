@@ -86,6 +86,8 @@ func sessionLanguageMenuView(context *ui.Context, state sessionMenuViewState, pa
 									actions.toggleThinkMenu()
 								case i18n.T("Hand to DeepSeek Harness"):
 									actions.answerToTask()
+								case i18n.T("Clear all sessions…"):
+									actions.askClearSessions()
 								case i18n.T("Reset position"):
 									actions.resetVoicePlace()
 								}

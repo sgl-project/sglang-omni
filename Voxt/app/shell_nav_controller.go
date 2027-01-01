@@ -33,6 +33,7 @@ type navState struct {
 type navCacheKey struct {
 	settings     uint64
 	suggestions  int
+	approvals    int
 	current, nav string
 	settingsOpen bool
 	notices      int
@@ -72,7 +73,7 @@ func (a *app) sidebarWidthChanged(width float64) {
 // changed.
 func (a *app) navModel() *navViewState {
 	key := navCacheKey{
-		settings: a.settingsRevision, suggestions: len(a.suggestions),
+		settings: a.settingsRevision, suggestions: len(a.suggestions), approvals: a.tasksAsking(),
 		current: section(a.router.Path()), nav: a.nav, settingsOpen: a.settingsOpen,
 		notices: len(a.notices), locale: i18n.Locale(), sglive: a.navBadge(sglivePath),
 	}
@@ -93,6 +94,11 @@ func (a *app) navModel() *navViewState {
 			Notices:      len(a.notices),
 			Badges:       badges,
 		})
+		for _, size := range a.scaleShortcuts() {
+			for _, keys := range size.bindings {
+				a.navView.ScaleKeys = append(a.navView.ScaleKeys, scaleBindingViewState{windowAccelerator(keys), size.step})
+			}
+		}
 		a.navViewKey = key
 	}
 	return &a.navView

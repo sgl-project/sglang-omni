@@ -180,7 +180,7 @@ func (a *app) runLabMeetingTest(feature string, u *llmDebugState, setup settings
 		case feature == labSummary:
 			var sum meeting.Summary
 			if sum, err = meeting.GenerateSummary(ctx, chat, rules, language, text); err == nil {
-				answer = strings.TrimSpace(sum.Title + "\n" + sum.Body + "\n" + strings.Join(sum.Todos, "\n"))
+				answer = strings.TrimSpace(strings.Join(slices.Concat([]string{sum.Title, sum.Body}, sum.Takeaways, sum.Todos), "\n"))
 			}
 		default:
 			answer, err = meeting.TryCorrection(ctx, chat, tc, rules, tuning, text)
@@ -233,7 +233,7 @@ type labTestViewState struct {
 	// Off: nothing is sent. OnlyInApps: it is, in the apps whose rule says so.
 	Off        bool     `json:"off,omitempty"`
 	OnlyInApps bool     `json:"only_in_apps,omitempty"`
-	Models     []string `json:"models,omitempty"` // none: no AI service is set up
+	Models     []string `json:"models,omitempty"` // none: no LLM service is set up
 	// Apps are where the test is: any other app, then each app rule by name.
 	Apps       []string `json:"apps,omitempty"`
 	InputLabel string   `json:"input_label"`

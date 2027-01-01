@@ -2,7 +2,7 @@ package main
 
 // Settings → Shortcuts (/settings/shortcuts): the shortcut set, which changes
 // several at once (internal/settings' Presets), every feature's shortcuts,
-// and the keys while you record, with what hotkey.Check finds wrong: clashes,
+// and the keys to paste the last result and to cancel, with what hotkey.Check finds wrong: clashes,
 // keys macOS uses, keys that need Accessibility while the event tap is
 // missing, keys another ActNow app uses too. Every key changes here, under
 // its row.
@@ -39,7 +39,11 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 			i = n
 		}
 	}
-	settingGroup(c, i18n.T("Features"), func() {
+	settingGroupBy(c, i18n.T("Features"), func() {
+		if state.StartStop {
+			ui.Text(c, i18n.T("Press once to start, again to stop")).FontSize(fsCaption).FontWeight(400).TextColor(tok(c.Theme()).Text3).Margin(0, 10, 0, 0)
+		}
+	}, func() {
 		rows(false)
 		title := i18n.T("Second keys and press style")
 		navRow(c, "sc-second", title, i18n.T("Another shortcut, a double tap or a long press"), "", func() { local.second = !local.second })
@@ -47,13 +51,13 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 			secondKeys(c, state, actions)
 		}
 	})
-	settingGroup(c, i18n.T("While you record"), func() {
+	settingGroup(c, i18n.T("Other"), func() {
 		rows(true)
 	})
 }
 
 // shortcutRow is a feature's shortcuts and their problems. A click on one opens its editor under the row.
-func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions settingsShortcutsActions) {
+func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibilityInstalled bool, actions keyActions) {
 	t := c.Theme()
 	first := keys[0]
 	var problems []string
@@ -64,6 +68,9 @@ func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibili
 		if key.Triggered {
 			note = key.TriggerText
 		}
+	}
+	if first.Hint != "" {
+		note = first.Hint
 	}
 	settingRowWith(c, "sc-"+first.Feature, first.Title, "", note, func() {
 		if len(problems) > 0 {
@@ -76,6 +83,17 @@ func shortcutRow(c *ui.Context, keys []settingsShortcutRowViewState, accessibili
 		for _, key := range keys {
 			keyButton(c, key.Key, actions)
 		}
+	})
+}
+
+// featureShortcutRows is the same row and recorder as Settings → Shortcuts,
+// on a feature's own page.
+func featureShortcutRows(c *ui.Context, state featureShortcutsViewState, actions keyActions) {
+	if len(state.Rows) == 0 {
+		return
+	}
+	settingGroup(c, "", func() {
+		shortcutRow(c, state.Rows, state.HotkeysInstalled, actions)
 	})
 }
 

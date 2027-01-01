@@ -13,10 +13,10 @@ import (
 )
 
 // TestPillWorksAsACapsule: when the recording ends, the bar becomes the
-// capsule, layout.WorkH high, with only the glowing word: no
-// mode name, time, live text or thinking level, whatever the bar showed
-// (lines or one line, the time or not). "Use transcript" and × show only
-// once the work is slow (pillSlowAfter), inside the capsule.
+// capsule, layout.WorkH high, with the glowing word and no mode name, time,
+// live text or thinking level, whatever the bar showed (lines or one line,
+// the time or not). Use transcript shows as soon as the language model
+// polishes; × shows only once the work is slow (pillSlowAfter).
 func TestPillWorksAsACapsule(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -54,7 +54,10 @@ func TestPillWorksAsACapsule(t *testing.T) {
 			if !tt.HasText(i18n.T("Transcribing")) {
 				t.Errorf("no glowing word: %q", firstTexts(tt))
 			}
-			for _, gone := range []string{i18n.T("Transcribe"), "0:09", "0:07", i18n.T("Use transcript")} {
+			if !tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("no Use transcript while polishing: %q", firstTexts(tt))
+			}
+			for _, gone := range []string{i18n.T("Transcribe"), "0:09", "0:07"} {
 				if tt.HasText(gone) {
 					t.Errorf("the capsule shows %q: %q", gone, firstTexts(tt))
 				}
@@ -68,8 +71,8 @@ func TestPillWorksAsACapsule(t *testing.T) {
 			slow := composing
 			slow.StoppedAt = now.Add(-pillSlowAfter - time.Second)
 			tt = draw(slow)
-			if tt.HasText(i18n.T("Use transcript")) {
-				t.Errorf("slow: time brought Use transcript: %q", firstTexts(tt))
+			if !tt.HasText(i18n.T("Use transcript")) {
+				t.Errorf("slow: Use transcript went away: %q", firstTexts(tt))
 			}
 			r, ok := tt.Find(i18n.T("Cancel"))
 			if !ok {
@@ -142,5 +145,60 @@ func TestPillHasNoRecordingTime(t *testing.T) {
 	tt.Frame()
 	if !has(tt, "Transcribe") || has(tt, "1:15") {
 		t.Errorf("the bar shows %q", tt.Texts())
+	}
+}
+
+// TestLivePreviewWorkingTitle keeps the status centered even when Cancel appears.
+func TestLivePreviewWorkingTitle(t *testing.T) {
+	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate} {
+		a, _, _ := newTestApp(t)
+		s := session.Snapshot{ID: "voice", State: session.Recording, Kind: kind, Partial: "Meet at three"}
+		snap(a, s)
+		s.State = session.Recognizing
+		for _, elapsed := range []time.Duration{0, time.Minute} {
+			s.StoppedAt = time.Now().Add(-elapsed)
+			snap(a, s)
+			w := a.ov.frame.Width
+			tt := hudTester(a.overlayView, w, a.ov.frame.Height)
+			frames(tt)
+			label := a.ov.projection.view.Pill.WorkingLabel
+			r, ok := tt.Find(label)
+			if delta := r.X + r.W/2 - float32(w)/2; !ok || delta < -1 || delta > 1 {
+				t.Errorf("%s after %s: %q at %+v, want centered in %d", kind, elapsed, label, r, w)
+			}
+			if cancel, found := tt.Find("Cancel"); elapsed > 0 && (!found || cancel.X <= r.X+r.W) {
+				t.Errorf("%s: Cancel not on the right: %+v", kind, cancel)
+			}
+		}
+	}
+}
+
+// TestLivePreviewGrowth samples the visible face, not the native window that
+// already reserves the destination size before the animation begins.
+func TestLivePreviewGrowth(t *testing.T) {
+	for _, motion := range []bool{true, false} {
+		a, _, _ := newTestApp(t)
+		snap(a, session.Snapshot{ID: "voice", State: session.Recording, Kind: store.KindTranscribe, Partial: "First line"})
+		model := a.currentSessionOverlayLayout()
+		height := model.Height
+		tt := hudTester(func(c *ui.Context) {
+			sessionOverlayView(c, &a.ov.projection.view, model, a,
+				sessionOverlayLocal{Overlay: &a.ov.ui, Card: &a.answer.ui}, sessionOverlayAnimation{Motion: motion}, nil, nil)
+		}, model.Width+2*layout.Pad, height+layout.LineH+2*layout.Pad)
+		tt.Frame()
+		model.Height += layout.LineH
+		tt.Frame()
+		tt.Advance(120 * time.Millisecond)
+		tt.Frame()
+		grown := a.ov.ui.face.h - float32(height)
+		t.Logf("motion %v at 120 ms: %.2f of %d points", motion, grown, layout.LineH)
+		if motion && (grown <= 0 || grown >= layout.LineH/2) || !motion && grown != layout.LineH {
+			t.Errorf("motion %v: grew %v of %d points at 120 ms", motion, grown, layout.LineH)
+		}
+		tt.Advance(400 * time.Millisecond)
+		tt.Frame()
+		if got := a.ov.ui.face.h; got != float32(model.Height) {
+			t.Errorf("motion %v: settled at %v, want %d", motion, got, model.Height)
+		}
 	}
 }

@@ -17,6 +17,7 @@ type sglivePageViewState struct {
 	Key         keyButtonViewState `json:"key"`
 	KeysNote    string             `json:"keys_note,omitempty"`
 	KeyProblems []string           `json:"key_problems,omitempty"`
+	KeysDo      string             `json:"keys_do"`
 	Model       string             `json:"model"`
 	Examples    []string           `json:"examples"`
 }
@@ -32,7 +33,8 @@ type sgliveActionButtonState struct {
 func buildSGLivePageViewState(translator *i18n.Translator, set settingsSGLiveViewState, view sgliveView, trouble *sgliveTrouble) sglivePageViewState {
 	state := sglivePageViewState{
 		Status: set.Status, Problem: view.Problem, CanClose: set.CanClose,
-		Key: set.Key, KeysNote: set.KeysNote, KeyProblems: set.Problems, Model: set.Model,
+		Key: set.Key, KeysNote: set.KeysNote, KeyProblems: set.Problems, KeysDo: set.KeysDo,
+		Model: set.Model,
 		Examples: []string{
 			translator.T("“Open Safari and look up the weather in Paris.”"),
 			translator.T("“Create a note with three ideas for dinner.”"),

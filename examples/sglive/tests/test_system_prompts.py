@@ -116,6 +116,8 @@ def desktop_page(monkeypatch: pytest.MonkeyPatch) -> tuple:
     page = macos.DesktopPage.__new__(macos.DesktopPage)
     page.monitor = Mock(generation=0)
     page.hidden_process_id = None
+    page.screen_stream = Mock(generation=0)
+    page.building = set()
     target = macos.Target(5, 50, (100, 100, 400, 400), 1, (0, 0, 800, 600), 0)
     monkeypatch.setattr(page, "foreground", lambda: target)
     return page, target
@@ -348,6 +350,7 @@ def windows_desktop_page(monkeypatch: pytest.MonkeyPatch, state: dict) -> tuple:
     mouse_obj.controller = mouse_ctrl
     mouse_obj.size = (1280, 720)
     mouse_obj.guard = page.leave_system_prompts
+    mouse_obj.bar = None
     keyboard_obj = windows_desktop.DesktopKeyboard.__new__(
         windows_desktop.DesktopKeyboard
     )

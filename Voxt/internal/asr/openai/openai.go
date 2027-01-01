@@ -41,11 +41,13 @@ var Models = []string{"gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1"
 // Client is a configured transcriber. Goroutine-safe.
 type Client struct {
 	endpoint, model, key string
+	stream               *bool
 	http                 *http.Client
 	// Basic sends file, model and prompt only (Zhipu GLM-ASR).
-	Basic            bool
-	Sleep            func(time.Duration)
-	realtimeEndpoint string // test override for the Realtime WebSocket URL
+	Basic              bool
+	Sleep              func(time.Duration)
+	realtimeEndpoint   string        // test override for the Realtime WebSocket URL
+	realtimeFinishWait time.Duration // test override for the Finish wait ceiling
 }
 
 var (
@@ -72,7 +74,7 @@ func New(cfg asr.Config) (*Client, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	return &Client{endpoint: ep, model: model, key: key, http: client, Sleep: time.Sleep}, nil
+	return &Client{endpoint: ep, model: model, key: key, stream: cfg.Stream, http: client, Sleep: time.Sleep}, nil
 }
 
 // Endpoint resolves raw with the default model.

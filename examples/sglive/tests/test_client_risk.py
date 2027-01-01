@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from gateway.executor.actions import LEAVES, RISKY, is_checkout
+from gateway.executor.actions import LEAVES, RISKY, is_checkout, one_word
 from gateway.executor.settings_risk import changes_security
 
 DATA = Path(__file__).resolve().parents[3] / "Voxt/internal/sglive/testdata"
@@ -17,12 +17,12 @@ SETTINGS = json.loads((DATA / "risk_settings.json").read_text(encoding="utf-8"))
 
 @pytest.mark.parametrize("label", TABLE["asks"])
 def test_asks(label: str) -> None:
-    assert RISKY.search(label)
+    assert RISKY.search(one_word(label))
 
 
 @pytest.mark.parametrize("label", TABLE["does_not_ask"])
 def test_does_not_ask(label: str) -> None:
-    assert not RISKY.search(label)
+    assert not RISKY.search(one_word(label))
 
 
 @pytest.mark.parametrize("url", CHECKOUT["asks"])
