@@ -88,6 +88,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
 - **Changing one setting twice keeps the last choice**: two quick changes of the same setting, such as Dark and then Light, could save the earlier one and put it back on screen. Settings are now saved in the order you change them.
 - **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
+- **Live translation stays under its own sentence**: when the language model put blank lines between translations, a meeting’s live translation showed one sentence’s translation under the next and left some sentences without any.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
 - **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
@@ -248,6 +249,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
 - **连续改同一项设置时保存最后一次的选择**：很快地改两次同一项设置（例如深色再浅色），有时保存下来的是前一次的选择，界面也会跳回去。现在按修改的先后保存。
 - **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
+- **实时翻译对应自己的句子**：语言模型在译文之间加空行时，会议的实时翻译会把一句的译文显示到后面的句子下，有的句子没有译文。现在每句译文都对应自己的句子。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
 - **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
