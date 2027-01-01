@@ -603,36 +603,49 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         result = ""
         try:
             await asyncio.sleep(browser.SETTLE_S)
-            # Note (Jiaxin Deng): Outside the timeout, because this waits while the user speaks.
-            look = await self.look_at_client() if CLIENT else None
-            if CLIENT and look is None:
-                return None
-            async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
-                if look is None:
-                    if not DESKTOP:
-                        self.tabs.follow()
+            while True:
+                await self.may_act.unpaused.wait()
+                if self.stopped.is_set():
+                    return None
+                pauses_over = self.may_act.resumed
+                # Note (Jiaxin Deng): Outside the timeout, because this waits while the user speaks.
+                look = await self.look_at_client() if CLIENT else None
+                if CLIENT and look is None:
+                    return None
+                async with asyncio.timeout(PARTIAL_RESULT_TIMEOUT_S):
+                    if look is None:
+                        if not DESKTOP:
+                            self.tabs.follow()
+                        else:
+                            pass
+                        # Note (Jiaxin Deng): the last click may still be opening its page, which must not be stopped.
+                        async with asyncio.timeout(PARTIAL_RESULT_SHOT_TIMEOUT_S):
+                            shot = await self.screenshot(may_stop_loading=False)
+                    else:
+                        shot = look.image
+                    self.remind_before_leaving = False
+                    text = await self.step_text(task, history, controls=())
+                    if (
+                        not self.may_act.unpaused.is_set()
+                        or self.may_act.resumed != pauses_over
+                    ):
+                        continue
+                    system = OUT_OF_STEPS
+                    if self.kept_screens:
+                        # Note (Jiaxin Deng): what a step adds after this text is only how to act.
+                        text = self.asked.text
+                        system = system.replace(
+                            "the screenshot;", "the screenshots;", 1
+                        )
                     else:
                         pass
-                    # Note (Jiaxin Deng): the last click may still be opening its page, which must not be stopped.
-                    async with asyncio.timeout(PARTIAL_RESULT_SHOT_TIMEOUT_S):
-                        shot = await self.screenshot(may_stop_loading=False)
-                else:
-                    shot = look.image
-                self.remind_before_leaving = False
-                text = await self.step_text(task, history, controls=())
-                system = OUT_OF_STEPS
-                if self.kept_screens:
-                    # Note (Jiaxin Deng): what a step adds after this text is only how to act.
-                    text = self.asked.text
-                    system = system.replace("the screenshot;", "the screenshots;", 1)
-                else:
-                    pass
-                if self.chinese:
-                    text += "\nReply in Chinese."
-                reply = self.deltas(client, data_url(shot), text, system)
-                async with aclosing(reply) as deltas:
-                    async for delta in deltas:
-                        result += delta
+                    if self.chinese:
+                        text += "\nReply in Chinese."
+                    reply = self.deltas(client, data_url(shot), text, system)
+                    async with aclosing(reply) as deltas:
+                        async for delta in deltas:
+                            result += delta
+                    break
         except (
             httpx.HTTPError,
             anthropic.APIError,

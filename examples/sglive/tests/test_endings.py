@@ -12,7 +12,7 @@ import pytest
 from gateway.bar.state import Bar
 from gateway.executor.checks import Unanswered
 from gateway.executor.executor import ActionPermission, Executor
-from gateway.executor.requests import LOG_PREFIX
+from gateway.executor.requests import LOG_PREFIX, data_url
 from gateway.executor.task_speech import TaskSpeech
 from gateway.remote import TakenOver
 from gateway.session import routing
@@ -366,6 +366,49 @@ def test_a_task_out_of_steps_tells_what_it_found(
         assert [event["status"] for event in done] == ["stuck"]
         assert done[0]["partial_result"].startswith(partial)
         assert bool(done[0]["partial_result"]) == bool(partial)
+
+
+@pytest.mark.parametrize("quick_resume", [False, True])
+def test_pause_during_the_last_look_uses_the_screen_after_resume(
+    monkeypatch: pytest.MonkeyPatch, quick_resume: bool
+) -> None:
+    """A pause while the last screenshot was on its way sent the old screen for a summary."""
+    agent, _, _ = line_executor(monkeypatch, [])
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 1)
+    agent.may_act.set()
+    original = agent.screenshot.return_value
+    summaries: list[tuple[bool, str]] = []
+
+    def resume() -> None:
+        agent.may_act.go_on(look_again=True)
+        agent.may_act.set()
+
+    async def screenshot(*, may_stop_loading: bool = True) -> bytes:
+        if may_stop_loading:
+            return original
+        elif agent.may_act.resumed:
+            return b"after"
+        agent.may_act.stand_still()
+        if quick_resume:
+            resume()
+        else:
+            asyncio.get_running_loop().call_soon(resume)
+        return b"before"
+
+    async def deltas(
+        client: httpx.AsyncClient, image: str, text: str, system: str = ""
+    ) -> AsyncIterator[str]:
+        if system:
+            summaries.append((agent.may_act.unpaused.is_set(), image))
+            yield "I checked the next page."
+        else:
+            yield "key ArrowRight\n"
+
+    monkeypatch.setattr(agent, "screenshot", screenshot)
+    monkeypatch.setattr(agent, "deltas", deltas)
+    asyncio.run(asyncio.wait_for(agent.run("Compare the pages"), 5))
+    assert summaries == [(True, data_url(b"after"))]
+    agent.execute.assert_awaited_once()
 
 
 def test_a_user_who_takes_over_at_the_limit_gets_no_partial_result(
