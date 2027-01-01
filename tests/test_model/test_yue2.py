@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Real-checkpoint acoustic and HTTP serving checks for one accelerator."""
+"""Real-checkpoint acoustic and HTTP serving checks for one device."""
 
 import concurrent.futures
 import io
@@ -19,18 +19,20 @@ import torch
 
 from sglang_omni.models.yue2.acoustic import synthesize_latents
 from sglang_omni.models.yue2.request import CODEC_OFFSET
-from sglang_omni.models.yue2.runtime import Yue2Runtime
+from sglang_omni.models.yue2.runtime import Yue2Runtime, release_cached_memory
 from sglang_omni.platforms import current_platform
 from sglang_omni.utils.device import resolve_concrete_device
 
 pytestmark = [
     pytest.mark.accelerator,
-    pytest.mark.skipif(current_platform.is_cpu(), reason="Accelerator required"),
     pytest.mark.skipif(
         not os.environ.get("YUE2_MODEL_PATH"),
         reason="Set YUE2_MODEL_PATH to run real-checkpoint tests",
     ),
 ]
+accelerator_only = pytest.mark.skipif(
+    current_platform.is_cpu(), reason="Accelerator required"
+)
 
 VAE_PATH = os.environ.get("YUE2_VAE_PATH", "m-a-p/YuE2-Vae")
 LYRICS = "[Verse]\nMorning light is shining through"
@@ -56,6 +58,7 @@ def runtime(request: pytest.FixtureRequest) -> Yue2Runtime:
     )
 
 
+@accelerator_only
 def test_acoustic_solver_recovers_after_abort(runtime: Yue2Runtime) -> None:
     prefix, codecs = [1, 2, 3], list(range(64))
     expected = synthesize_latents(runtime.model, prefix, codecs, 42, 7, lambda: False)
@@ -72,6 +75,7 @@ def test_acoustic_solver_recovers_after_abort(runtime: Yue2Runtime) -> None:
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+@accelerator_only
 def test_acoustic_render_returns_stereo_audio(runtime: Yue2Runtime) -> None:
     assert next(runtime.model.parameters()).device.type != "cpu"
     assert next(runtime.vae.parameters()).device.type != "cpu"
@@ -89,7 +93,7 @@ def free_port() -> int:
 
 @pytest.fixture(scope="module")
 def server() -> Iterator[str]:
-    torch.get_device_module(resolve_concrete_device(None)).empty_cache()
+    release_cached_memory(resolve_concrete_device(None))
     port = free_port()
     process = subprocess.Popen(
         [
