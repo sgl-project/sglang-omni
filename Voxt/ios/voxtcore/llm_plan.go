@@ -155,23 +155,36 @@ func ResolveLLMPlan(req LLMPlanRequest) (ResolvedLLMPlan, error) {
 		auth = LLMAuthPlan{Kind: AuthKindBearer}
 	}
 
+	model := strings.TrimSpace(resolved.DefaultModel)
+	if model == "" {
+		return ResolvedLLMPlan{}, &Error{Code: CodeConfig, Message: "language model is required"}
+	}
+
 	var extraBodyJSON string
 	if len(resolved.ExtraBody) > 0 {
-		raw, err := json.Marshal(resolved.ExtraBody)
-		if err != nil {
-			return ResolvedLLMPlan{}, err
+		extra := make(map[string]any, len(resolved.ExtraBody))
+		for k, v := range resolved.ExtraBody {
+			if m, ok := v.(map[string]any); ok {
+				cp := make(map[string]any, len(m))
+				maps.Copy(cp, m)
+				extra[k] = cp
+			} else {
+				extra[k] = v
+			}
 		}
-		extraBodyJSON = string(raw)
+		normalizePresetExtraBody(resolved.ID, model, extra)
+		if len(extra) > 0 {
+			raw, err := json.Marshal(extra)
+			if err != nil {
+				return ResolvedLLMPlan{}, err
+			}
+			extraBodyJSON = string(raw)
+		}
 	}
 
 	maxTokensField := resolved.MaxTokensField
 	if maxTokensField == "" {
 		maxTokensField = "max_tokens"
-	}
-
-	model := strings.TrimSpace(resolved.DefaultModel)
-	if model == "" {
-		return ResolvedLLMPlan{}, &Error{Code: CodeConfig, Message: "language model is required"}
 	}
 	return ResolvedLLMPlan{
 		Preset:                   resolved.ID,
@@ -188,6 +201,28 @@ func ResolveLLMPlan(req LLMPlanRequest) (ResolvedLLMPlan, error) {
 		KeyOptional:              resolved.KeyOptional,
 		SkipPrewarm:              resolved.SignIn,
 	}, nil
+}
+
+func normalizePresetExtraBody(presetID, model string, extra map[string]any) {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch strings.ToLower(strings.TrimSpace(presetID)) {
+	case "gemini":
+		if eff, _ := extra["reasoning_effort"].(string); eff == "none" {
+			gm := strings.TrimPrefix(m, "models/")
+			if !strings.HasPrefix(gm, "gemini-2.5-flash") {
+				delete(extra, "reasoning_effort")
+			}
+		}
+	case "anthropic":
+		if t, _ := extra["thinking"].(map[string]any); t["type"] == "disabled" {
+			switch {
+			case strings.HasPrefix(m, "claude-sonnet-5-5"):
+				extra["thinking"] = map[string]any{"type": "between_tools"}
+			case strings.HasPrefix(m, "claude-opus-5-5"), strings.HasPrefix(m, "claude-fable-"), strings.HasPrefix(m, "claude-mythos-"):
+				delete(extra, "thinking")
+			}
+		}
+	}
 }
 
 func llmPlanSupportsPredictedOutputs(presetID, baseURL, model string) bool {

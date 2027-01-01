@@ -1018,13 +1018,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             speechKey = (Self.readKeychainKey(account: config.speechKeyAccount) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let llmKey: String
-        if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
-            llmKey = cachedLLMKey
-        } else {
-            llmKey = (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLMKey)
+        // Resolve LLM Keychain secret concurrently with ASR so stop-to-ASR never stalls on LLM Keychain IPC.
+        let llmKeyTask = Task.detached(priority: .userInitiated) { () -> String in
+            if !Self.isDeviceLocalAccount(config.llmKeyAccount), (!cachedLLMKey.isEmpty || config.llmKeyOptional) {
+                return cachedLLMKey
+            }
+            return (Self.readKeychainKey(account: config.llmKeyAccount) ?? cachedLLMKey)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        defer { llmKeyTask.cancel() }
         let rawDurMs = (pcm16.count / 2) * 1000 / 16_000
         var audioStats: PCM16Stats?
 
@@ -1192,6 +1194,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
 
             let llmStart = ContinuousClock.now
+            let llmKey = await llmKeyTask.value
             var cleaned: String
             let llmStatus: String
             let resolvedModel: String
@@ -1854,7 +1857,16 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 urls.append(origin)
             }
         }
-        guard !urls.isEmpty else { return }
+        let oauthLLMPlan: ResolvedLLMPlan? = (config.llmPlan?.auth.kind == "oauth_refresh") ? config.llmPlan : nil
+        if let tokenEP = oauthLLMPlan?.auth.oauth?.tokenEndpoint,
+           let u = URL(string: tokenEP),
+           let origin = Self.originURL(from: u),
+           !urls.contains(origin) {
+            urls.append(origin)
+        }
+        let cachedLLMForPrewarm = cachedKeys[config.llmKeyAccount] ?? ""
+        let llmAccountForPrewarm = config.llmKeyAccount
+        guard !urls.isEmpty || oauthLLMPlan != nil else { return }
         warmupTask = Task.detached(priority: .utility) {
             // Warm `ephemeralSession` (the EXACT session pool used by `UniversalLLMExecutor`,
             // `KeyboardRealtimeStreamer`, and `transcribe`) concurrently to save cold TLS wait.
@@ -1864,6 +1876,19 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                         var req = URLRequest(url: url, timeoutInterval: 4)
                         req.httpMethod = "HEAD"
                         _ = try? await Self.ephemeralSession.data(for: req)
+                    }
+                }
+                if let oauthLLMPlan {
+                    group.addTask {
+                        let secret = (Self.readKeychainKey(account: llmAccountForPrewarm) ?? cachedLLMForPrewarm)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !secret.isEmpty else { return }
+                        await UniversalLLMExecutor.shared.prewarmOAuth(
+                            plan: oauthLLMPlan,
+                            secret: secret,
+                            onRotatedSecret: { Self.writeKeychainKey(account: llmAccountForPrewarm, value: $0) },
+                            session: Self.ephemeralSession
+                        )
                     }
                 }
             }
@@ -2054,7 +2079,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
 
     nonisolated private static func isTransientSocketError(_ error: URLError) -> Bool {
         switch error.code {
-        case .networkConnectionLost, .cannotConnectToHost, .timedOut, .notConnectedToInternet:
+        case .networkConnectionLost, .cannotConnectToHost, .timedOut, .dnsLookupFailed:
             return true
         default:
             return false
@@ -2855,6 +2880,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
         }
         let deadline = ContinuousClock.now + .seconds(25)
         var completed = false
+        let pollDelaysMs = [50, 100, 150, 200, 250]
+        var pollAttempt = 0
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             var pollReq = URLRequest(url: statusURL, timeoutInterval: 10)
@@ -2874,7 +2901,9 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             if st.status == "error" {
                 throw PipelineError.httpStatus(502, st.error_message ?? "Soniox async error")
             }
-            try await Task.sleep(for: .milliseconds(250))
+            let delayMs = pollDelaysMs[min(pollAttempt, pollDelaysMs.count - 1)]
+            pollAttempt += 1
+            try await Task.sleep(for: .milliseconds(delayMs))
         }
         guard completed else {
             throw PipelineError.httpStatus(504, "Soniox transcription timed out")

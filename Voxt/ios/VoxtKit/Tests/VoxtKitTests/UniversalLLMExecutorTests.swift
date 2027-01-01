@@ -656,4 +656,133 @@ struct UniversalLLMExecutorTests {
         #expect(ASRTranscriptSanitizer.clean("<|speaker:0|> 你好世界") == "你好世界")
         #expect(ASRTranscriptSanitizer.clean("<|zh|><|speaker:1|> 明天见 [laughter]") == "明天见")
     }
+
+    private final class MockOAuthAccessTokenStore: OAuthAccessTokenStore, @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [String: CachedOAuthAccessToken] = [:]
+        func load(cacheKey: String) -> CachedOAuthAccessToken? { lock.withLock { items[cacheKey] } }
+        func save(_ token: CachedOAuthAccessToken, cacheKey: String) { lock.withLock { items[cacheKey] = token } }
+        func delete(cacheKey: String) { lock.withLock { items.removeValue(forKey: cacheKey) } }
+    }
+
+    @Test func oauthAccessTokenCachePersistsAcrossProcessesAndInvalidatesOnBlobChangeOrForceRefresh() async throws {
+        let store = MockOAuthAccessTokenStore()
+        let session = makeMockSession()
+        let oauth = LLMOAuthRefreshPlan(tokenEndpoint: "https://example.test/oauth/token", clientID: "cid", contentType: "application/x-www-form-urlencoded", refreshField: "r", accountField: "a", emailField: "e")
+        let plan = ResolvedLLMPlan(preset: "codex", model: "gpt-6-luna", wireAPI: "responses", endpoint: "https://example.test/v1/responses", auth: LLMAuthPlan(kind: "oauth_refresh", oauth: oauth), bareBody: true, streamRequired: true)
+
+        func encodeBlob(_ dict: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: dict)
+            return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+
+        let blob1 = encodeBlob(["r": "rt_1", "a": "acct_1", "e": "u@example.test"])
+        let blob2 = encodeBlob(["r": "rt_2_new_login", "a": "acct_1", "e": "u@example.test"])
+        var refreshCalls = 0
+        MockLLMURLProtocol.handler = { req in
+            if req.url?.path == "/oauth/token" {
+                refreshCalls += 1
+                let token = "at_\(refreshCalls)"
+                let body = #"{"access_token":"\#(token)","expires_in":3600}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        // Process A prewarms OAuth into shared persistent store.
+        let execA = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+        await execA.prewarmOAuth(plan: plan, secret: blob1, session: session)
+        #expect(refreshCalls == 1)
+
+        // Fresh Process B hits persistent cache with 0 refresh calls.
+        let execB = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+        _ = try await execB.execute(plan: plan, secret: blob1, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(refreshCalls == 1)
+
+        // Changed blob (re-login) mismatches blobHash -> refreshes.
+        _ = try await execB.execute(plan: plan, secret: blob2, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(refreshCalls == 2)
+
+        // Force refresh bypasses persistent cache and invalidation clears it.
+        let cred = try await execB.tokenCache.resolve(cacheKey: "k_test", storedBlob: blob2, oauthPlan: oauth, forceRefresh: true, session: session, onRotatedSecret: nil)
+        #expect(cred.accessToken == "at_3")
+        #expect(store.load(cacheKey: "k_test") != nil)
+        await execB.tokenCache.invalidate(cacheKey: "k_test")
+        #expect(store.load(cacheKey: "k_test") == nil)
+    }
+
+    @Test func chatCompletionsPredictionStripsExplicitTokenCapsMatchingGo() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "openai",
+            model: "gpt-4.1-mini",
+            wireAPI: "chat_completions",
+            endpoint: "https://api.openai.com/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":512,"max_completion_tokens":512}"#,
+            maxTokensField: "max_completion_tokens",
+            supportsPredictedOutputs: true
+        )
+        var captured: [String: Any] = [:]
+        MockLLMURLProtocol.handler = { req in
+            captured = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        _ = try await executor.execute(plan: plan, secret: "sk", system: "sys", user: "usr", prediction: "draft text here", session: session)
+        #expect(captured["prediction"] != nil)
+        #expect(captured["max_tokens"] == nil)
+        #expect(captured["max_completion_tokens"] == nil)
+    }
+
+    @Test func prewarmOAuthUsesBoundedShortTimeoutAndClearsInFlightOnOfflineFailure() async throws {
+        let store = MockOAuthAccessTokenStore()
+        let session = makeMockSession()
+        let oauth = LLMOAuthRefreshPlan(tokenEndpoint: "https://example.test/oauth/token", clientID: "cid", contentType: "application/x-www-form-urlencoded", refreshField: "r", accountField: "a", emailField: "e")
+        let plan = ResolvedLLMPlan(preset: "codex", model: "gpt-6-luna", wireAPI: "responses", endpoint: "https://example.test/v1/responses", auth: LLMAuthPlan(kind: "oauth_refresh", oauth: oauth), bareBody: true, streamRequired: true)
+
+        func encodeBlob(_ dict: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: dict)
+            return data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+        }
+
+        let blob = encodeBlob(["r": "rt_offline", "a": "acct_1", "e": "u@example.test"])
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: store))
+
+        let lock = NSLock()
+        var tokenTimeouts: [TimeInterval] = []
+        var tokenAttempts = 0
+
+        MockLLMURLProtocol.handler = { req in
+            if req.url?.path == "/oauth/token" {
+                let attempt = lock.withLock { () -> Int in
+                    tokenTimeouts.append(req.timeoutInterval)
+                    tokenAttempts += 1
+                    return tokenAttempts
+                }
+                if attempt == 1 {
+                    throw URLError(.notConnectedToInternet)
+                }
+                let body = #"{"access_token":"fresh-after-offline","expires_in":3600}"#
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, Data(body.utf8))
+            }
+            let sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: [DONE]\n\n"
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+
+        // Step 1: prewarm runs during Airplane Mode -> fails quietly, clears inFlight.
+        await executor.prewarmOAuth(plan: plan, secret: blob, session: session)
+
+        // Step 2: network returns -> foreground execute succeeds with fresh token.
+        let result = try await executor.execute(plan: plan, secret: blob, system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(result == "recovered")
+
+        let recordedTimeouts = lock.withLock { tokenTimeouts }
+        #expect(recordedTimeouts.count == 2)
+        #expect(recordedTimeouts[0] <= 5.0)
+        #expect(recordedTimeouts[0] == 4.0)
+        #expect(recordedTimeouts[1] == 10.0)
+    }
 }

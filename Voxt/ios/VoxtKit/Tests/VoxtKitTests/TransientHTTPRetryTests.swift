@@ -350,4 +350,85 @@ import Testing
         #expect(!TransientHTTPRetry.isRetryableStreamErrorMessage("insufficient_quota"))
         #expect(!TransientHTTPRetry.isRetryableStreamErrorMessage("invalid audio format"))
     }
+
+    private final class SleepCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func increment() { lock.withLock { count += 1 } }
+        func value() -> Int { lock.withLock { count } }
+    }
+
+    @Test func classifiesOfflineAndCancellationErrors() {
+        let remoteURL = URL(string: "https://stub.invalid")!
+        #expect(TransientHTTPRetry.isOfflineError(URLError(.notConnectedToInternet)))
+        #expect(TransientHTTPRetry.isOfflineError(URLError(.dataNotAllowed)))
+        #expect(TransientHTTPRetry.isOfflineError(URLError(.internationalRoamingOff)))
+        #expect(!TransientHTTPRetry.isOfflineError(URLError(.networkConnectionLost)))
+        #expect(!TransientHTTPRetry.isRetryableTransportError(URLError(.notConnectedToInternet), url: remoteURL))
+        #expect(TransientHTTPRetry.isCancellationError(CancellationError()))
+        #expect(TransientHTTPRetry.isCancellationError(URLError(.cancelled)))
+        #expect(!TransientHTTPRetry.isCancellationError(URLError(.timedOut)))
+    }
+
+    @Test func airplaneModeOfflineErrorFailsFastWithoutRetryOrNonStreamFallback() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.notConnectedToInternet)),
+        ])
+        let sleeps = SleepCounter()
+        let executor = UniversalLLMExecutor(retrySleep: { _ in sleeps.increment() })
+        await #expect(throws: Error.self) {
+            _ = try await executor.execute(
+                plan: makePlan(endpoint: "https://stub.invalid/v1/chat/completions", streamRequired: false),
+                secret: "sk-test",
+                system: "clean",
+                user: "hello",
+                onDelta: { _ in },
+                session: makeStubSession()
+            )
+        }
+        #expect(StubURLProtocol.stats().count == 1)
+        #expect(sleeps.value() == 0)
+    }
+
+    @Test func urlErrorCancelledFailsFastWithoutNonStreamFallback() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.cancelled)),
+        ])
+        let sleeps = SleepCounter()
+        let executor = UniversalLLMExecutor(retrySleep: { _ in sleeps.increment() })
+        await #expect(throws: Error.self) {
+            _ = try await executor.execute(
+                plan: makePlan(endpoint: "https://stub.invalid/v1/chat/completions", streamRequired: false),
+                secret: "sk-test",
+                system: "clean",
+                user: "hello",
+                onDelta: { _ in },
+                session: makeStubSession()
+            )
+        }
+        #expect(StubURLProtocol.stats().count == 1)
+        #expect(sleeps.value() == 0)
+    }
+
+    @Test func wifiToCellularConnectionLostRetriesImmediatelyOnFreshSocketWithZeroBackoff() async throws {
+        StubURLProtocol.reset(with: [
+            .fail(URLError(.networkConnectionLost)),
+            .init(
+                status: 200,
+                body: #"{"choices":[{"message":{"content":"Switched to 5G."}}]}"#
+            ),
+        ])
+        let sleeps = SleepCounter()
+        let executor = UniversalLLMExecutor(retrySleep: { _ in sleeps.increment() })
+        let result = try await executor.execute(
+            plan: makePlan(endpoint: "https://stub.invalid/v1/chat/completions", streamRequired: false),
+            secret: "sk-test",
+            system: "clean",
+            user: "hello",
+            session: makeStubSession()
+        )
+        #expect(result == "Switched to 5G.")
+        #expect(StubURLProtocol.stats().count == 2)
+        #expect(sleeps.value() == 0)
+    }
 }

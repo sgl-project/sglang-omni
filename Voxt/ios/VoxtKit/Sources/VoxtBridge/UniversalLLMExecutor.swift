@@ -1,4 +1,10 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import Foundation
+#if canImport(Security)
+import Security
+#endif
 
 /// Mirrors desktop Go `internal/llm/client.go` reasoning & protocol cleanup so
 /// `<think>`, `<|channel>`, and serialized tool-call replies never enter the cursor.
@@ -159,15 +165,72 @@ public enum TransientHTTPRetry {
             || host.hasSuffix(".local")
     }
 
+    public static func isOfflineError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+                return true
+            default:
+                return false
+            }
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            switch nsErr.code {
+            case NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff:
+                return true
+            default:
+                break
+            }
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isOfflineError(underlying)
+        }
+        return false
+    }
+
+    public static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCancellationError(underlying)
+        }
+        return false
+    }
+
+    public static func isImmediateSocketDrop(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError, urlErr.code == .networkConnectionLost {
+            return true
+        }
+        let nsErr = error as NSError
+        if nsErr.domain == NSPOSIXErrorDomain && Int32(nsErr.code) == ECONNRESET {
+            return true
+        }
+        if let underlying = nsErr.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isImmediateSocketDrop(underlying)
+        }
+        return false
+    }
+
     public static func isRetryableTransportError(_ error: Error, url: URL) -> Bool {
+        if isOfflineError(error) || isCancellationError(error) {
+            return false
+        }
         if let urlErr = error as? URLError {
             switch urlErr.code {
             case .networkConnectionLost,
                  .timedOut,
                  .dnsLookupFailed,
                  .cannotFindHost,
-                 .secureConnectionFailed,
-                 .notConnectedToInternet:
+                 .secureConnectionFailed:
                 return true
             case .cannotConnectToHost:
                 return !isLoopbackHost(url)
@@ -268,6 +331,100 @@ public enum UniversalLLMError: Error, LocalizedError, Sendable {
     }
 }
 
+public struct CachedOAuthAccessToken: Codable, Equatable, Sendable {
+    public let blobHash: String
+    public let accessToken: String
+    public let accountID: String?
+    public let isSIWC: Bool
+    public let apiBaseURL: String?
+    public let expiresAt: Date?
+
+    public init(
+        blobHash: String,
+        accessToken: String,
+        accountID: String?,
+        isSIWC: Bool,
+        apiBaseURL: String?,
+        expiresAt: Date?
+    ) {
+        self.blobHash = blobHash
+        self.accessToken = accessToken
+        self.accountID = accountID
+        self.isSIWC = isSIWC
+        self.apiBaseURL = apiBaseURL
+        self.expiresAt = expiresAt
+    }
+}
+
+public protocol OAuthAccessTokenStore: Sendable {
+    func load(cacheKey: String) -> CachedOAuthAccessToken?
+    func save(_ token: CachedOAuthAccessToken, cacheKey: String)
+    func delete(cacheKey: String)
+}
+
+#if canImport(Security)
+/// Device-local Keychain cache for short-lived OAuth access tokens.
+/// Stored separately from `llm.codex` so Go's 3900-byte refresh-blob limit is untouched
+/// and Main App / Keyboard Extension reuse valid access tokens without re-refreshing.
+public final class KeychainOAuthAccessTokenStore: OAuthAccessTokenStore, Sendable {
+    private static let service = "Voxt.OAuthAccessCache"
+
+    public init() {}
+
+    public func load(cacheKey: String) -> CachedOAuthAccessToken? {
+        guard !cacheKey.isEmpty else { return nil }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CachedOAuthAccessToken.self, from: data)
+    }
+
+    public func save(_ token: CachedOAuthAccessToken, cacheKey: String) {
+        guard !cacheKey.isEmpty, let data = try? JSONEncoder().encode(token) else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        ]
+        let updated = SecItemUpdate(
+            query as CFDictionary,
+            [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ] as CFDictionary
+        )
+        if updated != errSecSuccess {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    public func delete(cacheKey: String) {
+        guard !cacheKey.isEmpty else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.service,
+            kSecAttrAccount as String: cacheKey,
+            kSecAttrSynchronizable as String: kCFBooleanFalse!,
+        ]
+        _ = SecItemDelete(query as CFDictionary)
+    }
+}
+#endif
+
 /// Thread-safe in-memory OAuth2 access-token cache that exchanges a stored
 /// base64url-encoded JSON session blob (refresh token + optional account/email)
 /// for a short-lived Bearer token according to a declarative `LLMOAuthRefreshPlan`.
@@ -320,16 +477,29 @@ public actor OAuthRefreshTokenCache {
         let expiresAt: Date?
     }
 
+    private let persistentStore: OAuthAccessTokenStore?
     private var entries: [String: CachedEntry] = [:]
     private var inFlight: [String: (id: UUID, task: Task<ResolvedCredential, Error>)] = [:]
     /// Maps previously burned/rotated session blobs (`R1`) to the newest rotated blob (`R2`)
     /// so concurrent callers holding a stale snapshot never re-POST a single-use refresh token.
     private var rotatedBlobs: [String: String] = [:]
 
-    public init() {}
+    public init(persistentStore: OAuthAccessTokenStore? = nil) {
+        self.persistentStore = persistentStore
+    }
+
+    private static func sha256Hex(_ value: String) -> String {
+        let data = Data(value.utf8)
+        #if canImport(CryptoKit)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        #else
+        return String(value.hashValue)
+        #endif
+    }
 
     public func invalidate(cacheKey: String) {
         entries.removeValue(forKey: cacheKey)
+        persistentStore?.delete(cacheKey: cacheKey)
     }
 
     private func canonicalBlob(for blob: String) -> String {
@@ -373,6 +543,17 @@ public actor OAuthRefreshTokenCache {
             apiBaseURL: outcome.credential.apiBaseURL,
             expiresAt: outcome.expiresAt
         )
+        persistentStore?.save(
+            CachedOAuthAccessToken(
+                blobHash: Self.sha256Hex(outcome.latestBlob),
+                accessToken: outcome.credential.accessToken,
+                accountID: outcome.credential.accountID,
+                isSIWC: outcome.credential.isSIWC,
+                apiBaseURL: outcome.credential.apiBaseURL,
+                expiresAt: outcome.expiresAt
+            ),
+            cacheKey: cacheKey
+        )
     }
 
     private func clearInFlight(cacheKey: String, flightID: UUID) {
@@ -387,6 +568,7 @@ public actor OAuthRefreshTokenCache {
         oauthPlan: LLMOAuthRefreshPlan,
         forceRefresh: Bool,
         session: URLSession,
+        requestTimeout: TimeInterval = 10,
         onRotatedSecret: (@Sendable (String) -> Void)?
     ) async throws -> ResolvedCredential {
         let effectiveBlob = canonicalBlob(for: storedBlob)
@@ -404,6 +586,31 @@ public actor OAuthRefreshTokenCache {
                 latestBlob: cached.sourceBlob
             )
         }
+        if !forceRefresh,
+           let persisted = persistentStore?.load(cacheKey: cacheKey),
+           !persisted.accessToken.isEmpty,
+           (persisted.expiresAt == nil || now.addingTimeInterval(60) < persisted.expiresAt!) {
+            let effHash = Self.sha256Hex(effectiveBlob)
+            let origHash = Self.sha256Hex(storedBlob)
+            if persisted.blobHash == effHash || persisted.blobHash == origHash {
+                let matchedBlob = persisted.blobHash == effHash ? effectiveBlob : storedBlob
+                entries[cacheKey] = CachedEntry(
+                    sourceBlob: matchedBlob,
+                    accessToken: persisted.accessToken,
+                    accountID: persisted.accountID,
+                    isSIWC: persisted.isSIWC,
+                    apiBaseURL: persisted.apiBaseURL,
+                    expiresAt: persisted.expiresAt
+                )
+                return ResolvedCredential(
+                    accessToken: persisted.accessToken,
+                    accountID: persisted.accountID,
+                    isSIWC: persisted.isSIWC,
+                    apiBaseURL: persisted.apiBaseURL,
+                    latestBlob: matchedBlob
+                )
+            }
+        }
 
         // Single-flight coalescing per cacheKey prevents actor reentrancy from POSTing
         // the same single-use refresh token concurrently.
@@ -411,7 +618,7 @@ public actor OAuthRefreshTokenCache {
             return try await existing.task.value
         }
 
-        let bundle = try Self.buildRefreshRequest(effectiveBlob: effectiveBlob, oauthPlan: oauthPlan)
+        let bundle = try Self.buildRefreshRequest(effectiveBlob: effectiveBlob, oauthPlan: oauthPlan, requestTimeout: requestTimeout)
         let flightID = UUID()
         let task = Task<ResolvedCredential, Error> { [weak self] in
             do {
@@ -444,7 +651,8 @@ public actor OAuthRefreshTokenCache {
 
     private static func buildRefreshRequest(
         effectiveBlob: String,
-        oauthPlan: LLMOAuthRefreshPlan
+        oauthPlan: LLMOAuthRefreshPlan,
+        requestTimeout: TimeInterval = 10
     ) throws -> RefreshRequestBundle {
         guard let decoded = decodeBase64URLJSON(effectiveBlob),
               let refreshToken = decoded[oauthPlan.refreshField] as? String,
@@ -471,7 +679,7 @@ public actor OAuthRefreshTokenCache {
             throw UniversalLLMError.badEndpoint
         }
 
-        var req = URLRequest(url: tokenURL, timeoutInterval: 20)
+        var req = URLRequest(url: tokenURL, timeoutInterval: requestTimeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         let useForm = isSIWC || oauthPlan.contentType.lowercased().contains("x-www-form-urlencoded")
@@ -650,7 +858,11 @@ public actor OAuthRefreshTokenCache {
 /// plus `bearer`, `header`, `oauth_refresh` (with single 401 refresh-retry & rotation
 /// write-back), and `none` auth — with ZERO provider-ID conditionals.
 public struct UniversalLLMExecutor: Sendable {
+    #if canImport(Security)
+    public static let shared = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache(persistentStore: KeychainOAuthAccessTokenStore()))
+    #else
     public static let shared = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+    #endif
 
     public let tokenCache: OAuthRefreshTokenCache
     private let retrySleep: @Sendable (UInt64) async throws -> Void
@@ -664,6 +876,27 @@ public struct UniversalLLMExecutor: Sendable {
         self.retrySleep = retrySleep ?? { nanoseconds in
             try await Task.sleep(nanoseconds: nanoseconds)
         }
+    }
+
+    /// Quietly warms/refreshes an OAuth access token during speech so Stop does not stall on auth.
+    public func prewarmOAuth(
+        plan: ResolvedLLMPlan,
+        secret: String,
+        onRotatedSecret: (@Sendable (String) -> Void)? = nil,
+        session: URLSession = .shared
+    ) async {
+        guard plan.auth.kind == "oauth_refresh", let oauth = plan.auth.oauth else { return }
+        let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = try? await tokenCache.resolve(
+            cacheKey: oauthCacheKey(plan: plan, secret: trimmed),
+            storedBlob: trimmed,
+            oauthPlan: oauth,
+            forceRefresh: false,
+            session: session,
+            requestTimeout: 4.0,
+            onRotatedSecret: onRotatedSecret
+        )
     }
 
     public func execute(
@@ -710,6 +943,15 @@ public struct UniversalLLMExecutor: Sendable {
     }
 
     private struct ReasoningBudgetExhaustedError: Error {}
+
+    private static func makeFreshRetrySession(copying base: URLSession) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.waitsForConnectivity = false
+        cfg.timeoutIntervalForRequest = base.configuration.timeoutIntervalForRequest
+        cfg.protocolClasses = base.configuration.protocolClasses
+        cfg.httpAdditionalHeaders = base.configuration.httpAdditionalHeaders
+        return URLSession(configuration: cfg)
+    }
 
     private func executeWithAuthRetry(
         url: URL,
@@ -927,34 +1169,63 @@ public struct UniversalLLMExecutor: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            if TransientHTTPRetry.isCancellationError(error) {
+                if error is CancellationError { throw CancellationError() }
+                throw error
+            }
             if !emittedAnyDelta.get(),
                transientAttempt < Self.maxTransientRetries,
-               TransientHTTPRetry.isRetryableTransportError(error, url: url),
-               let delayNs = TransientHTTPRetry.delayNanoseconds(
-                   attempt: transientAttempt + 1,
-                   retryAfterHeader: nil
-               ) {
-                try await retrySleep(delayNs)
-                return try await executeWithAuthRetry(
-                    url: url,
-                    plan: plan,
-                    secret: latestSecret,
-                    system: system,
-                    user: user,
-                    prediction: prediction,
-                    onDelta: onDelta,
-                    onRotatedSecret: onRotatedSecret,
-                    session: session,
-                    taskDelegate: taskDelegate,
-                    allowExtras: allowExtras,
-                    allowPrediction: allowPrediction,
-                    allowReasoningEffort: allowReasoningEffort,
-                    allowMaxTokensCap: allowMaxTokensCap,
-                    forceOAuthRefresh: forceOAuthRefresh,
-                    transientAttempt: transientAttempt + 1
-                )
+               TransientHTTPRetry.isRetryableTransportError(error, url: url) {
+                if transientAttempt == 0 && TransientHTTPRetry.isImmediateSocketDrop(error) {
+                    let freshSession = Self.makeFreshRetrySession(copying: session)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: freshSession,
+                        taskDelegate: taskDelegate,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt + 1
+                    )
+                }
+                if let delayNs = TransientHTTPRetry.delayNanoseconds(
+                    attempt: transientAttempt + 1,
+                    retryAfterHeader: nil
+                ) {
+                    try await retrySleep(delayNs)
+                    let freshSession = Self.makeFreshRetrySession(copying: session)
+                    defer { freshSession.finishTasksAndInvalidate() }
+                    return try await executeWithAuthRetry(
+                        url: url,
+                        plan: plan,
+                        secret: latestSecret,
+                        system: system,
+                        user: user,
+                        prediction: prediction,
+                        onDelta: onDelta,
+                        onRotatedSecret: onRotatedSecret,
+                        session: freshSession,
+                        taskDelegate: taskDelegate,
+                        allowExtras: allowExtras,
+                        allowPrediction: allowPrediction,
+                        allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
+                        forceOAuthRefresh: forceOAuthRefresh,
+                        transientAttempt: transientAttempt + 1
+                    )
+                }
             }
-            if useStream && !plan.streamRequired && !emittedAnyDelta.get() {
+            if useStream && !plan.streamRequired && !emittedAnyDelta.get() && !TransientHTTPRetry.isOfflineError(error) && !TransientHTTPRetry.isCancellationError(error) {
                 // Seamless fallback to standard non-streaming POST if a proxy/network drops SSE.
                 let fallbackBody = buildRequestBody(
                     plan: plan,
@@ -1158,6 +1429,9 @@ public struct UniversalLLMExecutor: Sendable {
                     body["reasoning_effort"] = effort
                 }
             } else if usingPrediction, let prediction {
+                body.removeValue(forKey: "max_tokens")
+                body.removeValue(forKey: "max_completion_tokens")
+                body.removeValue(forKey: maxField)
                 body["temperature"] = 0.1
                 body["prediction"] = ["type": "content", "content": prediction]
             } else {
