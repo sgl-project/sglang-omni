@@ -9,6 +9,7 @@ import gc
 import itertools
 import logging
 import time
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Coroutine, Protocol
 
@@ -53,6 +54,21 @@ class RunConfig:
     @property
     def effective_warmup(self) -> int:
         return resolve_warmup(self.warmup, self.max_concurrency)
+
+
+@contextlib.asynccontextmanager
+async def cancel_on_error(
+    *task_groups: Sequence[asyncio.Task[None] | asyncio.Task[RequestResult]],
+) -> AsyncIterator[None]:
+    """Drain senders before their collectors so no new work outlives a failed pass."""
+    try:
+        yield
+    except BaseException:
+        for tasks in task_groups:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class BenchmarkRunner:
@@ -121,7 +137,8 @@ class BenchmarkRunner:
                 else:
                     pass
             # note (Yucheng Hu): only the final collection drain is outside the timed window.
-            await asyncio.gather(*follow_up_tasks)
+            async with cancel_on_error(follow_up_tasks):
+                await asyncio.gather(*follow_up_tasks)
         return results
 
     async def _warmup(
@@ -149,7 +166,9 @@ class BenchmarkRunner:
         # such as the MOSS-TTS reference-audio cache, for requests that are
         # about to be timed. Repeat one sample to get the concurrency shape
         # without widening that bias as concurrency grows.
-        results = await asyncio.gather(*(_limited(samples[0]) for _ in range(count)))
+        warmup_tasks = [asyncio.create_task(_limited(samples[0])) for _ in range(count)]
+        async with cancel_on_error(warmup_tasks):
+            results = await asyncio.gather(*warmup_tasks)
         for i, result in enumerate(results):
             status = "ok" if result.is_success else result.error
             logger.info("  warmup %d/%d: %s", i + 1, count, status)
@@ -187,7 +206,11 @@ class BenchmarkRunner:
                     pbar.update(1)
 
             try:
-                await asyncio.gather(*(run_slot_worker() for _ in range(worker_count)))
+                workers = [
+                    asyncio.create_task(run_slot_worker()) for _ in range(worker_count)
+                ]
+                async with cancel_on_error(workers, follow_up_tasks):
+                    await asyncio.gather(*workers)
             finally:
                 pbar.close()
             completed_results: list[RequestResult] = []
@@ -236,14 +259,15 @@ class BenchmarkRunner:
             return result
 
         try:
-            tasks: list[asyncio.Task] = []
-            for sample, offset in zip(samples, planned_offsets):
-                planned_at = dispatch_start + float(offset)
-                if open_loop:
-                    await asyncio.sleep(max(0.0, planned_at - loop.time()))
-                tasks.append(asyncio.create_task(_limited(sample, planned_at)))
+            tasks: list[asyncio.Task[RequestResult]] = []
+            async with cancel_on_error(tasks, follow_up_tasks):
+                for sample, offset in zip(samples, planned_offsets):
+                    planned_at = dispatch_start + float(offset)
+                    if open_loop:
+                        await asyncio.sleep(max(0.0, planned_at - loop.time()))
+                    tasks.append(asyncio.create_task(_limited(sample, planned_at)))
 
-            results: list[RequestResult] = list(await asyncio.gather(*tasks))
+                results: list[RequestResult] = list(await asyncio.gather(*tasks))
         finally:
             pbar.close()
         return results, follow_up_tasks
