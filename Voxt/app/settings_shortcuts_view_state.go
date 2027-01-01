@@ -79,10 +79,6 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 		ReturnFinishes:         input.Features.ReturnFinishes,
 		Preset:                 buildShortcutPresetPickerViewState(translator, input.Features, input.AccessibilityInstalled, false),
 	}
-	for _, size := range input.ScaleKeys {
-		button := buildKeyButtonViewState(translator, input.Recording, hotkey.ID(size.id, 0), size.title, size.text)
-		state.ScaleKeys = append(state.ScaleKeys, scaleKeyViewState{Key: button, Problem: size.problem})
-	}
 	for _, feature := range append(append([]string{}, hotkey.Features...), hotkey.Note, hotkey.Meeting, hotkey.Task, hotkey.SGLive, hotkey.SGLiveStop, hotkey.PasteLast, hotkey.CancelID) {
 		if feature == hotkey.Note && input.Features.IsHidden(settings.HideNotes) || feature == hotkey.Meeting && input.Features.IsHidden(settings.HideMeetings) ||
 			feature == hotkey.Task && !input.Features.TasksOn || (feature == hotkey.SGLive || feature == hotkey.SGLiveStop) && !input.Features.SGLive.On {
@@ -93,6 +89,10 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 	for _, feature := range hotkey.Features {
 		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
 		state.Added[feature] = buildKeyButtonViewState(translator, input.Recording, id, uitext.FeatureTitleFor(translator, feature), "")
+	}
+	for _, size := range input.ScaleKeys {
+		button := buildKeyButtonViewState(translator, input.Recording, hotkey.ID(size.id, 0), size.title, size.text)
+		state.ScaleKeys = append(state.ScaleKeys, scaleKeyViewState{Key: button, Problem: size.problem})
 	}
 	return state
 }

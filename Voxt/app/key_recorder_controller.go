@@ -178,10 +178,6 @@ func (a *app) keysOfApp(keys string) string {
 
 func (a *app) saveKeys(feature string, index int, keys string) {
 	a.stopKeys()
-	if scaleKey(feature) {
-		a.saveScaleKey(feature, keys)
-		return
-	}
 	if feature == hotkey.SGLive || feature == hotkey.SGLiveStop {
 		a.updateSGLive(func(s *settings.SGLive) {
 			f := settings.Features{SGLive: *s}
@@ -189,6 +185,10 @@ func (a *app) saveKeys(feature string, index int, keys string) {
 			*s = f.SGLive
 		})
 		a.syncHotkeys() // before the save, which can be slow or fail: the keys in view must stop SGLive
+		return
+	}
+	if scaleKey(feature) {
+		a.saveScaleKey(feature, keys)
 		return
 	}
 	a.updateSettings(func(s *settings.Settings) { hotkey.SetKeys(&s.Features, feature, index, keys) })

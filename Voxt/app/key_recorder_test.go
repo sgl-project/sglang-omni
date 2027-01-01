@@ -97,13 +97,13 @@ func TestInterfaceSizeBindings(t *testing.T) {
 	check(custom, defaults[2], defaults[3])
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.SGLive.On = true
-		s.Features.SGLive.StopShortcut = settings.Hotkey{Keys: savedKey, Trigger: settings.TriggerTap}
+		s.Features.SGLive.Shortcut = settings.Hotkey{Keys: savedKey, Trigger: settings.TriggerTap}
 	})
 	check(defaults[2], defaults[3])
 	if rows := a.sheetModel().Window.Rows; len(rows) != 2 {
 		t.Fatalf("sheet includes a displaced key: %+v", rows)
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.StopShortcut = settings.Hotkey{} })
+	a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Shortcut = settings.Hotkey{} })
 	check(custom, defaults[2], defaults[3])
 	a.recordKeys(a.shortcutsSettingsModel().ScaleKeys[0].Key.ID)
 	a.pressKeys(deleteKeys, true)
