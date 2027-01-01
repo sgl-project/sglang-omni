@@ -40,7 +40,10 @@ from sglang_omni.models.minicpm_o.prompt_frontend import (
     video_to_images,
 )
 from sglang_omni.models.minicpm_o.routing import should_generate_audio_output
-from sglang_omni.models.minicpm_o.video_frontend import VideoProcessingOptions
+from sglang_omni.models.minicpm_o.video_frontend import (
+    VideoDecodeCache,
+    VideoProcessingOptions,
+)
 from sglang_omni.models.weight_loader import resolve_model_path
 from sglang_omni.preprocessing.audio import (
     AudioMediaIO,
@@ -138,6 +141,7 @@ def tts_read_prompt(text: str, language: str | None) -> str:
 class MiniCPMOPreprocessor:
     # Shared with the image encoder stage, so a warm request can skip pixel work.
     image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None
+    video_decode_cache: VideoDecodeCache | None = None
     # Partially constructed instances (tests build them without __init__) keep the
     # checkpoint default.
     downsample_mode = "16x"
@@ -151,6 +155,7 @@ class MiniCPMOPreprocessor:
         video_decode_threads: int,
         downsample_mode: str = "16x",
         image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
+        video_decode_cache: VideoDecodeCache | None = None,
     ) -> None:
         if downsample_mode not in ("16x", "4x"):
             raise ValueError(
@@ -173,6 +178,7 @@ class MiniCPMOPreprocessor:
         self.speech_enabled: bool = speech_enabled
         self.device: torch.device = device
         self.image_cache = image_cache
+        self.video_decode_cache = video_decode_cache
 
     def speech_to_text_inputs(
         self, payload: StagePayload, inputs: Mapping[str, object]
@@ -364,6 +370,7 @@ class MiniCPMOPreprocessor:
                     video_min_pixels=video_options.video_min_pixels,
                     video_max_pixels=video_options.video_max_pixels,
                     video_total_pixels=video_options.video_total_pixels,
+                    video_decode_cache=self.video_decode_cache,
                 )
                 messages = rendered_chat.messages
                 raw_images = rendered_chat.images

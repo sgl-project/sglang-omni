@@ -21,6 +21,7 @@ from sglang_omni.models.minicpm_o.routing import (
     resolve_thinker_wait_sources,
 )
 from sglang_omni.models.minicpm_o.stages import create_encoder_executor
+from sglang_omni.models.minicpm_o.video_frontend import VideoDecodeCache
 from sglang_omni.proto.request import OmniRequest, StagePayload
 from sglang_omni.scheduling.stage_cache import (
     StageCacheRegistry,
@@ -114,6 +115,7 @@ def test_preprocessing_executor_uses_the_encoder_cache(
             video_decode_threads: int,
             downsample_mode: str = "16x",
             image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
+            video_decode_cache: VideoDecodeCache | None = None,
         ) -> None:
             created_image_caches.append(image_cache)
 
@@ -213,6 +215,7 @@ def test_shared_encoder_cache_registers_at_process_scope_for_both_orders(
             video_decode_threads: int,
             downsample_mode: str = "16x",
             image_cache: StageOutputCache[dict[str, torch.Tensor]] | None = None,
+            video_decode_cache: VideoDecodeCache | None = None,
         ) -> None:
             created_image_caches.append(image_cache)
 
