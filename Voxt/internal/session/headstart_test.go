@@ -147,6 +147,11 @@ func TestHeadStart(t *testing.T) {
 			fresh.complete(t, "The blue build ships on Friday.", nil)
 			givenUp(t, early, "the early request")
 		}, "The blue build ships on Friday.", 2},
+		{"a last word the answer guessed", live + " evening", func(t *testing.T, h *headSession, early *controlledLiveCall) {
+			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
+			early.complete(t, "We ship the new build on Friday evening.", nil)
+			givenUp(t, fresh, "the Final's request")
+		}, "We ship the new build on Friday evening.", 2},
 		{"the early request fails", live + ".", func(t *testing.T, h *headSession, early *controlledLiveCall) {
 			early.complete(t, "", errors.New("503"))
 			fresh := waitLiveCall(t, h.llm.(*controlledLiveLLM), "the Final's request")
