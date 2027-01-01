@@ -10,7 +10,6 @@ import AppKit
 import pytest
 from gateway.bar import box as bar_box
 from gateway.bar import macos as bar_macos
-from gateway.bar import pointer as bar_pointer
 from gateway.bar import state as bar_state
 from gateway.bar.box import RequestBox, TaskBox
 from test_native_confirmation_position import NativeAppKit, NativePanelSession
@@ -116,22 +115,10 @@ class Desktop(NativePanelSession):
         monkeypatch.setattr(bar_box, "AppKit", NativeAppKit(NSEvent=events))
         monkeypatch.setattr(bar_box, "BoxPanel", factory)
         monkeypatch.setattr(bar_macos.AppKit, "NSEvent", events)
-        # The bar asks AppKit for the screens. Without this the places depend on the screen of the machine.
-        display = Mock(
-            frame=lambda: AppKit.NSMakeRect(*self.screen_frame),
-            visibleFrame=lambda: AppKit.NSMakeRect(*self.screen_frame),
-            deviceDescription=lambda: {"NSScreenNumber": 1},
-        )
-        monkeypatch.setattr(
-            bar_macos.AppKit,
-            "NSScreen",
-            Mock(screens=lambda: [display], mainScreen=lambda: display),
-        )
-        monkeypatch.setattr(
-            bar_pointer.Quartz,
-            "CGDisplayBounds",
-            lambda _: AppKit.NSMakeRect(*self.screen_frame),
-        )
+        # Not the display of the machine that runs the tests.
+        self.screen.frame.return_value = AppKit.NSMakeRect(*screen_frame)
+        screens = Mock(screens=lambda: [self.screen], mainScreen=lambda: self.screen)
+        monkeypatch.setattr(bar_macos.AppKit, "NSScreen", screens)
         monkeypatch.setattr(bar_macos, "TaskBox", keep(TaskBox))
         monkeypatch.setattr(bar_macos, "RequestBox", keep(RequestBox))
         monkeypatch.setattr(
