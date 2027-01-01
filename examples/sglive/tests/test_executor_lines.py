@@ -6314,3 +6314,66 @@ def test_native_settle_receives_the_action_region(monkeypatch):
     two_acts_on_a_mac(monkeypatch, "click 700 600 Old", new_corner)
     region = settle.await_args.args[2]
     assert region == pytest.approx((0.6625, 0.54, 0.7375, 0.66))
+
+
+PLACES = (
+    "<style>input,button{position:absolute;left:100px;width:200px;height:40px}</style>"
+    '<input id=title autofocus aria-label=Title style="top:100px">'
+    '<input id=place %s aria-label=Place style="top:300px">'
+    '<button style="top:500px" onclick="window.saved=1">Save</button>'
+)
+READ_PLACES = "[title.value, place.value, window.saved || 0]"
+
+
+@pytest.mark.parametrize(
+    "line,role",
+    [
+        ("type Room 2 156 400", ""),
+        ("type Room 2    156 400 Place", ""),
+        ('type "Room 2" into 156 400 field "Place"', ""),
+        ("type 156 400 Room 2", ""),
+        ("append Room 2 156 400 Place", ""),
+        ("type Room 2 156 400 Place", "role=combobox"),
+        ("type Room 2 156 400 Place", "role=searchbox"),
+    ],
+)
+def test_the_place_of_a_field_is_not_typed(
+    monkeypatch: pytest.MonkeyPatch, line: str, role: str
+) -> None:
+    """Gemma 4 wrote it in 11 of 31 tasks. The field with the focus took all of it, and the step counted as done."""
+
+    async def check(page, runner, answer, texts) -> None:
+        assert "FAILED: 156 400 is the place of a field" in texts[1]
+        assert "click 156 400 NAME" in texts[1]
+        assert "_json" in texts[1].partition("FAILED: 156 400")[2].partition("\n")[0]
+        assert await page.evaluate(READ_PLACES) == ["", "Room 2", 0]
+
+    replies = [
+        line + "\nclick 156 650 Save",
+        "click 156 400 Place\ntype Room 2",
+        "done",
+    ]
+    run_script(monkeypatch, replies, check, PLACES % role)
+
+
+@pytest.mark.parametrize(
+    "line,text",
+    [
+        ("type Call 555 0199", "Call 555 0199"),
+        ("type Lot 156 401", "Lot 156 401"),
+        ("type Lot 1156 400", "Lot 1156 400"),
+        ("type Lot 156 4001", "Lot 156 4001"),
+        ("type 156 400", "156 400"),
+        ("type Lot 156 400 was sold to Ann", "Lot 156 400 was sold to Ann"),
+        ("type Lot 156 650", "Lot 156 650"),
+        ('type_json "Lot 156 400"', "Lot 156 400"),
+    ],
+)
+def test_numbers_that_belong_to_a_text_are_typed(
+    monkeypatch: pytest.MonkeyPatch, line: str, text: str
+) -> None:
+    async def check(page, runner, answer, texts) -> None:
+        assert '156 650 button "Save"' in texts[0]
+        assert await page.evaluate(READ_PLACES) == [text, "", 0]
+
+    run_script(monkeypatch, [line, "done"], check, PLACES % "")

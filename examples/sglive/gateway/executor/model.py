@@ -124,6 +124,10 @@ MISFORMATTED = re.compile(
     rf"<\||</?\w[^<>]*>|^\W*(?:{'|'.join(LINE_COMMANDS)}|ask|action|answer)(?![^\W\d_])",
     re.I | re.M,
 )
+# A line of the page's list about a control that takes text.
+LISTED_FIELD = re.compile(
+    r"^(\d+ \d+) ((?:field|textbox|searchbox|combobox|spinbutton) .*)$", re.M
+)
 # A longer text is typed in parts of at least this many characters while the model is still writing it.
 TEXT_PART_CHARS = 40
 # A part ends after punctuation or before a space, never inside a word, an emoji or a half-written closing tag.
@@ -188,10 +192,16 @@ def last_part(typed: str, action: dict, call: str) -> tuple[dict, str]:
     if not typed:
         return action, call
     elif action["action"] == "unreadable":
-        action["message"] = (
-            "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
-            f"Its text is entered up to {typed[-60:]!r}. Do not type that again; continue after it with append_json."
-        )
+        if call.startswith(("type_json ", "append_json ")):
+            action["message"] = (
+                "The JSON string is incomplete or invalid and may have been cut off by the token limit. "
+                f"Its text is entered up to {typed[-60:]!r}. Do not type that again; continue after it with append_json."
+            )
+        else:
+            action["message"] += (
+                f" The text up to {typed[-60:]!r} already went into the field with the focus: "
+                "clear it there if that is the wrong field."
+            )
         return action, call
     else:
         return {
@@ -1777,8 +1787,30 @@ class ModelCalls:
             # What a code block holds shows only later whether it is a part of the text.
             lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
+            # Numbers at the end can become the place of a field.
+            text = re.sub(r"(?:\s+\d+){1,2}$", "", text)
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
+
+    def field_place(self, text: str) -> str:
+        """The place of a listed field that the model wrote before or after the text for it.
+
+        Gemma and small Qwen models do this, and a calendar entry got the title "Room 2 533 411".
+        """
+        for place, field in LISTED_FIELD.findall(self.last_list):
+            found = re.search(rf"(?:^|\s){place}(?!\S)(.*)$", text)
+            if found is None:
+                continue
+            elif found.start() == 0:
+                is_place = bool(found[1].strip())
+            else:
+                # Other words after the numbers make them a part of the text.
+                is_place = found[1].strip().lower() in field.lower()
+            if is_place:
+                return place
+            else:
+                pass
+        return ""
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
         # A code block with a call, or an opening line with nothing after it, is the model's next block and not a part of the text.
@@ -1815,6 +1847,17 @@ class ModelCalls:
                 }, " ".join(lines)
             else:
                 pass
+        if place := self.field_place(action["text"]):
+            return {
+                "action": "unreadable",
+                "message": (
+                    f"{place} is the place of a field and was not typed. Write click {place} NAME first, "
+                    f"and then {action['action']} with only the text. "
+                    f"If these numbers belong to the text, use {action['action']}_json."
+                ),
+            }, " ".join(lines)
+        else:
+            pass
         # no_effect takes three spaces in the history for the start of a note.
         return action, "\n".join(" ".join(line.split()) for line in lines).strip()
 

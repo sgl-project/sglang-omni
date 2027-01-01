@@ -186,6 +186,40 @@ def test_the_start_is_on_the_page_before_the_reply_ends(
     run_typing(monkeypatch, [pieces, ["done Written"]], between, check)
 
 
+@pytest.mark.parametrize("length", [36, 39, 60])
+def test_no_part_holds_the_place_of_a_field(
+    monkeypatch: pytest.MonkeyPatch, length: int
+) -> None:
+    """A part could end between the two numbers, and the message then called the first one text."""
+    text = (FIRST + REST)[: length - 3].rstrip() + " ok"
+    places: list[str] = []
+
+    async def between(page: Page, runner: Executor) -> None:
+        pass
+
+    async def check(page, runner, texts, events) -> None:
+        places.extend(model.LISTED_FIELD.findall(texts[0])[1][:1])
+        shown = await page.input_value("textarea")
+        assert text.startswith(shown)
+        refused = texts[1].rpartition("FAILED: ")[2]
+        assert refused.startswith(f"{places[0]} is the place of a field")
+        assert ("already went into the field with the focus" in refused) == bool(shown)
+        assert "JSON string is incomplete" not in refused
+
+    html = FIELDS.replace(
+        "<input ",
+        '<input style="position:absolute;left:0;top:400px;width:256px;height:40px" ',
+    )
+    line = f"type {text} 100 525 Other\n"
+    run_typing(
+        monkeypatch,
+        [["click 500 125 Body\n", *line], ["done Written"]],
+        between,
+        check,
+        html,
+    )
+
+
 @pytest.mark.parametrize("drops", ["false", "true"])
 @pytest.mark.parametrize("text", [LINES, FIRST + "\n- bring the notes"])
 def test_a_rich_editor_never_shows_a_wrong_text(
