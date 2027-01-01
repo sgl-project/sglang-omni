@@ -38,12 +38,26 @@ class CaptureSample(Protocol):
     async def __call__(self, deadline: float, /) -> ScreenSample | None: ...
 
 
+def strong_previews_agree(
+    reference: ScreenSample, previous: ScreenSample, latest: ScreenSample
+) -> bool:
+    return (
+        classify_wait_change(reference, previous, strong_only=True)
+        is VisualChange.STRONG
+        and classify_wait_change(reference, latest, strong_only=True)
+        is VisualChange.STRONG
+        and classify_wait_change(previous, latest, strong_only=True)
+        is not VisualChange.STRONG
+    )
+
+
 async def confirm_preview(
     sample: ScreenSample,
     capture: CaptureSample,
     deadline: float | None = None,
     *,
     require_agreement: bool = False,
+    reference: ScreenSample | None = None,
 ) -> ScreenSample | None:
     """Return the latest valid consecutive preview within one bounded window."""
     started = monotonic()
@@ -68,7 +82,11 @@ async def confirm_preview(
             return None
         if newer is None or monotonic() >= deadline:
             return None
-        if previous.same_image(newer):
+        if (
+            strong_previews_agree(reference, previous, newer)
+            if reference is not None
+            else previous.same_image(newer)
+        ):
             return newer
         previous = newer
     return None if require_agreement else previous
@@ -93,7 +111,6 @@ class WaitPace:
     last_wake_change: VisualChange | None = None
     observed_at: float | None = None
     last_wait_eligible: bool = field(default=False, init=False)
-    last_wait_confirmed: bool = field(default=False, init=False)
     last_wait_deadline: bool = field(default=False, init=False)
     _pending_effect: tuple[ScreenSample, ScreenSample | None] | None = field(
         default=None, init=False, repr=False
@@ -228,7 +245,7 @@ class WaitPace:
         release_not_before: float | None = None,
     ) -> ScreenSample | None:
         self.last_wait_eligible = False
-        self.last_wait_confirmed = False
+        confirmation_started = False
         self.last_wait_deadline = False
         self._materialize_effect()
         baseline = self.baseline
@@ -393,13 +410,7 @@ class WaitPace:
             if monotonic() >= deadline:
                 break
             agreed_poll = False
-            if admission and self.last_wait_confirmed and not selected_preview:
-                agreed_poll = (
-                    sample is not None
-                    and previous_poll is not None
-                    and previous_poll.same_image(sample)
-                )
-                previous_poll = sample
+            previous_candidate, previous_poll = previous_poll, None
             if sample is not None:
                 effect_before = (
                     self.action_effect_sample,
@@ -436,6 +447,19 @@ class WaitPace:
                         change = classify_wait_change(
                             reference, sample, strong_only=strong_only
                         )
+                if admission and confirmation_started and not selected_preview:
+                    if change is VisualChange.STRONG:
+                        agreed_poll = (
+                            previous_candidate is not None
+                            and strong_previews_agree(
+                                reference, previous_candidate, sample
+                            )
+                        )
+                        previous_poll = sample
+                    else:
+                        pass
+                else:
+                    pass
                 confirms_existing_progress = (
                     change is VisualChange.STRONG
                     and evidence is not None
@@ -508,10 +532,11 @@ class WaitPace:
                 break
             if (
                 admission
-                and self.last_wait_confirmed
+                and confirmation_started
                 and not selected_preview
                 and not agreed_poll
                 and sample is not None
+                and change is VisualChange.STRONG
             ):
                 # Keep polling, but do not commit effects from an unagreed frame.
                 (
@@ -585,16 +610,20 @@ class WaitPace:
                 if (
                     admission
                     and change is VisualChange.STRONG
-                    and not self.last_wait_confirmed
+                    and not confirmation_started
                 ):
-                    self.last_wait_confirmed = True
+                    confirmation_started = True
                     (
                         self.action_effect_sample,
                         self.effect_needs_spatial_change,
                         observed_late_effect,
                     ) = effect_before
                     confirmed = await confirm_preview(
-                        sample, capture, deadline, require_agreement=True
+                        sample,
+                        capture,
+                        deadline,
+                        require_agreement=True,
+                        reference=reference,
                     )
                     if confirmed is None:
                         previous_poll = None

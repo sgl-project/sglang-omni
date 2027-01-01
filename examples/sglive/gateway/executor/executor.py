@@ -1296,7 +1296,6 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             and wait_pace is not None
                             and wait_pace.last_wait_eligible
                             and wait_pace.last_wait_deadline
-                            and not wait_pace.last_wait_confirmed
                             and wait_pace.baseline is not None
                             and wait_owner
                             == (
@@ -1322,9 +1321,11 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             confirmed = await confirm_preview(
                                 initial,
                                 decision_capture.capture,
+                                reference=wait_pace.baseline,
                             )
                             if (
                                 confirmed is not None
+                                and decision_capture.revision == 0
                                 and self.may_act.is_set()
                                 and not self.stopped.is_set()
                                 and decision_capture.reusable(
@@ -2268,6 +2269,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                     is VisualChange.STRONG
                                 ):
                                     guessed = ""
+                                    pending_pure_wait = True
+                                    pending_wait_owner = None
                                     if valid and decision_capture.reusable(
                                         self.page,
                                         self.tabs.generation,
