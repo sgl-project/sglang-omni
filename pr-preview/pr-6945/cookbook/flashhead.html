@@ -72,7 +72,7 @@
     <script src="../searchindex.js"></script>
   
   </head>
-  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit 1b5dabce86cc. Nothing here is an approval.</div>
+  <body data-default-mode=""><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #6945 at commit bf3a610dd279. Nothing here is an approval.</div>
   
   
   <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
@@ -671,7 +671,10 @@
                 <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-portrait">Choose a portrait</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-portrait-for-one-session">Choose a portrait for one Session</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-options">Stage options</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance">Performance</a></li>
@@ -754,6 +757,24 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 </pre></div>
 </div>
 <p>The server is ready when the response contains <code class="docutils literal notranslate"><span class="pre">&quot;interaction&quot;:&quot;turn_based&quot;</span></code> and lists the <code class="docutils literal notranslate"><span class="pre">jpeg_frame</span></code> port under <code class="docutils literal notranslate"><span class="pre">plugin_output_ports</span></code>.</p>
+<section id="choose-a-portrait-for-one-session">
+<h3>Choose a portrait for one Session<a class="headerlink" href="#choose-a-portrait-for-one-session" title="Link to this heading">#</a></h3>
+<p>Keep the launch portrait as the default. To animate a different person on the same server, include this fragment in the first <code class="docutils literal notranslate"><span class="pre">session.update</span></code> on <code class="docutils literal notranslate"><span class="pre">/v1/realtime</span></code>:</p>
+<div class="highlight-json notranslate"><div class="highlight"><pre><span></span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"session"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"sglang"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"avatar"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"image"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"media_type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"image/png"</span><span class="p">,</span><span class="w"> </span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;base64&gt;"</span><span class="p">},</span>
+<span class="w">        </span><span class="nt">"seed"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</pre></div>
+</div>
+<p>On <code class="docutils literal notranslate"><span class="pre">/v1/session</span></code>, put the same <code class="docutils literal notranslate"><span class="pre">avatar</span></code> in the open frame’s <code class="docutils literal notranslate"><span class="pre">params</span></code>. The image can be a PNG or JPEG up to 8 MiB and 50 megapixels, with an aspect ratio between 1:4 and 4:1. The Session shows the center crop before the first reply. Encoding a custom portrait can delay the first chunk.</p>
+<p>Both fields are optional and fixed for the Session. Setting only <code class="docutils literal notranslate"><span class="pre">seed</span></code> changes the diffusion noise and reuses the launch portrait’s encoding. The default seed is 42. FlashHead accepts no <code class="docutils literal notranslate"><span class="pre">prompt</span></code>.</p>
+</section>
 </section>
 <section id="talk-to-the-avatar">
 <h2>Talk to the avatar<a class="headerlink" href="#talk-to-the-avatar" title="Link to this heading">#</a></h2>
@@ -943,7 +964,10 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#prerequisites">Prerequisites</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-portrait">Choose a portrait</a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#launch">Launch</a><ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#choose-a-portrait-for-one-session">Choose a portrait for one Session</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#talk-to-the-avatar">Talk to the avatar</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#stage-options">Stage options</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#performance">Performance</a></li>
