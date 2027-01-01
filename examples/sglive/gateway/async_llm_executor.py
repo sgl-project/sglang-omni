@@ -384,14 +384,32 @@ class AsyncLLMExecutor:
                 nx, ny = self._to_target_coords(target, cx, cy)
                 double = bool(args.get("double", False))
                 act_kind = "double_click" if double else "click"
-                await page.act(
-                    target,
-                    {"action": act_kind, "x": nx, "y": ny},
-                    control=ctrl,
-                    listed_controls=self._last_controls,
-                    may_act=self.may_act,
-                    stopped=self.stopped,
-                )
+                method = "accessibility"
+                try:
+                    res = await page.act(
+                        target,
+                        {"action": act_kind, "x": nx, "y": ny},
+                        control=ctrl,
+                        listed_controls=self._last_controls,
+                        may_act=self.may_act,
+                        stopped=self.stopped,
+                    )
+                    if isinstance(res, dict) and res.get("execution_method"):
+                        method = str(res["execution_method"])
+                except Exception as ax_exc:
+                    if "covered by" not in str(ax_exc).lower():
+                        raise
+                    print(
+                        f"[AsyncLLMExecutor] AX hit-test blocked ({ax_exc}); falling back to direct pointer click at ({round(cx)}, {round(cy)})",
+                        flush=True,
+                    )
+                    await page.act(
+                        target,
+                        {"action": act_kind, "x": nx, "y": ny},
+                        may_act=self.may_act,
+                        stopped=self.stopped,
+                    )
+                    method = "pointer_fallback"
                 await self.emit(
                     {
                         "type": "action",
@@ -400,6 +418,7 @@ class AsyncLLMExecutor:
                             "action": act_kind,
                             "element_id": el_id,
                             "name": ctrl.get("name", ""),
+                            "method": method,
                         },
                         "status": "ok",
                         "model_ms": (time.perf_counter() - t0) * 1000,
@@ -410,6 +429,7 @@ class AsyncLLMExecutor:
                 return {
                     "ok": True,
                     "clicked": ctrl.get("name", ""),
+                    "method": method,
                     "screen": snap,
                 }, None
             if name == "click_point":

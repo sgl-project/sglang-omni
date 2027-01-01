@@ -177,3 +177,48 @@ def test_async_llm_executor_runs_tool_loop() -> None:
             )
 
     asyncio.run(scenario())
+
+
+def test_click_element_falls_back_to_pointer_when_axgroup_covered() -> None:
+    class _CoveredPage(_FakePage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[bool] = []
+
+        async def act(self, target: object, action: dict, **kwargs: object) -> dict:
+            has_ctrl = kwargs.get("control") is not None
+            self.calls.append(has_ctrl)
+            if has_ctrl:
+                raise RuntimeError("Control is covered by AXGroup ''; look again")
+            self.actions.append(action)
+            return {"execution_method": "pointer"}
+
+    async def scenario() -> None:
+        page = _CoveredPage()
+        tabs = SimpleNamespace(page=page)
+        emitted: list[dict] = []
+
+        async def emit(ev: dict) -> None:
+            emitted.append(ev)
+
+        async def confirm(*a: object, **k: object) -> bool:
+            return True
+
+        ex = AsyncLLMExecutor(
+            base_url="",
+            model="Qwen4-SharedCache-Agent",
+            tabs=tabs,  # type: ignore[arg-type]
+            emit=emit,
+            confirm=confirm,
+            ws_url="ws://127.0.0.1:1/v1/realtime",
+        )
+        ex.may_act.set()
+        await ex._observe_desktop()
+        res, done = await ex._execute_tool("click_element", {"element_id": 1}, 1)
+        assert done is None
+        assert res["ok"] is True
+        assert res["method"] == "pointer_fallback"
+        assert page.calls == [True, False]
+        assert page.actions[0] == {"action": "click", "x": 150, "y": 275}
+
+    asyncio.run(scenario())
