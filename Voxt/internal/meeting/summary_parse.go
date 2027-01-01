@@ -1,6 +1,7 @@
 package meeting
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -38,14 +39,66 @@ func ParseSummary(raw string) (Summary, error) {
 // summaryBlock is the summary a model nests under "transcript_summary";
 // some put the to-dos in there too.
 type summaryBlock struct {
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary"`
-	Body      string   `json:"body"`
-	Content   string   `json:"content"`
-	Takeaways []string `json:"takeaways"`
-	TodoList  []string `json:"todo_list"`
-	TodoItems []string `json:"todoItems"`
-	Todos     []string `json:"todos"`
+	Title     string       `json:"title"`
+	Summary   string       `json:"summary"`
+	Body      string       `json:"body"`
+	Content   string       `json:"content"`
+	Takeaways summaryItems `json:"takeaways"`
+	TodoList  summaryItems `json:"todo_list"`
+	TodoItems summaryItems `json:"todoItems"`
+	Todos     summaryItems `json:"todos"`
+}
+
+// summaryItems is a list of to-dos or takeaways. A model may write them as
+// one text or as objects ({"task": "Send the contract", "owner": "Sam"}),
+// and the rest of the summary is good then too.
+type summaryItems []string
+
+func (items *summaryItems) UnmarshalJSON(data []byte) error {
+	*items = nil
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		for _, line := range strings.Split(text, "\n") {
+			*items = append(*items, strings.TrimLeft(line, "-*• \t"))
+		}
+		return nil
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(data, &list) != nil {
+		list = []json.RawMessage{data}
+	}
+	for _, item := range list {
+		*items = append(*items, itemText(item))
+	}
+	return nil
+}
+
+// itemText is an item's text, or the texts and numbers in an object, in the
+// order they are written.
+func itemText(item json.RawMessage) string {
+	decoder := json.NewDecoder(bytes.NewReader(item))
+	decoder.UseNumber()
+	token, err := decoder.Token()
+	if text, ok := token.(string); ok {
+		return text
+	}
+	if err != nil || token != json.Delim('{') {
+		return ""
+	}
+	var parts []string
+	for decoder.More() {
+		var value any
+		if _, err := decoder.Token(); err != nil || decoder.Decode(&value) != nil {
+			break
+		}
+		switch value.(type) {
+		case string, json.Number:
+			if text := strings.TrimSpace(fmt.Sprint(value)); text != "" {
+				parts = append(parts, text)
+			}
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 type summaryPayload struct {
@@ -61,13 +114,13 @@ func summaryFromPayload(p summaryPayload) Summary {
 	title := pickText(block.Title, p.Title)
 	body := pickText(block.Summary, block.Content, block.Body, p.Summary, p.Body, p.Content)
 	var takeaways []string
-	for _, list := range [][]string{block.Takeaways, p.Takeaways} {
+	for _, list := range []summaryItems{block.Takeaways, p.Takeaways} {
 		if takeaways = cleanTodos(list); len(takeaways) > 0 {
 			break
 		}
 	}
 	var todos []string
-	for _, list := range [][]string{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
+	for _, list := range []summaryItems{p.TodoList, p.TodoItems, p.Todos, block.TodoList, block.TodoItems, block.Todos} {
 		if todos = cleanTodos(list); len(todos) > 0 {
 			break
 		}
