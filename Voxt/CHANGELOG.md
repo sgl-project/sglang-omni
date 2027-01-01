@@ -108,6 +108,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Questions in another language read the end of a long meeting**: when a meeting is too long to send whole and the transcript has none of the words of your question, such as a Chinese question about an English meeting, only the start was sent. Now the start and the end are.
 - **Questions about a long meeting find the part they are about**: when a meeting is too long to send whole, Voxt sends the part that shares the most words with your question. Words such as “the” and “what” counted as much as a name or a topic, so “What did Alice say about the budget?” could read the wrong hour. Words that are in every part now count for little.
 - **A short word after a long silence in a meeting**: the final transcript joined a word such as “yes” to the sentence before it, with all the silence between them in one request. After many minutes the request could be longer than the speech service takes, and the final transcript failed. The word is now sent on its own.
+- **The last character or word printed twice**: with clean-up set to Fastest and a remote language model, a dictation could end in “北京京。”. The live text had stopped at “北”, the clean-up had already written “北京”, and Voxt added “京” again. It now adds only what is missing.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -277,6 +278,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **用另一种语言对长会议提问能读到结尾**：会议太长、不能一次发给模型，而问题里的词在转录稿里一个也没有时，例如用中文问一场英文会议，以前只发开头。现在开头和结尾都会发。
 - **就长会议提问时，能找到相关的那一段**：会议太长、无法整篇发送时，Voxt 会发送与问题相同的词最多的那一段。以前“什么”“我们”这类词和人名、话题算得一样重，所以问“小林关于预算说了什么？”可能读错段落。现在，每一段都有的词只占很小的比重。
 - **会议里长时间安静后的一个短词**：生成最终转录稿时，“嗯”这样的短词会和前一句连同中间的安静放进同一个请求。安静很久时，请求可能超过语音服务允许的长度，最终转录稿就会失败。现在这个词单独发送。
+- **最后一个字或词重复出现**：整理时机为“最快”并使用远程语言模型时，听写结果的结尾可能变成“北京京。”。原因是实时文字停在“北”，整理结果已经写出“北京”，Voxt 又补了一个“京”。现在只补缺少的字。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
