@@ -544,6 +544,10 @@ async def test_free_memory_engine_spawn_order(
     """An MPS talker could allocate memory while the colocated TP thinker sized its KV cache."""
     events: list[str] = []
     patch_real_groups(monkeypatch, events)
+    # The disjoint case places the talker between two simulated thinker ranks.
+    monkeypatch.setattr(
+        "sglang_omni.pipeline.runtime_config.visible_device_count", lambda: 3
+    )
     runtime = Mock(spec=mp_runner.MpsPipelineRuntime, has_leases=False)
     runtime.client_uuid = {"talker_engine": "GPU-A", "codec": "GPU-A"}
     runtime.env_for_process.side_effect = lambda name: (
