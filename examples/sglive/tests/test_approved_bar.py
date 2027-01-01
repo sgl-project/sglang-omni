@@ -23,6 +23,29 @@ NOT_FOR_SGLIVE = "不是给 SGLive 的指令，跳过"
 LONG = "帮我把上个月猫咪看病的发票都找出来，按日期排好。" * 12 + "千万不要替我点提交"
 
 
+SEND = {"action": "click", "target": "发送"}
+# What the user says to a confirmation, what it comes to, and what the input box shows then.
+CONFIRMATION_REPLIES = [
+    (["确认"], {"type": "action", "step": 0, "action": SEND}, "确认"),
+    (["取消。"], {"type": "declined", "action": SEND}, "取消。"),
+    (["停下"], {"type": "stopped", "reason": "voice"}, "停下"),
+    (
+        ["你几点下班？", None, "确认"],
+        {"type": "action", "step": 0, "action": SEND},
+        "确认",
+    ),
+    (
+        ["你几点下班？"],
+        {"type": "ignored", "text": "你几点下班？", "terminal": True},
+        None,
+    ),
+    # Words for someone else, and a click or a key, are no input of the user.
+    (["你几点下班？", None], {"type": "declined", "action": SEND}, None),
+    ([], {"type": "action", "step": 0, "action": SEND}, None),
+    (["你几点"], {"type": "stopped", "reason": "button"}, None),
+]
+
+
 @pytest.fixture
 def desktop(monkeypatch: pytest.MonkeyPatch) -> Desktop:
     return Desktop(monkeypatch)
@@ -278,6 +301,38 @@ def test_a_question_is_a_caption_and_its_answer_goes_through_the_bar_to_the_inpu
         desktop.tick()
         assert desktop.input_box.text == polished
         assert desktop.bar_frame[:2] == place
+
+    desktop.run(scenario)
+
+
+@pytest.mark.parametrize(("heard", "outcome", "expected"), CONFIRMATION_REPLIES)
+def test_what_the_user_says_to_a_confirmation_goes_to_the_input_box(
+    desktop: Desktop,
+    heard: list[str | None],
+    outcome: dict[str, object],
+    expected: str | None,
+) -> None:
+    """Chenyang: "确认" and "取消" are input of the user too, and the box always has the last one."""
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.ask(SECOND)
+        desktop.event({"type": "confirm_request", "action": SEND})
+        for words in heard:
+            if words is None:
+                desktop.event({"type": "ignored", "text": "你几点下班？"})
+            else:
+                desktop.event({"type": "speech_started"})
+                desktop.event({"type": "speech_stopped"})
+                desktop.event({"type": "user_text", "text": words, "partial": False})
+            # The confirmation is still open.
+            assert desktop.input_box.text == SECOND
+        desktop.event(outcome)
+        desktop.tick()
+        assert desktop.input_box.text == (expected or SECOND)
+        # The next request takes its place, as always.
+        desktop.ask(FIRST)
+        assert desktop.input_box.text == FIRST
 
     desktop.run(scenario)
 

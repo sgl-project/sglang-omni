@@ -758,6 +758,8 @@ class Bar:
         self.status = "等待指令" if chinese else READY
         self.phase = Phase.IDLE
         self.confirmation_action = ""
+        # What the user said to the open confirmation, until it is clear that it was the answer.
+        self.confirmation_reply = ""
         self.assistant_text = ""
         self.side_answer = ""
         self.notice = ""
@@ -1062,7 +1064,9 @@ class Bar:
             self.heard = event["text"]
             # Until the router accepts a task these words can still be side talk or a progress question.
             words = self.heard.encode("utf-8", "ignore").decode().strip()
-            if self.is_dictating or self.phase is Phase.CONFIRMING:
+            if self.phase is Phase.CONFIRMING and not event.get("partial"):
+                self.confirmation_reply = words
+            elif self.is_dictating or self.phase is Phase.CONFIRMING:
                 pass
             elif self.is_hearing and event.get("partial"):
                 self.live, self.is_live_read = words, True
@@ -1383,6 +1387,21 @@ class Bar:
             self.report(was_running)
         if self.assistant_kind == "mic_check" and self.is_task_over():
             self.assistant_text, self.assistant_kind = "", None
+        else:
+            pass
+        if self.phase is not Phase.CONFIRMING or kind == "confirm_request":
+            # A stop by the button or a key is no answer, ignored words are none either, and a new task shows its own.
+            if self.confirmation_reply and (
+                event.get("reason") == "voice"
+                or kind not in ("ignored", "stopped", "task", "session_state")
+            ):
+                self.request = self.earlier_request = self.confirmation_reply
+            else:
+                pass
+            self.confirmation_reply = ""
+        elif kind == "ignored":
+            # The words were for someone else.
+            self.confirmation_reply = ""
         else:
             pass
         # Note (Jinyan): Speech can mask a pending confirmation without resolving it.
