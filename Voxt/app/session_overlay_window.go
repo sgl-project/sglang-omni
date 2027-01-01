@@ -261,7 +261,10 @@ func (a *app) overlaySync() {
 	a.ov.mode, a.ov.w, a.ov.h, a.ov.frame = mode, width, height, frame
 	a.ov.scale = scale
 	a.ov.shown, a.ov.ui.face.foldAt = true, time.Time{}
-	a.ov.fade++
+	if !was {
+		// A refresh of the same window must keep its reveal deadline.
+		a.ov.fade++
+	}
 	a.ov.visible = true
 	if a.ov.epoch.IsZero() {
 		a.ov.epoch = time.Now()
@@ -281,13 +284,7 @@ func (a *app) overlaySync() {
 	a.syncPassThrough()
 	if !was {
 		a.ov.win.SetOpacity(0)
-		a.ov.reveal = true
-		sequence := a.ov.fade
-		a.later(ovRevealMax, func() {
-			if a.ov.fade == sequence && a.ov.shown && a.ov.reveal {
-				a.revealOverlay()
-			}
-		})
+		a.armOverlayReveal()
 	}
 	if moved {
 		a.ov.win.SetContentBounds(scaledCardFrame(frame, a.prefs.Appearance.Scale))
@@ -380,6 +377,16 @@ func (a *app) syncPassThrough() {
 }
 
 const ovRevealMax = 120 * time.Millisecond
+
+func (a *app) armOverlayReveal() {
+	a.ov.reveal = true
+	sequence := a.ov.fade
+	a.later(ovRevealMax, func() {
+		if a.ov.fade == sequence && a.ov.shown && a.ov.reveal {
+			a.revealOverlay()
+		}
+	})
+}
 
 func (a *app) revealOverlay() {
 	a.ov.reveal = false

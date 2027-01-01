@@ -42,3 +42,26 @@ func TestOverlayFadeKeepsLastFrame(t *testing.T) {
 		t.Fatalf("next session: %s %s %q", v.Mode, v.SessionID, v.Pill.LiveText)
 	}
 }
+
+// The first frame may be delayed while recording updates keep arriving.
+func TestOverlayRevealDeadline(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	ft := new(fakeTimers).install(a)
+	start := func(id string) {
+		snap(a, session.Snapshot{ID: id, State: session.Recording})
+		a.armOverlayReveal() // no native window or first frame in this test
+	}
+	start("s1")
+	ft.advance(ovRevealMax / 2)
+	snap(a, session.Snapshot{ID: "s1", State: session.Done, Inserted: true})
+	start("s2")
+	ft.advance(ovRevealMax / 2)
+	if !a.ov.reveal {
+		t.Fatal("the first session's deadline revealed the second session")
+	}
+	snap(a, session.Snapshot{ID: "s2", State: session.Recording, Partial: "hello"})
+	ft.advance(ovRevealMax / 2)
+	if !a.ov.shown || a.ov.reveal {
+		t.Fatal("recording update cancelled the second session's reveal deadline")
+	}
+}
