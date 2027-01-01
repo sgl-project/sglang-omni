@@ -208,9 +208,10 @@ def create_ar_executor(
         and not srt_platforms.current_platform.is_cpu()
     ):
         raise ValueError(
-            "YuE2 on CPU requires SGLang to select CPU too. Set "
-            "SGLANG_USE_CPU_ENGINE=1 and unset SGLANG_PLATFORM if it selects "
-            "another platform."
+            "YuE2 on CPU requires both SGLang-Omni and SGLang to select CPU. "
+            "Set SGLANG_USE_CPU_ENGINE=1 before launching, unset SGLANG_PLATFORM "
+            "and SGLANG_OMNI_PLATFORM_SPEC if they select a non-CPU platform, and "
+            "set SGLANG_PLUGINS to exclude any non-CPU platform plugin."
         )
     else:
         pass

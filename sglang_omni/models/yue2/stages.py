@@ -17,7 +17,9 @@ def serving_device(device: str | None, gpu_id: int | None) -> torch.device:
     resolved = resolve_concrete_device(device, gpu_id)
     if resolved.type == "cpu" and not current_platform.is_cpu():
         raise ValueError(
-            "YuE2 serving requires an accelerator, or SGLANG_USE_CPU_ENGINE=1 on a CPU host"
+            "YuE2 serving requires an accelerator or an Omni CPU platform. "
+            "For CPU serving, set SGLANG_USE_CPU_ENGINE=1 before launching "
+            "and unset SGLANG_OMNI_PLATFORM_SPEC if it selects a non-CPU platform."
         )
     else:
         return resolved

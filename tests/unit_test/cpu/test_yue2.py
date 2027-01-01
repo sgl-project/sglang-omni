@@ -3,13 +3,23 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
+import soundfile as sf
 import torch
 from safetensors.torch import save_file
 from sglang.srt.arg_groups.model_override_base import resolved_view
@@ -19,7 +29,7 @@ from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
 from sglang_omni.models.yue2.layers import Yue2ModelConfig
 from sglang_omni.models.yue2.model import Yue2Model
 from sglang_omni.models.yue2.model_runner import Yue2ModelRunner
-from sglang_omni.models.yue2.request import CODEC_OFFSET, SamplingConfig
+from sglang_omni.models.yue2.request import CODEC_OFFSET, TEXT_END, SamplingConfig
 from sglang_omni.models.yue2.runtime import Yue2Runtime
 from sglang_omni.models.yue2.sglang_request_builder import Yue2ARRequestData
 from sglang_omni.models.yue2.vae import DecoderConfig, VaeConfig, Yue2Vae
@@ -32,14 +42,14 @@ from sglang_omni.scheduling import bootstrap, sglang_backend
 @pytest.fixture
 def checkpoints(tmp_path: Path) -> tuple[str, str]:
     model_config = Yue2ModelConfig(
-        hidden_size=8,
+        hidden_size=32,
         num_hidden_layers=2,
         num_attention_heads=2,
         num_key_value_heads=1,
-        head_dim=4,
-        intermediate_size=16,
-        max_position_embeddings=128,
-        max_latent_frames=128,
+        head_dim=32,
+        intermediate_size=64,
+        max_position_embeddings=1024,
+        max_latent_frames=1024,
     )
     vae_config = VaeConfig(
         decoder_config=DecoderConfig(channels=2, c_mults=[1, 2], strides=[2, 2]),
@@ -63,6 +73,16 @@ def checkpoints(tmp_path: Path) -> tuple[str, str]:
                 }
             )
         )
+    ranks = [
+        bytes([rank]) if rank < 256 else b"\xff" + rank.to_bytes(3, "big")
+        for rank in range(TEXT_END)
+    ]
+    (tmp_path / "model" / "qwen.tiktoken").write_text(
+        "".join(
+            f"{base64.b64encode(token).decode()} {rank}\n"
+            for rank, token in enumerate(ranks)
+        )
+    )
     return str(tmp_path / "model"), str(tmp_path / "vae")
 
 
@@ -134,7 +154,7 @@ def test_cpu_ar_stage_requires_sglang_to_select_cpu(
         SimpleNamespace(current_platform=CUDAOmniPlatform()),
     )
 
-    with pytest.raises(ValueError, match="requires SGLang to select CPU"):
+    with pytest.raises(ValueError, match="both SGLang-Omni and SGLang to select CPU"):
         engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
 
 
@@ -170,6 +190,99 @@ def test_ar_stage_starts_on_cpu_by_default(
     assert server_args.dtype == "bfloat16"
     assert server_args.max_total_tokens == engine_builder.DEFAULT_KV_CACHE_TOKENS
     assert "mem_fraction_static" not in build_server_args.call_args.kwargs
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
+)
+def test_mixed_case_float32_override_is_refused_before_the_engine_is_built(
+    monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
+) -> None:
+    create_infrastructure = Mock()
+    monkeypatch.setattr(
+        bootstrap,
+        "create_sglang_infrastructure_defer_cuda_graph",
+        create_infrastructure,
+    )
+
+    with pytest.raises(ValueError, match="bfloat16 backbone"):
+        engine_builder.create_ar_executor(
+            checkpoints[0],
+            max_concurrency=1,
+            server_args_overrides={"dtype": "Float32"},
+        )
+    create_infrastructure.assert_not_called()
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
+)
+def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
+    checkpoints: tuple[str, str], tmp_path: Path
+) -> None:
+    model_path, vae_path = checkpoints
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    log_path = tmp_path / "server.log"
+    with log_path.open("w") as log:
+        server = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "sglang_omni.cli",
+                "serve",
+                "--model-path",
+                model_path,
+                "--yue2_acoustic.factory.vae_path",
+                vae_path,
+                "--yue2_acoustic.factory.vae_halo_frames",
+                "64",
+                "--port",
+                str(port),
+            ],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=120
+        ) as client:
+            deadline = time.monotonic() + 300
+            while True:
+                assert server.poll() is None, log_path.read_text()
+                assert time.monotonic() < deadline, log_path.read_text()
+                try:
+                    if client.get("/health").status_code == 200:
+                        break
+                    else:
+                        pass
+                except httpx.TransportError:
+                    pass
+                time.sleep(1)
+            response = client.post(
+                "/v1/audio/speech",
+                json={
+                    "model": model_path,
+                    "input": "Sing",
+                    "instructions": "pop",
+                    "seed": 42,
+                    "response_format": "wav",
+                    "max_new_tokens": 16,
+                    "stage_params": {
+                        "synthesis": {"abc_max_tokens": 8, "ode_steps": 2}
+                    },
+                },
+            )
+    finally:
+        os.killpg(server.pid, signal.SIGTERM)
+        server.wait(timeout=60)
+
+    assert response.status_code == 200, log_path.read_text()
+    audio, sample_rate = sf.read(io.BytesIO(response.content), always_2d=True)
+    assert sample_rate == 48000
+    assert audio.shape == (16 * 4, 2)
 
 
 @pytest.mark.parametrize(
