@@ -432,6 +432,8 @@ def build_qwen4_messages(
     goal_recency_anchor: bool = False,
     include_action_ledger: bool = False,
     max_recent_turns: int = 8,
+    reasoning_by_call_id: Mapping[str, str] | None = None,
+    max_preserved_thoughts: int = 3,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
@@ -473,10 +475,20 @@ def build_qwen4_messages(
     def flush_assistant_turn() -> None:
         if turn_texts or turn_calls:
             joined = "\n".join(t for t in turn_texts if t).strip()
+            rc_parts: list[str] = []
+            if reasoning_by_call_id:
+                for cid in turn_call_ids:
+                    rt = reasoning_by_call_id.get(cid)
+                    if rt:
+                        rc_parts.append(rt)
+                    else:
+                        pass
+            else:
+                pass
             asst_msg: dict[str, object] = {
                 "role": "assistant",
                 "content": joined if joined else None,
-                "reasoning_content": "",
+                "reasoning_content": "\n".join(rc_parts),
             }
             if turn_calls:
                 asst_msg["tool_calls"] = list(turn_calls)
@@ -551,6 +563,17 @@ def build_qwen4_messages(
     flush_assistant_turn()
     compact_old_ax4_snapshots(messages)
     messages = apply_history_sliding_window(messages, max_recent_turns)
+    if max_preserved_thoughts >= 0:
+        asst_idxs = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+        drop_before = (
+            asst_idxs[:-max_preserved_thoughts]
+            if max_preserved_thoughts > 0 and len(asst_idxs) > max_preserved_thoughts
+            else (asst_idxs if max_preserved_thoughts == 0 else [])
+        )
+        for idx in drop_before:
+            messages[idx]["reasoning_content"] = ""
+    else:
+        pass
     if goal_recency_anchor:
         goal_text = extract_primary_user_goal(state)
         if goal_text:
@@ -1059,9 +1082,16 @@ class Qwen4StreamParser:
         self.tool_calls_emitted = 0
         self.invalid_drafts: list[str] = []
         self.text_parts: list[str] = []
+        self.reasoning_token_ids: list[int] = []
         self.reasoning_token_count = 0
         self.monologue_cut = False
         self.raw_ids: list[int] = []
+
+    def reasoning_text(self) -> str:
+        if not self.reasoning_token_ids:
+            return ""
+        else:
+            return self.decode_tokens(self.reasoning_token_ids).strip()
 
     def feed(self, token_id: int) -> list[StreamSegment]:
         self.raw_ids.append(int(token_id))
@@ -1078,6 +1108,9 @@ class Qwen4StreamParser:
                 self.in_think = False
             else:
                 self.reasoning_token_count += 1
+                self.reasoning_token_ids.append(int(token_id))
+            return []
+        elif token_id == self.ids.think_close:
             return []
         elif self.in_tool:
             if token_id == self.ids.tool_close:

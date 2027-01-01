@@ -70,6 +70,12 @@ NARRATION_WITHOUT_TOOL_MARKERS: tuple[str, ...] = (
     "have been added",
     "are now added",
     "is now added",
+    "is added",
+    "are added",
+    "now adding",
+    "already added",
+    "already created",
+    "already pressed",
     "to confirm",
     "let's ",
     "i should ",
@@ -271,6 +277,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.session_prefix_cache: dict[
             tuple[str, str], tuple[list[int], SharedCacheBlock]
         ] = {}
+        self.session_reasoning: dict[str, dict[str, str]] = {}
         self.stats: dict[str, int] = {
             "root_prefills": 0,
             "root_blocks_reused": 0,
@@ -394,6 +401,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 self.track_block(blk, session_id)
 
     async def close_session(self, session_id: str) -> None:
+        self.session_reasoning.pop(session_id, None)
         await self.drop_session_prefix(session_id)
         await super().close_session(session_id)
 
@@ -488,6 +496,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             self.extra_instructions,
             self.cua_system_addendum,
             goal_recency_anchor=True,
+            reasoning_by_call_id=self.session_reasoning.get(state.session_id),
         )
         return list(
             self.encoder.render_tokens(
@@ -565,6 +574,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         self.extra_instructions,
                         self.cua_system_addendum,
                         goal_recency_anchor=True,
+                        reasoning_by_call_id=self.session_reasoning.get(session_id),
                     )
                     if raw_calls:
                         retry_messages.append(
@@ -767,11 +777,19 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                                 pass
                         else:
                             pass
+                        call_id = f"call_{uuid4().hex}"
+                        think_note = parser.reasoning_text()[:320]
+                        if think_note:
+                            self.session_reasoning.setdefault(session_id, {})[
+                                call_id
+                            ] = think_note
+                        else:
+                            pass
                         await sink.emit_action(
                             v_name,
                             out_args_json,
                             f"act_{uuid4().hex}",
-                            f"call_{uuid4().hex}",
+                            call_id,
                             epoch,
                         )
                     break

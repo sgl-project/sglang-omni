@@ -1183,3 +1183,44 @@ def test_history_sliding_window_and_execute_alias_repair():
         "element_action", {"element_id": 24, "action": ""}
     )
     assert rn2 == "element_action" and ra2 == {"element_id": 24, "action": "press"}
+
+
+def test_preserve_thinking_retains_last_n_thoughts():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import build_qwen4_messages
+
+    st = SessionState(session_id="s_thk", instructions="sys")
+    st.items.append(
+        ItemRecord(item_id="u0", item_type=ItemKind.MESSAGE, role="user", text="Do X")
+    )
+    rc_map: dict[str, str] = {}
+    for i in range(5):
+        cid = f"c{i}"
+        st.items.append(
+            ItemRecord(
+                item_id=f"fc{i}",
+                item_type=ItemKind.FUNCTION_CALL,
+                call_id=cid,
+                tool_name="observe",
+                arguments_json="{}",
+            )
+        )
+        st.items.append(
+            ItemRecord(
+                item_id=f"fo{i}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=cid,
+                text='{"ok": true}',
+            )
+        )
+        rc_map[cid] = f"step {i} done"
+    msgs = build_qwen4_messages(
+        st, reasoning_by_call_id=rc_map, max_preserved_thoughts=2
+    )
+    asst = [m for m in msgs if m.get("role") == "assistant"]
+    assert [m["reasoning_content"] for m in asst] == [
+        "",
+        "",
+        "",
+        "step 3 done",
+        "step 4 done",
+    ]
