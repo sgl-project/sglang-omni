@@ -500,3 +500,14 @@ def test_extended_tool_wrapper_unwrap_variants():
         default_observation_id="obs_43",
     )
     assert e3 is None and '"element_id": 9' in v3[0][1]
+
+
+def test_normalize_tool_arguments_never_raises_on_str_or_none():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import normalize_tool_arguments
+
+    schema = {"type": "object", "properties": {}}
+    assert normalize_tool_arguments("observe", "{}", schema) == {}
+    assert normalize_tool_arguments("observe", None, schema) == {}
+    assert normalize_tool_arguments("observe", '{"max_depth": 2}', schema) == {
+        "max_depth": 2
+    }

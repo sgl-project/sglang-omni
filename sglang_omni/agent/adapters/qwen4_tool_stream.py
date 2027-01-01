@@ -161,11 +161,28 @@ def build_qwen4_messages(
 
 def normalize_tool_arguments(
     tool_name: str,
-    arguments: Mapping[str, object],
+    arguments: object,
     schema: Mapping[str, object],
 ) -> dict[str, object]:
     """Normalize safe structural slips before JSON schema validation."""
-    args = {str(k): v for k, v in arguments.items()}
+    args: dict[str, object] = {}
+    if isinstance(arguments, Mapping):
+        args = {str(k): v for k, v in arguments.items()}
+    elif isinstance(arguments, str):
+        stripped_in = arguments.strip()
+        if stripped_in.startswith("{"):
+            try:
+                parsed_in = json.loads(stripped_in)
+            except json.JSONDecodeError:
+                parsed_in = None
+            if isinstance(parsed_in, dict):
+                args = {str(k): v for k, v in parsed_in.items()}
+            else:
+                pass
+        else:
+            pass
+    else:
+        pass
     wrapper_keys = ("arguments", "parameters", "args")
     for _ in range(2):
         unwrapped: dict[str, object] | None = None

@@ -418,7 +418,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         pass
                     clean_calls.append((r_name, r_args))
                 if force_initial_observe and "observe" in self.tool_schemas:
-                    clean_calls = [("observe", "{}")]
+                    clean_calls = [("observe", {})]
                     self.stats["forced_initial_observe"] += 1
                     logger.info(
                         f"[Qwen4Gate] no snapshot yet; replaced observation-less call with observe() on {session_id}"
