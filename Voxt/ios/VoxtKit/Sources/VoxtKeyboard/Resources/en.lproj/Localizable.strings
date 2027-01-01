@@ -67,3 +67,6 @@
 "No speech was heard." = "No speech was heard.";
 "Transcription failed." = "Transcription failed.";
 "Add the API key in Settings → Language models." = "Add the API key in Settings → Language models.";
+"Discard" = "Discard";
+"Keep" = "Keep";
+"Tap anywhere to keep recording" = "Tap anywhere to keep recording";

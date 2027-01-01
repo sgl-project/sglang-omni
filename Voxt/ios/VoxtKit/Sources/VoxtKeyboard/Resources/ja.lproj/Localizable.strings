@@ -67,3 +67,6 @@
 "No speech was heard." = "音声が検出されませんでした。";
 "Transcription failed." = "文字起こしに失敗しました。";
 "Add the API key in Settings → Language models." = "「設定 → 言語モデル」で API キーを追加してください。";
+"Discard" = "破棄";
+"Keep" = "続ける";
+"Tap anywhere to keep recording" = "どこでもタップして録音継続";

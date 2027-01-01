@@ -67,3 +67,6 @@
 "No speech was heard." = "Речь не обнаружена.";
 "Transcription failed." = "Ошибка расшифровки.";
 "Add the API key in Settings → Language models." = "Добавьте ключ API в меню Настройки → Языковые модели.";
+"Discard" = "Отменить";
+"Keep" = "Продолжить";
+"Tap anywhere to keep recording" = "Коснитесь, чтобы продолжить";

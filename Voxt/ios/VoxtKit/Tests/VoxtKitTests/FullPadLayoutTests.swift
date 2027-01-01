@@ -11,6 +11,23 @@ final class FullPadLayoutTests: XCTestCase {
         XCTAssertEqual(FullPadLayout.horizontalInset(forWidth: 740), 20, accuracy: 0.001)
     }
 
+    func testMaxStatusCapsuleWidthPreservesSymmetricClearance() {
+        for width in [CGFloat(375), 393, 440, 667] {
+            let inset = FullPadLayout.horizontalInset(forWidth: width)
+            let maxCap = FullPadLayout.maxStatusCapsuleWidth(forWidth: width)
+            let cancelRightEdge = inset + 40
+            let capsuleLeftEdge = (width - maxCap) / 2
+            XCTAssertGreaterThanOrEqual(
+                capsuleLeftEdge - cancelRightEdge,
+                12.0 - 0.001,
+                "width \(width): capsule must leave >= 12 pt clearance to Cancel"
+            )
+            if width == 393 {
+                XCTAssertEqual(maxCap, 253, accuracy: 0.001)
+            }
+        }
+    }
+
     func testLyricsMaskStopsNoOverflowZeroFade() {
         let stops = FullPadLyricsMask.stops(hasTop: false, hasBottom: false)
         XCTAssertEqual(stops.count, 1)

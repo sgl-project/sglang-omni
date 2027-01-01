@@ -67,3 +67,6 @@
 "No speech was heard." = "Keine Sprache erkannt.";
 "Transcription failed." = "Transkription fehlgeschlagen.";
 "Add the API key in Settings → Language models." = "Füge den API-Schlüssel unter Einstellungen → Sprachmodelle hinzu.";
+"Discard" = "Verwerfen";
+"Keep" = "Weiter";
+"Tap anywhere to keep recording" = "Tippen zum Weiteraufnehmen";

@@ -67,3 +67,6 @@
 "No speech was heard." = "कोई आवाज़ सुनाई नहीं दी।";
 "Transcription failed." = "ट्रांसक्रिप्शन विफल हुआ।";
 "Add the API key in Settings → Language models." = "सेटिंग → भाषा मॉडल में API कुंजी जोड़ें।";
+"Discard" = "त्यागें";
+"Keep" = "जारी रखें";
+"Tap anywhere to keep recording" = "रिकॉर्डिंग जारी रखने के लिए टैप करें";

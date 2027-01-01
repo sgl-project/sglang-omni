@@ -14,6 +14,14 @@ public enum FullPadLayout {
         if width > 500 { return 20 }
         return min(max((width * 0.096 - 20.0).rounded(), 16), 22)
     }
+
+    /// Hard symmetric max width for the centered recording status/mic capsule
+    /// guaranteeing >= 12 pt clearance to the 40 pt bottom-left Cancel button.
+    public static func maxStatusCapsuleWidth(forWidth width: CGFloat) -> CGFloat {
+        let effectiveWidth = width > 0 ? width : 393
+        let inset = horizontalInset(forWidth: effectiveWidth)
+        return max(120, effectiveWidth - (inset + 40 + 12) * 2)
+    }
 }
 
 /// Pure alpha stop model for the seamless silk-ribbon transcript mask.
@@ -139,6 +147,8 @@ struct KeyboardFullPadView: View {
     @State private var departingRecoveryStyle: RecoveryDismissStyle = .ignoredUp
     @State private var departingRecoveryToken = 0
     @State private var repolishShakeOffset: CGFloat = 0
+    @State private var isCancelArmed = false
+    @State private var cancelDisarmTask: Task<Void, Never>?
 
     #if os(iOS)
     init(
@@ -290,7 +300,11 @@ struct KeyboardFullPadView: View {
                             if wasLatchedOnTouchDown {
                                 if moved < 28 {
                                     VoxtHaptics.lightImpact()
-                                    model.finish()
+                                    if isCancelArmed {
+                                        disarmCancelConfirm()
+                                    } else {
+                                        model.finish()
+                                    }
                                 }
                             } else {
                                 model.release()
@@ -348,6 +362,9 @@ struct KeyboardFullPadView: View {
             if !active && isScrolledBack {
                 isScrolledBack = false
             }
+            if !active && isCancelArmed {
+                disarmCancelConfirm()
+            }
         }
         .onChange(of: isPadTouched) { wasTouched, nowTouched in
             if wasTouched && !nowTouched && touchHandled {
@@ -369,6 +386,9 @@ struct KeyboardFullPadView: View {
             gestureToken &+= 1
             touchHandled = false
             wasLatchedOnTouchDown = false
+            cancelDisarmTask?.cancel()
+            cancelDisarmTask = nil
+            isCancelArmed = false
         }
     }
 
@@ -478,7 +498,11 @@ struct KeyboardFullPadView: View {
                     onTapFinish: {
                         guard isRecording else { return }
                         VoxtHaptics.lightImpact()
-                        model.finish()
+                        if isCancelArmed {
+                            disarmCancelConfirm()
+                        } else {
+                            model.finish()
+                        }
                     }
                 )
                 .frame(height: 184)
@@ -528,7 +552,10 @@ struct KeyboardFullPadView: View {
             }
 
             if isRecording && !isScrolledBack {
-                Text(model.isHoldToTalkActive ? K("Release to finish") : K("Tap anywhere to finish"))
+                let hintTitle = isCancelArmed
+                    ? K("Tap anywhere to keep recording")
+                    : (model.isHoldToTalkActive ? K("Release to finish") : K("Tap anywhere to finish"))
+                Text(hintTitle)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(theme.colors.textMuted.color)
                     .lineLimit(1)
@@ -796,23 +823,114 @@ struct KeyboardFullPadView: View {
                     }
                 }
 
-                bottomCenterControl
+                if !(isRecording && isCancelArmed) {
+                    bottomCenterControl
+                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
+                }
             }
             .frame(height: 40)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.86),
+                value: isCancelArmed
+            )
+        }
+    }
+
+    private func armCancelConfirm() {
+        VoxtHaptics.lightImpact()
+        cancelDisarmTask?.cancel()
+        if reduceMotion {
+            isCancelArmed = true
+        } else {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+                isCancelArmed = true
+            }
+        }
+        cancelDisarmTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(3500))
+            guard !Task.isCancelled else { return }
+            disarmCancelConfirm()
+        }
+    }
+
+    private func disarmCancelConfirm() {
+        cancelDisarmTask?.cancel()
+        cancelDisarmTask = nil
+        if reduceMotion {
+            isCancelArmed = false
+        } else {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.88)) {
+                isCancelArmed = false
+            }
         }
     }
 
     @ViewBuilder
     private var bottomLeftControl: some View {
         if isRecording {
-            VoxtCancelConfirmButton(
-                cancelAccessibilityLabel: K("Cancel"),
-                confirmTitle: K("Discard?"),
-                height: 40
-            ) {
-                model.cancel()
+            if isCancelArmed {
+                HStack(spacing: 10) {
+                    Button {
+                        disarmCancelConfirm()
+                        VoxtHaptics.mediumImpact()
+                        model.cancel()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(K("Discard"))
+                                .font(.system(size: 13, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(theme.colors.danger.color)
+                        .padding(.horizontal, 15)
+                        .frame(height: 40)
+                        .background(Capsule().fill(theme.colors.dangerSoft.color))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                theme.colors.danger.color.opacity(theme.isDark ? 0.36 : 0.28),
+                                lineWidth: 1
+                            )
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(K("Discard"))
+                    .accessibilityIdentifier("keyboard.cancelConfirm.discard")
+
+                    Button {
+                        VoxtHaptics.lightImpact()
+                        disarmCancelConfirm()
+                    } label: {
+                        Text(K("Keep"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(theme.colors.textPrimary.color)
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
+                    .accessibilityLabel(K("Keep"))
+                    .accessibilityIdentifier("keyboard.cancelConfirm.keep")
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .leading)))
+            } else {
+                Button {
+                    armCancelConfirm()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.colors.textPrimary.color)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
+                .voxtGlassID("fp.left", in: glassNamespace)
+                .accessibilityLabel(K("Cancel"))
+                .accessibilityIdentifier("keyboard.cancel")
             }
-            .voxtGlassID("fp.left", in: glassNamespace)
         } else if isProcessing {
             Button {
                 VoxtHaptics.lightImpact()
@@ -1023,9 +1141,12 @@ struct KeyboardFullPadView: View {
                     Text(model.choice == .translate ? K("Translate") : K("Transcribe"))
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(theme.colors.textSecondary.color)
+                        .lineLimit(1)
                     VoxtElapsedTimer(since: model.startedAt)
                         .foregroundStyle(theme.colors.textSecondary.color)
                 }
+                .layoutPriority(1)
+                .fixedSize(horizontal: true, vertical: false)
             }
 
             if model.availableInputs.count >= 2 {
@@ -1065,6 +1186,7 @@ struct KeyboardFullPadView: View {
                         Text(micLabel)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                     .foregroundStyle(theme.colors.textPrimary.color.opacity(0.84))
                     .frame(height: 32)
@@ -1080,6 +1202,7 @@ struct KeyboardFullPadView: View {
         .modifier(FullPadGlassModifier(style: glassStyle, pressAmount: pressAmount))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("keyboard.dockCenter")
+        .frame(maxWidth: FullPadLayout.maxStatusCapsuleWidth(forWidth: padSize.width))
     }
 
     private func K(_ key: String) -> String {

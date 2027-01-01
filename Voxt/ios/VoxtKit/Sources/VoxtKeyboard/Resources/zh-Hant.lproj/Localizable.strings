@@ -67,3 +67,6 @@
 "No speech was heard." = "沒有偵測到語音。";
 "Transcription failed." = "轉錄失敗。";
 "Add the API key in Settings → Language models." = "請在「設定 → 語言模型」中填寫 API 金鑰。";
+"Discard" = "捨棄";
+"Keep" = "繼續";
+"Tap anywhere to keep recording" = "輕點任意處繼續錄音";

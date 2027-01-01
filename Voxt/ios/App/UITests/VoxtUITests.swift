@@ -446,15 +446,75 @@ final class VoxtUITests: XCTestCase {
                 XCTAssertTrue(waitForLabel(kbApp, id: "audit.insertedCount", expected: expectedAfterLyrics, timeout: 2.0), "\(mode.scene) lyrics tap did not increment insertedCount")
             }
 
-            // 2. Tap to start -> Cancel -> Discard? -> idle & cancelCount == 1.
+            // 2. Tap to start -> Cancel -> confirmation flow.
             primaryCoord.tap()
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) second tap failed to start recording")
             let cancelBtn = kbApp.buttons["取消"].firstMatch
             XCTAssertTrue(cancelBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Cancel button")
-            cancelBtn.tap()
-            let confirmBtn = kbApp.buttons["放弃？"].firstMatch
-            XCTAssertTrue(confirmBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Discard? confirm button")
-            confirmBtn.tap()
+            if mode.scene.hasPrefix("interactive-fullPad") {
+                let dockCenter = kbApp.descendants(matching: .any)["keyboard.dockCenter"].firstMatch
+                if dockCenter.waitForExistence(timeout: 2.0) {
+                    XCTAssertGreaterThanOrEqual(
+                        dockCenter.frame.minX - cancelBtn.frame.maxX,
+                        12.0,
+                        "\(mode.scene) dockCenter overlaps or crowds Cancel button"
+                    )
+                    XCTAssertLessThan(
+                        dockCenter.frame.width,
+                        230.0,
+                        "\(mode.scene) dockCenter must hug content instead of stretching to maxWidth"
+                    )
+                }
+                if mode.hasMicMenu {
+                    let micBadgeBefore = kbApp.descendants(matching: .any)["keyboard.micBadge"].firstMatch
+                    XCTAssertTrue(micBadgeBefore.waitForExistence(timeout: 2.0), "\(mode.scene) missing keyboard.micBadge before cancel")
+                    XCTAssertGreaterThanOrEqual(
+                        micBadgeBefore.frame.minX - cancelBtn.frame.maxX,
+                        12.0,
+                        "\(mode.scene) micBadge overlaps or crowds Cancel button"
+                    )
+                }
+                cancelBtn.tap()
+                let discardBtn = kbApp.buttons["keyboard.cancelConfirm.discard"].firstMatch
+                let keepBtn = kbApp.buttons["keyboard.cancelConfirm.keep"].firstMatch
+                XCTAssertTrue(discardBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Discard button")
+                XCTAssertTrue(keepBtn.exists, "\(mode.scene) missing Keep button")
+                XCTAssertGreaterThanOrEqual(
+                    keepBtn.frame.minX - discardBtn.frame.maxX,
+                    8.0,
+                    "\(mode.scene) Keep and Discard buttons must maintain >= 8 pt gap"
+                )
+                XCTAssertFalse(kbApp.descendants(matching: .any)["keyboard.micBadge"].exists, "\(mode.scene) micBadge must yield while cancel is armed")
+                XCTAssertTrue(kbApp.staticTexts["轻点任意处继续录音"].exists, "\(mode.scene) finishHint must prompt keep recording while armed")
+
+                // Pad tap while armed cancels the cancel without stopping recording.
+                primaryCoord.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) pad tap while cancel armed must keep recording")
+                XCTAssertFalse(discardBtn.exists, "\(mode.scene) pad tap must disarm Discard button")
+                if mode.hasMicMenu {
+                    XCTAssertTrue(kbApp.descendants(matching: .any)["keyboard.micBadge"].waitForExistence(timeout: 2.0), "\(mode.scene) micBadge must return after pad tap disarm")
+                }
+
+                // Tapping Keep also disarms immediately without stopping recording.
+                cancelBtn.tap()
+                XCTAssertTrue(keepBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Keep button on second arm")
+                keepBtn.tap()
+                XCTAssertTrue(waitForLabel(kbApp, id: "audit.state", expected: "recording", timeout: 2.0), "\(mode.scene) Keep button must keep recording")
+                if mode.hasMicMenu {
+                    XCTAssertTrue(kbApp.descendants(matching: .any)["keyboard.micBadge"].waitForExistence(timeout: 2.0), "\(mode.scene) micBadge must return after Keep")
+                }
+
+                // Tapping Discard confirms cancellation.
+                cancelBtn.tap()
+                XCTAssertTrue(discardBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Discard button on final confirm")
+                snap("kb-cancel-armed-\(mode.scene)", in: kbApp)
+                discardBtn.tap()
+            } else {
+                cancelBtn.tap()
+                let confirmBtn = kbApp.buttons["放弃？"].firstMatch
+                XCTAssertTrue(confirmBtn.waitForExistence(timeout: 2.0), "\(mode.scene) missing Discard? confirm button")
+                confirmBtn.tap()
+            }
             XCTAssertTrue(waitForLabel(kbApp, id: "audit.cancelCount", expected: "1", timeout: 2.0), "\(mode.scene) cancel did not increment cancelCount")
 
             // 3. Mic menu hot-swap on fullPad.
@@ -1253,9 +1313,14 @@ final class VoxtUITests: XCTestCase {
             XCTAssertTrue(cancel.exists, "Cycle \(cycle): Cancel button must be visible and responsive")
             cancel.tap()
 
-            let discard = keyboardElement(en: "Discard?", zh: "放弃？", timeout: 5)
-            XCTAssertTrue(discard.exists, "Cycle \(cycle): tapping Cancel must present Discard? confirmation")
-            discard.tap()
+            let discardNew = keyboardElement(en: "Discard", zh: "放弃", timeout: 3)
+            if discardNew.exists {
+                discardNew.tap()
+            } else {
+                let discard = keyboardElement(en: "Discard?", zh: "放弃？", timeout: 3)
+                XCTAssertTrue(discard.exists, "Cycle \(cycle): tapping Cancel must present Discard confirmation")
+                discard.tap()
+            }
 
             let speakAgain = keyboardElement(en: "Speak", zh: "说话", timeout: 8)
             XCTAssertTrue(speakAgain.exists, "Cycle \(cycle): keyboard must return to Speak cleanly after Discard?")

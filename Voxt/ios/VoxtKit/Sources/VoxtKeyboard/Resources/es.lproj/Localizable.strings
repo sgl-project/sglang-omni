@@ -67,3 +67,6 @@
 "No speech was heard." = "No se detectó voz.";
 "Transcription failed." = "Error en la transcripción.";
 "Add the API key in Settings → Language models." = "Añade la clave API en Ajustes → Modelos de lenguaje.";
+"Discard" = "Descartar";
+"Keep" = "Seguir";
+"Tap anywhere to keep recording" = "Toca para seguir grabando";

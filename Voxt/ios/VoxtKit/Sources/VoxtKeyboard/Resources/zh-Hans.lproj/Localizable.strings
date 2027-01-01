@@ -67,3 +67,6 @@
 "No speech was heard." = "没有听到语音。";
 "Transcription failed." = "转录失败。";
 "Add the API key in Settings → Language models." = "请在“设置 → 语言模型”中填写 API 密钥。";
+"Discard" = "放弃";
+"Keep" = "继续";
+"Tap anywhere to keep recording" = "轻点任意处继续录音";

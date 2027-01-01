@@ -67,3 +67,6 @@
 "No speech was heard." = "음성이 감지되지 않았습니다.";
 "Transcription failed." = "받아쓰기에 실패했습니다.";
 "Add the API key in Settings → Language models." = "설정 → 언어 모델에서 API 키를 추가하세요.";
+"Discard" = "삭제";
+"Keep" = "계속";
+"Tap anywhere to keep recording" = "아무 곳이나 탭해 녹음 계속";
