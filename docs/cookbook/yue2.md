@@ -16,7 +16,7 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-On an Intel Xeon CPU, follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then start one CPU worker:
+For Intel Xeon CPU serving, follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md), then start the server. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
@@ -32,7 +32,7 @@ The AR stage runs the BF16 transformer on the SGLang engine with continuous batc
 
 When each stage has one replica and both use the same CUDA GPU, the acoustic stage shares the AR weights by default, saving about 3.3 GiB. Set `--yue2_acoustic.factory.share_ar_weights false` to load a separate copy. On CPU, the acoustic stage always loads its own copy.
 
-`--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. The KV cache holds 65,536 tokens by default, enough for several full songs at once; requests beyond it wait for a free slot, and a request too large to ever fit is rejected. Raise it with `--yue2_ar.engine.max_total_tokens`, or size it in bytes with `--yue2_ar.engine.kv_cache_bytes`.
+`--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. For the default checkpoint, the KV cache is capped at 65,536 tokens. Available memory can reduce the actual capacity; see [KV cache memory](../other_platforms/installation_cpu.md#kv-cache-memory) for CPU sizing. Requests wait for space, and a request too large for the pool is rejected. Change the token cap with `--yue2_ar.engine.max_total_tokens`, or size the pool in bytes with `--yue2_ar.engine.kv_cache_bytes`.
 
 Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is `m-a-p/YuE2-Vae`. Select the benchmark decoder with `--yue2_acoustic.factory.vae_path m-a-p/YuE2-Vae-legacy`. Checkpoint identifiers can pin a revision with `repository@revision`.
 
