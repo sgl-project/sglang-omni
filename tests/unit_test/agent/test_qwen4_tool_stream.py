@@ -1076,3 +1076,56 @@ def test_normalize_enum_strips_trailing_whitespace():
         "element_action", {"element_id": 173, "action": "press\n"}, el_schema
     )
     assert norm["action"] == "press"
+
+
+def test_completed_action_ledger_and_lenient_missing_gt():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        build_completed_action_ledger,
+        parse_tool_body_lenient,
+    )
+
+    st = SessionState(session_id="s_ledger")
+    st.items.append(
+        ItemRecord(
+            item_id="fc1",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c1",
+            tool_name="activate_app",
+            arguments_json='{"bundle_id": "com.apple.Stickies"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo1",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c1",
+            text='{"ok": true}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fc2",
+            item_type=ItemKind.FUNCTION_CALL,
+            call_id="c2",
+            tool_name="element_action",
+            arguments_json='{"element_id": 214, "action": "press"}',
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="fo2",
+            item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+            call_id="c2",
+            text='{"ok": true}',
+        )
+    )
+    ledger = build_completed_action_ledger(st)
+    assert "activate_app(com.apple.Stickies)=ok" in ledger
+    assert "element_action(214,press)=ok" in ledger
+
+    parsed = parse_tool_body_lenient(
+        "<function=element_action>\n<parameter=element_id\n214\n</parameter>\n<parameter=action>\npress\n</parameter>\n</function>",
+        "",
+    )
+    assert parsed[0].name == "element_action"
+    assert parsed[0].arguments == {"element_id": 214, "action": "press"}

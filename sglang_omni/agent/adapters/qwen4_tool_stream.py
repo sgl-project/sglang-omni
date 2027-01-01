@@ -248,6 +248,71 @@ def extract_primary_user_goal(state: SessionState) -> str:
     return fallback[:600]
 
 
+def summarize_call_for_ledger(name: str, arguments_json: str) -> str:
+    try:
+        parsed = json.loads(arguments_json)
+    except (ValueError, TypeError):
+        parsed = {}
+    args = parsed if isinstance(parsed, Mapping) else {}
+    if name == "element_action":
+        eid = args.get("element_id")
+        act = args.get("action")
+        if act == "set_value" and isinstance(args.get("value"), str):
+            first_ln = str(args["value"]).splitlines()[0][:24] if args["value"] else ""
+            return f"element_action({eid},set_value,{first_ln!r})"
+        else:
+            return f"element_action({eid},{act})"
+    elif name == "press_key":
+        mods = args.get("modifiers")
+        if isinstance(mods, list) and mods:
+            return f"press_key({args.get('key')},{mods})"
+        else:
+            return f"press_key({args.get('key')})"
+    elif name == "activate_app":
+        return f"activate_app({args.get('bundle_id')})"
+    elif name == "observe":
+        return "observe"
+    elif name == "finish_task":
+        return "finish_task"
+    else:
+        return name
+
+
+def build_completed_action_ledger(state: SessionState, max_entries: int = 10) -> str:
+    """Return a compact factual summary of recent tool calls and ok/err outcomes."""
+    output_ok: dict[str, str] = {}
+    for rec in state.items:
+        if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
+            txt = unwrap_tool_output_text(rec.text) if rec.text else ""
+            if '"ok": false' in txt or '"ok":false' in txt or '"isError": true' in txt:
+                output_ok[rec.call_id] = "err"
+            elif '"ok": true' in txt or '"ok":true' in txt or "# AX4 BEGIN" in txt:
+                output_ok[rec.call_id] = "ok"
+            else:
+                output_ok[rec.call_id] = "done"
+        else:
+            pass
+    entries: list[str] = []
+    for item in state.items:
+        if item.item_type == ItemKind.FUNCTION_CALL and item.tool_name:
+            cid = item.call_id or item.item_id
+            label = summarize_call_for_ledger(
+                item.tool_name, item.arguments_json or "{}"
+            )
+            status = output_ok.get(cid, "pending")
+            entries.append(f"{label}={status}")
+        else:
+            pass
+    if not entries:
+        return ""
+    else:
+        pass
+    recent = entries[-max_entries:]
+    return "Recent actions already executed: " + "; ".join(
+        f"{i + 1}.{e}" for i, e in enumerate(recent)
+    )
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
@@ -373,15 +438,21 @@ def build_qwen4_messages(
     if goal_recency_anchor:
         goal_text = extract_primary_user_goal(state)
         if goal_text:
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "[Current Goal Reminder — continue acting with tools, "
-                        "do not answer this reminder aloud]: " + goal_text
-                    ),
-                }
+            ledger = build_completed_action_ledger(state)
+            reminder = (
+                "[Current Goal Reminder — continue acting with tools, "
+                "do not answer this reminder aloud]: " + goal_text
             )
+            if ledger:
+                reminder = (
+                    reminder
+                    + "\n["
+                    + ledger
+                    + " — do NOT repeat completed toggles, edits, or shortcuts]"
+                )
+            else:
+                pass
+            messages.append({"role": "user", "content": reminder})
         else:
             pass
     else:
@@ -993,7 +1064,7 @@ LENIENT_TOOLCALL_RE = re.compile(
     re.DOTALL,
 )
 LENIENT_PARAM_RE = re.compile(
-    r"<parameter=(?P<key>[A-Za-z0-9_.-]+)\s*>\s*(?P<value>.*?)\s*</parameter>",
+    r"<parameter=(?P<key>[A-Za-z0-9_.-]+)(?:\s*>|\s*\n)\s*(?P<value>.*?)\s*</parameter>",
     re.DOTALL,
 )
 

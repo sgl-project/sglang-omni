@@ -243,12 +243,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.chat_tools: list[dict[str, object]] = []
         self.allowed_tool_names: set[str] = set()
         self.tool_schemas: dict[str, dict[str, object]] = {}
-        self.max_internal_retries = 1
+        self.max_internal_retries = 2
         self.cua_system_addendum = CUA_SYSTEM_ADDENDUM
         self.extra_instructions = ""
         self.snapshot_provider: SnapshotProvider | None = None
         self.last_root_ids: dict[str, list[int]] = {}
-        self.session_prefix_cache: dict[str, tuple[list[int], SharedCacheBlock]] = {}
+        self.session_prefix_cache: dict[
+            tuple[str, str], tuple[list[int], SharedCacheBlock]
+        ] = {}
         self.stats: dict[str, int] = {
             "root_prefills": 0,
             "root_blocks_reused": 0,
@@ -345,17 +347,19 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         return None
 
     async def drop_session_prefix(self, session_id: str) -> None:
-        entry = self.session_prefix_cache.pop(session_id, None)
-        if entry is None:
-            return
-        else:
-            pass
-        _, blk = entry
-        self.allocated_blocks.get(session_id, {}).pop(id(blk), None)
-        try:
-            await self.llm.free_block(blk)
-        except RuntimeError:
-            self.track_block(blk, session_id)
+        stale_keys = [k for k in self.session_prefix_cache if k[0] == session_id]
+        for key in stale_keys:
+            entry = self.session_prefix_cache.pop(key, None)
+            if entry is None:
+                continue
+            else:
+                pass
+            _, blk = entry
+            self.allocated_blocks.get(session_id, {}).pop(id(blk), None)
+            try:
+                await self.llm.free_block(blk)
+            except RuntimeError:
+                self.track_block(blk, session_id)
 
     async def close_session(self, session_id: str) -> None:
         await self.drop_session_prefix(session_id)
@@ -366,11 +370,13 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         session_id: str,
         state: SessionState,
         full_prompt_ids: list[int],
+        effort: str | None = None,
     ) -> tuple[SharedCacheBlock | None, list[int]]:
         if not self.enable_prefix_cache:
             return None, full_prompt_ids
         else:
             pass
+        eff = effort if effort is not None else self.reasoning_effort
         instructions = state.instructions or self.extra_instructions
         if instructions and self.cua_system_addendum:
             sys_content = (
@@ -387,7 +393,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 [{"role": "system", "content": sys_content}],
                 tools=self.chat_tools,
                 add_generation_prompt=False,
-                reasoning_effort=self.reasoning_effort,
+                reasoning_effort=eff,
                 preserve_thinking=True,
             )
         )
@@ -400,14 +406,21 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             return None, full_prompt_ids
         else:
             pass
-        cached = self.session_prefix_cache.get(session_id)
+        cache_key = (session_id, eff)
+        cached = self.session_prefix_cache.get(cache_key)
         if cached is not None and cached[0] == sys_ids:
             self.stats["root_blocks_reused"] += 1
             return cached[1], full_prompt_ids[prefix_len:]
         else:
             pass
         if cached is not None:
-            await self.drop_session_prefix(session_id)
+            self.session_prefix_cache.pop(cache_key, None)
+            _, old_blk = cached
+            self.allocated_blocks.get(session_id, {}).pop(id(old_blk), None)
+            try:
+                await self.llm.free_block(old_blk)
+            except RuntimeError:
+                self.track_block(old_blk, session_id)
         else:
             pass
         prefix_blk = await self.llm.create_block()
@@ -433,7 +446,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             except RuntimeError:
                 self.track_block(prefix_blk, session_id)
             raise
-        self.session_prefix_cache[session_id] = (sys_ids, prefix_blk)
+        self.session_prefix_cache[cache_key] = (sys_ids, prefix_blk)
         self.stats["root_prefills"] += 1
         return prefix_blk, full_prompt_ids[prefix_len:]
 
@@ -563,9 +576,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         )
                     )
                 last_prompt_len = len(cur_prompt)
+                attempt_effort = self.reasoning_effort if attempt == 0 else "off"
                 t_pfx0 = time.perf_counter()
                 prefix_blk, tail_tokens = await self.ensure_system_prefix_block(
-                    session_id, snapshot, cur_prompt
+                    session_id, snapshot, cur_prompt, effort=attempt_effort
                 )
                 if prefix_blk is not None:
                     prefill_s += time.perf_counter() - t_pfx0
@@ -964,10 +978,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 spoken_so_far = "".join(parser.text_parts)
                 stripped_low = spoken_so_far.lstrip().lower()
                 mono_min_len = 140 if parser_effort != "off" else 56
+                max_spoken_len = 360 if parser_effort != "off" else 220
                 hit_mono_prefix = len(spoken_so_far) >= mono_min_len and (
                     stripped_low.startswith(MONOLOGUE_PREFIXES)
                 )
-                if len(spoken_so_far) > 220 or hit_mono_prefix:
+                if len(spoken_so_far) > max_spoken_len or hit_mono_prefix:
                     self.stats["monologue_early_cuts"] += 1
                     parser.monologue_cut = True
                     break
