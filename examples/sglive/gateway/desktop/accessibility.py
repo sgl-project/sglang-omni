@@ -624,10 +624,19 @@ def controls(
         return found + outside
 
 
+# Note (Jiaxin Deng): set while the windows of another app may cover this one. None asks whatever is on top.
+hit_pid: int | None = None
+
+
+def hit_root() -> AXUIElementRef:
+    if hit_pid is None:
+        return AX.AXUIElementCreateSystemWide()
+    else:
+        return AX.AXUIElementCreateApplication(hit_pid)
+
+
 def hit(x: float, y: float) -> AXUIElementRef | None:
-    error, element = AX.AXUIElementCopyElementAtPosition(
-        AX.AXUIElementCreateSystemWide(), x, y, None
-    )
+    error, element = AX.AXUIElementCopyElementAtPosition(hit_root(), x, y, None)
     return element if error == AX.kAXErrorSuccess else None
 
 
@@ -1077,13 +1086,17 @@ def text_state(
 class Paste:
     """Keep the original pasteboard until the receiver has consumed the paste."""
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, use_unicode: bool = False) -> None:
         self.board = AppKit.NSPasteboard.generalPasteboard()
         self.text = text
         self.previous: list[AppKit.NSPasteboardItem] = []
-        self.use_unicode = False
+        self.use_unicode = use_unicode
 
     def __enter__(self) -> Paste:
+        if self.use_unicode:
+            return self
+        else:
+            pass
         count = self.board.changeCount()
         items = self.board.pasteboardItems()
         if not items and self.board.types():

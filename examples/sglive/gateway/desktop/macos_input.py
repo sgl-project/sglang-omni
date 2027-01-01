@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import inspect
 import itertools
+import logging
 import os
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from functools import cache
 from time import monotonic, monotonic_ns
+from types import SimpleNamespace
 from typing import Protocol
 
 import AppKit
@@ -18,6 +23,8 @@ from gateway.config import settings
 from gateway.desktop.macos_keyboard_layout import characters_with_command
 from gateway.executor.actions import split_shortcut
 from playwright.async_api import Error as PlaywrightError
+
+logger = logging.getLogger(__name__)
 
 # Virtual key codes are positions on the ANSI keyboard. Text bypasses the key map.
 ARROW_KEY_CODES = {"left": 123, "right": 124, "down": 125, "up": 126}
@@ -68,6 +75,19 @@ MODIFIER_KEY_CODES = {
     Q.kCGEventFlagMaskAlternate: 58,
     Q.kCGEventFlagMaskControl: 59,
 }
+# Note (Jiaxin Deng): macOS takes these before any app, so they do nothing in the app of a task.
+SYSTEM_SHORTCUTS = frozenset(
+    (flags, key)
+    for flags, keys in (
+        (Q.kCGEventFlagMaskCommand, ("tab", "space")),
+        (Q.kCGEventFlagMaskCommand | Q.kCGEventFlagMaskShift, ("3", "4", "5")),
+        (
+            Q.kCGEventFlagMaskControl,
+            (*ARROW_KEY_CODES, *(f"arrow{name}" for name in ARROW_KEY_CODES)),
+        ),
+    )
+    for key in keys
+)
 EVENT_MASK = sum(
     1 << kind
     for kind in (
@@ -92,6 +112,8 @@ FAST_HOLD_S = 0.04
 # Note (Jiaxin Deng): a page that replaces the button between press and release makes no click of them, and a web button
 # needs no hold.
 PAGE_HOLD_S = 0.005
+# Note (Jiaxin Deng): an app needs this long to take in that it is active, and again that its window has the keys.
+ACTIVATE_S = 0.15
 DRAG_STEP_COUNT = 16
 DRAG_STEP_S = 0.01
 # How often a hold checks that it still has the window.
@@ -101,6 +123,126 @@ TYPE_CHUNK_SLEEP_S = 0.05
 NATIVE_DISPATCH: ContextVar[list[int] | None] = ContextVar(
     "native_dispatch", default=None
 )
+
+
+class Point(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+@cache
+def skylight() -> SimpleNamespace | None:
+    """The private functions that reach a window behind others, or None on a macOS without one of them."""
+    frameworks = "/System/Library/{}.framework/{}"
+    signatures = {
+        "SLEventPostToPid": (None, ctypes.c_int, ctypes.c_void_p),
+        "SLEventSetIntegerValueField": (
+            None,
+            ctypes.c_void_p,
+            ctypes.c_uint32,
+            ctypes.c_int64,
+        ),
+        "CGEventSetWindowLocation": (None, ctypes.c_void_p, Point),
+        "SLPSPostEventRecordTo": (ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p),
+        "GetProcessForPID": (ctypes.c_int, ctypes.c_int, ctypes.c_void_p),
+    }
+    functions = SimpleNamespace()
+    try:
+        libraries = [
+            ctypes.CDLL(frameworks.format(path, path.split("/")[-1]))
+            for path in (
+                "PrivateFrameworks/SkyLight",
+                "Frameworks/CoreGraphics",
+                "Frameworks/ApplicationServices",
+            )
+        ]
+        for name, (result, *arguments) in signatures.items():
+            library = next(
+                (library for library in libraries if hasattr(library, name)), None
+            )
+            function = getattr(library, name)
+            function.restype, function.argtypes = result, arguments
+            setattr(functions, name, function)
+    except (OSError, AttributeError) as error:
+        logger.warning(
+            f"SGLive uses the pointer and the app in front, as this macOS has no other way: {error}"
+        )
+        return None
+    return functions
+
+
+def delivers_to_windows() -> bool:
+    """Whether SGLive works in a window of its own choice and leaves the pointer and the app in front to the user."""
+    return settings.supervised and skylight() is not None
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """Where events go in place of the system pointer and the app in front. The field numbers follow trycua/cua (MIT).
+
+    origin is the top left corner of the window on the screen, point the place of a scroll, and gesture one number for all
+    events of an action.
+    """
+
+    pid: int
+    window: int
+    origin: tuple[float, float]
+    point: tuple[float, float] | None = None
+    flags: int = 0
+    is_drag: bool = False
+    gesture: int = field(default_factory=lambda: monotonic_ns() % 10**9)
+
+    def send(self, event: Q.CGEventRef) -> None:
+        kind = Q.CGEventGetType(event)
+        if kind in (Q.kCGEventKeyDown, Q.kCGEventKeyUp, Q.kCGEventFlagsChanged):
+            Q.CGEventPostToPid(self.pid, event)
+            return
+        else:
+            pass
+        # Note (Jiaxin Deng): a new event has the modifiers that the user holds down for their own app.
+        Q.CGEventSetFlags(event, self.flags)
+        x, y = Q.CGEventGetLocation(event)
+        address = event.__c_void_p__()
+        functions = skylight()
+        functions.CGEventSetWindowLocation(
+            address, Point(x - self.origin[0], y - self.origin[1])
+        )
+        fields = {51: self.window, 91: self.window, 92: self.window}
+        fields |= {58: self.gesture, 40: self.pid}
+        if kind != Q.kCGEventScrollWheel:
+            fields |= {0: 2 if kind == Q.kCGEventMouseMoved else 3, 3: 0}
+            fields[7] = 0 if self.is_drag else 3
+        else:
+            pass
+        for number, value in fields.items():
+            functions.SLEventSetIntegerValueField(address, number, value)
+        functions.SLEventPostToPid(self.pid, address)
+
+    def tell(self, kind: int, activation: int = 0) -> None:
+        """Sends the app a record about its window. No other app gets it, and no window moves."""
+        process, record = (ctypes.c_uint8 * 8)(), (ctypes.c_uint8 * 0xF8)()
+        skylight().GetProcessForPID(self.pid, process)
+        record[0x04], record[0x08] = 0xF8, kind
+        record[0x3C:0x40] = list(self.window.to_bytes(4, "little"))
+        record[0x8A] = activation
+        if kind in (1, 2):
+            record[0x3A], record[0x20:0x30] = 0x10, [0xFF] * 16
+        else:
+            pass
+        skylight().SLPSPostEventRecordTo(process, record)
+
+    async def take_keys(self) -> None:
+        """The app counts itself active and the window takes its keys, while the user's app stays in front."""
+        self.tell(0x0D, activation=1)
+        await asyncio.sleep(ACTIVATE_S)
+        for kind in (1, 2):
+            self.tell(kind)
+        await asyncio.sleep(ACTIVATE_S)
+
+    def release_keys(self) -> None:
+        self.tell(0x0D, activation=2)
+
+
+DELIVERY: ContextVar[Delivery | None] = ContextVar("delivery", default=None)
 
 
 def mark_dispatch() -> None:
@@ -118,7 +260,11 @@ def post(event: Q.CGEventRef) -> None:
         Q.kCGEventScrollWheel,
     ):
         mark_dispatch()
-    Q.CGEventPost(Q.kCGHIDEventTap, event)
+    delivery = DELIVERY.get()
+    if delivery is None:
+        Q.CGEventPost(Q.kCGHIDEventTap, event)
+    else:
+        delivery.send(event)
 
 
 def create_key_downs(
@@ -170,6 +316,14 @@ def create_key_downs(
         raise PlaywrightError("The keyboard type changed; nothing was pressed")
     else:
         return events
+
+
+def is_system_shortcut(combo: str) -> bool:
+    modifiers, key = split_shortcut(combo)
+    return (
+        all(name in MODIFIERS for name in modifiers)
+        and (modifier_flags(modifiers), key) in SYSTEM_SHORTCUTS
+    )
 
 
 def keypress(combo: str) -> None:
@@ -408,6 +562,11 @@ def scroll(pixels: int) -> None:
     event = Q.CGEventCreateScrollWheelEvent(None, Q.kCGScrollEventUnitPixel, 1, -pixels)
     # Mos, an app that smooths the mouse wheel, takes an event without this count for the wheel, and nothing scrolled.
     Q.CGEventSetIntegerValueField(event, Q.kCGScrollWheelEventScrollCount, 1)
+    delivery = DELIVERY.get()
+    if delivery is not None and delivery.point is not None:
+        Q.CGEventSetLocation(event, delivery.point)
+    else:
+        pass
     post(event)
 
 
@@ -441,16 +600,26 @@ def window_frames(
     return frames
 
 
-def process_at(x: float, y: float) -> int | None:
-    """The process whose window takes a click at this point; windows that let clicks through do not count."""
+def windows_at(x: float, y: float) -> Iterator[dict]:
+    """The windows that take a click at this point, from the top down; those that let clicks through do not count."""
     top = Q.CGDisplayBounds(Q.CGMainDisplayID()).size.height
-    number = AppKit.NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
-        (x, top - y), 0
-    )
-    windows = number and Q.CGWindowListCopyWindowInfo(
-        Q.kCGWindowListOptionIncludingWindow, number
-    )
-    return windows[0]["kCGWindowOwnerPID"] if windows else None
+    number = 0
+    while number := AppKit.NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(
+        (x, top - y), number
+    ):
+        windows = Q.CGWindowListCopyWindowInfo(
+            Q.kCGWindowListOptionIncludingWindow, number
+        )
+        if not windows:
+            return
+        else:
+            yield windows[0]
+
+
+def process_at(x: float, y: float) -> int | None:
+    """The process whose window takes a click at this point."""
+    window = next(windows_at(x, y), None)
+    return window["kCGWindowOwnerPID"] if window else None
 
 
 class OnInput(Protocol):
@@ -472,6 +641,8 @@ class InputMonitor:
     # False while the user has another shortcut for stopping.
     # Voxt has a shortcut of its own for it.
     escape_stops = not settings.supervised
+    # Note (Jiaxin Deng): set while the user works in another app, where their input changes nothing that the model saw.
+    task_process_id: int | None = None
 
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
@@ -568,8 +739,9 @@ class InputMonitor:
                             self.ignored_process_id
                         )
                     )
+            is_elsewhere = False
             if (
-                self.client_process_id is not None
+                (self.client_process_id, self.task_process_id) != (None, None)
                 and not is_bar_input
                 and not is_escape
             ):
@@ -580,9 +752,16 @@ class InputMonitor:
                 else:
                     point = Q.CGEventGetLocation(event)
                     process = process_at(point.x, point.y)
-                is_bar_input = process == self.client_process_id
+                is_bar_input = process is not None and process == self.client_process_id
+                is_elsewhere = bool(process) and self.task_process_id not in (
+                    None,
+                    process,
+                )
             if not is_bar_input:
-                self.generation += 1
+                if not is_elsewhere:
+                    self.generation += 1
+                else:
+                    pass
                 self.acted_at = monotonic()
                 if kind == Q.kCGEventKeyDown:
                     key = Q.CGEventGetIntegerValueField(
