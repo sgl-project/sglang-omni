@@ -224,13 +224,13 @@ def test_ar_stage_starts_on_cpu_by_default(
     monkeypatch.setattr(
         Yue2EngineBuilder, "make_adapters", lambda self, model: (None, None)
     )
-    monkeypatch.setattr(
-        Yue2EngineBuilder, "make_scheduler", lambda self, **kwargs: scheduler
-    )
+    create_scheduler = Mock(return_value=scheduler)
+    monkeypatch.setattr(engine_builder, "Yue2Scheduler", create_scheduler)
 
     started = engine_builder.create_ar_executor(model_path, max_concurrency=16)
 
     assert started is scheduler
+    assert create_scheduler.call_args.kwargs["enable_async_decode"] is False
     server_args = resolved_view(create_infrastructure.call_args.args[0])
     assert server_args.device == "cpu"
     assert server_args.dtype == "bfloat16"
