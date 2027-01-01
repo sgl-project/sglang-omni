@@ -91,7 +91,12 @@ source .venv/bin/activate
 uv pip install --prerelease=allow "sglang-omni==0.3.0"
 ```
 
-To install the latest version on the index, run `uv pip install --prerelease=allow sglang-omni`.
+To install the latest version on the index, take PyTorch's CUDA 13.4 build from the PyTorch index, because PyPI's build is for CUDA 13.2 and FlashInfer publishes no precompiled kernels for it:
+
+```bash
+uv pip install --prerelease=allow --index-strategy unsafe-best-match \
+    --extra-index-url https://download.pytorch.org/whl/cu134 sglang-omni
+```
 
 (install-from-source)=
 ### From source
@@ -133,6 +138,8 @@ Installing the cache can reduce first-launch compilation and cold-start overhead
 For heterogeneous NVIDIA deployments, make sure compatible providers are installed for every GPU architecture used by the deployment. If GPUs are unavailable during installation, such as during an image build, automatic detection may not find the target architectures; use FlashInfer's [CLI architecture-selection option](https://docs.flashinfer.ai/cli.html#install-jit-cache-wheel) (`--sm`, repeatable) to select them explicitly.
 
 To also install the separate precompiled cubin package, run `flashinfer install-cubin-wheel` after the JIT-cache installation above.
+
+For MOSS-Speech, follow the [codec installation and launch instructions](../cookbook/moss_speech.md#install-codec-dependencies).
 
 ## Next steps
 

@@ -149,11 +149,11 @@ double NumberSetting(const Json &value, const std::string &name) {
 
 // Note (Jiaxin Deng): the bounds the CUDA engine's sampling parameters
 // verify, with top_k -1 for no limit.
-qwen3_tts::SamplerConfig SamplerSettings(const Json &do_sample,
-                                         const Json &temperature,
-                                         const Json &top_p, const Json &top_k,
-                                         const std::string &prefix) {
-  qwen3_tts::SamplerConfig sampler;
+omni_common::SamplerConfig SamplerSettings(const Json &do_sample,
+                                           const Json &temperature,
+                                           const Json &top_p, const Json &top_k,
+                                           const std::string &prefix) {
+  omni_common::SamplerConfig sampler;
   if (!do_sample.is_boolean()) {
     throw std::invalid_argument(prefix + "do_sample must be a boolean");
   } else {

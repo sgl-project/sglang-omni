@@ -38,7 +38,7 @@ func TestLabTriesInstructionsInPlace(t *testing.T) {
 	if len(got) != 1 || !strings.Contains(got[0], "MY-SAVED-RULES") || !strings.Contains(got[0], "um hello there") {
 		t.Fatalf("requests %q", got)
 	}
-	if a.shownPath() != "/settings/transcribe" || !hasExact(tt, "Hello there.") {
+	if a.shownPath() != "/transcribe" || !hasExact(tt, "Hello there.") {
 		t.Fatalf("at %q: %q", a.shownPath(), tt.Texts())
 	}
 	if a.labTestFor("translate").input == "um hello there" {

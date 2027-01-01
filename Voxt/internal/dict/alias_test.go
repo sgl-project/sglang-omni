@@ -44,6 +44,30 @@ func TestReplace(t *testing.T) {
 	}
 }
 
+// TestReplaceKeepsTerms: an alias inside another term is left alone where
+// that term is written, also when the term has no aliases of its own.
+func TestReplaceKeepsTerms(t *testing.T) {
+	terms := []store.Term{
+		{Term: "晓明", Aliases: []string{"小明"}, Enabled: true},
+		{Term: "王小明", Enabled: true},
+		{Term: "Samuel", Aliases: []string{"Sam"}, Enabled: true},
+		{Term: "Sam Altman", Enabled: true},
+		{Term: "李小明", Enabled: false},
+		{Term: "Vox", Enabled: true},
+		{Term: "Voxt", Aliases: []string{"Vox"}, Enabled: true},
+	}
+	for _, c := range []struct{ in, want string }{
+		{"王小明和小明开会", "王小明和晓明开会"},
+		{"Sam met sam altman", "Samuel met sam altman"},
+		{"李小明来了", "李晓明来了"},        // a disabled term protects nothing
+		{"open Vox", "open Voxt"}, // the alias says so
+	} {
+		if got := Replace(c.in, terms); got != c.want {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 // TestHighlightSpans: the highlighter uses Replace's case, alias,
 // whole-word, Chinese and longest-match rules, and includes terms without
 // aliases. Byte ranges keep multibyte text intact for the UI.

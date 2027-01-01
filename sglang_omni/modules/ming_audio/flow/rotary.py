@@ -52,6 +52,20 @@ def validate_rotary_config(
         pass
 
 
+def rotate_query_key_on_cpu(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    positions: torch.Tensor,
+    *,
+    is_neox: bool,
+) -> None:
+    """Joint in-place RoPE with SGLang's CPU kernel, which needs the cache in the Q/K dtype."""
+    torch.ops.sgl_kernel.rotary_embedding_cpu(
+        positions, q, k, q.shape[-1], cos_sin_cache.to(q.dtype), is_neox
+    )
+
+
 class CachedRotaryEmbedding(RotaryEmbedding):
     def __init__(
         self,

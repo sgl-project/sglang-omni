@@ -46,6 +46,7 @@ from sglang_omni.modules.ming_audio.flow.flow_loss import (
     build_cfm_sde_random,
     build_cfm_timesteps,
 )
+from sglang_omni.modules.ming_audio.flow.rotary import rotate_query_key_on_cpu
 from sglang_omni.platforms import current_platform
 from sglang_omni.vendor.sglang.core import ForwardBatch
 from sglang_omni.vendor.sglang.layers import (
@@ -760,9 +761,13 @@ class MingTTSSGLangModel(nn.Module):
         prefix: str = "",
     ) -> None:
         super().__init__()
-        # Note(yzxiao): Ming-TTS requires a platform joint-RoPE implementation;
-        # this release provides CUDA. Resolve it before constructing the model.
-        rope_kernel = current_platform.get_joint_rope_inplace_kernel()
+        # Resolve the required joint-RoPE kernel before constructing the model.
+        # CPU skips the platform hook because Qwen3-Omni's vision encoder reads it
+        # too and would silently switch to rounded BF16 coefficients.
+        if current_platform.is_cpu():
+            rope_kernel = rotate_query_key_on_cpu
+        else:
+            rope_kernel = current_platform.get_joint_rope_inplace_kernel()
         if rope_kernel is None:
             raise RuntimeError(
                 "Ming-TTS requires a joint in-place RoPE kernel, but "

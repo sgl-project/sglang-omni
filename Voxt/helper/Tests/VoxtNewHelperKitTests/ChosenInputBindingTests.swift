@@ -15,6 +15,24 @@ final class ChosenInputBindingTests: XCTestCase {
         XCTAssertTrue(bindsChosenInput(73, defaultInput: 0), "no default input: bind the chosen one")
     }
 
+    func testChosenNonDefaultInputPrefersDirectReadWhenDefaultIsBluetooth() {
+        // Explicit non-default mic (for example BuiltInMicrophoneDevice) while
+        // macOS default input is a Bluetooth headset (#5406) tries DirectInputTap first.
+        XCTAssertTrue(prefersDirectChosenInput(bound: true, defaultInputTransport: "bluetooth"))
+
+        // Unbound (chosen input is already the system default) keeps the default path.
+        XCTAssertFalse(prefersDirectChosenInput(bound: false, defaultInputTransport: "bluetooth"))
+
+        // Non-Bluetooth or unknown default inputs keep their existing bound engine path.
+        XCTAssertFalse(prefersDirectChosenInput(bound: true, defaultInputTransport: "builtin"))
+        XCTAssertFalse(prefersDirectChosenInput(bound: true, defaultInputTransport: "usb"))
+        XCTAssertFalse(prefersDirectChosenInput(bound: true, defaultInputTransport: "virtual"))
+        XCTAssertFalse(prefersDirectChosenInput(bound: true, defaultInputTransport: nil))
+
+        // After a watchdog timeout on a silent direct read, fall back to the bound engine.
+        XCTAssertFalse(prefersDirectChosenInput(bound: true, defaultInputTransport: "bluetooth", allowDirect: false))
+    }
+
     func testDirectInputRechecksTheCurrentRouteAndRate() {
         func needsRestart(_ defaultInput: UInt32?, rate: Double = 48000) -> Bool {
             directInputNeedsRestart(device: 73, defaultInput: defaultInput, initialRate: 48000, currentRate: rate)

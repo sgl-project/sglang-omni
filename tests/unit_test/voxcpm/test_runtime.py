@@ -470,6 +470,7 @@ def test_custom_prefill_publishes_attention_forward_context(
             positions=torch.tensor([0]),
             input_ids=torch.tensor([1]),
             moe_num_token_non_padded=None,
+            moe_dp_real_rows=None,
         ),
         input_embeds=expected,
         feat=torch.zeros(1, 2, 2),

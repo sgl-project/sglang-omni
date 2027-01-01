@@ -21,7 +21,7 @@ import (
 
 func TestSettingsSectionNavigation(t *testing.T) {
 	a, _, tt := newTestApp(t)
-	a.navigate("/settings/general")
+	a.navigate(settingsPath)
 	if err := tt.ClickControl("Microphone and sound"); err != nil {
 		t.Fatal(err)
 	}

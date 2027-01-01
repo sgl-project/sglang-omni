@@ -512,6 +512,7 @@ class StreamingSimpleScheduler:
                 self.record_completed_non_streaming_request_id(msg.request_id)
                 continue
             valid.append(msg)
+        valid = [msg for msg in valid if not self.is_aborted(msg.request_id)]
         if not valid:
             return
         else:

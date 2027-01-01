@@ -252,11 +252,14 @@ def create_sglang_infrastructure(
             )
         else:
             pass
-        req_to_token_pool, token_to_kv_pool_allocator = model_worker.get_memory_pool()
+        req_to_token_pool, token_to_kv_pool_allocator, sampling_params_pool = (
+            model_worker.get_memory_pool()
+        )
         speculative_worker.alloc_memory_pool(
             memory_pool_config=model_runner.memory_pool_config,
             req_to_token_pool=req_to_token_pool,
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
+            sampling_params_pool=sampling_params_pool,
         )
         speculative_worker.init_hicache_draft_plan()
         model_runner.init_attention_backends()
@@ -269,7 +272,7 @@ def create_sglang_infrastructure(
     else:
         pass
 
-    req_to_token_pool, token_to_kv_pool_allocator = model_worker.get_memory_pool()
+    req_to_token_pool, token_to_kv_pool_allocator, _ = model_worker.get_memory_pool()
 
     tree_cache = create_tree_cache(
         req_to_token_pool,

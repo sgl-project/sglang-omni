@@ -12,12 +12,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -69,20 +70,95 @@ func (a *app) sgliveStyle() sglive.BarStyle {
 	return style
 }
 
-// runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
-func (a *app) runSGLive(ctx context.Context, start int, setup sgliveSetup, style sglive.BarStyle) error {
+// sgliveGateway is the gateway with what the process gets as its arguments.
+func (a *app) sgliveGateway(with sgliveOpening) sglive.Gateway {
 	gateway, _ := gatewayInApp()
-	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = setup.steps, setup.approveAll, setup.polish
-	gateway.Style = style
-	gateway.Log = a.logSGLive
+	gateway.MaxSteps, gateway.ApproveAll, gateway.Polish = with.setup.steps, with.setup.approveAll, with.setup.polish
+	gateway.Style = with.style
 	if a.logDir != "" {
 		gateway.LogDir = filepath.Join(a.logDir, "sglive")
 	}
+	return gateway
+}
+
+// sgliveSpare is a process that has loaded its libraries, so that the bar opens
+// at once. It has no key and shows nothing. Main thread only.
+type sgliveSpare struct {
+	with  sgliveOpening
+	asked int         // counts the changes, so that a late process is not kept
+	run   *sglive.Run // nil while it starts, or if it could not
+}
+
+// warmSGLive has a spare process for what the bar would run with now, or none
+// if the bar is open or would not open.
+func (a *app) warmSGLive() {
+	phase := a.bar.view.Phase
+	if !a.prefs.Features.SGLive.On || !sgliveShipped() || a.quitting || phase == sgliveStarting || phase == sgliveOpen {
+		a.dropSGLiveSpare()
+		return
+	}
+	setup, trouble := a.sgliveSetupNow()
+	with := sgliveOpening{setup, a.sgliveStyle()}
+	if trouble == nil && with == a.bar.spare.with {
+		return
+	}
+	a.dropSGLiveSpare()
+	if trouble != nil {
+		return
+	}
+	spare := &a.bar.spare
+	spare.with = with
+	asked, gateway := spare.asked, a.sgliveGateway(with)
+	go func() {
+		// macOS can keep telling a process that it lacks a permission it got later.
+		if slices.Contains(sglivePermissions, proto.PermissionAccessibility) {
+			if got, err := gateway.Permissions(context.Background()); err != nil || got != (sglive.Permissions{Accessibility: true, ScreenRecording: true, InputMonitoring: true}) {
+				return
+			}
+		}
+		run, err := gateway.Warm(sglive.Model{BaseURL: setup.model.BaseURL, Name: setup.model.Model})
+		if err != nil {
+			a.logSGLive("warning", "SGLive will open slowly: "+err.Error())
+			return
+		}
+		a.post(func() {
+			if asked == spare.asked {
+				spare.run = run
+			} else {
+				go run.Discard()
+			}
+		})
+	}()
+}
+
+// takeSGLiveSpare is the spare process if it is for with, else nil.
+func (a *app) takeSGLiveSpare(with sgliveOpening) *sglive.Run {
+	spare := &a.bar.spare
+	run := spare.run
+	if run != nil && spare.with != with {
+		go run.Discard()
+		run = nil
+	}
+	*spare = sgliveSpare{asked: spare.asked + 1}
+	return run
+}
+
+func (a *app) dropSGLiveSpare() {
+	if run := a.takeSGLiveSpare(a.bar.spare.with); run != nil {
+		go run.Discard()
+	}
+}
+
+// runSGLive opens the bar and returns when it is gone, with the reason. ctx ends it.
+func (a *app) runSGLive(ctx context.Context, start int, with sgliveOpening, spare *sglive.Run) error {
+	gateway := a.sgliveGateway(with)
+	gateway.Spare = spare
+	gateway.Log = a.logSGLive
 	gateway.Started = func(pid int) { a.followSGLive(pid, true) }
 	gateway.Ended = func(pid int) { a.followSGLive(pid, false) }
 	gateway.Mic = func(on bool) { a.post(func() { a.sgliveMicIs(start, on) }) }
 	gateway.Typing = func(on bool) { a.post(func() { a.sgliveTyping(start, on) }) }
-	err := a.runGateway(ctx, start, gateway, setup.model)
+	err := a.runGateway(ctx, start, gateway, with.setup.model)
 	if err != nil && ctx.Err() == nil && !errors.Is(err, sglive.ErrClosed) {
 		a.logSGLive("warning", err.Error())
 	}
@@ -158,25 +234,6 @@ type sgliveMissing string
 
 func (m sgliveMissing) Error() string { return "Voxt does not have the permission " + string(m) }
 
-func (m sgliveMissing) trouble() *sgliveTrouble {
-	name, short := sglivePermissionName(string(m))
-	return &sgliveTrouble{missing: string(m), action: actionSGLive, short: short,
-		text: i18n.T("SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.", name)}
-}
-
-// sgliveWaits is the word while a start waits for a permission.
-func sgliveWaits(permission string) *sgliveTrouble {
-	name, short := sglivePermissionName(permission)
-	return &sgliveTrouble{missing: permission, action: actionSGLive, short: short,
-		text: i18n.T("SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.", name)}
-}
-
-// sglivePermissionName is what System Settings calls it, and that it is needed.
-func sglivePermissionName(permission string) (name, short string) {
-	name = buildSGLivePermission(i18n.CurrentTranslator(), sgliveView{Missing: permission}).Title
-	return name, i18n.T("SGLive needs the permission “%s”.", name)
-}
-
 // sglivePermissions are those that the system asks the user for. Windows asks for
 // none of the others. Tests replace it.
 var sglivePermissions = func() []string {
@@ -224,8 +281,7 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 				}
 			})
 		}
-		waits := sgliveWaits(name)
-		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
+		show(sgliveView{Phase: sgliveStarting, Missing: name}, func() { a.showSGLiveStartNotice(sglivePermissionNotice(name)) })
 		if err := a.waitForPermission(ctx, gateway, name, &permissions); err != nil {
 			return err
 		}
@@ -336,7 +392,7 @@ func (a *app) followSGLiveAgain() {
 	})
 }
 
-// sgliveHolds keeps all sound from SGLive while Voxt records the microphone.
+// sgliveHolds keeps all sound from SGLive while Voxt records words for itself.
 type sgliveHolds struct {
 	mu         sync.Mutex // held during the write, so that the lines are in order
 	recordings int
@@ -369,8 +425,8 @@ func (h *sgliveHolds) count(change int) {
 	}
 }
 
-// heldAudio is the microphone of Voxt's own recordings. A hold lasts as long as
-// Record, so also a failure or a new helper ends it.
+// heldAudio is the microphone of dictations and the like, also within a meeting. A
+// hold lasts as long as Record, so also a failure or a new helper ends it.
 type heldAudio struct {
 	session.Audio
 	holds *sgliveHolds
@@ -380,4 +436,21 @@ func (h heldAudio) Record(ctx context.Context, id string, p proto.CaptureParams,
 	h.holds.count(1)
 	defer h.holds.count(-1)
 	return h.Audio.Record(ctx, id, p, fn)
+}
+
+// meetingAudio is the microphone of meetings, subtitles and voice memos. They last
+// too long to keep SGLive from hearing: its microphone only goes off as one begins,
+// and the user can turn it on again.
+type meetingAudio struct {
+	session.Audio
+	began func()
+	last  atomic.Value // the meeting that recorded last
+}
+
+func (m *meetingAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	// The job is meeting/track/number: a pause or a new helper starts another one.
+	if meeting, _, _ := strings.Cut(id, "/"); m.last.Swap(meeting) != meeting {
+		m.began()
+	}
+	return m.Audio.Record(ctx, id, p, fn)
 }

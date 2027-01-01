@@ -31,6 +31,9 @@ func TestTaskAnswerInTwoParts(t *testing.T) {
 		{"a fence alone", "```\n1[3-9](\\d{9})\n```", taskAnswerViewState{Give: `1[3-9](\d{9})`, Code: true}},
 		{"no fence", "def f(a): return ops[op](a, b)", taskAnswerViewState{Give: "def f(a): return ops[op](a, b)"}},
 		{"two fences", "This:\n\n```\na\n```\n\nFor example:\n\n```\nb\n```", taskAnswerViewState{Lead: "This:", Give: "a", Code: true, Rest: "For example:\n\nb"}},
+		{"a README with code in it", "Here it is:\n\n````markdown\n# Tool\n\n```bash\nmake\n```\n\nDone.\n````\n\nSave it as README.md.",
+			taskAnswerViewState{Lead: "Here it is:", Give: "# Tool\n\n```bash\nmake\n```\n\nDone.", Code: true, Rest: "Save it as README.md."}},
+		{"a fence in a docstring", "```python\ndef f():\n    \"\"\"\n    ```js\n    \"\"\"\n```", taskAnswerViewState{Give: "def f():\n    \"\"\"\n    ```js\n    \"\"\"", Code: true}},
 		{"a fence left open", "Here:\n```\na", taskAnswerViewState{Give: "Here:\n```\na"}},
 	} {
 		if got := taskAnswer(c.answer); got != c.want {

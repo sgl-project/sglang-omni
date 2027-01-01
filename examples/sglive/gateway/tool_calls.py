@@ -104,7 +104,12 @@ def validate_tool_call(
         raise ValueError(f"Unexpected or missing arguments for {name}")
     else:
         validated: dict[str, str | int] = {}
-        for key, value in arguments.items():
+        # History puts the optional desktop label after the coordinates, even though the schema lists it first.
+        for key in sorted(fields, key=lambda field: field not in required):
+            if key not in arguments:
+                continue
+            else:
+                value = arguments[key]
             if fields[key] == "integer" and type(value) in (int, float, str):
                 validated[key] = parse_tool_integer(name, key, value)
             elif fields[key] == "string" and isinstance(value, str):

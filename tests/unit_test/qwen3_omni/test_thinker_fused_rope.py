@@ -108,16 +108,8 @@ def test_upstream_builds_identical_rows_for_a_text_only_batch(
         extend_lens=[tokens],
         prefix_lens=[0],
     )
-    forward_batch = SimpleNamespace(
-        seq_lens_cpu=torch.tensor([tokens]),
-        mrope_positions=None,
-    )
 
-    ForwardBatch._compute_mrope_positions_extend(  # noqa: leading-underscore  # upstream name
-        forward_batch, SimpleNamespace(device="cpu"), batch
-    )
-
-    built = forward_batch.mrope_positions
+    built = ForwardBatch.extend_mrope_positions_cpu(batch, torch.tensor([tokens]))
     assert built.shape == (3, tokens)
     assert torch.equal(built[0], built[1])
     assert torch.equal(built[0], built[2])
@@ -223,7 +215,9 @@ def test_the_installed_wrapper_hands_the_kernel_views_of_the_packed_qkv(
     qkv = torch.randn(tokens, (heads + 2 * kv_heads) * dim, dtype=torch.bfloat16)
     v_before = qkv[:, (heads + kv_heads) * dim :].clone()
 
-    q, k, v = attn.apply_qk_norm_rope(qkv, positions, extend_batch(mm_inputs=None))
+    q, k, v, rope_positions = attn.apply_qk_norm_rope(
+        qkv, positions, extend_batch(mm_inputs=None)
+    )
 
     assert seen["q"].shape == (tokens, heads, dim)
     assert seen["k"].shape == (tokens, kv_heads, dim)
@@ -243,9 +237,7 @@ def test_the_installed_wrapper_hands_the_kernel_views_of_the_packed_qkv(
     assert q.shape == (tokens, heads * dim)
     assert k.shape == (tokens, kv_heads * dim)
     assert torch.equal(v, v_before)
-    assert (
-        attn._used_fused_qk_norm_rope_last_call is True
-    )  # noqa: leading-underscore  # production name
+    assert rope_positions is None
 
     assert attn.apply_qk_norm_rope(qkv, positions, decode_batch()) == "unfused"
 

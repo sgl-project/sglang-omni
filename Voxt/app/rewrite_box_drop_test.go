@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/imgconv"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 )
 
@@ -28,11 +27,11 @@ func TestRewriteBoxDropOrderAcrossBatches(t *testing.T) {
 		gen := a.boxGen
 		first := a.boxReserve()  // batch 1's big picture, still converting
 		second := a.boxReserve() // batch 2's, dropped meanwhile
-		a.boxConverted(gen, second, fast, "")
+		a.boxConvertedLanding(gen, second, boxLanding{picture: testBoxPicture(fast, "")})
 		if len(a.box.images) != 0 {
 			t.Errorf("%d images before the first batch's picture landed", len(a.box.images))
 		}
-		a.boxConverted(gen, first, slow, "")
+		a.boxConvertedLanding(gen, first, boxLanding{picture: testBoxPicture(slow, "")})
 		if len(a.box.images) != 2 || !bytes.Equal(a.box.images[0], slow) || !bytes.Equal(a.box.images[1], fast) {
 			t.Errorf("the box lost the drop order: %q", a.box.images)
 		}
@@ -67,14 +66,10 @@ func TestRewriteBoxDropKeepsBatchOrder(t *testing.T) {
 		if err := os.WriteFile(f, raw.Bytes(), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		enc, err := imgconv.JPEG(raw.Bytes())
-		if err != nil {
-			t.Fatal(err)
-		}
-		files, want = append(files, f), append(want, enc)
+		files, want = append(files, f), append(want, raw.Bytes())
 	}
-	a.postQueue(func() { a.boxDrop(files[:1]) })
-	a.postQueue(func() { a.boxDrop(files[1:]) })
+	a.postQueue(func() { a.boxAddFiles(files[:1], false) })
+	a.postQueue(func() { a.boxAddFiles(files[1:], false) })
 	a.pump("the pictures", func() bool { return a.boxPending == 0 && len(a.box.images) == 3 })
 	for i, enc := range want {
 		if !bytes.Equal(a.box.images[i], enc) {

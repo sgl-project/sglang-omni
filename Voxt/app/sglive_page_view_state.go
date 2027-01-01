@@ -18,12 +18,8 @@ type sglivePageViewState struct {
 	KeysNote    string             `json:"keys_note,omitempty"`
 	KeyProblems []string           `json:"key_problems,omitempty"`
 	KeysDo      string             `json:"keys_do"`
-	// StopKey, StopKeys and StopProblems are those of the settings.
-	StopKey      keyButtonViewState `json:"stop_key"`
-	StopKeys     string             `json:"stop_keys"`
-	StopProblems []string           `json:"stop_problems,omitempty"`
-	Model        string             `json:"model"`
-	Examples     []string           `json:"examples"`
+	Model       string             `json:"model"`
+	Examples    []string           `json:"examples"`
 }
 
 // sgliveActionButtonState is a button with the action of a notice.
@@ -38,7 +34,7 @@ func buildSGLivePageViewState(translator *i18n.Translator, set settingsSGLiveVie
 	state := sglivePageViewState{
 		Status: set.Status, Problem: view.Problem, CanClose: set.CanClose,
 		Key: set.Key, KeysNote: set.KeysNote, KeyProblems: set.Problems, KeysDo: set.KeysDo,
-		StopKey: set.StopKey, StopKeys: set.StopKeys, StopProblems: set.StopProblems, Model: set.Model,
+		Model: set.Model,
 		Examples: []string{
 			translator.T("“Open Safari and look up the weather in Paris.”"),
 			translator.T("“Create a note with three ideas for dinner.”"),

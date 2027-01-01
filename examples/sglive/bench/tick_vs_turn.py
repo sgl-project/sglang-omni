@@ -129,6 +129,7 @@ async def play_turn(browser, url: str, args, video: Path | None) -> dict:
     # note (luojiaxuan): the executor may end a run before anything has happened, judging the request not meant for
     # it or done on a screen that is still waiting; the request is given again, as a user would repeat it.
     while (left := deadline - time.monotonic()) > 0:
+        agent.notes, agent.noted, agent.unnoted = [], set(), {}
         try:
             await asyncio.wait_for(agent.run(PAGES[args.page][1]), left)
         except asyncio.TimeoutError:

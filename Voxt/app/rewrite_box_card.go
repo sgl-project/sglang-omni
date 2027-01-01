@@ -5,6 +5,8 @@ package main
 // square, the answer's way out).
 
 import (
+	"math"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -140,7 +142,7 @@ func boxQuoteView(c *ui.Context, key string, segment boxTextSegment, font string
 // its main control).
 func boxWordButton(c *ui.Context, key, label string) bool {
 	k := tok(c.Theme())
-	button := ui.ButtonBase(c.Key(key)).Height(18).Label(label)
+	button := ui.ButtonBase(c.Key(key)).KeepFocus().Height(18).Label(label)
 	color := k.Text70
 	if button.Hovered() {
 		color = k.Ink(1)
@@ -170,7 +172,7 @@ func boxQuoteCount(state rewriteBoxViewState) int {
 		n++
 	}
 	for _, segment := range state.TextSegments {
-		if segment.Pasted {
+		if segment.Pasted && !segment.File {
 			n++
 		}
 	}
@@ -193,7 +195,8 @@ func boxGlow(c *ui.Context, motion bool, phase float64) {
 }
 
 func boxHasInput(state rewriteBoxViewState, local *rewriteBoxLocalUI) bool {
-	return strings.TrimSpace(local.text) != "" || len(state.TextSegments) > 0 || state.ManualImages > 0
+	added := slices.ContainsFunc(state.TextSegments, func(s boxTextSegment) bool { return !s.Reading })
+	return strings.TrimSpace(local.text) != "" || added || state.ManualImages > 0
 }
 
 // boxAnswered says whether the card holds an answer to take.
@@ -209,24 +212,30 @@ func boxWriting(state rewriteBoxViewState) bool {
 // The composer keeps Send in the same place after each response.
 func boxLastSlot(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	switch {
-	case boxWriting(state):
-		if boxStopSquare(c, i18n.T("Stop"), i18n.T("Stop"), false) {
-			if state.Stoppable {
-				actions.stop()
-			} else {
-				actions.card.stopLLM()
-			}
-		}
-	case state.Recording && !boxHasInput(state, local):
+	case boxWriting(state) && !state.CanInterrupt:
+		boxWritingStop(c, state, actions)
+	case state.Recording && !state.CanInterrupt && !boxHasInput(state, local):
 		if boxStopSquare(c, i18n.T("Stop and send"), i18n.T("Stop and send"), true) {
 			actions.textChanged(local.text)
 			actions.send()
 		}
 	default:
-		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend, i18n.Keys("⌘↵"), true) {
+		if cardGreen(c.Key("box-send"), i18n.T("Send"), state.CanSend || state.CanInterrupt, i18n.Keys("⌘↵"), true) {
 			actions.textChanged(local.text)
 			actions.send()
 		}
+	}
+}
+
+// boxWritingStop is the stop square while the answer is written.
+func boxWritingStop(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions) {
+	if !boxStopSquare(c, i18n.T("Stop"), i18n.T("Stop"), false) {
+		return
+	}
+	if state.Stoppable {
+		actions.stop()
+	} else {
+		actions.card.stopLLM()
 	}
 }
 
@@ -247,40 +256,28 @@ func boxStopSquare(c *ui.Context, label, tip string, listening bool) bool {
 	}).Clicked()
 }
 
-// boxComposer is the card's foot: one field for speaking and
-// typing. While it listens the words heard show in it until the user types
-// ("Say or type how to change it" when it is empty); under them + at the
-// left, the microphone while nothing else is there to do, and the last
-// slot at the right; the thin line on its bottom edge while it listens.
+// boxComposer is the card's foot: a field for typing and pasting, which
+// stays the user's while Voxt listens; under it what is heard, which goes
+// after the typed text once it is polished; under them + at the left, the
+// microphone while nothing else is there to do, and the last slot at the
+// right; the thin line on its bottom edge while it listens.
 func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	k := tok(c.Theme())
-	heard := state.VoiceLive && local.text == "" && state.VoiceLine != "" // what is being said
-	ui.Column(c.Key("box-composer")).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+	composer := ui.Column(c.Key("box-composer"))
+	composer.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 		local.fit.composerBottom = r.Y + r.H
-	}).Shrink(0).Radius(vRadiusGroup).Background(k.Field).Border(hairline, k.PopLine).Padding(0, 0, 6, 0).Children(func() {
-		ui.Box(c).Shrink(0).Children(func() {
-			editor := state
-			shown := ""
-			local.heardLines = 0
-			if heard {
-				// What is heard is drawn over the empty field, which is made
-				// as many lines high so that it never runs over the footer.
-				editor.EditorPlaceholder = ""
-				shown, local.heardLines = boxHeardTail(c, state.VoiceLine, state.ReadingFont, float32(state.FaceWidth)-2*layout.CardPadX-16)
-			}
-			boxTextEditor(c, -1, &local.text, editor, actions, local)
-			if heard {
-				readingFont(ui.Text(c, shown).FontSize(layout.CardTextSize).TextColor(ovCardText(c)), state.ReadingFont).
-					Absolute().Left(8).Right(8).Top(6)
-			}
-		})
-		if state.VoiceLive && local.text != "" && state.VoiceLine != "" {
-			// Typed while it still listens: what is heard stays in view,
-			// dim, under what was typed.
-			readingFont(ui.Text(c, state.VoiceLine).FontSize(layout.CardTextSize).TextColor(k.Text2).SingleLine().Ellipsis(" "), state.ReadingFont).
-				Margin(0, 8, 4, 8).Shrink(0)
+	}).Shrink(boxGivesFirst).MinHeight(boxComposerLeast(c, state)).Radius(vRadiusGroup).Background(k.Field).Border(hairline, k.PopLine).Padding(0, 0, 6, 0).Children(func() {
+		boxAdded(c, state, actions, local, false)
+		line, _ := boxTextHeight(c, state)
+		field := ui.Column(c).MinHeight(12+line).Padding(6, 0, 6, 0)
+		if local.fieldScroll.MaxY > 0 {
+			field.MinHeight(6+line).Padding(6, 0, 0, 0) // text that goes on runs to the line under it
 		}
-		ui.Row(c.Key("box-footer")).Height(layout.CardFootH).Shrink(0).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
+		field.Children(func() {
+			boxTextEditor(c, -1, &local.text, state, actions, local)
+		})
+		boxHeard(c, state, actions, local)
+		ui.Row(c.Key("box-footer")).KeepFocus().Height(layout.CardFootH).Shrink(0).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
 			writing := boxWriting(state)
 			if !writing {
 				boxAdd(c, actions, local)
@@ -298,7 +295,115 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 				}
 			}
 			ui.Box(c).Grow(1).MinWidth(0)
+			if state.CanInterrupt {
+				boxWritingStop(c, state, actions)
+			}
 			boxLastSlot(c, state, actions, local)
+		})
+		if local.dropping {
+			boxDropOverlay(c)
+		}
+	})
+}
+
+// boxGivesFirst is the Shrink of what gives up its height first in a card too
+// low for its content: the pictures, then the text, the quotes last.
+const boxGivesFirst = 1000
+
+// boxTextShare is how much of a card the user made high its text takes at most.
+const boxTextShare = .35
+
+// boxTextLines is how many lines the composer's field shows, and the voice
+// preview under it, before each scrolls: fewer beside pictures and files.
+func boxTextLines(state rewriteBoxViewState) int {
+	if boxHasAdded(state) {
+		return 4
+	}
+	return 6
+}
+
+// boxTextHeight is the height of one line and of those lines.
+func boxTextHeight(c *ui.Context, state rewriteBoxViewState) (least, most float32) {
+	_, line := c.MeasureText(0, ui.Span{Text: "Ag", Font: state.ReadingFont, Size: layout.CardTextSize})
+	return line, float32(boxTextLines(state)) * line
+}
+
+// boxComposerLeast is the least height of the composer: its buttons, a line
+// of the text and of the speech, and the tops of the pictures and files.
+func boxComposerLeast(c *ui.Context, state rewriteBoxViewState) float32 {
+	line, _ := boxTextHeight(c, state)
+	least := 12 + line + layout.CardFootH + 6 + 2*hairline
+	if state.VoiceLive {
+		least += hairline + 16 + line + 2
+	}
+	if len(boxAddedItems(state, rewriteBoxActions{}, false)) > 0 {
+		least += boxThumb / 2
+	}
+	return least
+}
+
+// boxLeast is the least height of the face: every row that keeps its height,
+// and something of each that scrolls.
+func boxLeast(c *ui.Context, state rewriteBoxViewState) float32 {
+	const gap = 8
+	least := layout.CardPadTop + layout.CardHeadH + layout.CardPadY + 2*gap + boxComposerLeast(c, state)
+	if len(state.Sessions) > 0 {
+		least += sessionChipH + gap
+	}
+	if state.Subtitle != "" {
+		_, line := c.MeasureText(0, ui.Span{Text: "Ag", Size: layout.CardNoteSize})
+		_, note := c.MeasureText(float32(state.FaceWidth)-2*layout.CardPadX-18, ui.Span{Text: state.Subtitle, Size: layout.CardNoteSize})
+		least += max(min(note, 3*line), layout.CardBtn) + gap
+	}
+	if boxQuoteCount(state) > 0 {
+		least += layout.CardBtn
+	}
+	if len(boxAddedItems(state, rewriteBoxActions{}, true)) > 0 {
+		least += boxThumb/2 + gap
+	}
+	if state.Card != nil {
+		least += 2*layout.CardBtn + 2*gap // a line of the answer, and Copy
+	}
+	return least
+}
+
+// boxHeard is the voice preview under the field: what is said, as it is
+// heard, over the input level's thin line. It grows to boxTextLines lines and
+// then scrolls, with a scroll bar that always shows, the newest words in
+// view unless the user scrolled up.
+func boxHeard(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
+	if !state.VoiceLive {
+		local.heardScroll = ui.ScrollState{}
+		return
+	}
+	k := tok(c.Theme())
+	least, most := boxTextHeight(c, state)
+	ui.Column(c.Key("box-heard")).MinHeight(hairline+16+least).Margin(0, 8, 2, 8).Children(func() {
+		ui.Box(c).Height(hairline).Shrink(0).Background(k.PopLine)
+		ui.Row(c).MinHeight(16+least).Padding(7, 0, 9, 0).Gap(8).AlignItems(ui.Start).Children(func() {
+			icon := func() {
+				ink := k.Text3
+				if state.Recording {
+					ink = k.Text2
+				}
+				ui.Icon(c, icons.VoxtTranscribe.Bold).Size(14, 14).TextColor(ink).Shrink(0).Margin(2, 0, 0, 0).Label(i18n.T("The spoken instruction"))
+			}
+			if !state.Recording {
+				icon()
+			} else if ui.ButtonBase(c.Key("box-mic-off")).KeepFocus().Shrink(0).Label(i18n.T("Turn off the microphone")).Tooltip(i18n.T("Turn off the microphone")).Children(icon).Clicked() {
+				actions.micOff()
+			}
+			words, color := state.VoiceLine, k.Text
+			if words == "" {
+				words, color = i18n.T("Listening"), k.Text3
+			}
+			if local.heardScroll.Y >= local.heardScroll.MaxY-2 {
+				local.heardScroll.Y = math.MaxFloat32
+			}
+			view := ui.Scroll(c.Key("box-heard-scroll")).Grow(1).MinWidth(0).AlignSelf(ui.Stretch).MaxHeight(most).Padding(0, boxBarRoom, 0, 0).TrackScroll(&local.heardScroll)
+			boxScroll(view, k, &local.heardScroll, least, most, &local.fit.cut[2]).Children(func() {
+				readingFont(ui.Text(c, words).FontSize(layout.CardTextSize).TextColor(color).Selectable(), state.ReadingFont)
+			})
 		})
 		if state.Recording {
 			line := thinLine{Mode: lineListen, Epoch: c.Now().Add(-secondsDuration(state.Phase)), Motion: state.Motion, Bare: true, Quiet: true}
@@ -307,41 +412,25 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 					line.Level = max(line.Level, v)
 				}
 			}
-			w := float32(state.FaceWidth) - 2*layout.CardPadX - 2*vInsetLine
+			w := float32(state.FaceWidth) - 2*layout.CardPadX - 2*vInsetLine - 16
 			drawThinLine(c, "box-voice-line", w, line).Label(i18n.T("Input level")).Absolute().Left(vInsetLine).Bottom(0)
 		}
 	})
 }
 
-// boxHeardMax is the most lines the composer's field shows.
-const boxHeardMax = 6
+// boxBarRoom is the room a scroll bar takes beside the text.
+const boxBarRoom = 14
 
-// boxHeardTail is the end of what is heard that fits in boxHeardMax
-// lines width wide (the newest words stay in view), and its
-// lines.
-func boxHeardTail(c *ui.Context, text, font string, width float32) (string, int) {
-	span := func(t string) ui.Span { return ui.Span{Text: t, Font: font, Size: layout.CardTextSize} }
-	_, line := c.MeasureText(0, span("Ag"))
-	if line <= 0 || width <= 0 {
-		return text, 1
-	}
-	for {
-		_, h := c.MeasureText(width, span(text))
-		lines := int(h/line + 0.5)
-		if lines <= boxHeardMax {
-			return text, max(lines, 1)
-		}
-		runes := []rune(text)
-		cut := len(runes) / 8 // the oldest words go first
-		if i := strings.IndexByte(string(runes[cut:]), ' '); i >= 0 && i < 24 {
-			text = strings.TrimLeft(string(runes[cut:])[i:], " ")
-		} else {
-			text = string(runes[cut+1:])
-		}
-	}
+// boxScroll keeps the bar of e, scrolled by s, in view whenever there is more
+// to read. e is between least and most high; cut gets how far it is below the
+// height it asks for.
+func boxScroll(e ui.Element, k *tokens, s *ui.ScrollState, least, most float32, cut *float32) ui.Element {
+	return e.ScrollbarShown(k.scrollbar()).MinHeight(least).DrawOver(func(_ *ui.Painter, r ui.Rect) {
+		*cut = max(0, min(r.H+s.MaxY, most)-r.H)
+	})
 }
 
-// boxAdd is the composer's +: a menu to add pictures, a file or the
+// boxAdd is the composer's +: a menu to add pictures and files, or the
 // clipboard.
 func boxAdd(c *ui.Context, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	add := boxMenuButton(c, "box-add", i18n.T("Add"), icons.Add)
@@ -350,11 +439,7 @@ func boxAdd(c *ui.Context, actions rewriteBoxActions, local *rewriteBoxLocalUI) 
 	}
 	ui.Popover(c, add, &local.addOpen, func() {
 		ui.Column(c).MinWidth(180).Children(func() {
-			if menuRow(c.Key("box-choose-images"), i18n.T("Choose images"), "", false, false) {
-				local.addOpen = false
-				actions.chooseImages()
-			}
-			if menuRow(c.Key("box-choose-file"), i18n.T("Choose file"), "", false, false) {
+			if menuRow(c.Key("box-choose-file"), i18n.T("Upload pictures or files"), "", false, false) {
 				local.addOpen = false
 				actions.chooseFile()
 			}
@@ -371,8 +456,8 @@ func boxAdd(c *ui.Context, actions rewriteBoxActions, local *rewriteBoxLocalUI) 
 	})
 }
 
-// boxMore is the header's ⋯: the selection to take out before
-// the first send, and the panel's place. Switching the mode is the icon's.
+// boxMore is the header's ⋯: the panel's place. Switching the mode is the
+// icon's.
 func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	more := boxMenuButton(c, "box-more", i18n.T("More"), icons.MenuDots)
 	if more.Clicked() {
@@ -380,10 +465,6 @@ func boxMore(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions
 	}
 	ui.Popover(c, more, &local.moreOpen, func() {
 		ui.Column(c).MinWidth(180).Children(func() {
-			if state.Selection != "" && !state.Conversation && menuRow(c.Key("box-remove-selection"), i18n.T("Remove selected text"), "", false, false) {
-				local.moreOpen = false
-				actions.removeSelection()
-			}
 			if canClearSessions(state.Sessions) && menuRow(c.Key("clear-sessions"), i18n.T("Clear all sessions…"), "", false, true) {
 				local.moreOpen = false
 				actions.card.askClearSessions()
@@ -423,32 +504,42 @@ func boxMenuButton(c *ui.Context, key, label string, icon icons.Icon) ui.Element
 	})
 }
 
-// boxFitMeasure is how the card's face grows to its content (no
-// empty room): each paint, how high each scroll is drawn and how high
+// boxFitMeasure is how the card's face grows to its content: each paint, how high each scroll is drawn and how high
 // what it holds is, and how far fixed rows push the composer past the
 // face's foot. The face's height plus what they hold beyond what they
 // show and past that foot is the height the content asks for.
 type boxFitMeasure struct {
-	turns, inputs  struct{ shown, held float32 }
-	composerBottom float32
-	posted         float32 // the last height asked for
+	turns, inputs       struct{ shown, held float32 }
+	composerBottom      float32
+	spare               float32    // empty room over the composer
+	cut                 [4]float32 // of the pictures, the text, the speech, the clipboard's (boxScroll)
+	fixed               float32    // the height a preview has, whatever it shows
+	least               float32    // the height that keeps every button in the face (boxLeast)
+	posted, postedLeast float32    // the last heights asked for
 }
 
 // begin starts a paint's measure: a scroll not drawn holds nothing.
 func (m *boxFitMeasure) begin() {
 	m.turns.shown, m.turns.held, m.inputs.shown, m.inputs.held = 0, 0, 0, 0
-	m.composerBottom = 0
+	m.composerBottom, m.spare, m.fixed, m.cut = 0, 0, 0, [4]float32{}
 }
 
 // end takes the face's drawn rectangle and asks for the height its content
-// wants when that changed.
-func (m *boxFitMeasure) end(face ui.Rect, fit func(float32)) {
+// wants, and the least that keeps every button in it, when those changed.
+func (m *boxFitMeasure) end(face ui.Rect, fit func(want, least float32)) {
 	contentBottom := face.Y + face.H - (layout.CardPadY - layout.Border)
 	overflow := max(float32(0), m.composerBottom-contentBottom)
-	want := face.H + overflow + (m.turns.held - m.turns.shown) + (m.inputs.held - m.inputs.shown)
-	if fit == nil || want <= 0 || abs32(want-m.posted) < 1 {
+	want := face.H - m.spare + overflow + (m.turns.held - m.turns.shown) + (m.inputs.held - m.inputs.shown)
+	for _, cut := range m.cut {
+		want += cut
+	}
+	if m.fixed > 0 {
+		want = m.fixed
+	}
+	same := func(now, was float32) bool { return now <= was && now > was-1 }
+	if fit == nil || want <= 0 || same(want, m.posted) && m.least == m.postedLeast {
 		return
 	}
-	m.posted = want
-	fit(want)
+	m.posted, m.postedLeast = want, m.least
+	fit(want, m.least)
 }

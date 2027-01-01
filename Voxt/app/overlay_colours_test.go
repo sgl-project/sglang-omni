@@ -48,7 +48,7 @@ func TestOverlayPreviewFollowsFace(t *testing.T) {
 			}
 			bubbles := 0
 			for _, request := range recorder.requests {
-				if input := request.previewInput(); input.dark != dark {
+				if input := request.previewInput(1); input.dark != dark {
 					t.Fatalf("%s dark=%v: preview %q asks for dark=%v", fixture, dark, request.key, input.dark)
 				}
 				if request.blockIndex < 0 {

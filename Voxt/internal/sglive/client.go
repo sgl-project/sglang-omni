@@ -200,14 +200,21 @@ func (c *Client) write(ctx context.Context, message map[string]any) error {
 }
 
 func (c *Client) next(ctx context.Context) (Event, error) {
-	var e Event
+	// A model_call names the model request with a string, unrelated to the card's numeric event IDs.
+	var message struct {
+		Event
+		ID json.RawMessage `json:"id"`
+	}
 	_, data, err := c.conn.Read(ctx)
 	if err == nil {
-		if err = json.Unmarshal(data, &e); err != nil {
+		if err = json.Unmarshal(data, &message); err == nil && message.ID != nil && message.Type != "model_call" {
+			err = json.Unmarshal(message.ID, &message.Event.ID)
+		}
+		if err != nil {
 			err = fmt.Errorf("sglive: unreadable event: %w", err)
 		}
 	}
-	return e, err
+	return message.Event, err
 }
 
 func (c *Client) read(ctx context.Context) {
@@ -223,7 +230,7 @@ func (c *Client) read(ctx context.Context) {
 			}
 			return
 		}
-		if e.Type == "frame" {
+		if e.Type == "frame" || e.Type == "model_call" {
 			continue
 		}
 		select {

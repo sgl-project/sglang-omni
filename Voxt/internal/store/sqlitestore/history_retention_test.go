@@ -243,3 +243,41 @@ func TestAudioDir(t *testing.T) {
 		t.Errorf("back: %s", h.AudioDir())
 	}
 }
+
+// A retry writes back the entry it read before its models ran. A recording
+// deleted meanwhile must stay deleted, not come back as a name without a file.
+func TestUpdateKeepsDeletedRecordingDeleted(t *testing.T) {
+	s := openTest(t, t.TempDir())
+	h := s.History()
+	for _, clear := range []string{"delete all", "expire"} {
+		e := entry("retry-"+strings.ReplaceAll(clear, " ", "-"), store.KindTranscribe, time.Now(), "x", "y")
+		e.Audio = e.ID + ".wav"
+		if clear == "expire" {
+			e.AudioUntil = time.Now().Add(-time.Minute)
+		}
+		os.WriteFile(h.AudioPath(e.Audio), []byte("RIFF"), 0o644)
+		if err := h.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if clear == "expire" {
+			_, err = h.ExpireAudio(ctx, time.Now())
+		} else {
+			_, err = h.DeleteAudio(ctx)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Result = "again"
+		if err := h.Update(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		got, err := h.Get(ctx, e.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Result != "again" || got.Audio != "" || !got.AudioUntil.IsZero() {
+			t.Errorf("%s: result %q, audio %q until %v; want the new result and no recording", clear, got.Result, got.Audio, got.AudioUntil)
+		}
+	}
+}

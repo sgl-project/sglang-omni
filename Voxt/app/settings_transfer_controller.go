@@ -30,6 +30,8 @@ type transferController struct {
 	devices                         []transfer.Device
 	draft                           *transferDraft
 	password                        []byte
+	legacyPath                      string
+	needsPassword                   bool
 	cancel                          context.CancelFunc
 	cancelOperation                 context.CancelFunc
 	generation                      int
@@ -185,8 +187,14 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 			a.loadTransferPreferences()
 		}
 	case "close", "cancel":
+		if in.Op == "cancel" && x.draft != nil {
+			x.needsPassword = !x.draft.unencrypted
+		}
 		x.clearDraft()
 		x.expanded = in.Op == "cancel"
+		if in.Op == "close" {
+			x.legacyPath, x.needsPassword = "", false
+		}
 		if x.stopPending || (!x.loaded && x.warning) {
 			return
 		}
@@ -226,6 +234,10 @@ func (a *app) manageTransfer(in settingsTransferIntent) {
 		unencrypted := in.Op == "import-unencrypted"
 		if unencrypted && in.Password != "" {
 			x.message("", transfer.ErrUnencrypted)
+			return
+		}
+		if x.legacyPath != "" && (in.Op == "import" || in.Op == "import-unencrypted") {
+			a.importSettings(x.legacyPath, []byte(in.Password), unencrypted)
 			return
 		}
 		chooseSettingsFile(a, func(path string) { a.importSettings(path, []byte(in.Password), unencrypted) })
@@ -362,9 +374,13 @@ func (a *app) importSettings(path string, pass []byte, unencrypted bool) {
 			doc, err = transfer.ReadFile(ctx, path, pass, source)
 		}
 		a.post(func() {
+			x.needsPassword = errors.Is(err, transfer.ErrPassword)
 			if err != nil {
 				x.message("", err)
 				return
+			}
+			if x.legacyPath == path {
+				opt.Sections = slices.Clone(doc.Sections)
 			}
 			a.reviewTransfer(transferDraft{kind: "import", file: filepath.Base(path), document: doc, options: opt, unencrypted: unencrypted})
 		})

@@ -272,7 +272,6 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 func (host *meetingDemoHost) resetSettingsNav() {
 	host.settingsNav = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
 		Current: "/home", SettingsOpen: host.settingsOpen,
-		SettingsSections: settingsSections(settings.Defaults().Features), SettingsPath: host.settingsRouter.Path(),
 	})
 }
 
@@ -519,8 +518,8 @@ func (host *meetingDemoHost) askPermission(which string, then func()) {
 	host.record("askPermission %s", which)
 }
 func (host *meetingDemoHost) checkPermissionsAgain() { host.record("checkPermissionsAgain") }
-func (host *meetingDemoHost) onboardingOpenPrivacy(url string) {
-	host.record("onboardingOpenPrivacy %s", url)
+func (host *meetingDemoHost) openVoxtPrivacy(url string) {
+	host.record("openVoxtPrivacy %s", url)
 }
 func (host *meetingDemoHost) completeOnboardingLegacyTodo(kind, id string) {
 	host.record("completeOnboardingLegacyTodo %s %s", kind, id)

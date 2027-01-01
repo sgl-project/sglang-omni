@@ -24,7 +24,6 @@ def haru_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     model_path = os.environ.get("HARU_MODEL_PATH")
     if model_path is None:
         pytest.skip("set HARU_MODEL_PATH to a local Haru-4B checkpoint")
-    pytest.importorskip("haru")
     assert Path(model_path).is_dir()
     port = find_available_port()
     process = start_server_from_cmd(

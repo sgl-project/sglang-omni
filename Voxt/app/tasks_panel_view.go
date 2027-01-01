@@ -37,24 +37,29 @@ type taskPanelActions interface {
 // taskPanelLook is how the panel draws: Voxt's palette, the face's
 // radius and alpha, motion.
 type taskPanelLook struct {
-	Palette string
-	Dark    bool // the dark face, or the light one
-	Black   bool // settings.Appearance.Theme == black
-	Radius  float32
-	Alpha   float32
-	Motion  bool
+	CardTint string
+	Palette  string
+	Dark     bool // the dark face, or the light one
+	Black    bool // settings.Appearance.Theme == black
+	Radius   float32
+	Alpha    float32
+	Motion   bool
+	scale    float64
 }
 
 func taskPanelContent(state func() (taskPanelViewState, bool), actions taskPanelActions, local *tasksLocalUI, look func() taskPanelLook) mygo.Content {
 	return hudContent(func(c *ui.Context) {
 		if s, active := state(); active {
-			taskPanelView(c, &s, actions, local, look())
+			look := look()
+			scaledCardView(look.scale, func(c *ui.Context) {
+				taskPanelView(c, &s, actions, local, look)
+			})(c)
 		}
 	})
 }
 
 func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelActions, local *tasksLocalUI, look taskPanelLook) {
-	c.SetTheme(sessionCardTheme(look.Palette, look.Dark, look.Black, true))
+	c.SetTheme(sessionCardTheme(look.Palette, look.CardTint, look.Dark, look.Black, true))
 	defer c.Root().Background(ui.Transparent)
 	if !look.Motion {
 		c.DisableAnimations()
@@ -117,7 +122,8 @@ func taskPanelView(c *ui.Context, state *taskPanelViewState, actions taskPanelAc
 			actions.endTaskPanelDrag()
 		}
 		actions.panelHovered(face.Hovered())
-		if b := face.Bounds(); !state.Open && b.W > 0 {
+		// The native window is scaled for drawing; the measured base size is not.
+		if b := face.LayoutBounds(); !state.Open && b.W > 0 {
 			actions.measureTaskCapsule(b.W, b.H)
 		}
 	})
@@ -402,7 +408,7 @@ func taskFollowUpControls(c *ui.Context, draft *taskDraftViewState, actions task
 			}
 			if draft.Elapsed != "" {
 				statusDot(c, c.Theme().Accent)
-				ui.Text(c, draft.Elapsed).FontSize(13).FontFeatures("tnum").TextColor(c.Theme().Accent).Shrink(0)
+				ui.Text(c, draft.Elapsed).FontSize(13).FontFeatures("tnum").TextColor(tok(c.Theme()).AccentInk).Shrink(0)
 			}
 			cardWave(c, voice.Levels[:], voice.Wave, true, voice.Heard, voice.Motion, voice.Phase)
 		} else if cardMicrophone(c, voice, i18n.T("Record"), i18n.T("Stop recording")) {

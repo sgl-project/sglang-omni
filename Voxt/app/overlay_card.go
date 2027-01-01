@@ -48,10 +48,17 @@ type sessionOverlayPreviewRequest struct {
 
 // note (luojiaxuan): previewInput is the WebView page a request asks for, in the face's
 // colour scheme.
-func (request sessionOverlayPreviewRequest) previewInput() transcriptPreviewInput {
+func (request sessionOverlayPreviewRequest) previewInput(scale float64) transcriptPreviewInput {
+	if scale <= 0 {
+		scale = 1
+	}
+	rightPadding := float32(0)
+	if request.blockIndex < 0 {
+		rightPadding = layout.CardInset
+	}
 	return transcriptPreviewInput{
-		key: request.key, source: request.text.text, font: request.text.font, size: request.text.size,
-		text: request.textColor, link: request.link, background: request.background,
+		key: request.key, source: request.text.text, font: request.text.font, size: request.text.size * float32(scale),
+		rightPadding: rightPadding * float32(scale), text: request.textColor, link: request.link, background: request.background,
 		dark: request.dark, streaming: request.streaming,
 	}
 }
@@ -72,7 +79,7 @@ func newSessionOverlayPreviewRequest(context *ui.Context, sessionID string, card
 	background := voiceFaceFill(context.Theme(), 1)
 	return sessionOverlayPreviewRequest{
 		key: sessionCardPreviewKey(sessionID, card, blockIndex), text: text,
-		textColor: textColor, link: context.Theme().Accent, background: background,
+		textColor: textColor, link: tok(context.Theme()).AccentInk, background: background,
 		blockIndex: blockIndex, streaming: block.Live, dark: context.Theme().Dark, bodyHeight: bodyHeight,
 	}
 }
