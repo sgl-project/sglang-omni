@@ -205,7 +205,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.reasoning_effort = reasoning_effort
         self.root_chunk_tokens = max(256, root_chunk_tokens)
         self.sampling_params = SharedCacheSamplingParams(
-            temperature=temperature, top_p=top_p, top_k=top_k
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
         )
 
         module = load_official_qwen4_module(model_path)
@@ -648,10 +650,18 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 and not "".join(emitted_text_parts).strip()
             ):
                 self.stats["empty_turn_fallbacks"] += 1
-                has_prior_tools = any(
-                    it.item_type == ItemKind.FUNCTION_CALL for it in snapshot.items
-                )
-                if has_prior_tools and "observe" in self.tool_schemas:
+                last_fc_name = None
+                for rec in reversed(snapshot.items):
+                    if rec.item_type == ItemKind.FUNCTION_CALL:
+                        last_fc_name = rec.tool_name
+                        break
+                    else:
+                        pass
+                if (
+                    last_fc_name is not None
+                    and last_fc_name != "observe"
+                    and "observe" in self.tool_schemas
+                ):
                     logger.warning(
                         f"[Qwen4Guard] empty turn after retries -> safe observe() fallback on {session_id}"
                     )
@@ -664,9 +674,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     )
                     emitted_actions_this_turn = 1
                 else:
-                    fallback_line = "Let me check the current window first."
+                    fallback_line = "Let me check the current window and continue."
                     logger.warning(
-                        f"[Qwen4Guard] empty turn -> spoken fallback line on {session_id}"
+                        f"[Qwen4Guard] empty turn after retries (last={last_fc_name}) -> spoken fallback on {session_id}"
                     )
                     await sink.emit_text(fallback_line, epoch)
                     emitted_text_parts.append(fallback_line)
@@ -794,6 +804,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             else:
                 pass
             if parser.in_tool and len(parser.buf) >= 10:
+                tail = parser.buf
+                hit_tok_rep = len(tail) >= 12 and any(
+                    tail[-k:] == tail[-2 * k : -k] == tail[-3 * k : -2 * k]
+                    for k in (1, 2, 3)
+                )
                 body_head = self.decode_ids(list(parser.buf)).lstrip()
                 no_function = not body_head.startswith("<function")
                 tag_runaway = (
@@ -801,7 +816,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     and ">" not in body_head
                     and len(body_head) > 34
                 )
-                if no_function or tag_runaway:
+                if no_function or tag_runaway or hit_tok_rep:
                     self.stats["monologue_early_cuts"] += 1
                     parser.monologue_cut = True
                     break
