@@ -585,6 +585,7 @@
   "Use a key with ⌘ or ⌃.": "请使用含 ⌘ 或 ⌃ 的组合键",
   "Use a key with Ctrl.": "请使用含 Ctrl 的组合键",
   "Click to change. Press Delete to clear.": "点击后按新组合键，按 Delete 清空",
+  "Click to change. Press Backspace to clear.": "点击后按新组合键，按 Backspace 清空",
   "Offer live captions": "询问是否显示实时字幕",
   "Live captions": "实时字幕",
   "Others don’t see the meeting card when you share your screen. Captions still show while you present": "共享屏幕时，其他人看不到会议卡片。演示时字幕仍会显示",

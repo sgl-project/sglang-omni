@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -50,7 +51,7 @@ func TestKeyRecorder(t *testing.T) {
 
 func TestInterfaceSizeDuringRecording(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Transcribe Right ⌥")
+	clickControl(t, tt, platformText("Transcribe Right ⌥"))
 	tt.Key(ui.Cmd, ui.KeyMinus)
 	frames(tt)
 	want, _ := pressedKeys(ui.InputEvent{Mods: ui.Cmd, Key: ui.KeyMinus})
@@ -61,11 +62,15 @@ func TestInterfaceSizeDuringRecording(t *testing.T) {
 
 func TestInterfaceSizeKeyRecorder(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
+	clearKey := i18n.Platform("Delete", "Backspace")
+	if !hasExact(tt, "Click to change. Press "+clearKey+" to clear.") {
+		t.Fatalf("shortcut hint should name %s", clearKey)
+	}
 	press := func(mods ui.Modifiers, key ui.Key) {
 		tt.Key(mods, key)
 		frames(tt)
 	}
-	clickControl(t, tt, "Increase interface size ⌘+")
+	clickControl(t, tt, "Increase interface size "+i18n.Keys("⌘+"))
 	for _, k := range []ui.Key{ui.KeyK, ui.KeyMinus} {
 		press(ui.Cmd, k)
 		if a.keyRec.Refused == "" || a.prefs.Appearance.Scale != 1 {
@@ -131,7 +136,7 @@ func TestInterfaceSizeHelperKeys(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Increase interface size ⌘+")
+	clickControl(t, tt, "Increase interface size "+i18n.Keys("⌘+"))
 	frames(tt)
 	tt.Key(ui.Alt|ui.Ctrl, ui.KeyU)
 	frames(tt)

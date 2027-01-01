@@ -59,8 +59,9 @@ func shortcutsSettings(c *ui.Context, state settingsShortcutsViewState, actions 
 
 func scaleShortcutSettings(c *ui.Context, state settingsShortcutsViewState, actions settingsShortcutsActions) {
 	settingGroup(c, i18n.T("Main window"), func() {
+		tip := i18n.Platform("Click to change. Press Delete to clear.", "Click to change. Press Backspace to clear.")
 		for _, size := range state.ScaleKeys {
-			settingRowWith(c, size.Key.ID, size.Key.Label, i18n.T("Click to change. Press Delete to clear."), "", func() {
+			settingRowWith(c, size.Key.ID, size.Key.Label, tip, "", func() {
 				if size.Problem != "" {
 					warnLine(c, size.Problem)
 				}
