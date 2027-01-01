@@ -86,6 +86,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
 - **Repeated words from MOSS-Transcribe-Diarize** (#7123): when it got stuck on a word or a number in a short or unclear recording, the whole run was inserted, such as `2.0.0.1.1.1.1.1.1.1.1.1.1`. One copy of a repeated word is now kept, and a run of digits alone is left out.
 - **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
+- **Changing one setting twice keeps the last choice**: two quick changes of the same setting, such as Dark and then Light, could save the earlier one and put it back on screen. Settings are now saved in the order you change them.
 - **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
@@ -244,6 +245,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。
 - **MOSS-Transcribe-Diarize 输出成串的重复内容**（#7123）：录音很短或听不清时，它有时会一直重复同一个词或数字，整串都会被插入，例如 `2.0.0.1.1.1.1.1.1.1.1.1.1`。现在重复的词只留一份，只有数字的重复内容不再插入。
 - **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
+- **连续改同一项设置时保存最后一次的选择**：很快地改两次同一项设置（例如深色再浅色），有时保存下来的是前一次的选择，界面也会跳回去。现在按修改的先后保存。
 - **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
