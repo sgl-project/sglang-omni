@@ -120,14 +120,14 @@ Run the real-checkpoint smoke tests on one CUDA GPU with:
 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
-On an Intel Xeon CPU, install pytest, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:
+On an Intel Xeon CPU, install the test dependencies, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:
 
 ```bash
-uv pip install "pytest>=7.0.0" "pytest-asyncio>=0.21.0"
+uv pip install "pytest>=7.0.0" "pytest-asyncio>=0.21.0" jiwer
 SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu/test_yue2.py -q
 SGLANG_USE_CPU_ENGINE=1 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
-These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless `YUE2_MODEL_PATH` is set; it and `YUE2_VAE_PATH` accept local directories or revision-pinned identifiers.
+The CPU unit tests build small local checkpoints to check server startup and audio generation without downloading model weights. The real-checkpoint serving tests cover score modes, external ABC, classifier-free guidance, concurrent requests, invalid requests, client disconnection, and seeded reproducibility. They do not measure song quality. Only the real-checkpoint suite requires `YUE2_MODEL_PATH`; it and `YUE2_VAE_PATH` accept local directories or revision-pinned identifiers.
 
 Quality comparisons must use the same transformer revision, VAE revision, prompts, seeds and generation settings. The official [WildSongBench protocol](https://huggingface.co/datasets/m-a-p/WildSongBench) uses `YuE2-Vae-legacy`; scores from the standard decoder are not directly comparable to that baseline. Keep truncated outputs in evaluation and report them separately.
