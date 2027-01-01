@@ -434,3 +434,39 @@ def test_the_bar_stays_while_the_user_selects_in_a_reply_that_is_typed(
         assert desktop.caption.top <= 900
 
     desktop.run(scenario)
+
+
+@pytest.mark.parametrize("bottom", [300, 500, 668])
+def test_a_caption_over_the_bar_never_goes_under_it(
+    desktop: Desktop, bottom: int
+) -> None:
+    """It grows up to the edge of the screen and then scrolls, and it makes room for the words of the user."""
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.drag((466, bottom))
+        desktop.act((520, bottom + 100))
+        desktop.say(LONG)
+        heights = []
+        for _ in range(400):
+            desktop.tick(0.05)
+            assert desktop.caption.bottom >= bottom + 48 + 8
+            assert desktop.caption.top <= 900
+            heights.append(desktop.caption.top - desktop.caption.bottom)
+        assert heights == sorted(heights)
+        assert desktop.caption.text == LONG
+        # Nearly all of the room, but no half line.
+        assert heights[-1] > min(540, 900 - bottom - 56) - 24 - 12
+        desktop.speak("还有一件事，" * 40)
+        desktop.tick()
+        _, _, _, bar_height = desktop.bar_frame
+        assert bar_height > 100
+        assert desktop.caption.bottom >= bottom + bar_height + 8
+        assert desktop.caption.top <= 900
+        desktop.event({"type": "speech_stopped"})
+        desktop.event({"type": "ignored", "text": "还有一件事"})
+        desktop.tick(10)
+        assert desktop.caption.bottom >= bottom + 48 + 8
+        assert desktop.caption.top - desktop.caption.bottom == heights[-1]
+
+    desktop.run(scenario)

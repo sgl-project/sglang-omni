@@ -30,6 +30,7 @@ from gateway.bar.state import (
     height_for_next_reply,
     inside_screen,
     is_at_caption,
+    room_to_grow,
 )
 
 APPEARANCE = (
@@ -551,9 +552,14 @@ class TaskBox:
             self.moved = self.point = None
         else:
             pass
-        self.capsule, self.screen = capsule, screen
         is_new = revision != self.revision
         goes = point is not None and (is_new or point != self.point)
+        if self.is_free and not goes and self.drag is None:
+            shown = *self.placed[0], *self.placed[1]
+            area = room_to_grow(shown, screen, capsule, self.capsule)
+        else:
+            area = screen
+        self.capsule, self.screen = capsule, screen
         if self.is_free and goes:
             self.room = (
                 screen[2] - 2 * SCREEN_MARGIN,
@@ -577,7 +583,7 @@ class TaskBox:
         height = self.content.layout(
             content.text,
             width,
-            min(box_height_limit(self.size[1], screen[3]), self.room[1]),
+            min(box_height_limit(self.size[1], screen[3]), self.room[1], area[3]),
             content.title,
             footer=content.needs,
             # A new reply shows its end; more lines of the task leave the reader where they are.
@@ -604,18 +610,17 @@ class TaskBox:
                 size,
             )
         elif point is not None and size != self.placed[1]:
-            shown = *self.placed[0], *self.placed[1]
-            frame = grown_box(shown, size, point, screen), size
+            frame = grown_box(shown, size, point, area), size
         elif self.moved is not None:
             drag, pointer = self.moved
-            frame = inside_screen(drag.origin_at(pointer, size), size, screen), size
+            frame = inside_screen(drag.origin_at(pointer, size), size, area), size
             self.moved = self.moved if self.drag is not None else None
         else:
             # Note (Jiaxin Deng): macOS moves the window itself when its display goes away.
-            shown = self.panel.frame()
+            window = self.panel.frame()
             # More text goes on below, so that the lines the user reads do not move.
-            bottom = shown.origin.y + shown.size.height - size[1]
-            frame = inside_screen((shown.origin.x, bottom), size, screen), size
+            bottom = window.origin.y + window.size.height - size[1]
+            frame = inside_screen((window.origin.x, bottom), size, area), size
         if self.is_free and self.drag is None:
             frame = clear_of((*frame[0], *size), screen, capsule), size
         else:

@@ -78,6 +78,7 @@ from gateway.bar.state import (
     is_inside,
     reply_view,
     room_beside_bar,
+    room_to_grow,
     start_reading,
 )
 from PIL import Image, ImageFont
@@ -564,7 +565,7 @@ class TextBox:
         else:
             return False
 
-    def lay_out(self, view: BarView) -> BarView:
+    def lay_out(self, view: BarView, most_height: float | None = None) -> BarView:
         """The view as the box shows it. A new reply shows its end, and new lines are followed only from the end."""
         layout = self.layout
         shown_text = layout.text if layout is not None else ""
@@ -581,8 +582,13 @@ class TextBox:
             view = replace(view, rows=(), assistant_text="", notice="")
         else:
             pass
+        width, height = self.shown_size()
         self.layout = layout = box_layout(
-            view, self.scale, self.fonts, None, self.shown_size()
+            view,
+            self.scale,
+            self.fonts,
+            None,
+            (width, height if most_height is None else min(height, most_height)),
         )
         self.chinese = view.chinese
         if self.selected is None:
@@ -997,6 +1003,8 @@ def main() -> None:
     caption_id = -1
     caption_point: tuple[float, float] | None = None
     is_caption_held = False
+    # Where the bar was when the caption was last put beside it.
+    bar_by_caption: Rectangle = (0, 0, 0, 0)
     # The height of the capsule in points, which long words add to.
     capsule_points: float = BAR_HEIGHT
     preview_lines = PREVIEW_LINES
@@ -1162,7 +1170,8 @@ def main() -> None:
             caption_id, is_caption_held = view.box_id, reply.drag is not None
         else:
             pass
-        if follows:
+        goes = follows and not grows
+        if goes:
             caption_point = current.reply_point
             reply.room = (
                 screen[2] - 2 * SCREEN_MARGIN,
@@ -1170,10 +1179,16 @@ def main() -> None:
             )
         else:
             pass
-        reply.lay_out(view)
+        if goes or reply.drag is not None or not reply_panel.is_shown:
+            area = screen
+        else:
+            area = room_to_grow(
+                reply_frame(), screen, bar_frame(), bar_by_caption, is_y_down=True
+            )
+        reply.lay_out(view, area[3])
         size = points(reply.layout.width, round(reply.layout.height))
         if follows and grows:
-            place = grown_box(reply_frame(), size, points(*caption_point), screen)
+            place = grown_box(reply_frame(), size, points(*caption_point), area)
             # It can grow as far as the bar, which must stay free.
             place = clear_of((*place, *size), screen, bar_frame())
         elif follows:
@@ -1187,7 +1202,7 @@ def main() -> None:
                 gap=CAPTION_GAP,
             )
         else:
-            place = inside_screen(points(reply_left, reply_top), size, screen)
+            place = inside_screen(points(reply_left, reply_top), size, area)
             if reply.drag is None:
                 place = clear_of((*place, *size), screen, bar_frame())
             else:
@@ -1521,6 +1536,7 @@ def main() -> None:
         redraw()
 
     def show_beside_pointer(is_new: bool) -> None:
+        nonlocal bar_by_caption
         view = reply_view(current)
         is_closed = (
             current.assistant_revision == reply.closed_revision
@@ -1540,6 +1556,7 @@ def main() -> None:
                 pass
         else:
             pass
+        bar_by_caption = bar_frame()
         if current.step:
             show_step()
         else:

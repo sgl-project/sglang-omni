@@ -825,6 +825,7 @@ class Speech:
         if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
+            self.show_request(text)
             await self.stop("voice", since)
         else:
             self.held_transcription = None

@@ -273,6 +273,31 @@ def clear_height(screen: Rectangle, capsule: Rectangle) -> float:
     return min(screen[3], max(under, over)) - 2 * SCREEN_MARGIN
 
 
+def room_to_grow(
+    box: Rectangle,
+    screen: Rectangle,
+    bar: Rectangle,
+    bar_before: Rectangle,
+    is_y_down: bool = False,
+) -> Rectangle:
+    """The part of the screen that a box can grow in. One over the bar stays over it when either gets higher, because only the request of the user is under the bar. The user can still move the bar away from it."""
+    left, start, width, height = screen
+    end, bar_end = start + height, bar[1] + bar[3]
+    bar_end_before = bar_before[1] + bar_before[3]
+    is_moved = bar[0] != bar_before[0] or (
+        bar[1] != bar_before[1] and bar_end != bar_end_before
+    )
+    is_beside = box[0] >= bar[0] + bar[2] or box[0] + box[2] <= bar[0]
+    if is_y_down:
+        is_over = box[1] + box[3] <= bar_before[1]
+        over = left, start, width, bar[1] - GAP - start
+    else:
+        is_over = box[1] >= bar_end_before
+        over = left, bar_end + GAP, width, end - bar_end - GAP
+    has_room = over[3] >= 2 * PADDING + LINE_HEIGHT
+    return over if is_over and has_room and not is_beside and not is_moved else screen
+
+
 def grown_box(
     placed: Rectangle,
     size: tuple[float, float],
@@ -658,6 +683,14 @@ def describe(action: dict[str, object], chinese: bool = False) -> str:
     ) + description
 
 
+def join_sentences(sentences: list[str]) -> str:
+    text = ""
+    for sentence in sentences:
+        gap = " " if text and text[-1] not in "。！？" else ""
+        text += gap + sentence.strip()
+    return text
+
+
 def feedback_label(status: str, chinese: bool) -> str:
     return {
         "no_effect": "屏幕未发生变化" if chinese else "No visible change",
@@ -904,7 +937,10 @@ class Bar:
                 pass
         else:
             pass
-        if kind == "ignored" and event.get("reason") != "stale_progress":
+        if kind == "ignored" and event.get("reason") not in (
+            "stale_progress",
+            "stop_word",
+        ):
             # The event has no words of another voice, but the bar may have shown them.
             if (
                 str(event.get("text") or unjudged).strip()
@@ -1088,6 +1124,11 @@ class Bar:
             else:
                 self.is_unread = bool(self.live)
             self.live = ""
+        elif kind == "request":
+            # Words for SGLive that are no new task, such as a stop or a question to it.
+            words = str(event["text"]).encode("utf-8", "ignore").decode().strip()
+            self.request = self.earlier_request = words or self.request
+            self.skipped_until = 0.0
         elif kind == "speech_verdict":
             accepted, dismissed = event["accepted"], event["dismissed"]
             if any(words in unjudged for words in (*accepted, *dismissed)):
@@ -1099,11 +1140,11 @@ class Bar:
                 pass
             elif accepted:
                 # The executor judges each sentence for itself.
-                request = ""
-                for sentence in accepted:
-                    gap = " " if request and request[-1] not in "。！？" else ""
-                    request += gap + sentence.strip()
-                self.request = self.earlier_request = request
+                if event.get("is_cleaning"):
+                    # The cleaned up words come with an event of their own.
+                    pass
+                else:
+                    self.request = self.earlier_request = join_sentences(accepted)
                 self.skipped_until = 0.0
                 # The task thinks about it before it goes on.
                 self.is_acting = False

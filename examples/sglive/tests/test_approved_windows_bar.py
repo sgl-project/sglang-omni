@@ -5,10 +5,11 @@ Chenyang Zhao asked for each of these behaviours. Do not change or remove a test
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
-from gateway.bar.state import BAR_HEIGHT, GAP, WIDTH, Bar
+from gateway.bar.state import BAR_HEIGHT, GAP, WIDTH, Bar, brief_at
 from test_windows_bar import FakeWindows
 
 CONNECTED = {"type": "session_state", "connected": True}
@@ -231,5 +232,120 @@ def test_what_the_user_says_to_a_confirmation_goes_to_the_input_box(
         assert set(requests) == {FIRST["text"]}
         desktop.event(outcome)
         assert requests[-1] == (expected or FIRST["text"])
+
+    desktop.windows.run(script)
+
+
+@pytest.mark.parametrize("words", ["停下", "现在到哪一步了？"])
+def test_any_words_for_sglive_go_through_the_bar_to_the_input_box(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, words: str
+) -> None:
+    """Chenyang: whatever the user says to SGLive goes there, also a stop or a question while a task goes on."""
+    requests = desktop.record_requests(monkeypatch)
+
+    def script() -> None:
+        desktop.event(CONNECTED, FIRST)
+        desktop.event({"type": "action_started", "step": 0, "action": SEND})
+        before, place = desktop.view.brief, desktop.place
+        desktop.event(
+            {"type": "speech_started"}, {"type": "speech_preview", "text": words}
+        )
+        assert desktop.view.preview == words
+        desktop.event({"type": "speech_stopped"})
+        assert set(requests) == {FIRST["text"]}
+        desktop.event({"type": "ignored", "text": words, "reason": "stop_word"})
+        # The task goes on, and it is not said that the words were for someone else.
+        assert brief_at(desktop.view, time.monotonic()) == before
+        desktop.event({"type": "request", "text": words})
+        assert requests[-1] == words and desktop.place == place
+        assert brief_at(desktop.view, time.monotonic()) == before
+        desktop.event({"type": "ignored", "text": "你几点下班？"})
+        assert requests[-1] == words
+        assert brief_at(desktop.view, time.monotonic()) == "不是给 SGLive 的指令，跳过"
+
+    desktop.windows.run(script)
+
+
+def test_the_bar_shows_the_words_while_the_user_speaks(desktop: Desktop) -> None:
+    """One line at first, then line by line up to six, and it grows upward and nowhere else."""
+
+    def script() -> None:
+        desktop.event(CONNECTED)
+        place, heights = desktop.place, []
+        desktop.event({"type": "speech_started"})
+        for count in range(1, 25):
+            words = "帮我把上个月猫咪看病的发票都找出来" * count
+            desktop.event({"type": "speech_preview", "text": words})
+            assert desktop.view.preview == words and desktop.view.brief == "正在听"
+            assert desktop.place == place
+            heights.append(desktop.capsule_height)
+        assert heights == sorted(heights)
+        steps = sorted(set(heights))
+        assert len(steps) == 6
+        assert len({after - before for before, after in zip(steps, steps[1:])}) == 1
+
+    desktop.windows.run(script)
+
+
+def test_the_bar_is_one_line_with_the_state_after_the_user_has_spoken(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests = desktop.record_requests(monkeypatch)
+    words = LONG["text"]
+
+    def script() -> None:
+        desktop.event(CONNECTED)
+        desktop.event(
+            {"type": "speech_started"}, {"type": "speech_preview", "text": words}
+        )
+        for event, status in (
+            ({"type": "speech_stopped"}, "正在转录…"),
+            ({"type": "phase", "phase": "recognizing"}, "正在转录…"),
+            ({"type": "user_text", "text": words, "partial": False}, "正在理解指令…"),
+            ({"type": "phase", "phase": "routing"}, "正在理解指令…"),
+        ):
+            desktop.event(event)
+            assert desktop.view.brief == status
+            assert desktop.capsule_height == BAR_HEIGHT and not desktop.view.preview
+            # Nobody knows yet whether the words are for SGLive.
+            assert set(requests) <= {""}
+        desktop.event(LONG)
+        assert desktop.view.brief == "正在思考" and requests[-1] == words
+
+    desktop.windows.run(script)
+
+
+@pytest.mark.parametrize("is_running", [True, False])
+def test_words_for_someone_else_are_told_on_the_bar_only(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch, is_running: bool
+) -> None:
+    requests = desktop.record_requests(monkeypatch)
+    now = 1000.0
+    monkeypatch.setattr(desktop.windows.module.time, "monotonic", lambda: now)
+
+    def script() -> None:
+        nonlocal now
+        desktop.event(CONNECTED, FIRST)
+        if not is_running:
+            desktop.event({"type": "done", "answer": "整理好了。"})
+        else:
+            pass
+        before, place, words = desktop.view.brief, desktop.place, "你几点下班？"
+        desktop.event(
+            {"type": "speech_started"},
+            {"type": "speech_preview", "text": words},
+            {"type": "speech_stopped"},
+            {"type": "user_text", "text": words, "partial": False},
+            {"type": "ignored", "text": words},
+        )
+        for _ in range(9):
+            assert desktop.view.brief == "不是给 SGLive 的指令，跳过"
+            now += 0.5
+            desktop.windows.polls.pop()()
+        # It goes by itself, also when nothing happens.
+        now += 1
+        desktop.windows.polls.pop()()
+        assert desktop.view.brief == before
+        assert set(requests) == {FIRST["text"]} and desktop.place == place
 
     desktop.windows.run(script)

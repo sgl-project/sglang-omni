@@ -242,6 +242,7 @@ class Questions:
         text = text.strip()
         # To a paused task a stop is only the answer no.
         if is_stop(text) and (VOICE_STOPS or self.resume_question):
+            self.show_request(text)
             await self.stop("voice")
             return True
         elif (
@@ -249,7 +250,7 @@ class Questions:
             and not self.resume_question
             and (is_stop(text) or question_replacement(text) == "")
         ):
-            await self.broadcast({"type": "ignored", "text": text})
+            await self.pass_over_stop(text, from_text=True)
             return False
         else:
             pass
@@ -325,6 +326,10 @@ class Questions:
                 replacement = None
             if replacement is not None:
                 owner, pending_task = self.executor, self.pending
+                if replacement:
+                    pass
+                else:
+                    self.show_request(text)
                 await self.stop("superseded" if replacement else "voice")
                 if (
                     replacement

@@ -337,6 +337,47 @@ def test_what_the_user_says_to_a_confirmation_goes_to_the_input_box(
     desktop.run(scenario)
 
 
+@pytest.mark.parametrize("is_running", [True, False])
+@pytest.mark.parametrize("words", ["停下", "现在到哪一步了？"])
+def test_any_words_for_sglive_go_through_the_bar_to_the_input_box(
+    desktop: Desktop, words: str, is_running: bool
+) -> None:
+    """Chenyang: whatever the user says to SGLive goes there, also a stop or a question while a task goes on."""
+
+    def scenario() -> None:
+        start(desktop)
+        desktop.ask(FIRST)
+        desktop.act()
+        if not is_running:
+            desktop.event({"type": "done", "answer": "整理好了。"})
+        else:
+            pass
+        desktop.settle()
+        before, place = desktop.status, desktop.bar_frame
+        desktop.speak(words)
+        assert str(desktop.preview.documentView().string()) == words
+        assert desktop.input_box.text == FIRST
+        desktop.event({"type": "speech_stopped"})
+        # The task goes on, and it is not said that the words were for someone else.
+        for event in (
+            {"type": "ignored", "text": words, "reason": "stop_word"},
+            {"type": "request", "text": words},
+        ):
+            desktop.event(event)
+            assert desktop.status == before
+        desktop.tick()
+        assert desktop.input_box.text == words
+        assert desktop.bar_frame == place
+        # Words for someone else still change nothing in it.
+        desktop.speak("你几点下班？")
+        desktop.finish_speaking("你几点下班？")
+        desktop.event({"type": "ignored", "text": "你几点下班？"})
+        assert desktop.status == NOT_FOR_SGLIVE
+        assert desktop.input_box.text == words
+
+    desktop.run(scenario)
+
+
 def test_a_reply_is_never_in_the_input_box(desktop: Desktop) -> None:
     def scenario() -> None:
         start(desktop)
