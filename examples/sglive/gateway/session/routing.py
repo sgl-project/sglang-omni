@@ -30,7 +30,6 @@ from gateway.executor.requests import (
     request_options_kwargs,
     start_turn,
 )
-from gateway.executor.speculation import Speculation
 from gateway.executor.task_speech import TaskSpeech
 from gateway.executor.tick_executor import TickExecutor
 from gateway.model_profiles import model_profile
@@ -59,6 +58,7 @@ from gateway.session.failures import (
     paused_sentence,
     paused_task_instruction,
 )
+from gateway.session.first_step import FirstStep
 from gateway.session.first_words import FirstWords, record_transcript
 from gateway.session.front import CONVERSATION_GENERATION, REQUEST_ID, valid_request_id
 from gateway.session.listen_ahead import ListenAhead, norm
@@ -1875,7 +1875,7 @@ class Routing:
                 is_same_window and is_dictating(recent)
             )
             executor = run = None
-            speculation = None
+            first_step = None
             # Note (Jiaxin Deng): a request spoken mid-task would be planned on the old task's screen; m_correction_en
             # failed 3/7 that way.
             if (
@@ -1888,45 +1888,31 @@ class Routing:
             ):
                 # Note (Jiaxin Deng): the speculative run may act only after begin_task, and its events wait for
                 # adoption too, so a discarded run leaves no trace in the memory or the client.
-                adopted = asyncio.Event()
-
-                async def emit(event: dict) -> None:
-                    # The screenshot of a run that is discarded later has been sent all the same.
-                    if event["type"] != "screen_upload":
-                        await adopted.wait()
-                    await self.on_executor_event(event)
-
-                executor = self.make_executor(True, emit)
-                executor.chinese = bool(CJK_CHARACTER.search(text))
-                # Read first: if the front window cannot be read, no run has been started that nothing would end.
-                planned_on = self.tabs.page.foreground() if DESKTOP else None
-                if self.listen_ahead:
-                    executor.drafted = asyncio.get_running_loop().create_future()
-                speculation = executor.speculation = Speculation(self.speculation)
                 # The session is read now: once the request is adopted, it has the request too.
                 memory = deepcopy(self.memory)
                 planned = self.look_task(
                     text, alone=may_stand_alone, from_text=task_from_text
                 )
 
-                async def speculate(heard: str = text) -> object:
+                async def polished(heard: str = text) -> str:
                     if polishing:
                         words = await polishing
-                        return await executor.run(
-                            self.look_task(
-                                words,
-                                alone=may_stand_alone,
-                                memory=memory,
-                                heard=heard,
-                                from_text=task_from_text,
-                            )
+                        return self.look_task(
+                            words,
+                            alone=may_stand_alone,
+                            memory=memory,
+                            heard=heard,
+                            from_text=task_from_text,
                         )
                     else:
-                        return await executor.run(planned)
+                        return planned
 
-                run = asyncio.create_task(speculate())
-                self.speculation["started"] += 1
-                run.add_done_callback(speculation.task_done)
+                first_step = FirstStep(self, text, planned, polished)
+                executor, run = first_step.executor, first_step.run
+                if self.listen_ahead:
+                    executor.drafted = asyncio.get_running_loop().create_future()
+                else:
+                    pass
             # Note (Jiaxin Deng): the router gets the words as heard, so a stop never waits for this.
             is_command = not (from_text or from_offer or answer_only)
             known = instant(text)
@@ -2263,8 +2249,7 @@ class Routing:
                         and self.pending_question is None
                     ):
                         if run:
-                            executor.stopped.set()
-                            run.cancel()
+                            first_step.end()
                         else:
                             pass
                         answer = await self.answer_when_spoken_to(text, recent)
@@ -2334,11 +2319,10 @@ class Routing:
                 # A step planned on a window that is no longer in front would be cancelled; plan again instead. So is a
                 # step that was planned without the earlier requests and needs them.
                 if run and (
-                    (DESKTOP and self.tabs.page.foreground() != planned_on)
+                    (DESKTOP and first_step.place_now() != first_step.place)
                     or (look and may_stand_alone and not alone)
                 ):
-                    executor.stopped.set()
-                    run.cancel()
+                    first_step.end()
                     await asyncio.gather(run, return_exceptions=True)
                     executor = run = None
                 # Note (Runtong Zhong): only the router can ignore a correction in tick mode. The policy never calls accept_request.
@@ -2554,8 +2538,7 @@ class Routing:
                         else:
                             pass
                         if run:
-                            speculation.decide("adopted")
-                            adopted.set()
+                            first_step.adopt()
                             if executor.drafted:
                                 executor.drafted.set_result(
                                     draft.action if draft and draft.used else None
@@ -2623,12 +2606,8 @@ class Routing:
                 if polishing:
                     polishing.cancel()
                     await asyncio.gather(polishing, return_exceptions=True)
-                if speculation is not None:
-                    speculation.decide("discarded")
                 if run:
-                    if not run.done():
-                        executor.stopped.set()
-                        run.cancel()
+                    first_step.end()
                     await asyncio.gather(run, return_exceptions=True)
 
     def may_stand_alone(self) -> bool:

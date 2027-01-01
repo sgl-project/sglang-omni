@@ -69,3 +69,27 @@ func TestParseSummaryCutShort(t *testing.T) {
 		}
 	}
 }
+
+// A model may write the to-dos or the takeaways as one text or as objects.
+// The summary was shown as raw JSON then, without its to-dos.
+func TestParseSummaryItemsOfOtherShapes(t *testing.T) {
+	const head = `{"transcript_summary":{"title":"Short talk","summary":"They said hello.","takeaways":`
+	for name, c := range map[string]struct {
+		raw              string
+		takeaways, todos []string
+	}{
+		"to-dos as objects": {head + `["Ship it"]},"todo_list":[{"task":"Send the contract","owner":"Sam","day":3,"done":false,"note":null},"Call back"]}`,
+			[]string{"Ship it"}, []string{"Send the contract · Sam · 3", "Call back"}},
+		"to-dos in one text":  {head + `[]},"todo_list":"- Send the contract\n- Call back"}`, nil, []string{"Send the contract", "Call back"}},
+		"an empty text":       {head + `"Ship it"},"todo_list":""}`, []string{"Ship it"}, nil},
+		"one object":          {head + `null},"todo_list":{"task":"Call back"}}`, nil, []string{"Call back"}},
+		"cut in an object":    {head + `["Ship it"]},"todo_list":[{"task":"Send the contract","owner":"Sa`, []string{"Ship it"}, []string{"Send the contract · Sa"}},
+		"objects as the gist": {head + `[{"point":"Ship it","reason":"It is ready"}]},"todo_list":[]}`, []string{"Ship it · It is ready"}, nil},
+	} {
+		s, err := ParseSummary(c.raw)
+		if err != nil || s.Title != "Short talk" || s.Body != "They said hello." ||
+			!slices.Equal(s.Takeaways, c.takeaways) || !slices.Equal(s.Todos, c.todos) {
+			t.Errorf("%s: %+v, %v", name, s, err)
+		}
+	}
+}
