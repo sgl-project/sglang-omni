@@ -230,6 +230,12 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
     async def fake_click(px: float, py: float, double: bool, before_press: object, flags: int = 0) -> None:
         recorded.append(("click", (round(px), round(py), double)))
 
+    async def fake_hover(px: float, py: float) -> None:
+        recorded.append(("hover", (round(px), round(py))))
+
+    def fake_scroll(dy: int) -> None:
+        recorded.append(("scroll", dy))
+
     async def fake_type(text: str, check: object = None) -> None:
         recorded.append(("type", text))
 
@@ -239,6 +245,8 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
     from gateway.desktop import macos_input
 
     monkeypatch.setattr(macos_input, "click", fake_click)
+    monkeypatch.setattr(macos_input, "hover", fake_hover)
+    monkeypatch.setattr(macos_input, "scroll", fake_scroll)
     monkeypatch.setattr(macos_input, "type_characters", fake_type)
     monkeypatch.setattr(macos_input, "keypress", fake_keypress)
 
@@ -277,11 +285,22 @@ def test_pure_vision_mode_uses_direct_pointer_without_ax(monkeypatch: pytest.Mon
         res_c2, _ = await ex._execute_tool("click", {"coordinate": [250, 500]}, 2)
         assert res_c2["ok"] is True
         assert res_c2["clicked_at"] == [250, 400]
-        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 3)
+        res_m, _ = await ex._execute_tool("move", {"coordinate": [600, 500]}, 3)
+        assert res_m["ok"] is True
+        res_c3, _ = await ex._execute_tool("click", {}, 4)
+        assert res_c3["ok"] is True
+        assert res_c3["clicked_at"] == [600, 400]
+        res_s, _ = await ex._execute_tool("scroll", {"dy": 500, "coordinate": [500, 500]}, 5)
+        assert res_s["ok"] is True
+        res_t, _ = await ex._execute_tool("type_text", {"text": "line1\nline2"}, 6)
         assert res_t["ok"] is True
         assert recorded == [
             ("click", (500, 200, False)),
             ("click", (250, 400, False)),
+            ("hover", (600, 400)),
+            ("click", (600, 400, False)),
+            ("hover", (500, 400)),
+            ("scroll", 500),
             ("type", "line1"),
             ("key", "Enter"),
             ("type", "line2"),

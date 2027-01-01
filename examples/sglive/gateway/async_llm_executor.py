@@ -49,19 +49,23 @@ PURE_VISION_INSTRUCTIONS = (
     "You are a fast, precise macOS desktop agent using PURE VISION and direct "
     "mouse/keyboard control (no accessibility tree). Every user message and "
     "every action result includes a fresh screenshot of the display. "
-    "All coordinates (x, y) are integers in [0, 1000], where (0, 0) is the "
-    "top-left corner of the screenshot and (1000, 1000) is the bottom-right corner. "
-    "Use open_app(app_name='Google Chrome') to launch/focus an app; "
-    "click(coordinate=[500, 500], double=false) to move the mouse and click what you see "
-    "(coordinate is [x, y] integers in [0, 1000]); "
-    "move(coordinate=[x, y]) to hover; drag(x=..., y=..., to_x=..., to_y=...) to drag; "
-    "scroll(dy=300, x=..., y=...) to scroll (positive dy scrolls down); "
-    "type_text(text='...') to type into the focused spot (newlines press Enter); "
-    "press_key(key='n', modifiers=['cmd']) for shortcuts "
-    "(pass `key` as a string like 'a', 'n', 'Enter', 'Escape' and `modifiers` as a list like ['cmd']); "
-    "wait(seconds=0.5) if an app is still loading. "
-    "Look closely at the screenshot, act decisively in minimal steps, and call "
-    "finish_task(answer='...') immediately when the task is done."
+    "All coordinates are integers [x, y] in [0, 1000] ((0, 0) = top-left, "
+    "(1000, 1000) = bottom-right). "
+    "After any move or click, the next screenshot marks the EXACT pointer position "
+    "with a bright RED crosshair ring. "
+    "For small or uncertain targets (icons, search bars, buttons, comment boxes), "
+    "first call move(coordinate=[x, y]) so you can verify the red crosshair covers "
+    "the exact target in the next screenshot; once aligned, call click() (with no "
+    "arguments) to click right there, or adjust coordinate and move again! "
+    "Tools: open_app(app_name='Google Chrome'); move(coordinate=[x, y]); "
+    "click(coordinate=[x, y], double=false) (omit coordinate to click current pointer); "
+    "drag(x=..., y=..., to_x=..., to_y=...); "
+    "scroll(dy=500, coordinate=[500, 500]) (positive dy scrolls DOWN, negative UP); "
+    "type_text(text='...') (newlines press Enter); "
+    "press_key(key='n', modifiers=['cmd']) (key is string, modifiers is list); "
+    "wait(seconds=0.5); finish_task(answer='...'). "
+    "Act decisively in minimal steps, check the red crosshair when unsure, and "
+    "call finish_task immediately once the goal is complete."
 )
 
 PURE_VISION_TOOLS: list[dict[str, Any]] = [
@@ -132,11 +136,17 @@ PURE_VISION_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "scroll",
-        "description": "Scroll vertically by dy pixels (positive down, negative up) at optional (x, y) in [0, 1000].",
+        "description": "Scroll vertically by dy pixels (positive down, negative up). Optional coordinate=[x, y] in [0, 1000].",
         "parameters": {
             "type": "object",
             "properties": {
                 "dy": {"type": "integer"},
+                "coordinate": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "minItems": 2,
+                    "maxItems": 2,
+                },
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
             },
@@ -354,6 +364,7 @@ class AsyncLLMExecutor:
     _last_target: Any = field(default=None, init=False)
     _last_controls: list[dict[str, Any]] = field(default_factory=list, init=False)
     _last_obs_id: str = field(default="", init=False)
+    _last_norm_xy: tuple[float, float] | None = field(default=None, init=False)
 
     def _ws_endpoint(self) -> str:
         return self.ws_url or settings.async_llm_ws or self.base_url
@@ -439,7 +450,7 @@ class AsyncLLMExecutor:
             raw = await shot_fn(type="jpeg", quality=60, timeout=5.0)
             if not raw:
                 return None
-            from PIL import Image
+            from PIL import Image, ImageDraw
 
             img = Image.open(io.BytesIO(raw)).convert("RGB")
             max_edge = 960
@@ -450,8 +461,18 @@ class AsyncLLMExecutor:
                     (max(32, int(w * scale)), max(32, int(h * scale))),
                     Image.Resampling.LANCZOS,
                 )
+            if settings.async_llm_pure_vision and self._last_norm_xy is not None:
+                dw, dh = img.size
+                cx = max(0, min(dw - 1, round(self._last_norm_xy[0] * dw / 1000.0)))
+                cy = max(0, min(dh - 1, round(self._last_norm_xy[1] * dh / 1000.0)))
+                draw = ImageDraw.Draw(img)
+                r = 12
+                draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 0, 0), width=3)
+                draw.line((cx - r - 6, cy, cx + r + 6, cy), fill=(255, 0, 0), width=2)
+                draw.line((cx, cy - r - 6, cx, cy + r + 6), fill=(255, 0, 0), width=2)
+                draw.ellipse((cx - 3, cy - 3, cx + 3, cy + 3), fill=(255, 255, 0))
             buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=70)
+            img.save(buf, format="JPEG", quality=72)
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
             return f"data:image/jpeg;base64,{b64}"
         except Exception as exc:
@@ -548,11 +569,24 @@ class AsyncLLMExecutor:
                 self._check_pure_input_guard(target)
 
             if name in ("click", "click_point"):
-                nx, ny = self._parse_norm_xy(args)
+                if (
+                    "coordinate" in args
+                    or ("x" in args and "y" in args)
+                    or self._last_norm_xy is None
+                ):
+                    nx, ny = self._parse_norm_xy(args)
+                else:
+                    nx, ny = self._last_norm_xy
+                self._last_norm_xy = (nx, ny)
                 px, py = self._display_point_from_norm(target, nx, ny)
                 if self.show_pen is not None:
                     self.show_pen((px, py))
                 double = bool(args.get("double", False))
+                print(
+                    f"[PureVision] step={step_idx} {'double_click' if double else 'click'} "
+                    f"norm=[{round(nx)},{round(ny)}] -> px=({round(px)},{round(py)})",
+                    flush=True,
+                )
                 await macos_input.click(px, py, double, before_press, 0)
                 await asyncio.sleep(0.22)
                 await self.emit(
@@ -572,12 +606,22 @@ class AsyncLLMExecutor:
                         "prompt_tokens": 0,
                     }
                 )
-                return {"ok": True, "clicked_at": [round(px), round(py)]}, None
+                return {
+                    "ok": True,
+                    "clicked_norm": [round(nx), round(ny)],
+                    "clicked_at": [round(px), round(py)],
+                }, None
             if name == "move":
                 nx, ny = self._parse_norm_xy(args)
+                self._last_norm_xy = (nx, ny)
                 px, py = self._display_point_from_norm(target, nx, ny)
                 if self.show_pen is not None:
                     self.show_pen((px, py))
+                print(
+                    f"[PureVision] step={step_idx} move "
+                    f"norm=[{round(nx)},{round(ny)}] -> px=({round(px)},{round(py)})",
+                    flush=True,
+                )
                 self._check_pure_input_guard(target)
                 await macos_input.hover(px, py)
                 await asyncio.sleep(0.12)
@@ -585,13 +629,24 @@ class AsyncLLMExecutor:
                     {
                         "type": "action",
                         "step": step_idx,
-                        "action": {"action": "move", "px": round(px), "py": round(py)},
+                        "action": {
+                            "action": "move",
+                            "x": int(round(nx)),
+                            "y": int(round(ny)),
+                            "px": round(px),
+                            "py": round(py),
+                        },
                         "status": "ok",
                         "model_ms": (time.perf_counter() - t0) * 1000,
                         "prompt_tokens": 0,
                     }
                 )
-                return {"ok": True, "moved_to": [round(px), round(py)]}, None
+                return {
+                    "ok": True,
+                    "pointer_norm": [round(nx), round(ny)],
+                    "moved_to": [round(px), round(py)],
+                    "hint": "Check the red crosshair in the screenshot; call click() if aligned.",
+                }, None
             if name == "drag":
                 sx, sy = self._display_point_from_norm(target, args["x"], args["y"])
                 ex, ey = self._display_point_from_norm(target, args["to_x"], args["to_y"])
@@ -609,8 +664,12 @@ class AsyncLLMExecutor:
                 )
                 return {"ok": True}, None
             if name == "scroll":
-                if "x" in args and "y" in args:
-                    px, py = self._display_point_from_norm(target, args["x"], args["y"])
+                if "coordinate" in args or ("x" in args and "y" in args):
+                    nx, ny = self._parse_norm_xy(args)
+                    self._last_norm_xy = (nx, ny)
+                    px, py = self._display_point_from_norm(target, nx, ny)
+                    if self.show_pen is not None:
+                        self.show_pen((px, py))
                     self._check_pure_input_guard(target)
                     await macos_input.hover(px, py)
                 self._check_pure_input_guard(target)
