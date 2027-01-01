@@ -992,6 +992,30 @@ def test_a_cpu_placed_thinker_keeps_the_host_attention_backend(monkeypatch) -> N
     assert "attention_backend" not in overrides
 
 
+def test_a_speculative_thinker_keeps_the_sglang_attention_default(monkeypatch) -> None:
+    monkeypatch.setattr(
+        current_platform,
+        "get_thinker_attention_backend",
+        lambda tp_size: "intel_xpu",
+    )
+    monkeypatch.setattr(
+        qwen_stages.AutoConfig,
+        "from_pretrained",
+        lambda *args, **kwargs: SimpleNamespace(max_position_embeddings=8192),
+    )
+    overrides = thinker_overrides(
+        monkeypatch,
+        allows=True,
+        expected_context_length=8192,
+        server_args_overrides={
+            "speculative_algorithm": "DFLASH",
+            "speculative_draft_model_path": "draft",
+        },
+    )
+
+    assert "attention_backend" not in overrides
+
+
 def test_thinker_attention_backend_yields_to_an_explicit_override(
     monkeypatch,
 ) -> None:

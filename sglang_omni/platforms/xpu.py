@@ -22,6 +22,7 @@ XPU_DEFAULT_STREAM_PRIORITY = 0
 XPU_GRAPH_CAPTURED_FFT_MAX_POINTS = 16
 
 PROBE_ROWS = 64
+INTEL_XPU_ATTENTION_MAX_STABLE_TP_SIZE = 4
 
 
 def replayed_collectives_match(
@@ -66,7 +67,7 @@ class XPUOmniPlatform(XpuDeviceMixin, OmniPlatform):
         return "torch_native"
 
     def get_thinker_attention_backend(self, tp_size: int) -> str | None:
-        if tp_size <= 4:
+        if tp_size <= INTEL_XPU_ATTENTION_MAX_STABLE_TP_SIZE:
             return "intel_xpu"
         else:
             return None

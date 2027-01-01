@@ -248,8 +248,6 @@ def test_graph_capture_finalizes_post_capture_kv_pool():
 def test_tensor_parallel_decode_capture_follows_the_collective_probe(
     monkeypatch, is_recorded
 ):
-    from sglang_omni.platforms import current_platform
-
     tp_group = object()
     probed_groups = []
     captured_decode = []
@@ -320,8 +318,6 @@ def test_a_cpu_placed_tensor_parallel_runner_skips_the_collective_probe(monkeypa
 
 def test_a_disabled_decode_graph_skips_the_collective_probe(monkeypatch):
     """The probe captures a graph of its own, so an eager deployment must not reach it."""
-    from sglang_omni.platforms import current_platform
-
     captured_decode = []
     monkeypatch.setattr(
         sglang_model_runner,
@@ -367,8 +363,6 @@ def test_a_failed_probe_takes_the_decode_graph_off_the_resolved_config(monkeypat
         check_cuda_graph_backend,
     )
 
-    from sglang_omni.platforms import current_platform
-
     captured_decode = []
     monkeypatch.setattr(
         sglang_model_runner,
@@ -406,8 +400,6 @@ def test_a_passing_probe_leaves_the_resolved_config_alone(monkeypatch):
         check_cuda_graph_backend,
     )
 
-    from sglang_omni.platforms import current_platform
-
     monkeypatch.setattr(
         sglang_model_runner,
         "get_parallel",
@@ -433,8 +425,6 @@ def test_a_passing_probe_leaves_the_resolved_config_alone(monkeypatch):
 
 
 def test_single_rank_decode_capture_skips_the_collective_probe():
-    from sglang_omni.platforms import current_platform
-
     captured_decode = []
 
     def fail_if_probed(group):

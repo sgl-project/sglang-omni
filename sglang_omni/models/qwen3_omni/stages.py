@@ -1271,9 +1271,10 @@ def create_sglang_thinker_executor_from_config(
     else:
         prefill_graph_backend = CudaGraphBackend.DISABLED
     server_args_overrides = disable_torch_compile_on_npu(server_args_overrides)
+    is_speculative = bool((server_args_overrides or {}).get("speculative_algorithm"))
     thinker_attention_backend = (
         current_platform.get_thinker_attention_backend(tp_size)
-        if concrete_device.type == current_platform.device_type
+        if concrete_device.type == current_platform.device_type and not is_speculative
         else None
     )
     platform_defaults: GenerationStageDefaults = (
