@@ -1,14 +1,21 @@
-"""Inside Voxt only its shortcut, the button of the bar and quitting stop a task. No word and no Esc does."""
+"""Inside Voxt its shortcut, the button of the bar, quitting and a stop that the user says alone stop a task. Esc does not.
+
+Chenyang Zhao decided this. Do not change or remove a test here without their permission.
+"""
 
 import asyncio
 import contextlib
+import subprocess
+import sys
 import time
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from gateway.executor.task_speech import NO_STOP_RULE, TaskSpeech
 from gateway.session import first_words, routing
 from gateway.session.gateway import Gateway
+from gateway.session.phrases import is_only_stop
 from patching import patch_all
 
 
@@ -31,6 +38,7 @@ async def working_gateway(verdict: str, monkeypatch: pytest.MonkeyPatch):
     gateway.executor.may_act.is_set.return_value = True
     gateway.executor.may_act.speech = None
     gateway.task = asyncio.create_task(asyncio.Event().wait())
+    gateway.task_words = ["整理邮件"]
     judge = AsyncMock(return_value=verdict)
     monkeypatch.setattr(routing, "judge_for_task", judge)
     monkeypatch.setattr(first_words, "judge_for_task", judge)
@@ -54,15 +62,165 @@ def events(gateway: Gateway) -> list[str]:
     return [call.args[0]["type"] for call in gateway.broadcast.await_args_list]
 
 
-@pytest.mark.parametrize("from_text", [False, True])
+ALONE = [
+    *(
+        "停。",
+        "停停停！",
+        "停下",
+        "停下来。",
+        "停一下",
+        "快停下！",
+        "Stop.",
+        "Stop it now!",
+    ),
+    *(
+        "算了",
+        "算了吧。",
+        "不用了。",
+        "算了，不用了",
+        "算了不用了。",
+        "停，算了。",
+        "停。停下来。",
+    ),
+    *(
+        "好了，停下。",
+        "SGLive，停下。",
+        "小助手，算了",
+        "停下來",
+        "等等，停下",
+        "停，别发了",
+    ),
+]
+NOT_A_STOP = [
+    *(
+        "让音乐停下来",
+        "不要停下来",
+        "不要停下来，继续",
+        "停。改搜 vLLM。",
+        "算了，改发给小林",
+    ),
+    *(
+        "午饭在冰箱里。停下。",
+        "妈，不用弄了，我自己来",
+        "不用了，谢谢",
+        "停车费填 20",
+        "Don't stop now.",
+    ),
+    *("Stop the music.", "算了一下，一共 20", "", "好了。", "SGLive"),
+]
+# Each can begin a correction, forbid one step or be another word, so said alone they stay without effect.
+IGNORED = ["听。", "等等", "等一下", "别发了", "别点了。"]
+
+
+@pytest.mark.parametrize("text", ALONE)
+def test_a_stop_that_the_user_says_alone_ends_the_task(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
+) -> None:
+    """Chenyang: "停下" said alone must stop SGLive. No model is asked, as it can take the words for side talk."""
+
+    async def run() -> None:
+        async with working_gateway("ignore", monkeypatch) as gateway:
+            await hear(gateway, text, from_text=False)
+            gateway.stop.assert_awaited_once()
+            assert gateway.stop.await_args.args[0] == "voice"
+            assert events(gateway) == ["user_text"]
+            routing.judge_for_task.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_voxt_gets_this_without_any_setting() -> None:
+    """The options are read on import, so this starts another process with those that Voxt passes."""
+    code = """
+import asyncio, sys
+import pytest
+from gateway import config
+sys.path.insert(0, "tests")
+config.settings = config.from_command_line(["--supervised", "--desktop", "--executor-notes"])
+from test_gateway_voice_stops import hear, working_gateway
+
+async def is_stopped(words, patches):
+    async with working_gateway("ignore", patches) as gateway:
+        await hear(gateway, words, from_text=False)
+        return gateway.stop.called
+
+with pytest.MonkeyPatch.context() as patches:
+    for words in ("停下", "算了，不用了", "让音乐停下来"):
+        print(asyncio.run(is_stopped(words, patches)))
+"""
+    run = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", code],
+        cwd=Path(__file__).parents[1],
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    assert run.stdout.split() == [b"True", b"True", b"False"]
+
+
+@pytest.mark.parametrize("text", NOT_A_STOP + IGNORED)
+def test_other_words_are_no_stop(text: str) -> None:
+    assert not is_only_stop(text)
+
+
+@pytest.mark.parametrize("text", NOT_A_STOP[:10])
+def test_stop_words_in_a_longer_sentence_do_not_end_the_task(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
+) -> None:
+    async def run() -> None:
+        async with working_gateway("stop", monkeypatch) as gateway:
+            await hear(gateway, text, from_text=False)
+            gateway.stop.assert_not_called()
+            assert not gateway.task.done()
+
+    asyncio.run(run())
+
+
+def test_a_stop_waits_for_the_end_of_what_the_user_says(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None
+) -> None:
+    """Words that go on after "停下" are no stop."""
+
+    async def run() -> None:
+        async with working_gateway("stop", monkeypatch) as gateway:
+            final = asyncio.Event()
+            gateway.pending = asyncio.create_task(
+                gateway.route_utterance("停下", time.perf_counter(), final)
+            )
+            await asyncio.sleep(0.01)
+            gateway.stop.assert_not_called()
+            final.set()
+            await asyncio.wait_for(gateway.pending, 5)
+            gateway.stop.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("text", ["停下", "算了，不用了"])
+def test_a_short_stop_over_a_reply_ends_the_task(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
+) -> None:
+    async def run() -> None:
+        async with working_gateway("ignore", monkeypatch) as gateway:
+            gateway.transcribe = AsyncMock(return_value=text)
+            await gateway.hear_held_audio([b"sound"], 0.0)
+            assert gateway.stop.await_args.args[0] == "voice"
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
-    "text", ["停。", "停停停！", "停下来", "听。", "Stop.", "等等"]
+    ("text", "from_text"),
+    [
+        *((text, False) for text in IGNORED if "发" not in text),
+        *(
+            (text, True)
+            for text in ("停。", "停停停！", "停下来", "听。", "Stop.", "等等")
+        ),
+    ],
 )
-def test_a_stop_word_does_not_stop_a_task(
+def test_typed_and_unclear_stop_words_do_not_stop_a_task(
     monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str, from_text: bool
 ) -> None:
-    """Recognition takes other words for "停", and the task ended."""
-
     async def run() -> None:
         async with working_gateway("stop", monkeypatch) as gateway:
             await hear(gateway, text, from_text=from_text)
@@ -131,8 +289,31 @@ def test_a_stop_word_says_no_to_a_confirmation(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("way", ["spoken", "typed", "answer box"])
-@pytest.mark.parametrize("text", ["停。", "算了", "算了吧", "Never mind."])
+@pytest.mark.parametrize("text", ["停。", "停下来", "Stop."])
+def test_a_stop_said_to_a_question_ends_the_task(
+    monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str
+) -> None:
+    async def run() -> None:
+        async with working_gateway("ignore", monkeypatch) as gateway:
+            gateway.pending_question = asyncio.get_running_loop().create_future()
+            gateway.owns_question = Mock(return_value=True)
+            await hear(gateway, text, from_text=False)
+            assert gateway.stop.await_args.args[0] == "voice"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("text", "way"),
+    [
+        *((text, "spoken") for text in ("算了", "算了吧", "Never mind.")),
+        *(
+            (text, way)
+            for text in ("停。", "算了", "算了吧", "Never mind.")
+            for way in ("typed", "answer box")
+        ),
+    ],
+)
 def test_a_stop_word_leaves_a_question_open(
     monkeypatch: pytest.MonkeyPatch, in_voxt: None, text: str, way: str
 ) -> None:

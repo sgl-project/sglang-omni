@@ -703,6 +703,30 @@ def test_words_against_a_send_said_right_before_it(
 
 
 @pytest.mark.parametrize(
+    ("words", "first_half", "is_stop_alone"),
+    [
+        ("停下", "", True),
+        ("算了，不用了", "算了", True),
+        ("让音乐停下来", "让音乐", False),
+    ],
+)
+def test_in_voxt_a_stop_said_alone_ends_the_task_before_a_send(
+    monkeypatch: pytest.MonkeyPatch, words: str, first_half: str, is_stop_alone: bool
+) -> None:
+    """Also if the router takes it for side talk."""
+    for package in ("session", "executor"):
+        patch_all(monkeypatch, package, "VOICE_STOPS", False)
+    judge = AsyncMock(return_value="ignore")
+    pressed, kinds = asyncio.run(
+        say_before_send(
+            monkeypatch, recognizer(words, 1.0, first_half), 1.0, 0.26, judge
+        )
+    )
+    assert pressed == ([] if is_stop_alone else ["send"])
+    assert ("stopped" in kinds) == is_stop_alone
+
+
+@pytest.mark.parametrize(
     ("words", "first_half"), [("停", ""), ("先别发", "先"), (SIDE_TALK, "what")]
 )
 @pytest.mark.parametrize("cut_off", [1, 2, 99])
