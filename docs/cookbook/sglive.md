@@ -59,7 +59,7 @@ With the gateway dependencies installed, pass `--desktop` to operate real applic
 On macOS 14 or later, grant Accessibility, Screen & System Audio Recording and Input Monitoring to the terminal or app launching the gateway. Restart it and run the following from `examples/sglive`.
 
 ```bash
-pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-ScreenCaptureKit
+pip install pyobjc-framework-Cocoa pyobjc-framework-Quartz pyobjc-framework-ApplicationServices pyobjc-framework-libdispatch pyobjc-framework-ScreenCaptureKit
 python -m gateway --desktop
 ```
 

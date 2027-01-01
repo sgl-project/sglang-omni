@@ -36,6 +36,12 @@ const SAMPLING_FIELDS = [
 // Note (ruoyu): the cascade maps max_new_tokens_per_unit to the chat completion's max_tokens, so on a turn-based backend it bounds the whole reply, not one unit.
 const TURN_BASED_LABELS = { max_new_tokens_per_unit: "Reply token limit" };
 const INTEGER_FIELDS = new Set(["top_k", "force_listen_count", "max_new_tokens_per_unit", "max_new_tokens", "repetition_window_size", "talker_top_k", "talker_max_new_tokens", "audio_top_k", "seed"]);
+const BOOLEAN_SAMPLING_FIELDS = { strict_unit: "Strict unit", log_prob: "Decision probability", speak_first: "Speak first" };
+const ENUM_SAMPLING_FIELDS = {
+  duplex_protocol: { label: "Duplex protocol", options: ["chat", "fc"] },
+  listen_speak_decision_mode: { label: "Listen/speak decision", options: ["legacy", "binary"] },
+  tts_pad_protocol: { label: "TTS pad protocol", options: ["legacy", "revised"] },
+};
 const TURN_TYPE_LABELS = { server_vad: "Silence ends the turn (server VAD)", semantic_vad: "End-of-turn model (semantic VAD)" };
 const EAGERNESS_LEVELS = ["low", "medium", "high"];
 // Note (ruoyu): the VAD node's own default in sglang_omni/models/vad/node.py. A profile that runs its vad stage with a shorter
@@ -185,6 +191,8 @@ export class Settings {
   get samplingFields() {
     const turnBased = Boolean(this.capabilities && this.capabilities.interaction === "turn_based");
     return this.samplingKeys.filter((key) => key !== "greedy").map((key) => {
+      if (key in ENUM_SAMPLING_FIELDS) return { key, ...ENUM_SAMPLING_FIELDS[key], type: "enum" };
+      if (key in BOOLEAN_SAMPLING_FIELDS) return { key, label: BOOLEAN_SAMPLING_FIELDS[key], type: "boolean" };
       const field = SAMPLING_FIELDS.find((known) => known.key === key) || { key, label: key, step: "any" };
       return turnBased && key in TURN_BASED_LABELS ? { ...field, label: TURN_BASED_LABELS[key] } : field;
     });
@@ -236,11 +244,15 @@ export class Settings {
     const extension = {};
     const sampling = {};
     if (this.samplingKeys.includes("greedy") && this.state.sampling.greedy) sampling.greedy = true;
-    for (const { key } of this.samplingFields) {
+    for (const { key, type, options } of this.samplingFields) {
       const raw = this.state.sampling[key];
       if (raw === undefined || raw === "") continue;
-      const value = INTEGER_FIELDS.has(key) ? parseInt(raw, 10) : parseFloat(raw);
-      if (Number.isFinite(value)) sampling[key] = value;
+      if (type === "boolean") sampling[key] = Boolean(raw);
+      else if (options) sampling[key] = String(raw);
+      else {
+        const value = INTEGER_FIELDS.has(key) ? parseInt(raw, 10) : parseFloat(raw);
+        if (Number.isFinite(value)) sampling[key] = value;
+      }
     }
     if (Object.keys(sampling).length) extension.sampling = sampling;
     if (this.voiceNames.includes(this.state.voiceName)) extension.voice = this.state.voiceName;
@@ -339,9 +351,19 @@ export class Settings {
     ui.samplingFields.replaceChildren(...this.samplingFields.map((field) => {
       const label = document.createElement("label");
       label.className = "field inline";
-      const input = Object.assign(document.createElement("input"), { type: "number", name: field.key, step: field.step, placeholder: DEFAULT_PLACEHOLDER, value: this.state.sampling[field.key] ?? "" });
-      if (field.min !== undefined) input.min = field.min;
-      if (field.max !== undefined) input.max = field.max;
+      let input;
+      if (field.type === "boolean") {
+        input = Object.assign(document.createElement("input"), { type: "checkbox", name: field.key, checked: Boolean(this.state.sampling[field.key]) });
+      } else if (field.type === "enum") {
+        input = document.createElement("select");
+        input.name = field.key;
+        input.append(new Option(DEFAULT_PLACEHOLDER, ""), ...field.options.map((value) => new Option(value, value)));
+        input.value = this.state.sampling[field.key] ?? "";
+      } else {
+        input = Object.assign(document.createElement("input"), { type: "number", name: field.key, step: field.step, placeholder: DEFAULT_PLACEHOLDER, value: this.state.sampling[field.key] ?? "" });
+        if (field.min !== undefined) input.min = field.min;
+        if (field.max !== undefined) input.max = field.max;
+      }
       label.append(Object.assign(document.createElement("span"), { textContent: field.label }), input);
       return label;
     }));
@@ -421,11 +443,14 @@ export class Settings {
     ui.setSlices.addEventListener("change", () => { this.state.sliceNums = ui.setSlices.value; this.save(); this.render(); });
     ui.setStack.addEventListener("change", () => { this.state.stackFrames = ui.setStack.value; this.save(); this.render(); });
     ui.setGreedy.addEventListener("change", () => { this.state.sampling.greedy = ui.setGreedy.checked; this.save(); });
-    ui.samplingFields.addEventListener("input", (event) => {
+    const updateSampling = (event) => {
       if (!event.target.name) return;
-      this.state.sampling[event.target.name] = event.target.value;
+      const field = this.samplingFields.find((known) => known.key === event.target.name);
+      this.state.sampling[event.target.name] = field && field.type === "boolean" ? Boolean(event.target.checked) : event.target.value;
       this.save();
-    });
+    };
+    ui.samplingFields.addEventListener("input", updateSampling);
+    ui.samplingFields.addEventListener("change", updateSampling);
     ui.settingsReset.addEventListener("click", async () => {
       this.state = this.defaults();
       if (this.presets.length) await this.applyPreset(this.presets[0].key);

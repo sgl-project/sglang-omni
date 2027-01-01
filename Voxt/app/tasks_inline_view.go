@@ -8,10 +8,7 @@ import (
 )
 
 func taskInlineView(c *ui.Context, parts []taskInlinePart, color ui.Color, actions tasksActions) {
-	ink := ui.Hex("#1460BD")
-	if c.Theme().Dark {
-		ink = ui.Hex("#75ABFF")
-	}
+	ink := tok(c.Theme()).AccentInk
 	ui.RichText(c.Key("give")).Grow(1).MinWidth(0).FontSize(14).LineHeight(1.85).TextColor(color).Selectable().Children(func() {
 		for i, part := range parts {
 			if part.url == "" {

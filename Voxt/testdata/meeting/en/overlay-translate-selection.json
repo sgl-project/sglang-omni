@@ -5,13 +5,12 @@
     "revision": 2,
     "session_id": "shot28",
     "state": "composing",
-    "mode": "working",
+    "mode": "recording",
     "pill": {
       "kind": "translate",
-      "title": "Translate",
+      "title": "Translating",
       "working_label": "Translating",
       "lang_text": "→ Simplified Chinese",
-      "live_text": "A goroutine is a lightweight thread.",
       "elapsed_text": "0:00",
       "levels": [
         0,

@@ -49,6 +49,16 @@ public func systemTapPlan(ownPIDs: [Int32]) -> SystemTapPlan {
 /// came back at 480 Hz, as stereo read as mono would).
 public func systemTapNamesOutput(macOS major: Int) -> Bool { major != 15 }
 
+/// The format of the buffers an aggregate device delivers. Core Audio can
+/// advertise 48000 Hz on the process tap while the aggregate runs at its
+/// output's nominal rate (16000 Hz for Bluetooth HFP), so the tap's advertised
+/// rate is only a fallback when the aggregate rate cannot be read.
+public func systemTapFormat(_ tap: AVAudioFormat, aggregateSampleRate: Double?) -> AVAudioFormat {
+    guard let rate = aggregateSampleRate, rate.isFinite, rate > 0, rate != tap.sampleRate else { return tap }
+    return AVAudioFormat(commonFormat: tap.commonFormat, sampleRate: rate,
+                         channels: tap.channelCount, interleaved: tap.isInterleaved) ?? tap
+}
+
 /// Index of the process tap's AudioBuffer in an aggregate device's input
 /// AudioBufferList. When the output subdevice also exposes input streams
 /// (for example BoomAudio's 6 input channels, #5336), Core Audio places the

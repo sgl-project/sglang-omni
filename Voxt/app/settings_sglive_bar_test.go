@@ -315,7 +315,7 @@ func TestSGLiveConsents(t *testing.T) {
 	agreed(true, true)
 	a.setSGLiveModel("ollama gemma3")
 	agreed(false, true)
-	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, "a server on this Mac") {
+	if state := a.sgliveSettingsModel(); state.Hearing != nil || !strings.Contains(state.Screen.Text, platformText("a server on this Mac")) {
 		t.Fatalf("a model and a recognizer on this Mac: %+v", state)
 	}
 }

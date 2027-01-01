@@ -488,9 +488,7 @@ def style_button(
         AppKit.NSAttributedString.alloc().initWithString_attributes_(
             title,
             {
-                AppKit.NSFontAttributeName: AppKit.NSFont.systemFontOfSize_weight_(
-                    size, AppKit.NSFontWeightMedium
-                ),
+                AppKit.NSFontAttributeName: bar_font(size / BAR_SCALE, True),
                 AppKit.NSForegroundColorAttributeName: text_color(color),
                 AppKit.NSParagraphStyleAttributeName: paragraph,
             },
@@ -780,9 +778,7 @@ def main() -> None:
     bar_offset_points = command_offset = 0.0
     # What the typed text adds to the height of the capsule.
     growth_points = 0.0
-    command_font = AppKit.NSFont.systemFontOfSize_weight_(
-        COMMAND_FONT_POINTS, AppKit.NSFontWeightMedium
-    )
+    command_font = bar_font(COMMAND_FONT_POINTS / BAR_SCALE, True)
     editing_question_id: int | None = None
 
     def remember_position() -> None:
@@ -1109,8 +1105,8 @@ def main() -> None:
 
     def refresh_action() -> None:
         chinese = current_view.chinese
-        stop_keys = current_view.stop_keys or "Esc"
-        controls.escape_stops = not current_view.stop_keys
+        stop_keys = current_view.stop_keys
+        controls.escape_stops = stop_keys == "Esc"
         active = current_view.question_id is not None or current_view.phase in (
             Phase.WORKING,
             Phase.CONFIRMING,
@@ -1123,11 +1119,11 @@ def main() -> None:
             enabled = current_view.connected
         elif active:
             symbol = "stop.fill"
-            description = (
-                f"停止当前任务（{stop_keys}）"
-                if chinese
-                else f"Stop the current task ({stop_keys})"
-            )
+            description = "停止当前任务" if chinese else "Stop the current task"
+            if stop_keys:
+                description += f"（{stop_keys}）" if chinese else f" ({stop_keys})"
+            else:
+                pass
             controls.primary_action = lambda: send_command("stop")
             enabled = current_view.connected
         elif current_view.mic_pending:

@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from time import monotonic
 from typing import Protocol
 
+from gateway.executor.requests import TURN
 from gateway.executor.screen import (
     NormalizedRegion,
     ScreenSample,
@@ -470,4 +471,15 @@ class WaitPace:
             self.action_pending = False
         else:
             self._clear_action()
+        turn = TURN.get()
+        if turn is not None:
+            await turn.emit(
+                {
+                    "type": "wait_timing",
+                    "elapsed_ms": (monotonic() - entered) * 1000,
+                    "progress": (
+                        self.last_wake_change.name if self.last_wake_change else None
+                    ),
+                }
+            )
         return released

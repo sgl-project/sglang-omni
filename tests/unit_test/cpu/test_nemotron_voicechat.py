@@ -38,6 +38,7 @@ from sglang_omni.scheduling.stage_kv_budget import (
     consume_stage_kv_cache_bytes,
     stage_kv_cache_budget,
 )
+from sglang_omni.utils import cpu as cpu_utils
 
 if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
     pytest.skip(
@@ -45,10 +46,7 @@ if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
         allow_module_level=True,
     )
 else:
-    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
-        SCAN_CHUNK_TOKENS,
-        VoiceChatCPUMamba2Backend,
-    )
+    from sglang_omni.kernels.cpu_mamba2 import SCAN_CHUNK_TOKENS, CPUMamba2Backend
 
 HEADS = 4
 HEAD_DIM = 16
@@ -158,7 +156,7 @@ def test_mamba_steps_follow_the_recurrence() -> None:
     )[0]
     scan_state = torch.randn(STATE_SLOTS, HEADS, HEAD_DIM, STATE_DIM)
     unused_slot = scan_state[1].clone()
-    backend = VoiceChatCPUMamba2Backend.__new__(VoiceChatCPUMamba2Backend)
+    backend = CPUMamba2Backend.__new__(CPUMamba2Backend)
     backend.state_layer_cache = lambda layer_id: SimpleNamespace(
         conv=conv_state, temporal=scan_state
     )
@@ -332,7 +330,7 @@ def test_cpu_stage_threads_leave_room_for_every_openmp_pool(
     node_cores: int | None,
     threads: str,
 ) -> None:
-    monkeypatch.setattr(duplex_config, "effective_cpu_count", lambda: usable_cpus)
+    monkeypatch.setattr(cpu_utils, "effective_cpu_count", lambda: usable_cpus)
     monkeypatch.setattr(
         duplex_config.current_platform, "get_process_thread_budget", lambda: node_cores
     )

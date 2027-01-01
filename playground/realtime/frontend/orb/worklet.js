@@ -50,8 +50,8 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.maxSamples = config.maxSamples || Math.round(sampleRate * 2.5);
     this.keepSamples = config.keepSamples || Math.round(sampleRate * 1.5);
     // Adaptive jitter target: each underrun raises it (up to maxJitterSamples),
-    // a quiet stretch lowers it back. With maxJitterSamples == initialSamples
-    // (the default) it stays fixed, which suits models that answer in 1 s chunks.
+    // a quiet stretch lowers it back. The default cap leaves headroom so a stall
+    // does not leave playback stuck on the initial buffer.
     this.target = this.initialSamples;
     this.maxJitterSamples = this.initialSamples;
     this.nativeUnitSamples = 0;
@@ -251,13 +251,13 @@ class PlaybackProcessor extends AudioWorkletProcessor {
     this.stretch = null;
   }
 
-  // Seconds-old speech is stale in a duplex talk, so a large backlog is skipped instead of stretched.
+  // A configured skip policy treats old speech as stale; by default a backlog is only stretched.
   catchUpRate() {
     if (this.turnBased) return 1;
     const { slow, fast, skip, slowRate, fastRate } = this.catchUp;
     const baselineSamples = Math.max(this.target, this.nativeUnitSamples);
     const backlog = (this.queuedSamples - baselineSamples) / sampleRate;
-    if (backlog > skip) {
+    if (skip !== null && skip !== undefined && backlog > skip) {
       this.trim(baselineSamples + Math.round(sampleRate * fast));
       return fastRate;
     } else if (backlog > fast) return fastRate;

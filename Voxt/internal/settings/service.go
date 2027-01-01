@@ -22,8 +22,8 @@ type Documents interface {
 	Put(ctx context.Context, key string, doc []byte) error
 }
 
-// Scales are the UI scales Appearance offers (90, 100, 110 and 125 %).
-var Scales = []float64{0.9, 1, 1.1, 1.25}
+// Scales are the interface sizes in order, shared by Appearance and the window shortcuts.
+var Scales = []float64{0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25}
 
 // OpeningLengths are the opening's lengths Appearance offers, in
 // milliseconds, from slow to fast: the speed slider runs from the turtle
@@ -176,6 +176,12 @@ func normalize(s Settings) Settings {
 	if _, err := strconv.ParseUint(strings.TrimPrefix(ap.Palette, "#"), 16, 24); err != nil || len(ap.Palette) != 7 || ap.Palette[0] != '#' {
 		ap.Palette = DefaultPalette
 	}
+	ap.CardTint = strings.ToLower(strings.TrimSpace(ap.CardTint))
+	if len(ap.CardTint) != 7 || ap.CardTint[0] != '#' {
+		ap.CardTint = ""
+	} else if _, err := strconv.ParseUint(ap.CardTint[1:], 16, 24); err != nil {
+		ap.CardTint = ""
+	}
 	ap.WindowTransparency = min(max(ap.WindowTransparency, MinWindowTransparency), MaxWindowTransparency)
 	best := 1.0 // snap the scale to the nearest offered one
 	for _, v := range Scales {
@@ -252,10 +258,6 @@ func normalize(s Settings) Settings {
 	}
 	if !slices.Contains(SGLiveSteps, f.SGLive.MaxSteps) {
 		f.SGLive.MaxSteps = 0
-	}
-	if f.SGLive.StopShortcut.Keys != "" {
-		f.SGLive.StopShortcut = normalizeHotkey(f.SGLive.StopShortcut)
-		f.SGLive.StopShortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

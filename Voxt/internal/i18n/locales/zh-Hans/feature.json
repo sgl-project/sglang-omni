@@ -62,6 +62,7 @@
   "Review the result before inserting it. When off, Voxt tries to replace selected text or type at the cursor. If it can’t, the result stays in the card.": "先在卡片里查看结果。关闭后，Voxt 会尝试替换选中的文字，或在光标处输入。无法直接写入时，结果会留在卡片里。",
   "Typed where you are": "输入到光标处",
   "Sound to words": "把声音变成文字",
-  "Nothing is sent to the AI while this is off: no rules, no dictionary. Your words are typed as heard.": "关闭后不会向 AI 发送任何内容，包括规则和词典，按听到的内容输入",
-  "Lab step\u0004Polish": "整理"
+  "Nothing is sent to the LLM while this is off: no rules, no dictionary. Your words are typed as heard.": "关闭后不会向 LLM 发送任何内容，包括规则和词典，按听到的内容输入",
+  "Lab step\u0004Polish": "整理",
+  "A language model on this PC, or a clean-up that sends a picture, always waits until you stop.": "使用本机语言模型或需要发送图片时，会等录音结束再整理"
 }

@@ -32,6 +32,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == accessibilityCheckArg {
+		printAccessibilityStatus()
+		return
+	}
 	// Fixture demo builds return before any application data or service wiring.
 	if directory := os.Getenv("VOXTNEW_DEMO_DIR"); directory != "" {
 		if err := runMeetingDemo(directory); err != nil {
@@ -105,7 +109,7 @@ func main() {
 	}
 	// The data folder may have moved (Settings → Storage); a move or an
 	// erase asked for finishes here, before the library opens.
-	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home) // internal/datadir
+	dataDir, libraryKeys, err := datadir.ResolveWithLibraryKeys(home, libraryHasKey) // internal/datadir
 	if err != nil {
 		showFatal(err)
 		return
@@ -120,8 +124,11 @@ func main() {
 		showFatal(err) // shell.go: explains, then quits
 		return
 	}
-	h := newHelperHost(resources, logDir)         // helperlink.go
-	a := newApp(lib, h)                           // app.go
+	h := newHelperHost(resources, logDir) // helperlink.go
+	a := newApp(lib, h)                   // app.go
+	if runtime.GOOS == "darwin" {
+		a.accessWatch.probe = freshAccessibility
+	}
 	a.dataHome = home                             // settings_storage.go
 	a.openIcons(cacheDir)                         // appicons.go
 	a.omniCache = filepath.Join(cacheDir, "omni") // models_omni.go: Whisper's folders

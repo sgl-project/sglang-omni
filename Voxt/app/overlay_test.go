@@ -88,7 +88,12 @@ func TestOverlayModes(t *testing.T) {
 	// Not inserted: the answer card, until closed (Escape closes it).
 	snap(a, session.Snapshot{ID: "s3", State: session.Recording})
 	snap(a, session.Snapshot{ID: "s3", State: session.Done, Result: "Card text", Card: true, Delivery: deliver.ReasonNotEditable})
-	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != layout.AnswerW {
+	card := a.cachedCard()
+	wantW = layout.AnswerW
+	if width, ok := a.cardPreviewWidth(&card); ok {
+		wantW = width
+	}
+	if a.ov.mode != ovAnswer || !a.answer.open || a.answer.text != "Card text" || a.ov.w != wantW {
 		t.Fatalf("card %s %+v", a.ov.mode, a.answer)
 	}
 	a.hotkeyFired(proto.HotkeyEventParams{Binding: proto.HotkeyCancel, Phase: proto.PhaseTrigger})

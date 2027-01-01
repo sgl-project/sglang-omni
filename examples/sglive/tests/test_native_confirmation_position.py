@@ -24,6 +24,7 @@ from gateway.bar.state import (
 if sys.platform == "darwin":
     import AppKit
     from gateway.bar import box as bar_box
+    from gateway.bar import fonts
     from gateway.bar import macos as bar_macos
     from gateway.bar import pointer as bar_pointer
     from gateway.bar.box import TaskBox, box_origin
@@ -841,6 +842,32 @@ def test_the_native_box_is_placed_by_the_capsule_the_user_sees(
         )
         x, y = session.origin()
         assert session.box.show.call_args.args[3] == (x, y, 340, 44)
+
+    session.run(scenario)
+
+
+def test_mac_capsule_fits_the_command_in_the_selected_font(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A command that fit on one line lost its last words in the monospaced font."""
+    monkeypatch.setattr(fonts, "FONT_NAME", "mono")
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    command = (
+        "Find the latest project report and list the main points in order of priority"
+    )
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        session.event({"type": "task", "text": command, "route": "look"})
+        capsule = session.content.subviews()[1]
+        _, button = (
+            view
+            for view in capsule.subviews()
+            if isinstance(view, bar_macos.StatusButton)
+        )
+        assert not button.isHidden() and button.attributedTitle().string() == command
+        room = button.cell().titleRectForBounds_(button.bounds()).size.width
+        assert button.attributedTitle().size().width <= room
 
     session.run(scenario)
 

@@ -95,7 +95,7 @@ func (value sessionThinkingValue) thinking() *llm.Thinking {
 var thinkBudgets = []int{1024, 4096, 16384}
 
 func thinkLevels(provider settings.Provider) []*llm.Thinking {
-	capabilities := providers.Capabilities(provider.ID, provider.Model)
+	capabilities := providers.Capabilities(provider.ID, providers.Model(provider))
 	if len(capabilities.ThinkModes) == 0 {
 		return nil
 	}
@@ -231,6 +231,9 @@ func resultMenu(card *sessionCardViewState) sessionMenuViewState {
 	}
 	if card.CanTask {
 		options = append(options, sessionMenuOption{Label: i18n.T("Hand to DeepSeek Harness")})
+	}
+	if canClearSessions(card.Sessions) {
+		options = append(options, sessionMenuOption{Label: i18n.T("Clear all sessions…")})
 	}
 	options = append(options, sessionMenuOption{Label: i18n.T("Reset position")})
 	return sessionMenuViewState{Kind: sessionMenuResult, Label: i18n.T("More"), Options: options, SelectedIndex: -1}

@@ -24,9 +24,9 @@ func privacySettings(c *ui.Context, state settingsPrivacyViewState, actions sett
 
 func historyStorageSettings(c *ui.Context, state settingsPrivacyViewState, actions settingsPrivacyActions, local *settingsPrivacyLocalUI) {
 	settingGroup(c, i18n.T("History"), func() {
-		help := i18n.T("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
+		help := i18n.Platform("When off, the menu bar and Dock menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.", "When off, the tray and taskbar menus do not list cards to reopen. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 		if state.SessionsOn {
-			help = i18n.T("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
+			help = i18n.Platform("When off, the menu bar and Dock menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.", "When off, the tray and taskbar menus do not list cards to reopen, and sessions end when Voxt quits. Clear history ends the other sessions too. Tasks are deleted, later ones when Voxt quits; the files they made stay.")
 		}
 		title := i18n.T("Keep a history")
 		settingRowTip(c, "priv-history", title, help, func() {
@@ -45,7 +45,7 @@ func historyStorageSettings(c *ui.Context, state settingsPrivacyViewState, actio
 			}
 		})
 		title = i18n.T("Keep recordings")
-		settingRowTip(c, "priv-audio", title, i18n.T("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
+		settingRowTip(c, "priv-audio", title, i18n.Platform("Long dictations use a temporary file on this Mac even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them.", "Long dictations use a temporary file on this PC even when Keep recordings is off. With history on, failed or cancelled recordings are still kept for 7 days so you can retry them."), func() {
 			if toggle(c.Key("priv-audio"), &local.keepAudio).Label(title).Changed() {
 				actions.setKeepAudio(local.keepAudio)
 			}

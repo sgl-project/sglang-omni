@@ -33,16 +33,6 @@ from sglang_omni.models.minicpm_o.components.code2wav import (
 )
 from sglang_omni.models.minicpm_o.components.token2wav.dit import DiT
 from sglang_omni.models.minicpm_o.components.token2wav.flow import CausalConditionalCFM
-from sglang_omni.models.minicpm_o.components.token2wav.hift import (
-    ConvRNNF0Predictor,
-    HiFTGenerator,
-)
-from sglang_omni.models.minicpm_o.components.token2wav.hift_cuda_graph import (
-    HiftBodyCudaGraphRunner,
-)
-from sglang_omni.models.minicpm_o.components.token2wav.hift_layers import (
-    SourceModuleHnNSF2,
-)
 from sglang_omni.models.minicpm_o.components.token2wav.vocoder import (
     SpeakerPrompt,
     SpeakerReferenceFeatures,
@@ -59,6 +49,9 @@ from sglang_omni.models.minicpm_o.routing import (
     project_talker_to_code2wav,
 )
 from sglang_omni.models.minicpm_o.stages import vocode_code2wav_payloads
+from sglang_omni.modules.hift.cuda_graph import HiftBodyCudaGraphRunner
+from sglang_omni.modules.hift.generator import ConvRNNF0Predictor, HiFTGenerator
+from sglang_omni.modules.hift.layers import SourceModuleHnNSF2
 from sglang_omni.pipeline.stage.input import AggregatedInput
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
 from sglang_omni.platforms.interface import OmniPlatform
@@ -301,6 +294,43 @@ def build_code2wav_model(
     yield build
     for model in built_models:
         model.close_reference_pool()
+
+
+def test_resolve_token2wav_assets_accepts_the_causal_vocoder_bundle(
+    tmp_path: Path,
+) -> None:
+    assets = tmp_path / "assets"
+    causal_directory = assets / "token2wav_causal_vocoder"
+    causal_directory.mkdir(parents=True)
+    (causal_directory / "hift_original.pt").write_bytes(b"non-causal")
+    assert code2wav.resolve_token2wav_assets(str(tmp_path)) == (
+        str(causal_directory),
+        "hift_original.pt",
+    )
+    default_directory = assets / "token2wav"
+    default_directory.mkdir()
+    assert code2wav.resolve_token2wav_assets(str(tmp_path)) == (
+        str(default_directory),
+        "hift.pt",
+    )
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(FileNotFoundError, match="token2wav assets"):
+        code2wav.resolve_token2wav_assets(str(empty))
+
+
+def test_default_reference_audio_prefers_the_legacy_voice(
+    tmp_path: Path,
+) -> None:
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    assert code2wav.default_reference_audio(str(tmp_path)) is None
+    english_voice = assets / "ref_audio_en.wav"
+    english_voice.write_bytes(b"voice")
+    assert code2wav.default_reference_audio(str(tmp_path)) == str(english_voice)
+    legacy_voice = assets / "HT_ref_audio.wav"
+    legacy_voice.write_bytes(b"voice")
+    assert code2wav.default_reference_audio(str(tmp_path)) == str(legacy_voice)
 
 
 def test_native_vocoder_import_does_not_require_legacy_packages() -> None:
@@ -1739,6 +1769,9 @@ def test_a_reference_the_stage_cannot_encode_fails_in_the_stage(
 
     monkeypatch.setattr(stages, "SpeakerReferenceEncoder", MagicMock())
     monkeypatch.setattr(stages, "resolve_model_path", lambda path: path)
+    monkeypatch.setattr(
+        stages, "resolve_token2wav_assets", lambda _path: ("unused", "hift.pt")
+    )
     monkeypatch.setattr(stages, "ReferenceEncodeService", RejectingService)
     factory = speech_stage("reference").factory
     scheduler = stages.create_reference_executor(

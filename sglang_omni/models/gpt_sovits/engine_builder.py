@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Mapping
 from uuid import uuid4
 
 import torch
 from sglang.srt.arg_groups.model_override_base import resolved_view
-from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.managers.req import Req
 from sglang.srt.sampling.sampling_params import SamplingParams
 from sglang.srt.server_args import ServerArgs
 from transformers import AutoConfig
@@ -148,7 +149,7 @@ class TextToSemanticRequestBuilder:
         sglang_request = Req(
             rid=row_id,
             origin_input_text="",
-            origin_input_ids=[0] * prompt_length,
+            origin_input_ids=array("q", [0]) * prompt_length,
             sampling_params=sampling_params,
             vocab_size=config.vocab_size,
             eos_token_ids={config.eos_token_id},

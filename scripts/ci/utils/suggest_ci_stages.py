@@ -28,6 +28,11 @@ from resolve_ci_labels import (
     suggest_shared_code_targets,
     suggest_stage_targets,
 )
+from sglive_voxt_auto_merge import BLOCKING_LABELS as AUTO_MERGE_BLOCKING_LABELS
+from sglive_voxt_auto_merge import TARGET_BASE_BRANCH as AUTO_MERGE_TARGET_BASE_BRANCH
+from sglive_voxt_auto_merge import (
+    is_allowed_scope_path as is_sglive_voxt_auto_merge_path,
+)
 
 COMMENT_MARKER = "<!-- ci-stage-suggestion -->"
 COMMENT_HEADER = f"{COMMENT_MARKER}\n### CI label recommendations"
@@ -49,10 +54,13 @@ WORKFLOWS_POLICY_HINT = (
     "merging. Note that `pull_request_target` workflows execute the default branch copy "
     "during pull request runs."
 )
+SGLIVE_VOXT_AUTO_MERGE_HINT = (
+    "This pull request touches only SGLive / Voxt / MLX paths and will auto-merge "
+    "once approved and required checks pass (add the `do-not-merge` or `hold` label to opt out)."
+)
 MLX_PATH_PREFIX = "sglang_omni_mlx/"
 VOXT_PATH_PREFIX = "Voxt/"
 MAC_CI_WORKFLOW_PATH = ".github/workflows/mac-ci.yaml"
-MAC_METAL_CI_WORKFLOW_PATH = ".github/workflows/mac-metal-ci.yaml"
 VOXT_WORKFLOW_PREFIX = ".github/workflows/voxt"
 VOXT_GO_WORKFLOW_PATH = ".github/workflows/voxtnew-ci.yaml"
 INTEL_PLATFORMS = ("cpu", "xpu")
@@ -87,7 +95,7 @@ def format_labels(labels: frozenset[str]) -> str:
 def recommend_labels(
     changed_paths: list[str],
     labels: frozenset[str],
-    mac_targets: list[str],
+    needs_mac_ci: bool,
     needs_omni_baseline: bool,
 ) -> list[str]:
     """Describe manual choices using the same model selection rules as the CI handler."""
@@ -129,16 +137,12 @@ def recommend_labels(
     else:
         pass
 
-    for target in mac_targets:
-        if target == "mac":
-            reason = "MLX runtime or Voxt checks"
-        elif "mac" in mac_targets:
-            reason = "optional real-model tests on the self-hosted Apple GPU"
-        else:
-            reason = "Mac Metal workflow tests on the self-hosted Apple GPU"
+    if needs_mac_ci:
         recommendations.append(
-            f"- {format_labels(labels_by_target[target])} — {reason}."
+            f"- {format_labels(labels_by_target['mac'])} — MLX runtime or Voxt checks."
         )
+    else:
+        pass
 
     for platform in INTEL_PLATFORMS:
         target = f"intel-{platform}"
@@ -209,8 +213,7 @@ def build_comment_body(
         for path in changed_paths
     )
     has_omni_code = not docs_check_only and any(
-        path != MAC_METAL_CI_WORKFLOW_PATH and not is_documentation_path(path)
-        for path in omni_paths
+        not is_documentation_path(path) for path in omni_paths
     )
     needs_omni_baseline = (
         has_omni_code
@@ -233,47 +236,14 @@ def build_comment_body(
         path.startswith(VOXT_PATH_PREFIX) and path.endswith(".md")
         for path in changed_paths
     )
-    touches_mac_metal_paths = changes_mlx or MAC_METAL_CI_WORKFLOW_PATH in changed_paths
     mac_selected = runs_mac_ci_jobs and "Mac CI" in selected_workflows
-    metal_selected = touches_mac_metal_paths and "Mac Metal CI" in selected_workflows
-    has_selected_approval_workflow = (
-        (
-            bool(omni_paths)
-            and not selected_workflows.isdisjoint(
-                {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI", "NPU CI"}
-            )
+    has_selected_approval_workflow = mac_selected or (
+        bool(omni_paths)
+        and not selected_workflows.isdisjoint(
+            {OMNI_CI_WORKFLOW, "CPU CI", "XPU CI", "NPU CI"}
         )
-        or mac_selected
-        or metal_selected
     )
-    mac_targets: list[str] = []
-    if (
-        runs_mac_ci_jobs
-        and not mac_selected
-        and (
-            not metal_selected
-            or changes_voxt
-            or changes_voxt_workflow
-            or MAC_CI_WORKFLOW_PATH in changed_paths
-        )
-    ):
-        mac_targets.append("mac")
-    else:
-        pass
-    if (
-        touches_mac_metal_paths
-        and not metal_selected
-        and (not mac_selected or MAC_METAL_CI_WORKFLOW_PATH in changed_paths)
-    ):
-        mac_targets.append("mac-metal")
-    else:
-        pass
-    lint_only = not (
-        has_omni_code
-        or runs_mac_ci_jobs
-        or touches_mac_metal_paths
-        or changes_voxt_workflow
-    )
+    lint_only = not (has_omni_code or runs_mac_ci_jobs or changes_voxt_workflow)
     if lint_only and not voxt_docs_only and not has_any_ci_label:
         docs_only = all(is_documentation_path(path) for path in changed_paths)
         if docs_only:
@@ -289,7 +259,7 @@ def build_comment_body(
         recommendations = recommend_labels(
             changed_paths,
             labels,
-            mac_targets,
+            runs_mac_ci_jobs and not mac_selected,
             needs_omni_baseline,
         )
     has_hardware_recommendations = bool(recommendations) and not lint_only
@@ -385,6 +355,12 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         ).splitlines()
     ]
     labels = frozenset(label["name"] for label in pull_request["labels"])
+    base = pull_request.get("base")
+    base_ref = (
+        base.get("ref")
+        if isinstance(base, dict) and isinstance(base.get("ref"), str)
+        else ""
+    )
     head = pull_request.get("head")
     head_sha = (
         head.get("sha")
@@ -438,7 +414,19 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
     changes_workflows = any(
         path.startswith(WORKFLOWS_PATH_PREFIX) for path in changed_paths
     )
-    if body is None and not own_comments and not changes_workflows:
+    eligible_for_auto_merge = (
+        base_ref == AUTO_MERGE_TARGET_BASE_BRANCH
+        and len(changed_files) == pull_request["changed_files"]
+        and bool(changed_paths)
+        and all(is_sglive_voxt_auto_merge_path(path) for path in changed_paths)
+        and not ({label.lower() for label in labels} & AUTO_MERGE_BLOCKING_LABELS)
+    )
+    if (
+        body is None
+        and not own_comments
+        and not changes_workflows
+        and not eligible_for_auto_merge
+    ):
         return
     elif body is None:
         body = f"{COMMENT_HEADER}\n\nAll set. No additional CI labels suggested."
@@ -446,6 +434,10 @@ def update_stage_suggestion(repository: str, pull_request_number: int) -> None:
         pass
     if changes_workflows:
         body += f"\n\n{WORKFLOWS_POLICY_HINT}"
+    else:
+        pass
+    if eligible_for_auto_merge:
+        body += f"\n\n{SGLIVE_VOXT_AUTO_MERGE_HINT}"
     else:
         pass
     if any(path.startswith(DOCS_PATH_PREFIX) for path in changed_paths) and not any(

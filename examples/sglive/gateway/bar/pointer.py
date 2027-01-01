@@ -307,7 +307,11 @@ class AgentPointerOverlay:
             self.set_pressed(False)
             self.place_cursor(None)
             return
-        if point_changed or view.pointer_press_count:
+        if view.is_drawing:
+            # Note (Jiaxin Deng): the pen comes in small steps, and an animation for each would trail far behind it.
+            self.motion = None
+            self.place_cursor(cursor_point)
+        elif point_changed or view.pointer_press_count:
             self.pending_press_count = view.pointer_press_count
             self.approach(cursor_point)
 

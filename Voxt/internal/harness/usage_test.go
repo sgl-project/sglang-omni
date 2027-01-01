@@ -167,19 +167,6 @@ func TestUnchangedBrowserSnapshot(t *testing.T) {
 	}
 }
 
-func TestRefusedBrowserRetries(t *testing.T) {
-	s := New(Config{})
-	for i, step := range []Step{
-		{Tool: "voxt_browser", Denied: true, Failed: true, Input: `{"action":"open","url":"https://example.invalid/1"}`},
-		{Tool: "voxt_computer", Failed: true, Input: `{"action":"read","app":"org.example.MockNotes"}`},
-		{Tool: "voxt_browser", Failed: true, Input: `{"action":"open","url":"https://example.invalid/2"}`},
-	} {
-		if s.repeatedRead(step, "not available") != (i == 2) {
-			t.Fatal(i)
-		}
-	}
-}
-
 func TestInspectRetries(t *testing.T) {
 	s := New(Config{})
 	step := Step{sessionID: "main", Tool: "cordis_inspect", Failed: true}

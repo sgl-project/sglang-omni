@@ -67,7 +67,9 @@ func (a *app) openProviderDialog(kind local.Kind, id string) {
 	if d.model == "" || !slices.Contains(sv.models, d.model) {
 		d.model, d.customModel = otherModel(), d.model
 	}
-	d.gen.fit(providers.Capabilities(id, d.setup().Model))
+	if kind == local.LLM {
+		d.gen.fit(providers.Capabilities(id, setupModel(kind, d.setup())))
+	}
 	d.was = d.setup()
 	a.provDlg = d
 	if acct := providers.Account(kind, id); !a.keyRead(acct) {
@@ -263,7 +265,7 @@ func (a *app) saveProviderDialog() {
 		a.post(func() {
 			a.provDlg.saving = false
 			if err != nil {
-				a.provDlg.err, a.provDlg.errMore = i18n.T("Could not save the key in the Keychain."), err.Error()
+				a.provDlg.err, a.provDlg.errMore = i18n.Platform("Could not save the key in the Keychain.", "Could not save the key in the Credential Manager."), err.Error()
 				return
 			}
 			switch {
@@ -320,7 +322,7 @@ func (a *app) removeProvider() {
 		a.post(func() {
 			a.provDlg.saving = false
 			if err != nil {
-				a.provDlg.err, a.provDlg.errMore = i18n.T("Could not remove the key from the Keychain."), err.Error()
+				a.provDlg.err, a.provDlg.errMore = i18n.Platform("Could not remove the key from the Keychain.", "Could not remove the key from the Credential Manager."), err.Error()
 				return
 			}
 			a.keyMasks[acct] = ""

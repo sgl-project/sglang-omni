@@ -43,6 +43,9 @@ type Meeting struct {
 	// CardAt is the card's bottom right corner on the screen, where the user
 	// dragged it; nil: the bottom right of the screen.
 	CardAt *CardPoint `json:"cardAt,omitempty"`
+	// StripAt is the captions' own bottom right corner, so dragging them
+	// does not move the meeting card; nil: the edge set by CaptionsTop.
+	StripAt *CardPoint `json:"stripAt,omitempty"`
 	// NoDetect turns off the notice that offers to record when a meeting
 	// app starts using the microphone (internal/meetdetect).
 	NoDetect bool `json:"noDetect,omitempty"`

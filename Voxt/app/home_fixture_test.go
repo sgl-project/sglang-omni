@@ -91,6 +91,7 @@ func checkHomeFixtureValues(t *testing.T, locale string, fixtures map[string]mee
 	// Transcribe's first binding, so those two codes cannot reach this view.
 	delete(requiredProblems, hotkey.ProblemDuplicate)
 	delete(requiredProblems, hotkey.ProblemConflict)
+	delete(requiredProblems, hotkey.ProblemNoFn) // Windows alone reports it (TestCheckWindowsFn); the fixtures are made on macOS
 	assertMeetingFixtureSet(t, locale+" home shortcut problems", requiredProblems, problemCodes)
 	assertMeetingFixtureSet(t, locale+" home shortcut triggers", meetingNamedConstants(t, "internal/settings/settings.go", "Trigger"), triggers)
 }

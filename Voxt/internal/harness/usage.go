@@ -10,10 +10,14 @@ import (
 // Reported tokens are accounting only. Bound turns with missing usage.
 const maxUnmeteredResponses = 25
 
+// maxRefusals is how many different steps the user refuses before the turn ends.
+const maxRefusals = 3
+
 type turnUsage struct {
-	reads         map[string][]observation
-	unmetered     int
-	deniedActions int
+	reads     map[string][]observation
+	unmetered int
+	refusals  int    // different steps the user refused
+	opened    string // the page (pageOf) whose open the user allowed last: its card covers the read in the same call
 }
 
 func (u *turnUsage) exhausted() bool {
@@ -75,12 +79,8 @@ type observation struct {
 // Ignore changing descriptions. Only a read or an explicit failure provides
 // evidence of no progress. A successful click by itself proves neither.
 func (s *Session) repeatedRead(step Step, text string) bool {
-	// A refusal closes both tools for this turn. Changing the URL or
-	// switching apps cannot make a later attempt succeed.
-	if (step.Tool == "voxt_browser" || step.Tool == "voxt_computer") &&
-		(step.Denied || s.deniedActions > 0 && step.Failed) {
-		s.deniedActions++
-		return s.deniedActions >= 3
+	if step.Denied && s.refusals > 0 {
+		return false // stopRefused counts these
 	}
 	// An inspector guessing parameters produces a different error each
 	// time. Count failed attempts together until a tool makes progress.

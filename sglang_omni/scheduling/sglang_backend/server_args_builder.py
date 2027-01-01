@@ -88,6 +88,14 @@ def build_sglang_server_args(
     **overrides: object,
 ) -> ServerArgs:
     """Build ServerArgs with shared defaults for all SGLang AR engines."""
+    if overrides.get("lora_paths") or overrides.get("enable_lora"):
+        raise ValueError(
+            "SGLang-Omni's autoregressive engines do not support LoRA. "
+            "Remove engine.lora_paths and engine.enable_lora."
+        )
+    else:
+        pass
+
     kwargs: dict[str, object] = {
         "model_path": model_path,
         "trust_remote_code": True,

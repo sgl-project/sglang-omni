@@ -92,7 +92,7 @@ func homeActivityNumbers(c *ui.Context, stats []homeActivityStatViewState, actio
 	ui.Box(c.Key("numbers-line")).Width(1).AlignSelf(ui.Stretch).Background(k.Line).Shrink(0)
 	ui.Column(c.Key("activity-numbers")).Gap(px(t, sp4)).Justify(ui.Center).Padding(0, px(t, sp2)).Shrink(0).Children(func() {
 		for index, stat := range stats {
-			ui.Column(c.Key(index)).Gap(px(t, 2)).AlignItems(ui.Start).Label(stat.Value + " " + stat.Label).Children(func() {
+			ui.Row(c.Key(index)).Gap(px(t, 8)).AlignItems(ui.End).Label(stat.Value + " " + stat.Label).Children(func() {
 				// Keep the same line height when CJK glyphs use a fallback font.
 				ui.Text(c, stat.Value).FontSize(px(t, fsTitle)).FontWeight(600).TextColor(k.Text).FontFeatures("tnum").SingleLine().LineHeight(1.4)
 				if index == 1 {

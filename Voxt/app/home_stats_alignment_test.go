@@ -46,9 +46,8 @@ func TestHomeStatsSerifNumbersShareBaseline(t *testing.T) {
 	}
 }
 
-// TestHomeStatsNumbersShareLeftBaseline: a duration and its caption start on
-// the same left baseline, with the caption below the large number.
-func TestHomeStatsNumbersShareLeftBaseline(t *testing.T) {
+// TestHomeStatsNumbersAndCaptionsShareRow: a duration and its caption share a row.
+func TestHomeStatsNumbersAndCaptionsShareRow(t *testing.T) {
 	stats := []homeActivityStatViewState{{Value: "178 小时 36 分钟", Label: "比打字省下"}}
 	tt := ui.NewTester(func(c *ui.Context) {
 		th := *c.Theme()
@@ -65,10 +64,7 @@ func TestHomeStatsNumbersShareLeftBaseline(t *testing.T) {
 	if !ok {
 		t.Fatalf("no caption in %q", tt.Texts())
 	}
-	if math.Abs(float64(caption.X-value.X)) > 0.01 {
-		t.Errorf("caption x=%.4f, value x=%.4f: the left baselines differ", caption.X, value.X)
-	}
-	if caption.Y < value.Y {
-		t.Errorf("caption y=%.4f is above the large number at y=%.4f", caption.Y, value.Y)
+	if caption.X < value.X+value.W || caption.Y >= value.Y+value.H {
+		t.Errorf("expected caption %v beside value %v", caption, value)
 	}
 }

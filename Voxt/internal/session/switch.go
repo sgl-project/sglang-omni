@@ -146,6 +146,11 @@ func (r *run) fixKind() (Kind, chan string, chan struct{}) {
 // feature read for itself (Rewrite's selection and pictures). false: the
 // session was cancelled meanwhile, and has ended.
 func (r *run) adoptKind(kind Kind) bool {
+	if kind == store.KindRewrite {
+		// A screenshot taken for the feature the session started as is not
+		// a Rewrite input: Rewrite attaches only what its composer supplies.
+		r.shot = nil
+	}
 	if kind != store.KindRewrite {
 		r.clip = nil
 		r.m.update(r, func(s *Snapshot) {

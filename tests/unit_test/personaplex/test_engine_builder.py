@@ -157,6 +157,9 @@ def test_depformer_graphs_capture_at_runner_build(
     )
 
     assert builder.make_model_runner(model_worker, Mock()) is runner
+    assert runner.replays_session_extend_as_decode is (
+        is_xpu and not disable_cuda_graph
+    )
     if should_capture:
         graph_runner_factory.assert_called_once_with("depformer", tuple(batch_sizes))
         sampling = graph_runner.capture_graphs.call_args.args[0]
@@ -270,4 +273,6 @@ def test_radix_caching_is_refused_at_startup() -> None:
         builder.validate_before_infrastructure(
             SimpleNamespace(disable_radix_cache=False)
         )
-    builder.validate_before_infrastructure(SimpleNamespace(disable_radix_cache=True))
+    builder.validate_before_infrastructure(
+        SimpleNamespace(disable_radix_cache=True, dtype="bfloat16")
+    )

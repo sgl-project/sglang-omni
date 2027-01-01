@@ -33,7 +33,7 @@ inactive = discovered()
 directory = tempfile.mkdtemp(dir=sys.argv[1])
 # A native worker spawned inside the activation inherits its import path and
 # environment, then discovers and loads plugins at bootstrap as below.
-with cancellation.activation_environment(directory):
+with cancellation.activation_environment(directory, {}):
     plugins.load_plugins()
     plugins.apply_plugin_hooks()
     cancellation.announce_worker(

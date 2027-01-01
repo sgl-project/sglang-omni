@@ -38,6 +38,7 @@ class LogicalProcess:
     # Note (kaige): one inner tuple per replica, each holding tp_size device
     # ids. None when the process declares no replica_devices.
     replica_devices: tuple[tuple[int, ...], ...] | None
+    fill_requests: int | None = None
 
     @property
     def is_replicated(self) -> bool:
@@ -233,6 +234,7 @@ def build_logical_process(
             policy,
             tp_size=tp_size,
         ),
+        fill_requests=policy.fill_requests,
     )
 
 

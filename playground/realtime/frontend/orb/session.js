@@ -41,6 +41,48 @@ export function base64ToBytes(encoded) {
   return bytes;
 }
 
+// A unit's text is decoded on its own, so the boundary between two deltas can
+// lose the space an English word pair needs. Normalize that boundary without
+// inserting spaces into Chinese text or inside a split word such as "lounge" + "s.".
+const APOSTROPHE = /['’]/;
+
+function normalizeApostrophes(text) {
+  return text
+    .replace(/([A-Za-z]['’]) +([A-Za-z])/g, "$1$2")
+    .replace(/([A-Za-z]) +(['’]) +([A-Za-z])/g, "$1$2$3")
+    .replace(/([A-Za-z]) +(['’])([A-Za-z])/g, "$1$2$3");
+}
+
+function isContinuationFragment(delta) {
+  return /^[a-z]$/.test(delta)
+    || /^[a-z]['’][a-z]+[.,!?;:]*$/.test(delta)
+    || /^[a-z][.,!?;:]+$/.test(delta);
+}
+
+export function appendTranscriptDelta(transcript, delta) {
+  if (!delta) return transcript;
+  if (!transcript) return normalizeApostrophes(delta);
+  const last = transcript.at(-1);
+  const first = delta[0];
+  if (/\s/.test(last) || /\s/.test(first)) {
+    if (APOSTROPHE.test(last)) return normalizeApostrophes(transcript + delta.trimStart());
+    if (/\s/.test(last) && /\s/.test(first)) return normalizeApostrophes(transcript + delta.trimStart());
+    return normalizeApostrophes(transcript + delta);
+  }
+  if (APOSTROPHE.test(last) || APOSTROPHE.test(first)) {
+    return normalizeApostrophes(transcript + delta);
+  }
+  const previousEndsLatin = /[A-Za-z0-9")\]]$/.test(transcript) || /[,.;:!?]$/.test(transcript);
+  const nextStartsLatin = /^[A-Za-z0-9(\["]/.test(delta);
+  if (previousEndsLatin && nextStartsLatin) {
+    if (/[A-Za-z]$/.test(transcript) && isContinuationFragment(delta)) {
+      return normalizeApostrophes(transcript + delta);
+    }
+    return normalizeApostrophes(`${transcript} ${delta}`);
+  }
+  return normalizeApostrophes(transcript + delta);
+}
+
 export class DuplexSession {
   // transport(event) sends one JSON-serialisable client event; now() returns ms.
   // extension is sent as session.sglang (sampling, reference_audio, max_slice_nums, ...);
@@ -370,7 +412,7 @@ export class DuplexSession {
       }
       case "response.output_text.delta":
       case "response.output_audio_transcript.delta":
-        this.transcript += event.delta || "";
+        this.transcript = appendTranscriptDelta(this.transcript, event.delta || "");
         this.emit("text", event.delta || "");
         break;
       case "response.done": {

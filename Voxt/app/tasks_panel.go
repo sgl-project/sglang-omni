@@ -115,7 +115,7 @@ func (a *app) panelDrop(id string) {
 // panelNeeds is the oldest task that asks the user something.
 func (a *app) panelNeeds() *taskItem {
 	for _, item := range a.panelTasks() {
-		if item.snap.State == harness.Asking {
+		if item.visibleSnapshot().State == harness.Asking {
 			return item
 		}
 	}
@@ -166,7 +166,7 @@ func (a *app) syncCapsule() {
 	for _, item := range a.panelTasks() {
 		rank := 0
 		switch {
-		case item.snap.State == harness.Asking:
+		case item.visibleSnapshot().State == harness.Asking:
 			rank = 4
 		case item.unseen && item.snap.State == harness.Failed:
 			rank = 3
@@ -314,7 +314,7 @@ func (a *app) panelRemind(item *taskItem, ask string) {
 		return slices.ContainsFunc(item.snap.Asks, func(other harness.Ask) bool { return other.ID == ask })
 	}
 	switch {
-	case !open() || a.quitting:
+	case !open() || a.quitting || !item.needsTaskReply(ask):
 	case a.panelRecording(): // a notice would take the recording's place
 		a.later(time.Second, func() { a.panelRemind(item, ask) })
 	default:
@@ -332,7 +332,7 @@ func (a *app) panelTaskKey() bool {
 	if next == nil || !a.panelVisible() {
 		next = a.panelNeeds()
 	}
-	if next == nil || next.snap.State != harness.Asking || p.keyed && p.open && p.current == next.id && a.panelVisible() {
+	if next == nil || next.visibleSnapshot().State != harness.Asking || p.keyed && p.open && p.current == next.id && a.panelVisible() {
 		return false
 	}
 	p.current, p.open, p.keyed, p.selected = next.id, true, true, true
@@ -406,7 +406,7 @@ func (a *app) panelListen() {
 	}
 	if to != "" {
 		item := a.task(to)
-		if item == nil || len(item.snap.Asks) > 0 || !a.switchTaskDraft(to) {
+		if item == nil || item.visibleSnapshot().State == harness.Asking || !a.switchTaskDraft(to) {
 			return
 		}
 		a.panel.include(to)

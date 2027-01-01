@@ -129,6 +129,7 @@ async def play_turn(browser, url: str, args, video: Path | None) -> dict:
     # note (luojiaxuan): the executor may end a run before anything has happened, judging the request not meant for
     # it or done on a screen that is still waiting; the request is given again, as a user would repeat it.
     while (left := deadline - time.monotonic()) > 0:
+        agent.notes, agent.noted, agent.unnoted = [], set(), {}
         try:
             await asyncio.wait_for(agent.run(PAGES[args.page][1]), left)
         except asyncio.TimeoutError:
@@ -246,7 +247,8 @@ async def main() -> None:
     rows, done = [], set()
     results = args.out / "runs.jsonl"
     if results.exists():
-        rows = [json.loads(line) for line in results.read_text().splitlines()]
+        with results.open(encoding="utf-8") as file:
+            rows = [json.loads(line) for line in file]
         done = {(row["show"], row["seed"]) for row in rows}
     async with async_playwright() as playwright:
         page = PAGES[args.page][0].as_uri()
@@ -283,7 +285,7 @@ async def main() -> None:
                     "turn": turn,
                 }
                 rows.append(row)
-                with results.open("a") as file:
+                with results.open("a", encoding="utf-8") as file:
                     file.write(json.dumps(row, ensure_ascii=False) + "\n")
                 print(
                     f"show {show:g} s  seed {seed}  tick {'solved' if tick['solved'] else 'missed'}  "

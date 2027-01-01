@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+)
 
 // TestPrivacyImageSendingSettingsRemoved: screenshots and copied images
 // are supplied by the user, not sent automatically from a Privacy switch.
@@ -23,7 +27,7 @@ func TestPrivacyImageSendingSettingsRemoved(t *testing.T) {
 func TestPrivacyHistoryExplainsReopen(t *testing.T) {
 	a, _, tt := newTestApp(t)
 	a.navigate("/settings/storage")
-	if !has(tt, "the menu bar and Dock menus do not list cards to reopen") {
+	if !has(tt, i18n.Platform("the menu bar and Dock menus", "the tray and taskbar menus")+" do not list cards to reopen") {
 		t.Fatalf("no Reopen card privacy explanation: %q", firstTexts(tt))
 	}
 }

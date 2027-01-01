@@ -60,6 +60,7 @@ The tests are:
 - `TestEvalASR`: `eval_asr_test.go`;
 - `TestEvalLongASR` (the long clips on the speech model): `eval_longasr_test.go`;
 - `TestEvalDictASR` (the dictionary's echo and worth on the speech models, #24; `VOXTNEW_EVAL_ASR` picks them): `eval_dictasr_test.go`, with the dictionaries in `eval_dict_test.go`;
+- `TestEvalFinal` (the wait after Stop and the error rates of `asr.accurate` and `asr.moss` over the native runtime's 392-clip corpus, in `VOXTNEW_EVAL_DATA`; Mac Metal CI runs it every night, and its summary has the numbers): `eval_final_test.go`;
 - `TestEvalANE` (meetings on the Neural Engine, with `VOXTNEW_ANE_MODEL` and `voxtnew-ane` beside the helper: `scripts/build-helper.sh`): `eval_ane_test.go`.
 
 The language-model evals (TestEvalLLM, TestEvalGlossary, TestEvalLong, TestEvalRewrite, TestEvalDictLLM, and the whole sessions of TestEvalAppEnhancement and TestEvalDictionary) ran Voxt's own local language models in `voxtnew-llm`; they went with it. Their sections below are kept as the record of what was measured.

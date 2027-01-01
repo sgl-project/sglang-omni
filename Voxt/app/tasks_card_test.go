@@ -31,6 +31,9 @@ func TestTaskAnswerInTwoParts(t *testing.T) {
 		{"a fence alone", "```\n1[3-9](\\d{9})\n```", taskAnswerViewState{Give: `1[3-9](\d{9})`, Code: true}},
 		{"no fence", "def f(a): return ops[op](a, b)", taskAnswerViewState{Give: "def f(a): return ops[op](a, b)"}},
 		{"two fences", "This:\n\n```\na\n```\n\nFor example:\n\n```\nb\n```", taskAnswerViewState{Lead: "This:", Give: "a", Code: true, Rest: "For example:\n\nb"}},
+		{"a README with code in it", "Here it is:\n\n````markdown\n# Tool\n\n```bash\nmake\n```\n\nDone.\n````\n\nSave it as README.md.",
+			taskAnswerViewState{Lead: "Here it is:", Give: "# Tool\n\n```bash\nmake\n```\n\nDone.", Code: true, Rest: "Save it as README.md."}},
+		{"a fence in a docstring", "```python\ndef f():\n    \"\"\"\n    ```js\n    \"\"\"\n```", taskAnswerViewState{Give: "def f():\n    \"\"\"\n    ```js\n    \"\"\"", Code: true}},
 		{"a fence left open", "Here:\n```\na", taskAnswerViewState{Give: "Here:\n```\na"}},
 	} {
 		if got := taskAnswer(c.answer); got != c.want {
@@ -302,19 +305,25 @@ func TestTaskApprovalWhileCheckingPath(t *testing.T) {
 	}
 	frames(tt)
 	a.replyTask(item.id, "file", true)
-	if len(run.did) != 0 || !has(tt, "Checking the file location") {
+	if a.tasksAsking() != 0 || len(run.did) != 0 || !has(tt, "Checking the file location") {
 		t.Fatalf("pending approval: %v, %q", run.did, tt.Texts())
 	}
+	front := a.front
+	a.front = panelNotes
+	if !listensOnCard(t, a, item) {
+		t.Fatal("a file check kept the recording off the task card")
+	}
+	a.front = front
 	a.postQueue = nil
 	for _, f := range posted {
 		f()
 	}
 	frames(tt)
-	if !has(tt, "This file may run automatically") {
+	if a.tasksAsking() != 1 || !has(tt, "This file may run automatically") {
 		t.Fatalf("no warning: %q", tt.Texts())
 	}
 	click(t, tt, "Allow once")
-	if len(run.did) != 1 || run.did[0] != "allow file" {
+	if a.tasksAsking() != 0 || len(run.did) != 1 || run.did[0] != "allow file" {
 		t.Fatalf("approval: %v", run.did)
 	}
 }
@@ -494,15 +503,11 @@ func TestTaskComputerSetting(t *testing.T) {
 	if !has(tt, "Request permissions in order") || !has(tt, "Open Accessibility") || !has(tt, "Open Screen Recording") {
 		t.Fatalf("missing system settings: %v", tt.Texts())
 	}
-	for _, enabled := range []bool{false, true, false} {
-		if a.tasksSettingsModel().Extension != enabled {
-			if err := tt.ClickControl("Read pages in my Chrome (extension)"); err != nil {
-				t.Fatal(err)
-			}
-			frames(tt)
-		}
-		if has(tt, "Personal Chrome is read-only.") != enabled || has(tt, "Isolated Chrome opens") == enabled || has(tt, "Remember mailbox sign-in") == enabled {
-			t.Fatalf("extension %v: %v", enabled, tt.Texts())
+	for _, account := range []string{"", "chrome", ""} {
+		a.setTaskAccount(account == "chrome")
+		frames(tt)
+		if has(tt, "Not connected. Install") != (account == "chrome") || has(tt, "Isolated Chrome opens") == (account == "chrome") {
+			t.Fatalf("account %q: %v", account, tt.Texts())
 		}
 	}
 	a.computerSetup = taskComputerSetup{Checked: true, Access: true, Screen: true}
@@ -525,18 +530,7 @@ func TestTaskComputerSetting(t *testing.T) {
 	}
 	a.navigate(tasksPath)
 	frames(tt)
-	if a.tasksSettingsModel().RememberMail {
-		t.Fatal("mailbox storage must be opt-in")
-	}
-	a.setTaskRememberMail(true)
 	item := send(t, a, tt, "read a test control")
-	if (*runs)[0].cfg.BrowserLabels["rememberMail"] != "true" {
-		t.Fatal("missing opt-in")
-	}
-	a.setTaskRememberMail(false)
-	if !a.tasksSettingsModel().RememberMail {
-		t.Fatal("changed mailbox profile during a task")
-	}
 	if !a.tasksSettingsModel().Computer || !(*runs)[0].cfg.Computer || !(*runs)[0].cfg.Approve {
 		t.Fatal("setting was not propagated independently")
 	}

@@ -39,6 +39,28 @@ func TestPolish(t *testing.T) {
 	}
 }
 
+// TestPolishSnippets: a trigger in a request is its snippet, as in a dictation, and stays
+// out of the log.
+func TestPolishSnippets(t *testing.T) {
+	model := &fakeLLM{text: "Send it to my email address, please."}
+	h := newHarness(t, &fakeFile{}, nil, func(cfg *Config, s *settings.Settings) {
+		withSnippets(cfg, s)
+		s.Privacy.LogText = true
+		cfg.ResolveLLM = func(context.Context, Kind, settings.Settings) LLMReadiness { return LLMReadiness{LLM: model} }
+	})
+	for said, want := range map[string]string{
+		"send it to my email address please": "Send it to ruiling@example.com, please.",
+		"My email address.":                  "ruiling@example.com",
+	} {
+		if text, err := h.m.Polish(t.Context(), said); err != nil || text != want {
+			t.Errorf("%q: got %q, %v", said, text, err)
+		}
+	}
+	if len(model.requests()) != 1 || h.logged("ruiling") {
+		t.Errorf("%d requests, logs %q", len(model.requests()), h.logs)
+	}
+}
+
 // TestPolishFailures: the next model takes over from one that fails, and without a
 // model there is no text.
 func TestPolishFailures(t *testing.T) {
@@ -57,6 +79,26 @@ func TestPolishFailures(t *testing.T) {
 	ready.LLM = nil
 	if _, err := h.m.Polish(t.Context(), "um open gom"); !errors.Is(err, ErrNoLLM) {
 		t.Errorf("no model: %v", err)
+	}
+}
+
+// A partial clean-up lost the spoken correction before SGLive typed it.
+func TestPolishIncompleteRequest(t *testing.T) {
+	ready := LLMReadiness{LLM: &fakeLLM{text: "Write LumaLab,", finish: llm.FinishLength}}
+	manager := New(Config{ResolveLLM: func(context.Context, Kind, settings.Settings) LLMReadiness { return ready }})
+	const words = "Write LumaLab, sorry, I mean LumaLive."
+	if text, err := manager.Polish(t.Context(), words); err == nil {
+		t.Errorf("accepted a truncated answer: %q", text)
+	}
+	ready.Fallback = &fakeLLM{text: "Write LumaLive."}
+	if text, err := manager.Polish(t.Context(), words); err != nil || text != "Write LumaLive." {
+		t.Errorf("fallback after truncation: %q, %v", text, err)
+	}
+	for _, remote := range []bool{false, true} {
+		ready = LLMReadiness{LLM: &fakeLLM{texts: []string{"课程名是 LumaLab。", "<output> </output>"}}, LLMInfo: Model{Remote: remote}}
+		if text, err := manager.Polish(t.Context(), "课程名是 LumaLab。 Sorry, I meant LumaLive."); err == nil {
+			t.Errorf("remote=%t: accepted a request missing a part: %q", remote, text)
+		}
 	}
 }
 

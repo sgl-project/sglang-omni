@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import childProcess from 'node:child_process';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { launch, registerBrowser } from './browser.mjs';
+
+// Not the user's own task browser.
+process.env.HOME = realpathSync(mkdtempSync(join(tmpdir(), 'voxt-browser-test-')));
+process.on('exit', () => rmSync(process.env.HOME, { recursive: true, force: true }));
 
 // Real-browser fixtures use only disposable profiles and never need macOS credentials.
 function isolateKeychain(t) {
@@ -26,7 +33,7 @@ function fixture(start, approve, turn = {}) {
             },
             waterfall: async (_, method, req) => {
                 assert.equal(method, 'approval/request');
-                return (await approve(req.reason)) ? 'allowed-once' : 'rejected';
+                return (await approve(JSON.parse(req.reason.slice('voxt-facts:'.length)))) ? 'allowed-once' : 'rejected';
             },
         },
         (x) => x,
@@ -50,36 +57,39 @@ function fixture(start, approve, turn = {}) {
 }
 
 test('login requires an explicit window and a separate return decision', async () => {
-    for (const deny of ['voxt-mail-login', 'voxt-mail-resume', 'not-ready', 'none']) {
+    for (const deny of ['ask', 'done', 'not-ready', 'none']) {
         const log = [];
         const url = 'https://mail.google.com/';
         const f = fixture(
             async (visible) => {
                 log.push(visible ? 'visible' : 'hidden');
                 return {
-                    run: async (args) => (args.action === 'read' ? { login: url } : 'Opened'),
+                    run: async () => 'Opened',
                     close: () => log.push('closed'),
-                    resume: async (origin) => deny === 'not-ready' ? false : origin + '/mail/u/0/#inbox',
+                    resume: async () => deny === 'not-ready' ? undefined : 'The user signed in.',
                 };
             },
-            (reason) => {
-                log.push(reason);
-                return reason !== deny;
+            ({ op, stage }) => {
+                log.push(op);
+                return stage !== deny;
             },
         );
         await f.run({ action: 'open', url });
-        const reading = f.run({ action: 'read', url });
-        if (deny === 'none') assert.match(await reading, /No message has been sent/);
+        const reading = f.run({ action: 'sign_in', url });
+        if (deny === 'none') assert.match(await reading, /signed in/);
         else {
-            await assert.rejects(reading, deny === 'not-ready' ? /Mailbox not found/ : /declined/);
-            assert.ok(log.filter(r => r === 'voxt-mail-resume').length <= 1);
+            await assert.rejects(reading, deny === 'not-ready' ? /still asks to sign in/ : /declined/);
+            assert.equal(log.filter(r => r === 'sign_in').length, { ask: 1, done: 2, 'not-ready': 4 }[deny]);
             const before = log.length;
-            await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
-            assert.equal(log.length, before);
+            // A sign-in that failed ends the turn's browsing. One the user declined does not.
+            if (deny === 'not-ready') {
+                await assert.rejects(f.run({ action: 'open', url }), /Wait for a new user request/);
+                assert.equal(log.length, before);
+            } else assert.equal(await f.run({ action: 'open', url }), 'Opened');
         }
         f.close();
-        assert.equal(log.includes('visible'), deny !== 'voxt-mail-login');
-        assert.equal(log.filter((x) => x === 'closed').length, deny === 'voxt-mail-login' ? 1 : 2);
+        assert.equal(log.includes('visible'), deny !== 'ask');
+        assert.equal(log.filter((x) => x === 'closed').length, { ask: 1, done: 3 }[deny] ?? 2);
     }
 });
 
@@ -139,10 +149,8 @@ test(
             reviews = 0;
         const f = fixture(
             async () => (browser = await launch()),
-            async (reason) => {
-                if (reason === 'voxt-browser-action' || reason === 'voxt-browser-read:' + new URL(url).origin) return true;
-                assert.ok(reason.startsWith('voxt-mail-send:'));
-                const review = JSON.parse(reason.split('voxt-mail-send:')[1]);
+            async ({ op, mail: review }) => {
+                if (op !== 'mail_send') return true;
                 assert.deepEqual(review, draft);
                 if (decision === 'sender') senderReviews++;
                 else reviews++;
@@ -159,8 +167,13 @@ test(
             turn,
         );
         t.after(f.close);
-        const read = async () => JSON.parse(await f.run({ action: 'read', url })).controls;
-        await f.run({ action: 'open', url });
+        // An open can return the page. A read of the same page then says that it is unchanged.
+        let page = await f.run({ action: 'open', url });
+        const read = async () => {
+            const next = await f.run({ action: 'read', url });
+            if (!next.startsWith('Page unchanged')) page = next;
+            return JSON.parse(page).controls.map(([id, type, label]) => ({ id, type, label }));
+        };
         let fields;
         for (let i = 0; i < 25; i++) {
             try {
@@ -179,8 +192,6 @@ test(
             return f.run({ action: 'click', url, element: button.id, label: button.label });
         };
         await assert.rejects(send(), /declined/);
-        await assert.rejects(send(), /new user request/);
-        turn.stopped = false; // A new turn may ask again.
         decision = 'change';
         await assert.rejects(send(), /changed/);
         assert.equal(outbox.length, 0);
@@ -222,8 +233,8 @@ test('an uncertain send blocks another click until the turn ends, even after reo
                 return 'Clicked';
             },
             close() {},
-        }), (reason) => {
-            if (reason.startsWith('voxt-mail-send:')) approvals++;
+        }), ({ op }) => {
+            if (op === 'mail_send') approvals++;
             return true;
         }, turn);
         t.after(f.close);
@@ -260,9 +271,10 @@ test('visible task tab pauses on takeover and never moves to a different site', 
             res.end();
         } else if (req.url === '/mail/') {
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
-            res.end(`<title>Inbox</title><main role="main"><div role="grid"></div></main>
+            res.end(`<title>Inbox</title><main role="main">Messages<div role="grid"></div></main>
                 <input aria-label="Subject"><script>
                 document.title = 'Inbox (2)';
+                document.addEventListener('visibilitychange', () => document.hidden && requestAnimationFrame(() => document.querySelector('[role=grid]').append('Drawn row')));
                 addEventListener('load', () => fetch('/ready?' + encodeURIComponent(document.title)));
                 document.querySelector('input').addEventListener('input', () => {
                     const before = document.title;
@@ -275,20 +287,20 @@ test('visible task tab pauses on takeover and never moves to a different site', 
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     t.after(() => { server.closeAllConnections(); server.close(); });
     const origin = 'http://127.0.0.1:' + server.address().port, url = origin + '/mail/';
-    const browser = await launch(true, { site: 'Site', paused: 'Paused', active: 'Active', outside: 'Outside' });
+    const browser = await launch(true, { site: 'Site', paused: 'Paused', active: 'Active', outside: 'Outside' }, { id: 'once:test', hosts: [] });
     t.after(browser.close);
     const run = (action, target = url) => browser.run({
         action, url: target, element: '1', label: 'Subject', value: 'test',
     }, new AbortController().signal);
     await run('open');
     assert.equal(await ready.promise, '[Voxt AI · Paused] Inbox (2)');
-    await assert.rejects(run('read'), /approved mailbox/);
-    assert.equal(await browser.resume('http://localhost'), false);
-    assert.equal(await browser.resume(origin), url);
-    await assert.rejects(run('read', url.replace('127.0.0.1', 'localhost')), /approved mailbox/);
+    await assert.rejects(run('read'), /approved session/);
+    assert.match(await browser.resume(new URL(url)), /signed in/);
+    await assert.rejects(run('read', url.replace('127.0.0.1', 'localhost')), /approved session/);
     const snapshot = JSON.parse(await run('read'));
-    assert.equal(snapshot.controls[0].label, 'Subject');
+    assert.equal(snapshot.controls[0][2], 'Subject');
     assert.doesNotMatch(snapshot.text, /Voxt/);
+    assert.match(snapshot.text, /Drawn row/, 'a minimized page still draws its lists');
     assert.match(await run('fill'), /Filled/);
     assert.equal(await paused.promise, '[Voxt AI · Active] Inbox (2)|[Voxt AI · Paused] Inbox (2)');
     await assert.rejects(run('fill'), /changed/);
@@ -388,20 +400,18 @@ test('an approved task reads and changes only the signed-in loopback account', {
     await browser.run({ action: 'open', url: login }, signal);
     await waitFor(login, 'Fixture ready');
     const approvals = [];
-    const task = fixture(async () => browser, async reason => {
-        approvals.push(reason);
+    const task = fixture(async () => browser, async ({ op }) => {
+        approvals.push(op);
         return true;
     });
     t.after(task.close);
-    await task.run({ action: 'open', url });
-    await waitFor(url, '1 unread');
-    const page = JSON.parse(await task.run({ action: 'read', url }));
+    const page = JSON.parse(await task.run({ action: 'open', url }));
     assert.match(page.text, /Fixture account: 1 unread/);
-    const [{ id, label }] = page.controls;
+    const [[id, , label]] = page.controls;
     assert.equal(label, 'Archive');
     await task.run({ action: 'click', url, element: id, label });
     await waitFor(url, 'Inbox empty');
     assert.equal(JSON.parse(await task.run({ action: 'read', url })).text, 'Inbox empty');
     assert.equal(changes, 1);
-    assert.equal(approvals.length, 4);
+    assert.deepEqual(approvals, ['open', 'read', 'click', 'read']);
 });

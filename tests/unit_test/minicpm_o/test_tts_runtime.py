@@ -239,3 +239,32 @@ def test_speech_unit_pcm_and_final_markers(
     assert chunks[-1].payload["end_of_turn"]
     assert chunks[-1].payload["is_speech_cut"]
     assert not runtime.sessions["session"].has_pending_turn
+
+
+class RecordingToken2Wav(FakeToken2Wav):
+    """Records each stream chunk and returns the reference chunk sample counts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.chunks: list[StreamChunk] = []
+
+    def stream_batch(
+        self, chunks: list[StreamChunk]
+    ) -> list[tuple[bytes, tuple[dict, dict]]]:
+        self.chunks.extend(chunks)
+        results = []
+        for chunk in chunks:
+            samples = 6720 if chunk.is_last_chunk else 24000
+            results.append((b"\0\0" * samples, chunk.caches))
+        return results
+
+
+def fc_runtime() -> tuple[MiniCPMOVocoderRuntime, RecordingToken2Wav]:
+    code2wav = FakeCode2Wav()
+    token2wav = RecordingToken2Wav()
+    code2wav.token2wav = token2wav
+    runtime = MiniCPMOVocoderRuntime(
+        code2wav, max_state_bytes_per_session=1 << 30, max_open_sessions=2
+    )
+    runtime.open_session("fc", reference_audio=b"voice", fc_mode=True)
+    return runtime, token2wav

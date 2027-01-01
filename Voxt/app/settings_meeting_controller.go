@@ -3,6 +3,7 @@ package main
 import (
 	"slices"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
@@ -51,6 +52,9 @@ func (a *app) meetingSettingsModel() settingsMeetingViewState {
 	automaticASR, _ := local.Choose(a.meetingAutomaticASR(readyASR), "")
 	state := buildSettingsMeetingViewState(i18n.CurrentTranslator(), settingsMeetingStateInput{
 		SpokenAuto: session.MainLanguage(a.prefs, i18n.Locale()), Meeting: meeting, ReadyASR: readyASR, ShownASR: shownASR, AutomaticASR: automaticASR, ANE: a.meetingANEInput(), ReadyLLM: a.installed(local.LLM), CorrectionText: a.meetingUI.correction.text,
+	})
+	state.Shortcuts = buildFeatureShortcutsViewState(i18n.CurrentTranslator(), featureShortcutStateInput{
+		Feature: hotkey.Meeting, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
 	})
 	return state
 }

@@ -242,7 +242,7 @@ REFERENCES = [
         Finished(
             "Who still hasn't answered the invitation to Monday's lunch?",
             ["click Lunch"],
-            "Marcus Bell has not answered yet.",
+            "Priya Nair has not answered yet.",
         ),
         "And for Thursday's design review?",
     ),

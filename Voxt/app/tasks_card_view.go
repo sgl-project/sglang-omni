@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/icons"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 )
 
 // toneColor is the colour of a tone, Voxt's own (tasks-ux.md 5.1): the
@@ -47,7 +48,7 @@ func toneMark(c *ui.Context, k *tokens, tone string, size float32) {
 
 // taskCardHead is what the user asked and how the task is.
 func taskCardHead(c *ui.Context, task *taskViewState) {
-	ui.Text(c, task.Title).FontWeight(600).MaxLines(3).Ellipsis("…").Selectable().Shrink(0)
+	cardTitle(c, task.Title).MaxLines(3).Ellipsis("…").Selectable().Shrink(0)
 	taskCardStatus(c, task)
 }
 
@@ -158,12 +159,9 @@ func taskAnswerBlock(c *ui.Context, actions tasksActions, answer *taskAnswerView
 			} else {
 				give = taskReplyText(c.Key("give"), answer.Give, actions)
 			}
-			give.Grow(1).MinWidth(0)
-			if tools != nil {
-				give.FontSize(15).TextColor(color)
-			}
+			give.Grow(1).MinWidth(0).FontSize(layout.CardTextSize).FontWeight(layout.CardTextWeight).TextColor(color)
 			if answer.Code {
-				give.Font("monospace").FontSize(12)
+				give.Font("monospace").FontSize(12).FontWeight(400)
 			}
 			if tools != nil {
 				tools()
@@ -267,33 +265,35 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 			if task.Tone == toneStop {
 				return // it stops
 			}
-			if ui.Button(c.Key("say"), followUp).Clicked() {
+			if cardButton(c.Key("say"), followUp, true, false, nil).Clicked() {
 				actions.talkToTask(task.ID)
 			}
-			stop := ui.Button(c.Key("stop"), "").Label(i18n.T("Stop"))
-			stop.Children(func() { keyedLabel(c, i18n.T("Stop"), "⌘.", keys) })
+			stop := cardButton(c.Key("stop"), i18n.T("Stop"), true, false, func(ink ui.Color) {
+				keyedLabel(c, i18n.T("Stop"), "⌘.", keys, ink)
+			})
 			if stop.Clicked() || keys && c.Shortcut(ui.Cmd, ui.KeyPeriod) {
 				actions.stopTask(task.ID)
 			}
 			return
 		}
-		strong := primaryButton // one a card: the first that shows
+		primary := true // one a card: the first that shows
 		if task.Problem != nil && task.CanContinue {
-			strong = ui.Button // it would fail again: what solves the problem comes first (taskFixLine)
+			primary = false // it would fail again: what solves the problem comes first (taskFixLine)
 		}
 		button := func(key, label, hint string, shown bool, act func(), shortcuts ...ui.Key) {
 			if !shown {
 				return
 			}
-			b := strong(c.Key(key), "").Label(label)
+			b := cardButton(c.Key(key), label, true, primary, func(ink ui.Color) {
+				keyedLabel(c, label, hint, keys, ink)
+			})
 			if key == "say" && task.CanContinue && !task.HasDraft {
 				b.Border(1, tok(c.Theme()).PopLine)
 				if !b.Hovered() && !b.Pressed() {
 					b.Background(ovInk(c, 0.08))
 				}
 			}
-			strong = ui.Button
-			b.Children(func() { keyedLabel(c, label, hint, keys) })
+			primary = false
 			clicked := b.Clicked()
 			for _, shortcut := range shortcuts {
 				clicked = keys && c.Shortcut(0, shortcut) || clicked
@@ -313,7 +313,7 @@ func taskButtons(c *ui.Context, task *taskViewState, actions tasksActions, local
 		say(task.Reports)
 		button("insert", i18n.T("Insert"), "r", task.CanInsert, func() { actions.insertTaskAnswer(task.ID) }, ui.KeyR, ui.KeyEnter)
 		button("copy", copyLabel, "c", task.Give != "", func() { actions.copyTaskAnswer(task.ID) }, ui.KeyC)
-		strong = ui.Button
+		primary = false
 		say(!task.Reports)
 	})
 }
@@ -441,7 +441,7 @@ func taskPermissionBlock(c *ui.Context, ask *taskAskViewState, local *tasksLocal
 				ui.Text(c.Key(key), text).FontSize(12).Padding(8).Radius(6).Background(k.Text3.Alpha(0.14)).Selectable()
 			}
 		}
-		if ask.MailLogin {
+		if ask.SignIn {
 			return
 		}
 		show := i18n.T("Show the command")
@@ -464,11 +464,18 @@ var digitKeys = [...]ui.Key{ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5, ui.Key6
 
 // keyedLabel is a button's label, with the key that presses it while the
 // card has the keyboard.
-func keyedLabel(c *ui.Context, label, key string, keys bool) {
+func keyedLabel(c *ui.Context, label, key string, keys bool, ink ...ui.Color) {
 	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).SingleLine()
+		if len(ink) > 0 {
+			cardLabel(c, label, ink[0]).SingleLine()
+		} else {
+			ui.Text(c, label).SingleLine()
+		}
 		if keys && key != "" {
-			ui.Text(c, i18n.Keys(key)).FontSize(11).Opacity(0.55).SingleLine()
+			hint := ui.Text(c, i18n.Keys(key)).FontSize(layout.CardHintSize).Opacity(0.55).SingleLine()
+			if len(ink) > 0 {
+				hint.TextColor(ink[0]) // Opacity already makes the key quieter.
+			}
 		}
 	})
 }
@@ -542,11 +549,12 @@ func taskQuestionsButtons(c *ui.Context, task string, ask *taskAskViewState, act
 			ui.Text(c, i18n.T("%d of %d answered", ask.Answered, len(ask.Questions))).FontSize(12).TextColor(k.Text3).SingleLine()
 		}
 		ui.Spacer(c)
-		if ui.Button(c.Key("dont-answer"), i18n.T("Don't answer")).Clicked() {
+		if cardCapsule(c.Key("dont-answer"), i18n.T("Don't answer"), true) {
 			actions.declineTask(task, ask.ID)
 		}
-		send := primaryButton(c.Key("send-answers"), "").Label(i18n.T("Send the answers")).Disabled(ask.Answered == 0)
-		send.Children(func() { keyedLabel(c, i18n.T("Send"), "⏎", keys) })
+		send := cardButton(c.Key("send-answers"), i18n.T("Send the answers"), ask.Answered > 0, true, func(ink ui.Color) {
+			keyedLabel(c, i18n.T("Send"), "⏎", keys, ink)
+		})
 		if send.Clicked() {
 			actions.sendTaskAnswers(task, ask.ID)
 		}

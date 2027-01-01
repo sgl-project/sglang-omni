@@ -1,13 +1,18 @@
 import { makeTasks } from './task.mjs';
 
 const tasks = makeTasks(chrome);
+const protocol = 2; // the host must speak the same
 let port, failed = false;
 
-function connect() {
+// Only the user starts this, with Connect in the popup. It holds until Chrome quits.
+async function connect() {
     if (port) return;
     failed = false;
-    const current = chrome.runtime.connectNative('dev.voxt.chrome_bridge');
-    port = current;
+    // This Chrome's name for Voxt. It is not an account of any site.
+    let { account } = await chrome.storage.local.get('account');
+    if (!account) await chrome.storage.local.set({ account: account = crypto.randomUUID() });
+    if (port) return;
+    const current = port = chrome.runtime.connectNative('dev.voxt.chrome_bridge');
     current.onDisconnect.addListener(() => {
         const error = chrome.runtime.lastError;
         if (port !== current) return;
@@ -15,22 +20,23 @@ function connect() {
         failed = !!error;
         void tasks.disconnect();
     });
-    current.onMessage.addListener(async message => {
+    current.onMessage.addListener(async (message) => {
         if (port !== current) return;
-        const response = await tasks.request(message);
-        if (port === current && response) current.postMessage(response);
+        const reply = await tasks.request(message);
+        if (port === current) current.postMessage(reply);
     });
+    current.postMessage({ ok: true, version: protocol, account });
 }
 
-async function popup({ action, approval }) {
-    if (action === 'connect') connect();
+async function popup({ action }) {
+    if (action === 'connect') await connect();
     if (action === 'disconnect') {
         const old = port;
         port = undefined;
         old?.disconnect();
         await tasks.disconnect();
     }
-    if (approval) await tasks.control(action, approval);
+    if (action === 'stop') await tasks.stop();
     return { ...tasks.state(), connected: !!port, failed };
 }
 
@@ -40,13 +46,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         popup(message).then(reply, () => reply({ failed: true }));
         return true;
     }
-    if (message.action === 'takeover') {
-        Promise.resolve(tasks.takeover(sender)).then(() => reply({}), () => reply({}));
-        return true;
-    }
+    void tasks.used(message, sender);
 });
-chrome.tabs.onActivated.addListener(({ tabId }) => tasks.activated(tabId));
-chrome.tabs.onRemoved.addListener(id => tasks.removed(id));
-chrome.tabs.onReplaced.addListener((_, removed) => tasks.removed(removed));
+chrome.tabs.onRemoved.addListener((id) => tasks.removed(id));
 chrome.tabs.onUpdated.addListener((id, info) => tasks.changed(id, info));
-chrome.permissions.onRemoved.addListener(({ origins }) => tasks.revoke(origins));
+chrome.windows.onFocusChanged.addListener((id) => tasks.left(id));
+chrome.tabs.onActivated.addListener(({ windowId, tabId }) => tasks.left(windowId, tabId));

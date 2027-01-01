@@ -10,6 +10,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/permission"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -279,7 +280,11 @@ func (a *app) fixHomeReadiness(fix string) {
 	case homeFixSpeechModels:
 		a.navigate(modelsPath)
 	case homeFixLanguageModels:
-		a.navigate(remotePath)
+		id := llm.Custom
+		if p, _, ok := a.pendingSetup(local.LLM); ok {
+			id = p.ID
+		}
+		a.completeSetup(local.LLM, id) // the cloud API setup, without a second click on its card
 	case homeFixMicrophone:
 		a.askPermission(proto.PermissionMicrophone, nil)
 	case homeFixPermissions:

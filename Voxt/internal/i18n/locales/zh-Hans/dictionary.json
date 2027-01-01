@@ -86,7 +86,7 @@
   "No words yet": "还没有词",
   "Words": "词条",
   "Dictionary view": "词典视图",
-  "Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the AI only. You can use both at once.": "词条从你的改正里自动收集，也可以逐个添加，听写时也会参考。个人词典是你自己写的说明，只发给 AI。两者可以同时使用",
+  "Words come from your fixes or are added one by one, and help Voxt hear them too. The personal dictionary is what you write yourself, for the LLM only. You can use both at once.": "词条从你的改正里自动收集，也可以逐个添加，听写时也会参考。个人词典是你自己写的说明，只发给 LLM。两者可以同时使用",
   "Your personal dictionary is in use. Words you add here are used with it": "个人词典正在使用。在这里添加的词会和它一起生效",
   "Fix a word right after Voxt types it, or add the names and terms you use": "Voxt 输入后马上改正，或自己添加常用的名字和术语",
   "Add a word": "添加词",

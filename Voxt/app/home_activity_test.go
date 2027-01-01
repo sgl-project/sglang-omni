@@ -278,15 +278,18 @@ func TestHomeActivityShows(t *testing.T) {
 	}
 }
 
-func TestHomeShowsSharedInsightsWithoutShareClick(t *testing.T) {
+func TestHomeInsightsRequireShareClick(t *testing.T) {
 	a, tt := homeTester(t)
 	untilActivity(t, tt, "log read", func() bool { return a.act.loaded })
 	frames(tt)
-	if a.share.insights.open {
-		t.Fatal("the share deck was opened to render Home")
+	if a.share.insights.open || hasExact(tt, "Me and Voxt, lately") {
+		t.Fatal("share card visible before clicking Share")
 	}
-	if !hasExact(tt, "Me and Voxt, lately") {
-		t.Fatalf("Home does not show the shared insights card: %q", tt.Texts())
+	clickControl(t, tt, "Share")
+	tt.Advance(shareSparkleLength)
+	frames(tt)
+	if !a.share.insights.open {
+		t.Fatal("Share did not open the deck")
 	}
 }
 

@@ -31,7 +31,7 @@ from sglang_omni.models.nemotron_voicechat.payload_types import (
 from sglang_omni.platforms import current_platform
 from sglang_omni.proto.session import GRAPH_INPUT
 from sglang_omni.proto.streams import TOOL_CALL, TOOL_RESPONSE
-from sglang_omni.utils.cpu import effective_cpu_count
+from sglang_omni.utils.cpu import compute_thread_defaults
 
 PREFIX = "sglang_omni.models.nemotron_voicechat.duplex_stages"
 STAGES = ["perception", "thinker", "talker", "code2wav"]
@@ -44,10 +44,6 @@ THINKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.40
 TALKER_MEMORY_FRACTION = None if current_platform.is_cpu() else 0.25
 # BF16 weights take longer to read from CPU memory than one 80 ms frame lasts.
 THINKER_QUANTIZATION = "w8a8_int8" if current_platform.is_cpu() else None
-# Memory bandwidth limits the thinker, so more threads than this add little.
-CPU_STAGE_MAX_THREADS = 32
-# libgomp stops spinning at barriers once a process has more OpenMP threads than allowed CPUs, which made small operators 40 times slower. An engine runs two OpenMP pools, and two engines may share a node.
-CPU_NODE_POOLS = 4
 
 
 def hand_off(next_stage: str) -> dict[str, str | bool]:
@@ -100,24 +96,6 @@ def require_single_rank(stages: list[StageConfig]) -> None:
         raise ValueError("Nemotron VoiceChat supports tp_size=1 only")
     else:
         pass
-
-
-def compute_thread_defaults(stage_name: str) -> dict[str, str]:
-    """OpenMP default for the model stages on CPU."""
-    if current_platform.is_cpu() and stage_name in STAGES:
-        node_cores = current_platform.get_process_thread_budget()
-        cores = effective_cpu_count()
-        if node_cores is not None:
-            cores = min(cores, node_cores)
-        else:
-            pass
-        return {
-            "OMP_NUM_THREADS": str(
-                min(max(cores // CPU_NODE_POOLS, 1), CPU_STAGE_MAX_THREADS)
-            )
-        }
-    else:
-        return {}
 
 
 def stage_nodes(
@@ -183,7 +161,7 @@ class NemotronVoiceChatDuplexPipelineConfig(PipelineConfig):
 
     def resolved_stage_env_defaults(self, stage_name: str) -> dict[str, str]:
         return {
-            **compute_thread_defaults(stage_name),
+            **compute_thread_defaults(stage_name, STAGES, current_platform),
             **super().resolved_stage_env_defaults(stage_name),
         }
 

@@ -5,12 +5,15 @@ package chromebridge
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -19,7 +22,7 @@ import (
 // A second browser profile must never replace the first one's live socket.
 func listen(dir string) (*net.UnixListener, *os.File, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
-		return nil, nil, invalid
+		return nil, nil, errInvalid
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, err
@@ -45,7 +48,7 @@ func listen(dir string) (*net.UnixListener, *os.File, error) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return nil, nil, err
 	}
-	path := filepath.Join(dir, "bridge.sock")
+	path := filepath.Join(dir, socketFile)
 	if old, err := os.Lstat(path); err == nil {
 		if old.Mode()&os.ModeSocket == 0 || !owned(old) {
 			return nil, nil, errors.New("unsafe bridge socket")
@@ -79,160 +82,267 @@ func Run(id string, args []string, in io.Reader, out io.Writer) error {
 	if !extension.MatchString(id) || len(args) != 1 || args[0] != "chrome-extension://"+id+"/" {
 		return errors.New("unexpected extension origin")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) || home == "/" {
-		return errors.New("missing user directory")
+	dir, err := Dir()
+	if err != nil {
+		return err
 	}
-	ln, lock, err := listen(filepath.Join(home, "Library", "Application Support", "Voxt", "ChromeBridge"))
+	ln, lock, err := listen(dir)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	defer ln.Close()
-	return serve(ln, in, out)
+	token, err := newToken(dir)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(filepath.Join(dir, controlFile))
+	return serve(ln, token, in, out)
 }
 
-func serve(ln net.Listener, in io.Reader, out io.Writer) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	incoming := make(chan net.Conn)
-	failed := make(chan error, 1)
+// newToken writes a new word for control connections. A file that is there
+// is replaced, never written into.
+func newToken(dir string) (string, error) {
+	token, path := rand.Text(), filepath.Join(dir, controlFile)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(token)
+	return token, errors.Join(err, f.Close())
+}
+
+// host passes on what the grants allow.
+type host struct {
+	token, account string
+
+	mu    sync.Mutex
+	out   io.Writer
+	calls map[string]chan reply // by the ID the extension answers
+	works map[*work]bool
+}
+
+// work is the connection for the pages of one origin in one session.
+type work struct {
+	session, origin string
+	conn            net.Conn
+	ctx             context.Context
+	cancel          context.CancelFunc
+
+	known bool      // it had a grant
+	until time.Time // the end of the last one
+}
+
+const (
+	grantFor = time.Minute
+	callWait = time.Minute
+)
+
+func serve(ln net.Listener, token string, in io.Reader, out io.Writer) error {
+	first, err := readFrame(in)
+	var hello reply
+	if err != nil || parse(first, &hello) != nil || hello.Version != version || !name.MatchString(hello.Account) {
+		return errors.New("the extension and its host do not fit together")
+	}
+	h := &host{token: token, account: hello.Account, out: out, calls: map[string]chan reply{}, works: map[*work]bool{}}
 	go func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
-				failed <- err
 				return
 			}
-			select {
-			case incoming <- c:
-			case <-ctx.Done():
-				c.Close()
-				return
-			}
+			go h.accept(c)
 		}
 	}()
-	chrome := make(chan reply)
-	go func() {
-		defer close(chrome)
-		for {
-			r, err := readReply(in)
-			if err != nil {
-				return
+	defer ln.Close()
+	for {
+		frame, err := readFrame(in)
+		if err != nil {
+			h.revoke("")
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+				return nil
 			}
-			select {
-			case chrome <- r:
-			case <-ctx.Done():
-				return
-			}
+			return err
 		}
-	}()
-	var client net.Conn
-	var lines <-chan []byte
-	var stopRead context.CancelFunc
-	var session, host, pendingHost string
-	var pending request
-	var expiry <-chan time.Time
-	end := func() error {
-		stopRead()
-		client.Close()
-		client, lines, expiry = nil, nil, nil
-		prior := session
-		session, host = "", ""
-		closing := pending.Action == "close"
-		pending = request{}
-		if prior != "" && !closing {
-			return writeRequest(out, request{ID: requestID(), Session: prior, Action: "close"})
+		var r reply
+		if parse(frame, &r) != nil {
+			return errInvalid
 		}
-		return nil
+		h.mu.Lock()
+		if call := h.calls[r.ID]; call != nil {
+			call <- r // it has room for its one reply
+			delete(h.calls, r.ID)
+		}
+		h.mu.Unlock()
 	}
-	defer func() {
-		if client != nil {
-			stopRead()
-			client.Close()
+}
+
+func (h *host) accept(c net.Conn) {
+	defer c.Close()
+	lines := bufio.NewScanner(c)
+	lines.Buffer(nil, maxRequest)
+	if c.SetDeadline(time.Now().Add(5*time.Second)) != nil || !lines.Scan() {
+		return
+	}
+	var o order
+	if parse(lines.Bytes(), &o) == nil && o.Token != "" {
+		answer(c, h.obey(o))
+		return
+	}
+	var r request
+	if parse(lines.Bytes(), &r) != nil || !name.MatchString(r.Session) || !validOrigin(r.Origin) || r.Action != "" || c.SetDeadline(time.Time{}) != nil {
+		return
+	}
+	w := &work{session: r.Session, origin: r.Origin, conn: c}
+	w.ctx, w.cancel = context.WithCancel(context.Background())
+	h.mu.Lock()
+	for old := range h.works {
+		if old.session == w.session && old.origin == w.origin {
+			h.dropLocked(old)
+		}
+	}
+	h.works[w] = true
+	h.mu.Unlock()
+	defer h.drop(w)
+	answer(c, reply{OK: true, Account: h.account})
+	requests := make(chan request)
+	go func() {
+		// The end of the connection also ends what runs for it.
+		defer h.drop(w)
+		for lines.Scan() {
+			var r request
+			if parse(lines.Bytes(), &r) != nil {
+				return
+			}
+			select {
+			case requests <- r:
+			case <-w.ctx.Done():
+				return
+			}
 		}
 	}()
 	for {
 		select {
-		case err := <-failed:
-			return err
-		case c := <-incoming:
-			if client != nil {
-				c.Close()
-				continue
-			}
-			client = c
-			taskContext, stop := context.WithCancel(ctx)
-			stopRead = stop
-			lines = readLines(taskContext, c)
-			expiry = time.After(5 * time.Second)
-		case <-expiry:
-			if err := end(); err != nil {
-				return err
-			}
-		case data, ok := <-lines:
-			req, origin, err := parse(data)
-			if !ok || err != nil || pending.ID != "" || session == "" && req.Action != "open" ||
-				session != "" && req.Session != session || req.Action == "read" && host != origin {
-				if err := end(); err != nil {
-					return err
-				}
-				continue
-			}
-			pending = req
-			pendingHost = origin
-			session = req.Session
-			if req.Action == "open" {
-				host = ""
-			}
-			if err := writeRequest(out, req); err != nil {
-				return err
-			}
-			expiry = time.After(75 * time.Second)
-		case response, ok := <-chrome:
-			if !ok {
-				return nil
-			}
-			if client == nil || pending.ID != response.ID || session != response.Session {
-				continue
-			}
-			if pending.Action == "open" && response.OK {
-				host = pendingHost
-			}
-			if err := client.SetWriteDeadline(time.Now().Add(2 * time.Second)); err != nil {
-				return err
-			}
-			encoder := json.NewEncoder(client)
-			encoder.SetEscapeHTML(false)
-			if err := encoder.Encode(response); err != nil || pending.Action == "close" {
-				if err := end(); err != nil {
-					return err
-				}
-				continue
-			}
-			pending = request{}
-			expiry = time.After(5 * time.Minute)
+		case <-w.ctx.Done():
+			return
+		case r := <-requests:
+			answer(c, h.pass(w, r))
 		}
 	}
 }
 
-func readLines(ctx context.Context, c net.Conn) <-chan []byte {
-	lines := make(chan []byte)
-	go func() {
-		defer close(lines)
-		reader := bufio.NewReaderSize(c, maxRequest)
-		for {
-			data, err := reader.ReadSlice('\n')
-			if err != nil {
-				return
-			}
-			line := append([]byte(nil), data...)
-			select {
-			case lines <- line:
-			case <-ctx.Done():
-				return
+func answer(c net.Conn, r reply) {
+	e := json.NewEncoder(c)
+	e.SetEscapeHTML(false)
+	if c.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil || e.Encode(r) != nil {
+		c.Close() // whoever reads it learns of that
+	}
+}
+
+func refused(why string) reply { return reply{Error: why} }
+
+// obey does what Voxt says. Only this gives a grant.
+func (h *host) obey(o order) reply {
+	if subtle.ConstantTimeCompare([]byte(o.Token), []byte(h.token)) != 1 {
+		return refused("wrong token")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch {
+	case o.Method == "status":
+	case !name.MatchString(o.Session):
+		return refused("no session")
+	case o.Method == "grant":
+		for w := range h.works {
+			if w.session == o.Session && w.origin == o.Origin && o.Account == h.account {
+				w.known, w.until = true, time.Now().Add(grantFor)
+				return reply{OK: true}
 			}
 		}
-	}()
-	return lines
+		return refused("no such page")
+	case o.Method == "end":
+		for w := range h.works {
+			if w.session == o.Session {
+				w.until = time.Time{}
+			}
+		}
+	case o.Method == "revoke":
+		h.revokeLocked(o.Session)
+	default:
+		return refused("unknown method")
+	}
+	return reply{OK: true, Account: h.account}
+}
+
+// pass sends a request on if the grants allow it, and waits for its reply.
+func (h *host) pass(w *work, r request) reply {
+	needsGrant, err := r.check(w.origin)
+	if err != nil {
+		return refused(err.Error())
+	}
+	r.ID, r.Session, r.Origin = rand.Text(), w.session, w.origin
+	got := make(chan reply, 1)
+	h.mu.Lock()
+	switch {
+	case w.ctx.Err() != nil:
+		err = w.ctx.Err()
+	case !w.known || needsGrant && !time.Now().Before(w.until):
+		err = errors.New("not granted")
+	default:
+		h.calls[r.ID] = got
+		err = writeFrame(h.out, r)
+	}
+	h.mu.Unlock()
+	if err != nil {
+		return refused(err.Error())
+	}
+	timer := time.NewTimer(callWait)
+	defer timer.Stop()
+	select {
+	case r := <-got:
+		r.ID = ""
+		return r
+	case <-w.ctx.Done():
+	case <-timer.C:
+	}
+	h.mu.Lock()
+	delete(h.calls, r.ID)
+	h.mu.Unlock()
+	return refused("no answer")
+}
+
+func (h *host) revoke(session string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.revokeLocked(session)
+}
+
+// revokeLocked ends the work of a session, "" for all.
+func (h *host) revokeLocked(session string) {
+	for w := range h.works {
+		if session == "" || w.session == session {
+			h.dropLocked(w)
+		}
+	}
+}
+
+func (h *host) drop(w *work) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dropLocked(w)
+}
+
+// dropLocked ends a connection and has the extension close its page.
+func (h *host) dropLocked(w *work) {
+	if !h.works[w] {
+		return
+	}
+	delete(h.works, w)
+	w.cancel()
+	w.conn.Close()
+	// If Chrome is gone, so is the page's owner.
+	_ = writeFrame(h.out, request{ID: rand.Text(), Session: w.session, Origin: w.origin, Action: "close"})
 }

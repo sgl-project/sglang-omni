@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -11,6 +12,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/compose"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/deliver"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -53,13 +55,32 @@ func (r *run) writeInput(raw, selection string) compose.Input {
 			source, typed = typed, ""
 		}
 		in.Task, in.TaskPrompt, in.Cleanup, in.Instruction, in.Text = compose.Rewrite, f.Prompt, f.Cleanup, raw, source
-		in.Typed = typed
+		in.Typed, in.Pictures = typed, len(r.req.Images) > 0
 		in.Previous = r.req.Previous
 		// Written from an instruction: an answer with a title; a follow-up
 		// answers in plain text, as a conversation does (Voxt's).
 		in.Answer = source == "" && len(in.Previous) == 0
 	}
 	return in
+}
+
+// rewriteSaid polishes the words said to Rewrite. In the Rewrite card they
+// then wait for the user's send (Config.BoxSent); else they are written now.
+func (r *run) rewriteSaid(text, sel string) {
+	if sent := r.m.cfg.BoxSent; sent != nil && r.boxed() {
+		text = strings.TrimSpace(r.req.Said + "\n" + r.polishInstruction(text))
+		r.polished = true
+		switch {
+		case r.cancelled.Load() || r.ctx.Err() != nil:
+			r.endCancelled(nil)
+			return
+		case !sent():
+			r.m.end(r, Cancelled, func(s *Snapshot) { s.Held, s.Raw, s.Selection = true, text, sel }, nil)
+			return
+		}
+		r.m.update(r, func(s *Snapshot) { s.Raw = text })
+	}
+	r.write(text, sel)
 }
 
 // write is Translate's and Rewrite's language-model step: raw is what
@@ -73,11 +94,10 @@ func (r *run) write(raw, selection string) {
 	kind := r.kindNow()
 	boxed := r.boxed()
 	if kind == store.KindRewrite {
-		// The box's own text and pictures, as they are now (the user
-		// typed and pasted while it recorded). They win over the
-		// clipboard's picture and the window's, which an empty box
-		// leaves to today's rule — the window's is shot only now, so
-		// that one that will not be sent is never taken.
+		// The box's own text and pictures are the only inputs a Rewrite
+		// sends. The automatic clipboard and window paths return without
+		// reading or capturing anything for Rewrite.
+		earlier := r.req.Images
 		readBox := func(reviewed bool) bool {
 			if !boxed || cfg.BoxInput == nil {
 				return true
@@ -100,8 +120,8 @@ func (r *run) write(raw, selection string) {
 			if typed != "" || r.req.Text == nil || reviewed {
 				r.typed = typed
 			}
-			if len(images) > 0 {
-				r.req.Images = images
+			if len(images) > 0 { // after those of the turns before
+				r.req.Images = slices.Concat(earlier, images)
 			}
 			return true
 		}
@@ -120,8 +140,8 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 		if boxed && r.req.Text != nil && len(r.req.Images) == 0 && r.clip == nil && !automaticImageSuppressed {
-			// A send again (Text) with no pictures of its own keeps
-			// today's rule: the clipboard's picture, else the window's.
+			// A send again keeps the legacy hooks, which return without
+			// reading the clipboard or capturing the window for Rewrite.
 			r.readClipboardImage()
 			r.previewClip()
 		}
@@ -155,7 +175,7 @@ func (r *run) write(raw, selection string) {
 			}
 		}
 	}
-	if kind == store.KindRewrite && r.req.Text == nil {
+	if kind == store.KindRewrite && r.req.Text == nil && !r.polished {
 		// A spoken instruction, after the window's review: a user who
 		// cancels there has sent nothing. A send again carries the
 		// instruction the first run polished.
@@ -446,7 +466,9 @@ func (r *run) ask(in compose.Input) (compose.Answer, string, bool, error) {
 	for _, t := range in.Previous { // note (luojiaxuan): a follow-up sends the earlier turns again, read before the first token
 		chars += utf8.RuneCountInString(t.Instruction + t.Selection + t.Typed + t.Answer.Title + t.Answer.Content)
 	}
-	resp, err := r.llmChat(cfg.llmDeadlines(req, chars, r.llmFloor(cfg.WriteTimeout)))
+	req = cfg.llmDeadlines(req, chars, r.llmFloor(cfg.WriteTimeout))
+	req.Timeout += min(picturesTime(r.req.Images), settings.NoLimit-req.Timeout)
+	resp, err := r.llmChat(req)
 	if buf.Len() > 0 {
 		publish(true) // all of it: a stopped answer keeps the words since the last publish too
 	}

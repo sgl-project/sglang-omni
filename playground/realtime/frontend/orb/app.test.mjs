@@ -296,6 +296,7 @@ test("reused nodes restore each granted profile and attribute status only to its
 
 test("backend switches preserve turn-based buffered replies and restore native catch-up", async () => {
   const app = createApp();
+  app.run("settings.capabilities = { model: 'openbmb/MiniCPM-o-5_5' }");
   for (const [interaction, unitMilliseconds] of [["turn_based", 200], ["native", 1000], ["turn_based", 1000], ["native", 200], ["turn_based", 200]]) {
     await app.connect();
     const socket = app.sockets.at(-1);
@@ -315,7 +316,8 @@ test("backend switches preserve turn-based buffered replies and restore native c
     if (interaction === "turn_based") {
       assert.ok(output.every((sample) => sample === 0));
     } else {
-      assert.ok(output.filter((sample) => sample === 0).length >= 12000);
+      // The queued reply plays through; catch-up may speed it up without trimming it.
+      assert.ok(output.filter((sample) => sample === 0x2020 / 32768).length >= 21000);
     }
 
     socket.receive({ type: "response.output_audio.delta", response_id: "next", delta: Buffer.alloc(144000, 32).toString("base64") });
@@ -324,11 +326,10 @@ test("backend switches preserve turn-based buffered replies and restore native c
     const status = app.session.trace.findLast((row) => row.event.type === "playback.status").event;
     if (interaction === "turn_based") {
       assert.equal(status.rate, 1);
-      assert.equal(status.droppedMs, 0);
     } else {
       assert.ok(status.rate > 1);
-      assert.ok(status.droppedMs > 0);
     }
+    assert.equal(status.droppedMs, 0);
     socket.receive({ type: "response.done", response: { id: "next", status: "cancelled" } });
     await app.settled();
     assert.ok(node.render(480).subarray(240).every((sample) => sample === 0));
@@ -370,7 +371,7 @@ test("a turn-based reply plays untrimmed at 1.0x and its unplayed tail is droppe
   const newSample = 0x1010 / 32768;
   node.render(fadeSamples);
   socket.receive({ type: "response.created", response: { id: "old" } });
-  // note (luojiaxuan): four seconds, past the 3.5 s queue cap at which catch-up playback starts trimming.
+  // note (luojiaxuan): four seconds of a turn-based reply remains queued untrimmed until its response id ends.
   socket.receive({ type: "response.output_audio.delta", response_id: "old", delta: Buffer.alloc(192000, 32).toString("base64") });
   socket.receive({ type: "response.done", response: { id: "old", status: "completed" } });
   await app.settled();
@@ -391,6 +392,7 @@ test("speech still queued when a native reply ends on a pause plays on in the ne
   const speechSample = 0x2020 / 32768;
   for (const reason of ["pause", "stop"]) {
     const app = createApp();
+    app.run("settings.capabilities = { model: 'openbmb/MiniCPM-o-5_5' }");
     await app.connect();
     const socket = app.sockets[0];
     socket.open();
@@ -398,7 +400,7 @@ test("speech still queued when a native reply ends on a pause plays on in the ne
     await app.settled();
     const node = app.nodes[0];
     node.render(240);
-    // note (Haoling Pu): Haru ends a reply after 2 s of quiet output, so 0.3 s of speech is still queued at the rollover when playback is 2.3 s behind, under the catch-up skip.
+    // note (Haoling Pu): Haru ends a reply after 2 s of quiet output, so 0.3 s of speech is still queued at the rollover and plays on under the next reply.
     socket.receive({ type: "response.created", response: { id: "spoken" } });
     socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(14400, 32).toString("base64") });
     socket.receive({ type: "response.output_audio.delta", response_id: "spoken", delta: Buffer.alloc(96000).toString("base64") });
@@ -407,13 +409,8 @@ test("speech still queued when a native reply ends on a pause plays on in the ne
     await app.settled();
     const speechPlayed = node.render(24000).filter((sample) => sample > speechSample / 2).length;
     const droppedMs = app.session.trace.findLast((row) => row.event.type === "playback.status").event.droppedMs;
-    if (reason === "pause") {
-      assert.ok(speechPlayed > 6000, `${speechPlayed} samples of speech played`);
-      assert.equal(droppedMs, 0);
-    } else {
-      assert.equal(speechPlayed, 0);
-      assert.ok(droppedMs > 1500);
-    }
+    assert.ok(speechPlayed > 6000, `${reason}: ${speechPlayed} samples of speech played`);
+    assert.equal(droppedMs, 0);
   }
 });
 

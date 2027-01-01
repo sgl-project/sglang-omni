@@ -206,7 +206,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Voxt/build/runtimes/omni
-          key: voxt-omni-${{ steps.runtimes.outputs.xcode }}-${{ hashFiles('sglang_omni_mlx/native/**', 'Voxt/scripts/build-omni.sh') }}
+          key: voxt-omni-${{ steps.runtimes.outputs.xcode }}-${{ hashFiles('sglang_omni_mlx/native/**', 'Voxt/cpu-asr/**', 'Voxt/scripts/build-omni.sh', 'Voxt/scripts/build-cpu-asr.sh') }}
 
       - name: Build the Omni runtime
         if: env.IS_BETA == 'true' && steps.omni-cache.outputs.cache-hit != 'true'

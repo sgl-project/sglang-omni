@@ -104,7 +104,7 @@ func TestTranscribePageRenders(t *testing.T) {
 	for _, s := range []string{
 		"Transcribe",
 		"Transcribe needs a speech model", "Choose a model…",
-		"AI polish", "Speech model", "LLM service", "Rules for Transcribe", "Show the full text",
+		"LLM polish", "Speech model", "LLM service", "Rules for Transcribe", "Show the full text",
 	} {
 		if !has(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -141,7 +141,7 @@ func TestTranscribeServicesAndSwitches(t *testing.T) {
 		t.Error("structure not saved")
 	}
 	a.navigate("/settings/transcribe")
-	clickSwitch(t, tt, "AI polish")
+	clickSwitch(t, tt, "LLM polish")
 	if a.lib.settings.Get().Features.Transcribe.Enhance {
 		t.Error("enhance not saved")
 	}

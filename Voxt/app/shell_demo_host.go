@@ -70,3 +70,6 @@ func (host *meetingDemoHost) openLogFile()               { host.record("openLogF
 func (host *meetingDemoHost) closeLogsPanel()            { host.record("closeLogsPanel") }
 func (host *meetingDemoHost) runCommandID(id string)     { host.record("runCommandID %s", id) }
 func (host *meetingDemoHost) toggleLogsPanel()           { host.record("toggleLogsPanel") }
+func (host *meetingDemoHost) adjustInterfaceScale(step int) {
+	host.record("adjustInterfaceScale %d", step)
+}

@@ -442,7 +442,7 @@ func (r *run) cleanParts(text string, parts []compose.Part, answers []string, re
 			return text, p.Profile(), context.DeadlineExceeded
 		}
 		draft := newDrafter(r, request.ctx, parts[:i+1], answers, request.generation)
-		resp, err := r.askPart(request.ctx, r.partRequest(text, p, request.turns, request.thinking, draft.add))
+		resp, err := r.cleanPart(text, p, request, draft.add)
 		switch {
 		case r.ctx.Err() != nil || request.ctx.Err() != nil || r.skipped.Load() || r.rethink.Load():
 			return text, p.Profile(), err
@@ -456,7 +456,7 @@ func (r *run) cleanParts(text string, parts []compose.Part, answers []string, re
 			}
 			answers = append(answers, p.Text)
 		default:
-			answers = append(answers, compose.CleanOutput(resp.Text, p.Text, p.Custom()))
+			answers = append(answers, resp.Text)
 			if u := resp.Usage; u.PromptTokens > 0 && !u.Estimated {
 				r.logf("info", "piece %d of %d: %d prompt tokens, %d cached", i+1, len(parts), u.PromptTokens, u.CachedTokens)
 			}

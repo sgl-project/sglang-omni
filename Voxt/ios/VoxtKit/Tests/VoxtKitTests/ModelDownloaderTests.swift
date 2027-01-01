@@ -4,6 +4,8 @@ import Testing
 @testable import VoxtKeyboard
 @testable import VoxtKit
 
+let unlimitedFreeBytes: @Sendable (URL) -> Int64 = { _ in .max }
+
 /// Serves a fixture's chunks under its own host, so that parallel tests never share a site.
 final class ChunkServer: URLProtocol, @unchecked Sendable {
     final class Site: @unchecked Sendable {

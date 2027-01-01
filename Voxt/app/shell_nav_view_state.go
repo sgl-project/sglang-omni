@@ -36,8 +36,17 @@ type navShortcutViewState struct {
 	Num  int    `json:"num"`
 }
 
+// scaleBindingViewState carries a window accelerator and its zoom step.
+// Zero restores the default size.
+type scaleBindingViewState struct {
+	Keys string `json:"keys"`
+	Step int    `json:"step"`
+}
+
 // navViewState is the sidebar's display data.
 type navViewState struct {
+	ScaleKeys []scaleBindingViewState `json:"scale_keys,omitempty"`
+
 	Footer           []navPageViewState     `json:"footer,omitempty"`
 	Groups           []navGroupViewState    `json:"groups"`
 	Current          string                 `json:"current"` // the router's section ("/home")

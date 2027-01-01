@@ -5,13 +5,132 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+// TestCustomOpenAISetupComesFirst: the generic OpenAI-compatible setup is
+// the first cloud entry on a new user's Models page, ahead of named cloud
+// presets and local servers. Its existing dialog tests the three fields.
+func TestCustomOpenAISetupComesFirst(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	a.navigate(remotePath)
+	frames(tt)
+	texts := tt.Texts()
+	custom := slices.Index(texts, "Custom (OpenAI-compatible)")
+	online := slices.Index(texts, "Online services")
+	firstPreset := slices.Index(texts, "Anthropic")
+	if custom < 0 || online < 0 || firstPreset < 0 {
+		t.Fatalf("missing cloud setup entries: custom %d, online %d, first preset %d: %q", custom, online, firstPreset, texts)
+	}
+	if custom > firstPreset {
+		t.Fatalf("generic OpenAI-compatible setup is after named cloud presets: custom %d, first preset %d", custom, firstPreset)
+	}
+	if err := tt.ClickControl("Custom (OpenAI-compatible)"); err != nil {
+		t.Fatalf("the first cloud setup is not reachable without scrolling: %v", err)
+	}
+	frames(tt)
+	if !a.provDlg.open || a.provDlg.id != "custom" {
+		t.Fatalf("first cloud setup opened %q", a.provDlg.id)
+	}
+	for _, field := range []string{"API key", "Address", "Model", "Test connection"} {
+		if !slices.Contains(tt.AccessLabels(), field) {
+			t.Errorf("setup dialog has no %q control: %q", field, tt.AccessLabels())
+		}
+	}
+}
+
+// TestCustomOpenAISetupConnectsAndApplies: the first cloud entry is a real
+// setup path, not only a card: its three fields test and save, and the
+// saved model is ready for a feature without another setup screen.
+func TestCustomOpenAISetupConnectsAndApplies(t *testing.T) {
+	srv, requests := mockOpenAI(t, "ok")
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600)
+	a.navigate("/home")
+	frames(tt)
+	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	if !a.provDlg.open || a.provDlg.id != "custom" {
+		t.Fatalf("Home LLM setup opened service %q, dialog %v", a.provDlg.id, a.provDlg.open)
+	}
+	d := &a.provDlg
+	d.endpoint = srv.URL + "/v1"
+	d.model = otherModel()
+	d.customModel = "mock-model"
+	d.key = "sk-mock-0123456789"
+	click(t, tt, "Test connection")
+	if d.test.res.Err != nil || !hasPrefix(tt, "Connected, replied in") {
+		t.Fatalf("custom connection test: %v %q", d.test.res.Err, firstTexts(tt))
+	}
+	click(t, tt, "Save")
+	frames(tt)
+	if a.provDlg.open {
+		t.Fatalf("Save left the dialog open: %q (%q)", a.provDlg.err, a.provDlg.errMore)
+	}
+	m, ok := a.featureModel(local.LLM, hotkey.Transcribe)
+	if !ok || m.ID != "custom" {
+		t.Fatalf("saved custom service is not usable: %+v, %v", m, ok)
+	}
+	if !hasExact(tt, "mock-model") {
+		t.Errorf("Home does not show the saved model: %q", tt.Texts())
+	}
+	got := requests()
+	if len(got) == 0 || !strings.HasPrefix(got[0], "/v1/chat/completions Bearer sk-mock-0123456789 ") ||
+		!strings.Contains(got[0], `"model":"mock-model"`) {
+		t.Fatalf("custom test requests %q", got)
+	}
+}
+
+// TestHomeLanguageSetupUsesConfiguredService: Home's setup action reopens
+// the service the user chose when its key is missing, with the saved address
+// and model, instead of starting a blank custom API setup.
+func TestHomeLanguageSetupUsesConfiguredService(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	a.updateSettings(func(s *settings.Settings) {
+		s.Providers.LLM = []settings.Provider{{ID: "deepseek", Endpoint: "https://deepseek.example/v1", Model: "deepseek-chat"}}
+	})
+	a.navigate("/home")
+	clickControl(t, tt, "Polishes, translates and writes: Set up…")
+	d := a.provDlg
+	if !d.open || d.id != "deepseek" || d.endpoint != "https://deepseek.example/v1" || d.setup().Model != "deepseek-chat" {
+		t.Fatalf("Home opened the wrong setup: path %s, dialog %+v", a.shownPath(), d)
+	}
+	if a.hasKey(local.LLM, "deepseek") {
+		t.Fatal("the regression setup must start without its saved key")
+	}
+}
+
+// TestLLMServicesOnlineBeforeThisMac: online services are the first LLM
+// card section, with this Mac's servers kept below them.
+func TestLLMServicesOnlineBeforeThisMac(t *testing.T) {
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 1600)
+	a.navigate(remotePath)
+	frames(tt)
+	texts := tt.Texts()
+	online := slices.Index(texts, "Online services")
+	here := slices.Index(texts, platformText("On this Mac"))
+	if online < 0 || here < 0 {
+		t.Fatalf("missing LLM sections: online %d, this Mac %d: %q", online, here, texts)
+	}
+	if online > here {
+		t.Errorf("online services are after this Mac's servers: %q", texts)
+	}
+	for _, name := range []string{"Ollama", "oMLX", "LM Studio"} {
+		if !has(tt, name) {
+			t.Errorf("local service %q is missing: %q", name, texts)
+		}
+	}
+}
 
 // ollamaServer is Ollama with qwen3:8b and llama3.2:3b pulled: its
 // OpenAI-compatible API under /v1 only, a model it lacks answered with

@@ -394,7 +394,7 @@ func (t *Tester) SetDark(dark bool) {
 // the user does in the system's settings.
 func (t *Tester) SetPreferences(p Preferences) {
 	t.h.prefs = platform.Preferences{Accent: platform.Color{R: p.Accent.R, G: p.Accent.G, B: p.Accent.B, A: p.Accent.A}, ReduceMotion: p.ReduceMotion,
-		HighContrast: p.HighContrast, TextScale: float64(p.TextScale)}
+		ReduceTransparency: p.ReduceTransparency, HighContrast: p.HighContrast, TextScale: float64(p.TextScale)}
 	t.rt.themeChanged()
 	t.settle()
 }
@@ -469,6 +469,16 @@ func (t *Tester) ClickControl(label string) error {
 		}
 	}
 	return fmt.Errorf("ui: no control named %q", label)
+}
+
+// DragFiles drags files from another app over (x, y).
+func (t *Tester) DragFiles(x, y float32) {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(x), Y: float64(y)})
+}
+
+// DropFiles drops files at (x, y).
+func (t *Tester) DropFiles(x, y float32, files ...string) {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDrop, X: float64(x), Y: float64(y), Files: files})
 }
 
 // FramePending reports whether the view still asks for a frame, as one

@@ -119,6 +119,15 @@ def test_the_connection_after_done_cannot_lose_the_reply(
     assert "key ArrowRight" in sent[1]
 
 
+def test_task_reads_the_first_delta_after_a_split_byte_order_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = Paced([b"\xef", b"\xbb\xbf" + sse("done "), sse("Finished\n")])
+    first = httpx.Response(200, stream=stream)
+    ended, sent, keys = run_task(monkeypatch, [first, reply("done Retried\n")])
+    assert (ended, len(sent), keys) == ("Finished", 1, 0)
+
+
 def test_a_complete_sse_reply_keeps_the_connection() -> None:
     """Stopping at the final marker without reading the HTTP end closed a healthy connection."""
     connections = 0

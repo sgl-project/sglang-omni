@@ -342,7 +342,7 @@ func meetingSummaryMarkdown(detail *meetingDetail) string {
 	if !ok {
 		return ""
 	}
-	return meeting.SummaryMarkdown(s, i18n.T("To-dos"))
+	return meeting.SummaryMarkdown(s, i18n.T("Key takeaways"), i18n.T("To-dos"))
 }
 
 func (a *app) copyMeetingSummary(id string) {

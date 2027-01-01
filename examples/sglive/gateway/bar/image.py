@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
-from gateway.bar.colors import COLORS, mix
+from gateway.bar.colors import COLORS, legible, mix
 from gateway.bar.state import (
     BAR_HEIGHT,
     BOX_HEIGHT,
@@ -549,13 +549,14 @@ def draw_base(
         glass,
         blend(tint, 0.72),
     )
+    pill_color = blend(tint, 0.15)
     rounded(
         capsule_left + 7,
         pill_top,
         capsule_left + 7 + PILL_WIDTH,
         pill_top + PILL_HEIGHT,
         PILL_HEIGHT / 2,
-        blend(tint, 0.15),
+        pill_color,
         blend(tint, 0.72),
     )
     if controls:
@@ -615,7 +616,7 @@ def draw_base(
         ((capsule_left + CIRCLE + 17) * scale, middle),
         view.phase.value,
         font=fonts.label,
-        fill=tint,
+        fill=legible(tint, pill_color, COLORS.ink),
         anchor="lm",
     )
     status_width = (status_right - STATUS_LEFT) * scale

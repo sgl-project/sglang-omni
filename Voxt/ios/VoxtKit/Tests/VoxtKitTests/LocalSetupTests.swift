@@ -180,7 +180,6 @@ extension ModelDownloaderTests {
         await waitFor(downloader) { $0.cellularAllowed }
         #expect(makeDownloader(fixture, root: root).state.cellularAllowed, "read back before a start")
         #expect(!downloader.wasStarted && fixture.site.requests.isEmpty)
-        #expect(ModelDownloader.volumeFreeBytes(root.appendingPathComponent("not/made/yet")) > 0)
         let roomy = makeDownloader(fixture, root: root)
         roomy.start()
         await waitFor(roomy) { $0.phase == .ready }
@@ -221,10 +220,29 @@ extension ModelDownloaderTests {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ChunkServer.self]
         let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: base, models: models,
-                                                               root: dir.appendingPathComponent("staging"), configuration: configuration))
+                                                               root: dir.appendingPathComponent("staging"), configuration: configuration,
+                                                               freeBytes: unlimitedFreeBytes))
         downloader.start()
         await waitFor(downloader) { $0.phase == .ready }
         #expect(downloader.snapshot.phase == .ready && fixture.site.requests.isEmpty, "every file came from Models")
+    }
+
+    @Test func theBuildDownloaderUsesItsInjectedFreeSpace() throws {
+        let dir = scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fixture = try makeModelsFixture(dir, files: sampleModels)
+        func downloader(freeBytes: Int64) throws -> ModelDownloader {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ChunkServer.self]
+            let provider: @Sendable (URL) -> Int64 = { _ in freeBytes }
+            return try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
+                                                         models: dir.appendingPathComponent("Models"), root: dir.appendingPathComponent("staging"),
+                                                         configuration: configuration, freeBytes: provider))
+        }
+        let empty = try downloader(freeBytes: 0), roomy = try downloader(freeBytes: .max)
+        defer { empty.invalidate(); roomy.invalidate() }
+        #expect(empty.shortfall > roomy.shortfall)
+        #expect(roomy.shortfall == 0)
     }
 
     #if os(macOS)
@@ -325,7 +343,8 @@ extension LocalEnginesTests {
             LocalEngines.littleMemory = little
             let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: "https://models.example/m",
                                                                    models: dir.appendingPathComponent("Models"),
-                                                                   root: dir.appendingPathComponent("staging"), configuration: configuration))
+                                                                   root: dir.appendingPathComponent("staging"), configuration: configuration,
+                                                                   freeBytes: unlimitedFreeBytes))
             defer { downloader.invalidate() }
             var speech = AppSettings().speech
             speech.engine = .local
@@ -363,7 +382,8 @@ extension LocalEnginesTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData, baseURL: fixture.base.absoluteString,
-                                                                   models: models, root: root, configuration: configuration))
+                                                                   models: models, root: root, configuration: configuration,
+                                                                   freeBytes: unlimitedFreeBytes))
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                                saveDelay: .zero, channel: nil, microphoneAllowed: { true })
             app.settings.speech.engine = .local
@@ -994,7 +1014,8 @@ extension LocalEnginesTests {
         func launch() -> (ModelDownloader, AppModel) {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
-            let downloader = ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration, reuseFolders: [models])
+            let downloader = ModelDownloader(catalog: catalog, baseURL: base, root: root, configuration: configuration,
+                                             reuseFolders: [models], freeBytes: unlimitedFreeBytes)
             LocalInstall.register(models: models, downloaded: downloader.readyFolder)
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir.appendingPathComponent("settings"),
                                saveDelay: .zero, microphoneAllowed: { true })
@@ -1194,7 +1215,8 @@ extension LocalEnginesTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChunkServer.self]
             let downloader = try #require(ModelDownloader.forBuild(catalog: fixture.catalogData,
-                                                                   baseURL: fixture.base.absoluteString, models: models, root: root, configuration: configuration))
+                                                                   baseURL: fixture.base.absoluteString, models: models, root: root, configuration: configuration,
+                                                                   freeBytes: unlimitedFreeBytes))
             let app = AppModel(core: FakeCore(), keys: MemoryKeyStore(), recorder: FakeRecorder(), directory: dir,
                                saveDelay: .zero, channel: nil, microphoneAllowed: { true })
             app.settings.speech.engine = .local

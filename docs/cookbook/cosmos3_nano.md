@@ -70,6 +70,48 @@ Measured on one Intel Arc Pro B60 per stage (23.91 GiB each), at the default 35 
 
 The generation stage holds about 26 GiB of pinned host memory for the streamed DiT, so leave that much host memory per generation stage. Seeded image generation repeats byte for byte across requests on one server. Audiovisual generation is untested on Intel GPUs, as are the action routes of the Policy-DROID checkpoint; `action_mode` `forward_dynamics` interleaving works with a `domain_name` the checkpoint knows.
 
+## Intel CPU
+
+Follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). The Docker image is ready as built. A manual install also needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload) and SGLang's diffusion dependencies, installed from the `python` directory of the SGLang checkout:
+
+```bash
+uv pip install -e ".[diffusion]" --no-build-isolation --extra-index-url https://download.pytorch.org/whl/cpu
+```
+
+The configurations above work unchanged. The interleaved configuration runs two engines. Give each stage half the cores of one socket, here on a Xeon 6980P (`lscpu -e` shows your core numbers):
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve --config cosmos3.yaml --host 127.0.0.1 --port 8000 --model-name cosmos3 \
+  --reasoner.env.SGLANG_CPU_OMP_THREADS_BIND 0-63 \
+  --generation.env.SGLANG_CPU_OMP_THREADS_BIND 64-127
+```
+
+Without the core lists both stages start on [one NUMA node](../other_platforms/installation_cpu.md#numa) and share all its cores, which is slower: 42 to 44 s instead of 28.5 to 30.1 s for an image and 101 to 112 s instead of 74.6 to 77.8 s for a video. The single-stage configurations need no core list. Keep other jobs off the cores you use.
+
+The Reasoner and the generation stage are the same native SGLang runtimes as on a GPU, in bf16 with AMX attention and AMX linears. Two things differ on CPU:
+
+- The Reasoner's KV pool is capped at 262,144 tokens, one request at the full context, which takes 36 GiB. Set `--reasoner.engine.max_total_tokens` for another size. `null` returns to native's own sizing, which takes a share of all free host memory.
+- The generation worker loads a second plugin, `omni_cosmos3_cpu`, that keeps the timestep and latent projections out of AMX packing, because SGLang 1.0.0 casts them after packing. If `SGLANG_PLUGINS` is set, it must list `omni_cosmos3_cpu` as well, or the stage refuses to start.
+
+Measured on a Xeon 6980P (128 cores per socket, 1 TB) with PyTorch 2.14.0+cpu and SGLang 1.0.0, at the default 35 denoising steps on an otherwise idle socket. Interleaved rows use the launch above; direct and text rows use the whole socket:
+
+| Workflow | Request | Time |
+| --- | --- | --- |
+| Interleaved | image generation and its understanding turn, 640x640 | 28.5 to 30.1 s |
+| Interleaved | video generation and its understanding turn, 480x480, 17 frames | 74.6 to 77.8 s |
+| Interleaved | two generations and three understanding turns, 640x640 | 75.0 s |
+| Interleaved | two requests at once, 640x640 each | 68.1 s for both |
+| Direct | `/v1/images/generations`, 640x640 | 28 s |
+| Direct | `/v1/videos`, 480x480, 17 frames | 52 to 53 s |
+| Direct | `/v1/actions/generations`, inverse dynamics, 16 steps of 9 channels | 43 to 45 s |
+| Text | `/v1/chat/completions`, 128 tokens | first token 0.4 to 0.5 s, 4.8 to 6.1 tokens/s |
+
+At peak the Reasoner stage held 56 GiB of host memory and the generation stage 64 GiB. Seeded image generation repeats byte for byte across requests.
+
+The orchestrator plans each request against the longest generation it has measured, so slow generations fill its 3600 s deadline sooner than on a GPU and a further request gets 503. Raise `stages.orchestrator.factory.timeout_s` in the config file to queue more.
+
+Audiovisual generation, `forward_dynamics`, the Policy-DROID checkpoint, `tp_size` above 1 and CPUs without AMX are untested here.
+
 ## Reusing the serving pipeline
 
 The interleaving controller is model agnostic. Another unified model implements `UMMAdapter` from `sglang_omni.pipeline.umm` with `start`, `advance`, `usage` and `close`, and subclasses `UMMPipelineConfig`, as `Cosmos3UMMAdapter` and `Cosmos3UMMPipelineConfig` do. Keep prompts, decision formats, media conversion and modality rules in the adapter. The developer reference describes the controller contract.

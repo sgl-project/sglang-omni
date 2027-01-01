@@ -127,7 +127,7 @@ class TaskProgress:
             return reported_summary
         elif self.action is None:
             return (
-                "还在查看屏幕，暂时没有操作结果。"
+                "正在查看屏幕，暂无操作结果。"
                 if chinese
                 else "I'm still checking the screen. No action result yet."
             )
@@ -148,7 +148,7 @@ class TaskProgress:
         else:
             step = "上一步" if chinese else "Last step"
         if self.status == "succeeded":
-            result = "还没确认结果" if chinese else "Result unconfirmed"
+            result = "结果待确认" if chinese else "Result unconfirmed"
         else:
             result = feedback_label(self.status, chinese)
         attempt_summary = f"{step} · {action} · {result}"

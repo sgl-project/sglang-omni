@@ -16,7 +16,6 @@ type featureViewState struct {
 	Models    featureModelsViewState    `json:"models"`
 	Prompt    featurePromptViewState    `json:"prompt"`
 	Demo      featureDemoText           `json:"demo,omitzero"`
-	KeyNotice *keyNoticeViewState       `json:"key_notice,omitempty"`
 }
 
 type featurePageStateInput struct {

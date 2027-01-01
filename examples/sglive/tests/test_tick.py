@@ -17,6 +17,7 @@ from gateway.executor.tabs import Tabs
 from gateway.executor.tick_executor import TickExecutor, gated
 from gateway.session import gateway as session_gateway
 from gateway.session.gateway import Gateway
+from gateway.session.routing import WaitingRequest
 from gateway.tick import (
     Phone,
     TickConfig,
@@ -590,7 +591,8 @@ def test_a_declined_action_ends_the_task(action: str) -> None:
         replies = [f"<ANSWER>{action}</ANSWER>"] * 5
         async with session(replies, label="Send") as (gateway, client, page):
             page.frames = [page]
-            page.evaluate_handle.return_value = AsyncMock(spec=ElementHandle)
+            page.evaluate_handle.return_value = focused = AsyncMock(spec=ElementHandle)
+            focused.evaluate_handle.return_value.evaluate.return_value = ["Send", False]
             gateway.start_text("Say hello", 0.0)
             await finished(gateway)
         assert client.of("error") == []
@@ -629,7 +631,9 @@ def test_only_a_change_replaces_the_running_task(
                     await asyncio.sleep(0)
             assert not gateway.task.done() and gateway.executor.may_act.is_set()
             assert [event["text"] for event in client.of("task")] == tasks
-            assert list(gateway.waiting) == ([words] if route == "other" else [])
+            assert list(gateway.waiting) == (
+                [WaitingRequest(words, from_text=True)] if route == "other" else []
+            )
             await gateway.stop("button")
 
     asyncio.run(run())
@@ -730,6 +734,146 @@ async def run_on_phone(
         async with asyncio.timeout(5):
             await executor.run(task)
     return executor
+
+
+@pytest.mark.parametrize("case", ["close", "lost", "decline", "stop", "late"])
+def test_tick_follows_a_popup_between_requests(case: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        tabs = Tabs([page])
+        tabs.watch(page.context)
+        confirm = AsyncMock(return_value=False)
+        executor = TickExecutor(
+            "https://example.org/v1", "test", tabs, AsyncMock(), confirm
+        )
+        child = '<button style="position:fixed;inset:0" onclick="window.close()">Close</button>'
+        if case == "decline":
+            child = child.replace(">Close<", ">Send<")
+        await page.context.route(
+            "http://phone.test/child",
+            lambda route: route.fulfill(
+                body=f"<meta name=viewport content=width=device-width>{child}",
+                content_type="text/html",
+            ),
+        )
+        history = []
+        parent_keys = AsyncMock(wraps=page.keyboard.up)
+        page.keyboard.up = parent_keys
+
+        async def replies() -> AsyncIterator[bytes]:
+            if case == "late":
+                await page.evaluate("window.open('/child'); void 0")
+            else:
+                yield stream(CLICK).removesuffix("data: [DONE]\n\n").encode()
+            while not tabs.opened:
+                await asyncio.sleep(0.01)
+            assert tabs.page is executor.phone.page is page
+            yield stream(CLICK).encode() if case == "late" else b"data: [DONE]\n\n"
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            parts = json.loads(request.content)["messages"][1]["content"]
+            frames = [v["image_url"]["url"] for v in parts if v["type"] == "image_url"]
+            history.append((tabs.page, frames))
+            if len(history) == 1:
+                return httpx.Response(200, content=replies())
+            elif len(history) == 2:
+                assert tabs.page is executor.phone.page
+                assert tabs.page is not page
+                assert len(frames) == 1 and frames[0] not in history[0][1]
+                if case == "lost":
+                    await tabs.page.close()
+                if case == "stop":
+                    tabs.page.keyboard.up = AsyncMock(wraps=tabs.page.keyboard.up)
+                    task.cancel()
+                    await asyncio.Future()
+                return httpx.Response(200, text=stream(CLICK))
+            else:
+                assert tabs.page is executor.phone.page is page
+                assert len(frames) == 1 and frames[0] not in history[1][1]
+                return httpx.Response(200, text=stream(COMPLETE))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(6):
+                task = asyncio.create_task(executor.run("Open the link"))
+                if case == "stop":
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                    assert tabs.page.keyboard.up.await_count == 4
+                    parent_keys.assert_not_awaited()
+                else:
+                    await task
+        closed = case not in ("decline", "stop")
+        assert len(history) == (3 if closed else 2)
+        assert history[1][0].is_closed() == closed
+        if case == "decline":
+            confirm.assert_awaited_once()
+            assert confirm.await_args.args[0]["target"] == "Send"
+        else:
+            confirm.assert_not_awaited()
+        if case == "late":
+            assert not tabs.opened and len(tabs.pages) == 1
+
+    on_a_phone(
+        '<a href="/child" target="_blank" style="position:fixed;inset:0">Open</a>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("case", ["approve", "decline", "blank"])
+def test_a_popup_invalidates_an_open_send_confirmation(case: str) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        tabs = Tabs([page])
+        tabs.watch(page.context)
+        asked = []
+
+        async def confirm(action: dict) -> bool:
+            asked.append(action.get("again", False))
+            if len(asked) > 1:
+                return False
+            async with page.expect_popup() as opened:
+                await page.evaluate("() => {window.open('about:blank')}")
+            popup = await opened.value
+            while popup not in tabs.opened:
+                await asyncio.sleep(0.01)
+            if case == "blank":
+                await popup.evaluate("setTimeout(() => window.close(), 700)")
+            else:
+                await popup.set_content(
+                    '<button style="position:fixed;inset:0" onclick="window.close()">Close</button>'
+                )
+            return case != "decline"
+
+        executor = TickExecutor(
+            "https://example.org/v1", "test", tabs, AsyncMock(), confirm
+        )
+        requests = []
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            parts = json.loads(request.content)["messages"][1]["content"]
+            requests.append(tabs.page)
+            if len(requests) == 2:
+                assert parts[0]["text"].endswith("（无）")
+                assert len([p for p in parts if p["type"] == "image_url"]) == 1
+                assert not executor.irreversible and not executor.send_buttons
+            if tabs.page is not page:
+                assert case == "approve"
+            return httpx.Response(200, text=stream(CLICK))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                await executor.run("Send")
+        assert await page.evaluate("hits") == 0
+        assert asked == ([False] if case == "decline" else [False, False])
+        assert len(requests) == {"approve": 3, "decline": 1, "blank": 2}[case]
+
+    on_a_phone(
+        "<script>window.hits=0</script>"
+        '<button style="position:fixed;inset:0" onclick="hits++">Send</button>',
+        check,
+    )
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -865,6 +1009,48 @@ def test_a_send_dropped_before_the_tap_is_not_a_repeat() -> None:
     on_a_phone(
         "<script>window.hits=0</script>"
         '<button id=target style="position:fixed;inset:0" onclick="hits++">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    "submitter",
+    [
+        "<button>Next</button>",
+        "<input type=image alt=Next>",
+        "<button role=switch aria-checked=false>Email updates</button>",
+        "<button><span role=button style='position:absolute;inset:0'>Next</span></button>",
+    ],
+)
+def test_a_stop_after_the_check_keeps_a_post_tap_back(
+    monkeypatch: pytest.MonkeyPatch,
+    submitter: str,
+) -> None:
+    """A tap submitted a POST form after speech began during the last page read."""
+    allowed = TickExecutor.allowed
+
+    async def speak_after_check(
+        executor: TickExecutor,
+        action: dict[str, str | float],
+        target: None,
+        *,
+        decision_permission: int | None,
+    ) -> bool:
+        result = await allowed(
+            executor, action, target, decision_permission=decision_permission
+        )
+        executor.hears_words = lambda check: True
+        return result
+
+    async def check(phone: Phone, page: Page) -> None:
+        await run_on_phone(page, "Next", [CLICK], AsyncMock())
+        assert await page.evaluate("hits") == 0
+
+    monkeypatch.setattr(TickExecutor, "allowed", speak_after_check)
+    on_a_phone(
+        "<script>window.hits=0</script><form method=post onsubmit='hits++;return false'>"
+        "<style>button,input{position:fixed;inset:0;width:100%;height:100%}</style>"
+        f"{submitter}</form>",
         check,
     )
 
@@ -1188,6 +1374,108 @@ def test_back_stays_on_the_first_page() -> None:
         assert page.url == first
 
     on_a_phone("", check)
+
+
+@pytest.mark.parametrize(
+    "change", ["resume", "stop", "tab", "popup", "decline", "pressed"]
+)
+def test_tick_checks_a_press_after_moving(
+    change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def check(phone: Phone, page: Page) -> None:
+        confirm = AsyncMock(return_value=change != "decline")
+        tabs = Tabs([page])
+        executor = TickExecutor(
+            "https://example.org/v1", "test", tabs, AsyncMock(), confirm
+        )
+        move = page.mouse.move
+
+        async def interrupt(x: float, y: float) -> None:
+            await move(x, y)
+            if change == "stop":
+                executor.stopped.set()
+            elif change == "popup":
+                popup = await page.context.new_page()
+                await popup.set_content("<button>Other</button>")
+                tabs.opened.append(popup)
+            elif change == "tab":
+                tabs.pages.append(await page.context.new_page())
+                tabs.select(1)
+                tabs.select(0)
+            elif change == "resume":
+                executor.may_act.clear()
+                executor.may_act.set()
+            else:
+                pass
+
+        monkeypatch.setattr(page.mouse, "move", interrupt)
+        replies = iter(
+            [
+                '<ANSWER>{"action":"LONGPRESS","point":[500,300]}</ANSWER><MEMO>sent</MEMO>',
+                COMPLETE,
+            ]
+        )
+        histories = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            histories.append(
+                json.loads(request.content)["messages"][1]["content"][0]["text"]
+            )
+            return httpx.Response(200, text=stream(next(replies)))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            executor.http = client
+            executor.may_act.set()
+            async with asyncio.timeout(5):
+                task = asyncio.create_task(executor.run("Hold Send"))
+                if change == "pressed":
+                    await page.wait_for_function("hits.length === 1")
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                else:
+                    await task
+        confirm.assert_awaited_once()
+        assert await page.evaluate("hits") == (
+            ["down", "up"] if change == "pressed" else []
+        )
+        assert all("LONGPRESS" not in text and "sent" not in text for text in histories)
+        assert all(
+            event.args[0].get("status") != "succeeded"
+            for event in executor.emit.await_args_list
+        )
+
+    on_a_phone(
+        "<script>window.hits=[];onmousedown=()=>hits.push('down');onmouseup=()=>hits.push('up')</script>"
+        '<button style="position:fixed;inset:0;width:100%;height:100%">Send</button>',
+        check,
+    )
+
+
+@pytest.mark.parametrize("failure", ["expired", "move"])
+def test_tick_keeps_a_drag_that_failed_after_button_down(failure: str) -> None:
+    async def run() -> None:
+        page = AsyncMock(viewport_size={"width": 360, "height": 800})
+        clock = AsyncMock(return_value=119.0)
+        episode = TickPolicy("https://example.org/v1", "test").episode(
+            page, "Drag", clock=clock, limit_s=120
+        )
+        record = {"action": "DRAG", "kind": "act"}
+
+        async def down() -> None:
+            if failure == "expired":
+                clock.return_value = 120.0
+            else:
+                page.mouse.move.side_effect = PlaywrightError("Movement failed")
+
+        page.mouse.down.side_effect = down
+        await episode.execute({"action": "DRAG"}, record)
+        page.mouse.down.assert_awaited_once()
+        page.mouse.up.assert_awaited_once()
+        assert "error" in record and record["t_sent_action"] == 119.0
+        assert episode.log == ["t=119.0s 动作：DRAG"]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("action", ["SWIPE", "LONGPRESS", "DRAG"])

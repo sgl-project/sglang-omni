@@ -80,6 +80,7 @@ def make_thinker_adapter(
     adapter.tokenizer = FakeTokenizer()
     adapter.special = make_special(with_delegate)
     state = MagicMock(spec=MiniCPMOThinkerSessionState)
+    state.sampling = MiniCPMODuplexSampling()
     state.backend_token_ids = []
     state.injected_token_ids = []
     state.speech_detector = MagicMock()

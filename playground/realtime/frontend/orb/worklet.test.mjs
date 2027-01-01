@@ -86,17 +86,30 @@ for (const sampleRate of [24000, 48000]) {
   });
 }
 
-test("a native unit does not increase the 300 ms startup buffer", () => {
+test("a native buffer waits for its target and adapts upward after an underrun", () => {
   const playback = createPlayback(24000);
-  playback.send({ type: "config", nativeUnitSamples: 24000 });
-  playback.send({ type: "push", samples: new Float32Array(4800).fill(0.2) });
-  assert.ok(playback.render().every((sample) => sample === 0));
-  playback.send({ type: "push", samples: new Float32Array(2400).fill(0.2) });
-  assert.ok(playback.render().every((sample) => sample > 0.1));
-  assert.equal(playback.statuses[0].targetMs, 300);
+  playback.send({ type: "config", initialSamples: 26400, maxJitterSamples: 72000, nativeUnitSamples: 24000 });
+  playback.send({ type: "open" });
+  playback.send({ type: "push", samples: new Float32Array(8640).fill(0.2), responseId: "reply" });
+  assert.ok(playback.render(2400).every((sample) => sample === 0));
+  playback.send({ type: "push", samples: new Float32Array(24000).fill(0.2), responseId: "reply" });
+  assert.ok(playback.render(24000).every((sample) => Math.abs(sample - 0.2) < 1e-6));
+  assert.equal(playback.statuses.at(-1).targetMs, 1100);
+
+  const adaptive = createPlayback(24000);
+  adaptive.send({ type: "config", initialSamples: 7200, maxJitterSamples: 9600, nativeUnitSamples: 24000 });
+  adaptive.send({ type: "open" });
+  adaptive.send({ type: "push", samples: new Float32Array(7200).fill(0.2), responseId: "reply" });
+  adaptive.render(7200);
+  adaptive.render(2400);
+  assert.equal(adaptive.statuses.at(-1).targetMs, 400);
+  adaptive.send({ type: "push", samples: new Float32Array(9600).fill(0.2), responseId: "reply" });
+  adaptive.render(9600);
+  adaptive.render(2400);
+  assert.equal(adaptive.statuses.at(-1).targetMs, 400);
 });
 
-test("accumulated backlog still accelerates, skips and obeys the hard cap", () => {
+test("backlog accelerates without dropping unless a skip policy is configured and the hard cap still applies", () => {
   const playback = createPlayback(24000);
   playback.send({ type: "config", nativeUnitSamples: 24000 });
   playback.send({ type: "push", samples: new Float32Array(48000).fill(0.2) });
@@ -105,14 +118,14 @@ test("accumulated backlog still accelerates, skips and obeys the hard cap", () =
   assert.equal(playback.statuses.at(-1).droppedMs, 0);
 
   const skipping = createPlayback(24000);
-  skipping.send({ type: "config", nativeUnitSamples: 24000, maxSamples: 96000 });
+  skipping.send({ type: "config", nativeUnitSamples: 24000, maxSamples: 96000, catchUp: { skip: 1.5 } });
   skipping.send({ type: "push", samples: new Float32Array(72000).fill(0.2) });
   skipping.render();
   assert.equal(skipping.statuses.at(-1).droppedMs, 1300);
   assert.ok(skipping.statuses.at(-1).queueMs > 1600);
 
   const capped = createPlayback(24000);
-  capped.send({ type: "config", nativeUnitSamples: 240000 });
+  capped.send({ type: "config", nativeUnitSamples: 240000, maxSamples: 60000, keepSamples: 36000 });
   capped.send({ type: "push", samples: new Float32Array(72000).fill(0.2) });
   capped.render();
   assert.equal(capped.statuses.at(-1).droppedMs, 1500);
@@ -283,6 +296,7 @@ test("cancel removes only its response and clear stops all queued audio", () => 
 
 test("reset starts a fresh generation with fresh counters and status energy", () => {
   const playback = createPlayback(24000);
+  playback.send({ type: "config", maxSamples: 48000, keepSamples: 24000 });
   playback.send({ type: "open" });
   playback.send({ type: "push", samples: new Float32Array(72000).fill(0.2) });
   playback.render();

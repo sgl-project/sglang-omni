@@ -46,8 +46,8 @@ class AudioFormat(NamedTuple):
 class Speaker(Protocol):
     """An output device. Its two threads never call it at once, except that room() may wait during a clear()."""
 
-    def room(self, seconds: float) -> bool:
-        """Waits until write() has a free buffer, and says whether it has."""
+    def room(self, seconds: float, *, wait_for_all: bool = False) -> bool:
+        """Wait for one free buffer, or for all buffers when switching voices."""
         ...
 
     def write(self, pcm: bytes) -> None: ...
@@ -172,12 +172,19 @@ class MacSpeaker:
             check(result, "AudioQueueAllocateBuffer")
             self.free.put(buffer)
 
-    def room(self, seconds: float) -> bool:
+    def room(self, seconds: float, *, wait_for_all: bool = False) -> bool:
+        deadline = time.monotonic() + seconds
+        available = []
         try:
-            self.free.put(self.free.get(timeout=seconds))
+            for _ in range(BUFFER_COUNT if wait_for_all else 1):
+                remaining = max(0.0, deadline - time.monotonic())
+                available.append(self.free.get(timeout=remaining))
             return True
         except queue.Empty:
             return False
+        finally:
+            for buffer in available:
+                self.free.put(buffer)
 
     def write(self, pcm: bytes) -> None:
         buffer = self.free.get_nowait()
@@ -278,9 +285,10 @@ class WindowsSpeaker:
             )
             header.dwFlags |= WHDR_DONE
 
-    def room(self, seconds: float) -> bool:
+    def room(self, seconds: float, *, wait_for_all: bool = False) -> bool:
         deadline = time.monotonic() + seconds
-        while not any(header.dwFlags & WHDR_DONE for header in self.headers):
+        ready = all if wait_for_all else any
+        while not ready(header.dwFlags & WHDR_DONE for header in self.headers):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -354,8 +362,10 @@ class Playback:
         elif kind == "tts_stop":
             self.stopped_speech_id = max(self.stopped_speech_id, event["speech_id"])
             if self.stopped_speech_id >= self.active_speech_id:
-                # Only the user's own words leave the front speaking.
-                self.stop(keeps_front=event.get("reason") == "speech_started")
+                self.stop(
+                    keeps_front=event.get("reason")
+                    in ("speech_started", "superseded", "other conversation")
+                )
             else:
                 pass
         elif kind == "stopped":
@@ -418,6 +428,11 @@ class Playback:
                     lambda: bool(self.waiting) or self.is_closed, IDLE_SECONDS
                 )
                 wanted = self.wanted_format
+                kind = self.waiting[0][0] if self.waiting else None
+                # Note (Zihao Wang): the device clears all buffers at once, but barge-in must silence only TTS.
+                wait_for_all = (
+                    self.written_kind is not None and self.written_kind != kind
+                )
             try:
                 if not has_audio or wanted != opened:
                     self.release_speaker()
@@ -426,17 +441,20 @@ class Playback:
                     pass
                 if self.is_closed or not has_audio:
                     continue
-                elif opened is None:
+                elif self.speaker is None:
                     # Opening a device can take long, and must not hold up a stop.
                     speaker = self.open_device(wanted)
                     with self.changed:
                         self.speaker, opened = speaker, wanted
                 else:
                     pass
-                if self.speaker.room(WAIT_SECONDS):
+                if self.speaker.room(WAIT_SECONDS, wait_for_all=wait_for_all):
                     with self.changed:
-                        # A stop or another format may have come during the wait.
-                        if self.waiting and self.wanted_format == opened:
+                        if (
+                            self.waiting
+                            and self.wanted_format == opened
+                            and self.waiting[0][0] == kind
+                        ):
                             self.speaker.write(self.next_block())
                         else:
                             pass

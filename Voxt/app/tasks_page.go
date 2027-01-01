@@ -43,7 +43,7 @@ type tasksActions interface {
 	continueTask(id string)
 	replyTask(id, ask string, allow bool)
 	allowTaskFile(id, ask string, folder bool)
-	allowTaskReads(id, ask string)
+	allowTaskMore(id, ask string)
 	chooseTaskOption(id, ask, question, label string)
 	sendTaskAnswers(id, ask string)
 	declineTask(id, ask string)
@@ -66,6 +66,7 @@ type tasksActions interface {
 
 // tasksLocalUI is the drawing's own state, the page's and the panel's.
 type tasksLocalUI struct {
+	sessionMoreOpen                     bool
 	renameTaskID, taskName, renamePress string
 	taskNameFocused                     bool
 	draft                               string
@@ -231,14 +232,14 @@ func taskRow(c *ui.Context, task *taskViewState, actions tasksActions, local *ta
 					statusDot(c, toneColor(k, task.Tone))
 				}
 				if task.HasDraft {
-					caption(c, i18n.T("Draft")).TextColor(k.Accent).Shrink(0)
+					caption(c, i18n.T("Draft")).TextColor(k.AccentInk).Shrink(0)
 				}
 				ui.Text(c, task.displayTitle()).FontWeight(600).SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 				line := task.Line
 				if task.Running {
 					line = i18n.T("%s, %s", task.Status, task.Time)
 				}
-				ui.Text(c, line).TextColor(k.Ink(.55)).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
+				ui.Text(c, line).TextColor(k.Text2).SingleLine().Ellipsis("…").Grow(1).MinWidth(0).Basis(0)
 				caption(c, task.Clock).SingleLine().Shrink(0)
 			})
 		})
@@ -373,6 +374,6 @@ func linkButton(c *ui.Context, label string) ui.Element {
 	t := c.Theme()
 	k := tok(t)
 	b := ghostBase(c).Padding(px(t, 1), px(t, 4))
-	b.Children(func() { ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(k.Accent).SingleLine() })
+	b.Children(func() { ui.Text(c, label).FontSize(px(t, fsCaption)).TextColor(k.AccentInk).SingleLine() })
 	return b
 }

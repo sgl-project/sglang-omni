@@ -17,7 +17,44 @@ func (a *app) setTheme(theme string) {
 }
 
 func (a *app) setInterfaceScale(scale float64) {
-	a.updateSettings(func(current *settings.Settings) { current.Appearance.Scale = scale })
+	if a.prefs.Appearance.Scale == scale {
+		return
+	}
+	a.updateSettingsWithScale(func(current *settings.Settings) { current.Appearance.Scale = scale })
+}
+
+// A reset also changes the theme and other settings, so it must wait for
+// earlier edits on the same queue as ordinary settings and zoom shortcuts.
+func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
+	save := a.savingSettings(change)
+	// Choosing a preset can remove the previous intermediate step and shift the index.
+	a.scale, _, _ = scalePresets(a.prefs.Appearance.Scale)
+	a.pendingScaleSaves++
+	a.saveInOrder(func() {
+		save()
+		a.post(func() {
+			a.pendingScaleSaves--
+			if a.pendingScaleSaves != 0 {
+				return
+			}
+			// A failed save posts an error but no settings change.
+			if saved := a.settings.Get().Appearance.Scale; saved != a.prefs.Appearance.Scale {
+				a.prefs.Appearance.Scale = saved
+				a.scale, _, _ = scalePresets(saved)
+				a.settingsRevision++
+				a.overlayStyleChanged()
+			}
+		})
+	})
+}
+
+func (a *app) adjustInterfaceScale(step int) {
+	if step == 0 {
+		a.setInterfaceScale(1)
+		return
+	}
+	i := slices.Index(settings.Scales, a.prefs.Appearance.Scale)
+	a.setInterfaceScale(settings.Scales[min(max(i+step, 0), len(settings.Scales)-1)])
 }
 
 func (a *app) setFont(font string) {
@@ -39,6 +76,35 @@ func (a *app) fontChanged() {
 
 func (a *app) setReduceMotion(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.ReduceMotion = on })
+}
+
+// Hiding a link never disables a feature. Restore legacy disabled pages
+// only when explicitly switched back on in Appearance.
+func (a *app) setSidebarVisible(path string, show bool) {
+	if !sidebarOptional(path) {
+		return
+	}
+	id := path[1:]
+	enable := show && a.prefs.Features.IsHidden(id)
+	a.updateSettings(func(s *settings.Settings) {
+		without := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(ids), func(item string) bool { return item == id })
+		}
+		if enable {
+			if path == tasksPath {
+				s.Features.TasksOn = true
+			} else {
+				s.Features.Hidden = without(s.Features.Hidden)
+			}
+		}
+		s.Appearance.SidebarHidden = without(s.Appearance.SidebarHidden)
+		if !show {
+			s.Appearance.SidebarHidden = append(s.Appearance.SidebarHidden, id)
+		}
+	})
+	if enable && path == tasksPath {
+		a.openTasks()
+	}
 }
 
 func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
@@ -65,6 +131,10 @@ func (a *app) syncSavedPalette(appearance *settings.Appearance) {
 	if !a.paletteSavePending {
 		appearance.Palette = a.settings.Get().Appearance.Palette
 	}
+}
+
+func (a *app) setCardTint(color string) {
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.CardTint = color })
 }
 
 func (a *app) setPaletteColor(color string) {

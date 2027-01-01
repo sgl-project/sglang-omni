@@ -14,7 +14,7 @@
       {
         "id": "general",
         "title": "General",
-        "english": "General language menu bar login"
+        "english": "General language menu bar tray taskbar login"
       },
       {
         "id": "shortcuts",
@@ -64,7 +64,7 @@
       {
         "id": "transcribe",
         "title": "Transcribe",
-        "english": "Transcribe dictation shortcut AI polish review before inserting end word instructions clean-up rules test"
+        "english": "Transcribe dictation shortcut LLM polish review before inserting end word instructions clean-up rules test"
       },
       {
         "id": "translate",
@@ -148,17 +148,29 @@
         "black",
         "transparent"
       ],
-      "scale": 1,
+      "scale": 3,
       "scale_options": [
         "90%",
         "100%",
         "110%",
+        "120%",
         "125%"
       ],
       "scale_values": [
         0.9,
         1,
         1.1,
+        1.2,
+        1.25
+      ],
+      "scale_steps": [
+        0.9,
+        0.95,
+        1,
+        1.05,
+        1.1,
+        1.15,
+        1.2,
         1.25
       ],
       "font": 1,
@@ -173,8 +185,6 @@
         "mono"
       ],
       "reduce_motion": false,
-      "notes": true,
-      "meetings": true,
       "features": [
         {
           "id": "notes",
@@ -210,6 +220,53 @@
           "id": "sglive",
           "title": "SGLive",
           "on": false
+        }
+      ],
+      "sidebar": [
+        {
+          "path": "/notes",
+          "title": "Notes",
+          "visible": true
+        },
+        {
+          "path": "/transcribe",
+          "title": "Transcribe",
+          "visible": true
+        },
+        {
+          "path": "/translate",
+          "title": "Translate",
+          "visible": true
+        },
+        {
+          "path": "/rewrite",
+          "title": "Rewrite",
+          "visible": true
+        },
+        {
+          "path": "/meetings",
+          "title": "Meetings",
+          "visible": true
+        },
+        {
+          "path": "/tasks",
+          "title": "Vocode",
+          "visible": true
+        },
+        {
+          "path": "/sglive",
+          "title": "SGLive",
+          "visible": true
+        },
+        {
+          "path": "/dictionary",
+          "title": "Dictionary",
+          "visible": true
+        },
+        {
+          "path": "/snippets",
+          "title": "Snippets",
+          "visible": true
         }
       ],
       "palette": "#0d9384",

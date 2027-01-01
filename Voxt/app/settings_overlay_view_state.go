@@ -26,9 +26,10 @@ type settingsOverlayViewState struct {
 	AlignOptions      []string `json:"align_options"`
 	// Dark, Palette and Font are the preview's: the bar's appearance,
 	// accent and reading font.
-	Dark    bool   `json:"dark,omitempty"`
-	Palette string `json:"palette,omitempty"`
-	Font    string `json:"font,omitempty"`
+	Dark     bool   `json:"dark,omitempty"`
+	CardTint string `json:"card_tint,omitempty"`
+	Palette  string `json:"palette,omitempty"`
+	Font     string `json:"font,omitempty"`
 }
 
 func buildSettingsOverlayViewState(translator *i18n.Translator, overlay settings.Overlay) settingsOverlayViewState {

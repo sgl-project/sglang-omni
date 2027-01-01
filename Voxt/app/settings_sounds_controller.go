@@ -46,8 +46,9 @@ type soundsState struct {
 	sndPlayer  previewPlayer
 }
 
-// cueOutput is what the cues play on, nil for the Mac's output. The tests' TestMain sets a silent one.
-var cueOutput sounds.Output
+// cueOutput is what the cues play on: nil for the Mac's output, winsound
+// on Windows (platformCueOutput). The tests' TestMain sets a silent one.
+var cueOutput = platformCueOutput()
 
 // openSounds loads the sounds the app ships and makes the player; tests
 // replace soundCat (testSounds) and the player's output.
@@ -71,7 +72,29 @@ func (a *app) soundPrefs() sounds.Prefs {
 	p := sounds.Prefs{On: au.Sounds, Volume: au.SoundVolumeOrDefault()}
 	p.Choose(recordStartEvent, au.StartSound)
 	p.Choose(recordStopEvent, au.StopSound)
+	if _, windows := cueOutput.(*pcmOutput); windows {
+		ownCues(&p, a.soundCat)
+	}
 	return p
+}
+
+// ownCues makes each cue p plays a sound of cat, for Windows's output,
+// which has no system sounds by the Mac's names: a build without the
+// family's sounds has not the events' defaults, so a cue that is neither
+// in cat nor None plays cat's first pair (Voxt's own Kalimba there), not
+// the events' fallback, the Mac's Pop and Tink.
+func ownCues(p *sounds.Prefs, cat *sounds.Catalog) {
+	start, stop := firstSoundPair(cat)
+	for _, cue := range []struct {
+		event sounds.Event
+		own   string
+	}{{recordStartEvent, start}, {recordStopEvent, stop}} {
+		if choice := p.Choice(cue.event); choice != sounds.None {
+			if _, ok := cat.Sound(choice); !ok {
+				p.Choose(cue.event, cue.own)
+			}
+		}
+	}
 }
 
 // cueEvent is a cue's event.

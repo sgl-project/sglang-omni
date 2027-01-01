@@ -12,7 +12,7 @@ import (
 
 func TestModels(t *testing.T) {
 	asrs := ASRModels()
-	if len(asrs) != 11 || asrs[0].ID != ASRAccurate || asrs[1].ID != ASRFast {
+	if len(asrs) != 12 || asrs[0].ID != ASRAccurate || asrs[1].ID != ASRFast {
 		t.Fatalf("speech models %+v", asrs)
 	}
 	for _, s := range Models() {
@@ -31,13 +31,13 @@ func TestModels(t *testing.T) {
 	if fresh, _ := Lookup(ASRFast); fresh.ASR.MaxTokens != 8192 || fresh.Languages[0] != "zh" {
 		t.Error("Lookup returned the table itself")
 	}
-	if args := strings.Join(again(ASRAccurate).launchArgs(true), " "); args != "--model-kind qwen3_asr --first-decode-ms 100 --decode-interval-ms 1000 --max-segment-seconds 30 --cache-limit-mb 512" {
+	if args := strings.Join(again(ASRAccurate).launchArgs(true, false), " "); args != "--model-kind qwen3_asr --first-decode-ms 100 --decode-interval-ms 1000 --max-segment-seconds 30 --cache-limit-mb 512" {
 		t.Errorf("launch args %q", args)
 	}
-	if args := strings.Join(again(ASRAccurate).launchArgs(false), " "); strings.Contains(args, "--cache-limit-mb") {
+	if args := strings.Join(again(ASRAccurate).launchArgs(false, false), " "); strings.Contains(args, "--cache-limit-mb") {
 		t.Errorf("launch args for an older server %q", args)
 	}
-	if args := strings.Join(again(VADSilero).launchArgs(true), " "); args != "--model-kind silero_vad" {
+	if args := strings.Join(again(VADSilero).launchArgs(true, false), " "); args != "--model-kind silero_vad" {
 		t.Errorf("launch args %q", args)
 	}
 }

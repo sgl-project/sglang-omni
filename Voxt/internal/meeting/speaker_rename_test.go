@@ -104,13 +104,13 @@ func TestSpeakerNamesSurviveInterruptionAndLateSummary(t *testing.T) {
 	if err := m.RenameSpeakers(ctx, row.ID, map[string]string{"s1": "", "s2": "Pat"}); err != nil {
 		t.Fatal(err)
 	}
-	before.Title = "late summary"
+	before.DurationMS = 5000
 	if err := m.cfg.Store.UpdateMeeting(ctx, before); err != nil {
 		t.Fatal(err)
 	}
 	after, _, err := m.cfg.Store.Meeting(ctx, row.ID)
 	names := speakerNames(after.Speakers)
-	if err != nil || names["s1"] != "" || names["s2"] != "Pat" || after.Title != before.Title {
+	if err != nil || names["s1"] != "" || names["s2"] != "Pat" || after.DurationMS != before.DurationMS {
 		t.Fatalf("stale metadata overwrote a rename: %+v %v", after, err)
 	}
 }

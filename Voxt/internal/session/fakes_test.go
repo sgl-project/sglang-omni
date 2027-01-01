@@ -516,6 +516,7 @@ func (h *memHistory) Put(_ context.Context, e store.Entry) error {
 	h.entries = append(h.entries, e)
 	return nil
 }
+func (h *memHistory) Update(ctx context.Context, e store.Entry) error { return h.Put(ctx, e) }
 func (h *memHistory) Get(context.Context, string) (store.Entry, error) {
 	return store.Entry{}, errors.New("no")
 }

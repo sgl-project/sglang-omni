@@ -50,10 +50,8 @@ type homeViewState struct {
 	Slogan      homeSloganViewState      `json:"slogan"` // how to start Transcribe
 	Missing     []homeReadinessViewState `json:"missing"`
 	Ready       []homeReadinessViewState `json:"ready"`
-	// Activity is the activity calendar once its log was read. Insights is
-	// the shared share-card face, shown on Home without opening Share.
+	// Activity is the activity calendar once its log was read.
 	Activity *homeActivityViewState `json:"activity,omitempty"`
-	Insights *insightsFaceViewState `json:"insights,omitempty"`
 	Loading  bool                   `json:"loading,omitempty"` // the history is still being read
 	Models   []homeModelViewState   `json:"models"`
 	// Steps are a new user's first things to try, StepsDone how many are done; nil once they know Voxt.
@@ -102,8 +100,6 @@ func buildHomeViewState(translator *i18n.Translator, input homeViewStateInput) h
 	if input.ActivityRead {
 		activity := buildHomeActivityViewState(translator, input.Activity, input.ActivityPage, input.Now, input.Usage, input.StatsRange)
 		state.Activity = &activity
-		insights := buildInsightsFace(translator, input.Activity, input.Now, insightsCardHighlights, 0)
-		state.Insights = &insights
 	}
 	if input.KeepHistory && input.Error == "" && !input.Loading && len(missing) == 0 {
 		if input.Usage.count < homeNewResults {
@@ -220,7 +216,7 @@ func buildHomeSteps(translator *i18n.Translator, input homeViewStateInput) (step
 	}
 	done := 0
 	for _, step := range []homeStepViewState{
-		{ID: "ai", Title: translator.T("Set up AI polish"), Text: translator.T("Removes ums and repeats. Translate and Rewrite need it too"), Action: translator.T("Set up…"), Done: aiReady},
+		{ID: "ai", Title: translator.T("Set up LLM polish"), Text: translator.T("Removes ums and repeats. Translate and Rewrite need it too"), Action: translator.T("Set up…"), Done: aiReady},
 		{ID: settings.HideTranslate, Title: translator.T("Try Translate"), Text: translator.T("Speak, or select text, and get it in another language"), Action: translator.T("Try"), Done: input.Usage.used["translate"]},
 		{ID: "dictionary", Title: translator.T("Add names you use"), Text: translator.T("So people, products and terms are typed right"), Action: translator.T("Open Dictionary"), Done: input.Usage.used["dictionary"]},
 		{ID: "meetings", Title: translator.T("Record your next call"), Text: translator.T("A live transcript of both sides, then the summary"), Action: translator.T("Open Meetings"), Done: input.Usage.used["meetings"]},

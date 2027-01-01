@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/chromebridge"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -46,7 +48,11 @@ func (a *app) closeIdleTaskRuns() {
 }
 
 func (a *app) tasksSettingsModel() settingsTasksViewState {
-	state := buildSettingsTasksViewState(i18n.CurrentTranslator(), a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	translator := i18n.CurrentTranslator()
+	state := buildSettingsTasksViewState(translator, a.prefs.Features, homeShort(a.tasksDir(), a.homeDir))
+	state.Shortcuts = buildFeatureShortcutsViewState(translator, featureShortcutStateInput{
+		Feature: hotkey.Task, Features: a.prefs.Features, HotkeysInstalled: a.hotkeys.Installed, Recording: a.keyRec.keyRecording,
+	})
 	state.Busy = a.tasksBusy()
 	if state.Computer {
 		setup := a.computerSetup
@@ -54,7 +60,7 @@ func (a *app) tasksSettingsModel() settingsTasksViewState {
 	}
 	for _, item := range a.tasks.items {
 		p := item.permissions
-		if !item.sglive && item.snap.State.Busy() && (p.browser != "" || p.page != "" || len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical) {
+		if !item.sglive && (item.run != nil && item.run.Holds() || item.snap.State.Busy() && (len(p.grants) > 0 || p.mode == settings.TaskAll || p.mode == settings.TaskCritical)) {
 			state.CanRevoke = true
 			break
 		}
@@ -86,6 +92,9 @@ func (a *app) setTaskPermission(mode string) {
 func (a *app) revokeTaskPermissions() {
 	for _, item := range a.tasks.items {
 		item.permissions = taskPermissions{}
+		if item.run != nil {
+			item.run.Revoke()
+		}
 	}
 }
 
@@ -164,6 +173,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	a.async(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		_, chromeErr := chromebridge.Account()
 		bin, err := a.harnessBinary()
 		var status harness.ComputerAccess
 		if err == nil {
@@ -173,7 +183,7 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 			if !a.computerSetup.Checking || a.computerSetup.serial != serial {
 				return
 			}
-			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording}
+			a.computerSetup = taskComputerSetup{serial: serial, Failed: err != nil, Checked: err == nil, Access: status.Accessibility, Screen: status.ScreenRecording, Chrome: chromeErr == nil}
 			if !interactive || a.shownPath() != tasksSettingsPath {
 				return
 			}
@@ -198,11 +208,18 @@ func (a *app) probeTaskComputer(interactive bool, previous string) {
 	})
 }
 
-func (a *app) setTaskExtension(on bool) {
-	if a.tasksBusy() || a.prefs.Features.TaskExtension == on {
+func (a *app) setTaskAccount(chrome bool) {
+	account := ""
+	if chrome {
+		account = settings.TaskAccountChrome
+	}
+	if a.tasksBusy() || a.prefs.Features.TaskAccount == account {
 		return
 	}
-	a.updateSettings(func(s *settings.Settings) { s.Features.TaskExtension = on })
+	a.updateSettings(func(s *settings.Settings) { s.Features.TaskAccount = account })
+	if chrome {
+		a.checkTaskComputer(false)
+	}
 	a.closeIdleTaskRuns()
 }
 

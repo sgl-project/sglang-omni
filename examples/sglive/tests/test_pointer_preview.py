@@ -170,7 +170,7 @@ socket.close(4001);
 paint();
 assert.equal(tip(), undefined);
 assert.equal(element("mic").disabled, true);
-assert.ok(element("status").textContent.includes("另一个 SGLive 页面正在使用"));
+assert.ok(element("status").textContent.includes("SGLive 正在另一个页面中使用"));
 """
 
 

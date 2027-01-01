@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/llm"
@@ -183,5 +184,75 @@ func TestThinkingOffForShortInputs(t *testing.T) {
 	}
 	if _, bad := (&genForm{think: thinkTitle(llm.ThinkOn), shortOff: true, shortUnder: "many"}).settings(); bad != "Fewer characters than" {
 		t.Errorf("a limit that is not a number: bad %q", bad)
+	}
+}
+
+// TestGeminiGenerationDialogAndMenu (#6107): the Gemini dialog exposes Effort
+// options per model, fits effort when switching models, keeps Budget/Off for
+// Gemini 2.5, and the card thinking menu follows the default model.
+func TestGeminiGenerationDialogAndMenu(t *testing.T) {
+	useKeys(t, &memKeys{m: map[string]string{}})
+	a, _, tt := newTestApp(t)
+	tt.SetSize(windowWidth, 2400)
+	a.navigate(remotePath)
+	frames(tt)
+	a.openProviderDialog(local.LLM, "gemini")
+	frames(tt)
+	if a.provDlg.unsaved() {
+		t.Fatal("untouched Gemini dialog counts as unsaved")
+	}
+	state := a.remoteDialogModel()
+	if state == nil || state.Generation == nil {
+		t.Fatalf("missing Gemini generation state: %+v", state)
+	}
+	gotModes := make([]string, len(state.Generation.ThinkOptions))
+	for i, opt := range state.Generation.ThinkOptions {
+		gotModes[i] = opt.Value
+	}
+	if !slices.Equal(gotModes, []string{llm.ThinkDefault, llm.ThinkEffort}) {
+		t.Fatalf("default Gemini think modes = %v, want [default effort]", gotModes)
+	}
+	d := &a.provDlg
+	d.gen.think, d.gen.effort = thinkTitle(llm.ThinkEffort), "minimal"
+	click(t, tt, "Save")
+	frames(tt)
+	saved := a.lib.settings.Get().Providers.LLM
+	if len(saved) != 1 || saved[0].Generation.Thinking != llm.ThinkEffort || saved[0].Generation.ThinkingEffort != "minimal" {
+		t.Fatalf("saved Gemini setup = %+v (err %q)", saved, d.err)
+	}
+
+	// Switching to a model without minimal snaps effort to its first valid level.
+	a.openProviderDialog(local.LLM, "gemini")
+	frames(tt)
+	if a.provDlg.gen.effort != "minimal" || a.provDlg.unsaved() {
+		t.Fatalf("reopened Gemini dialog: effort=%q unsaved=%v", a.provDlg.gen.effort, a.provDlg.unsaved())
+	}
+	a.provDlg.model = "gemini-4-neon"
+	frames(tt)
+	if a.provDlg.gen.effort != "low" {
+		t.Errorf("switching to gemini-4-neon left effort %q, want low", a.provDlg.gen.effort)
+	}
+
+	// Typing a Gemini 2.5 model exposes Off and Budget alongside Effort.
+	a.provDlg.model, a.provDlg.customModel = otherModel(), "gemini-2.5-flash-lite"
+	state = a.remoteDialogModel()
+	gotModes = make([]string, len(state.Generation.ThinkOptions))
+	for i, opt := range state.Generation.ThinkOptions {
+		gotModes[i] = opt.Value
+	}
+	if !slices.Equal(gotModes, []string{llm.ThinkDefault, llm.ThinkOff, llm.ThinkEffort, llm.ThinkBudget}) {
+		t.Errorf("gemini-2.5-flash-lite think modes = %v", gotModes)
+	}
+
+	// Card thinking menu resolves empty Model to the default Gemini model.
+	levels := thinkLevels(settings.Provider{ID: "gemini"})
+	var efforts []string
+	for _, lv := range levels {
+		if lv != nil && lv.Mode == llm.ThinkEffort {
+			efforts = append(efforts, lv.Effort)
+		}
+	}
+	if !slices.Equal(efforts, []string{"minimal", "low", "medium", "high"}) {
+		t.Errorf("default Gemini card menu efforts = %v", efforts)
 	}
 }

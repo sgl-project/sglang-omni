@@ -122,7 +122,7 @@ func buildHomeShortcutReadiness(translator *i18n.Translator, features settings.F
 	hotkeys := hotkey.HotkeysOf(features, hotkey.Transcribe)
 	if len(hotkeys) == 0 {
 		state.Kind = "warn"
-		state.Text = translator.T("Transcribe has no shortcut. Add one, or start it from the menu bar.")
+		state.Text = i18n.PlatformFor(translator, "Transcribe has no shortcut. Add one, or start it from the menu bar.", "Transcribe has no shortcut. Add one, or start it from the tray.")
 		state.Action, state.Fix = translator.T("Open Transcribe"), homeFixTranscribe
 		return state
 	}

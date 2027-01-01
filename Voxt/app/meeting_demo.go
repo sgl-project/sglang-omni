@@ -60,6 +60,7 @@ type meetingDemoHost struct {
 	settingsStorageUI     settingsStorageLocalUI
 	settingsMeetingUI     meetingSettingsUI
 	settingsDialogUI      settingsDialogLocalUI
+	settingsNav           navViewState
 	shellDemoState        // shell_demo_host.go
 }
 
@@ -265,6 +266,13 @@ func (host *meetingDemoHost) selectMeetingFixture(delta int) {
 	}
 	host.resetShellDemo(fixture)
 	host.resetSettingsDemo(fixture)
+	host.resetSettingsNav()
+}
+
+func (host *meetingDemoHost) resetSettingsNav() {
+	host.settingsNav = buildNavViewState(i18n.CurrentTranslator(), navViewStateInput{
+		Current: "/home", SettingsOpen: host.settingsOpen,
+	})
 }
 
 func (host *meetingDemoHost) faceStyle() meetingOverlayFaceStyle {
@@ -510,8 +518,8 @@ func (host *meetingDemoHost) askPermission(which string, then func()) {
 	host.record("askPermission %s", which)
 }
 func (host *meetingDemoHost) checkPermissionsAgain() { host.record("checkPermissionsAgain") }
-func (host *meetingDemoHost) onboardingOpenPrivacy(url string) {
-	host.record("onboardingOpenPrivacy %s", url)
+func (host *meetingDemoHost) openVoxtPrivacy(url string) {
+	host.record("openVoxtPrivacy %s", url)
 }
 func (host *meetingDemoHost) completeOnboardingLegacyTodo(kind, id string) {
 	host.record("completeOnboardingLegacyTodo %s %s", kind, id)

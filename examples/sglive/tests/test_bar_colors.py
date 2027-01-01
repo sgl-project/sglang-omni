@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 from unittest.mock import Mock
 
@@ -26,6 +27,15 @@ def test_a_readable_accent_is_kept() -> None:
     assert bar_colors("dark", "#ff7ab8").accent == "#ff7ab8"
 
 
+def start_bar() -> None:
+    async def run() -> None:
+        gateway = Gateway()
+        gateway.start_bar()
+        await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("theme", ["light", "black"])
 def test_the_bar_starts_with_the_colors_of_the_settings(
     monkeypatch: pytest.MonkeyPatch, theme: str
@@ -37,7 +47,7 @@ def test_the_bar_starts_with_the_colors_of_the_settings(
         update={"bar_theme": theme, "bar_color": "#c2185b"}
     )
     monkeypatch.setattr(bar_control, "settings", chosen)
-    Gateway().start_bar()
+    start_bar()
     assert colors_from(start.call_args.args[0]) == bar_colors(theme, "#c2185b")
 
 
@@ -54,5 +64,5 @@ def test_large_bar_is_opt_in_on_mac(
     start = Mock()
     monkeypatch.setattr(subprocess, "Popen", start)
     monkeypatch.setattr(bar_control, "BarProcess", Mock())
-    Gateway().start_bar()
+    start_bar()
     assert ("--large-bar" in start.call_args.args[0]) is enabled

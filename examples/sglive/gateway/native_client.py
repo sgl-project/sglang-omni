@@ -307,7 +307,7 @@ class NativeDesktopClient:
         if self.ready is not None and not self.ready.done():
             self.ready.set_exception(RuntimeError(message))
 
-    async def start_capture(self) -> None:
+    async def start_capture(self, raw: bool = False) -> None:
         self.capture_error = None
         executable = await self.microphone_executable()
         self.stopping = False
@@ -322,7 +322,7 @@ class NativeDesktopClient:
                 str(Path(__file__).with_name("native_mic_windows.py")),
                 *(["--chinese"] if self.chinese else []),
             ]
-        elif NATIVE_MIC_VOICE_PROCESSING:
+        elif NATIVE_MIC_VOICE_PROCESSING and not raw:
             arguments = []
         else:
             arguments = ["--no-voice-processing"]
@@ -468,12 +468,14 @@ class NativeDesktopClient:
             await self.cancel_failure_cleanup()
             await self.tear_down_capture()
 
-    async def set_microphone(self, active: bool) -> None:
+    async def set_microphone(self, active: bool, raw: bool = False) -> None:
+        # Note (Jiaxin Deng): macOS applies voice processing to the whole input device, so a meeting that records it
+        # at the same time got 35 dB quieter. raw opens the microphone without it.
         async with self.capture_lock:
             try:
                 await self.tear_down_capture()
                 if active:
-                    await self.start_capture()
+                    await self.start_capture(raw)
                     self.mic_active = True
                     await self.report_mic(True)
                     self.audio_ready.set()
@@ -532,7 +534,9 @@ class NativeDesktopClient:
                             if current is not None and current.cancelling():
                                 raise
                     self.transition = asyncio.create_task(
-                        self.set_microphone(event.get("active") is True)
+                        self.set_microphone(
+                            event.get("active") is True, event.get("raw") is True
+                        )
                     )
                 elif event.get("type") == "session_end" or (
                     event.get("type") == "session_state"

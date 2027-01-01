@@ -68,6 +68,10 @@ func TestTaskSessionRoundTrip(t *testing.T) {
 	if v := r.view(); v.Card == nil || v.Card.ID != item.id || v.Card.Give != "ready" || !a.panelVisible() {
 		t.Fatalf("return to task: %+v", v.Card)
 	}
+	a.sgliveStopped(sgliveTroubleOf(errSGLiveWasOpen))
+	if notice := a.ov.projection.view.Notice; !a.ov.shown || notice == nil || notice.Action != actionSGLiveAgain || !a.panelVisible() {
+		t.Fatal("the hidden Rewrite draft swallowed the SGLive restart notice on the task")
+	}
 	a.panelFold()
 	setTasksOn(a, false)
 	if chips := a.boxViewState().Sessions; len(chips) != 1 || chips[0].Task || !chips[0].Current {

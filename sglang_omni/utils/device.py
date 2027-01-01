@@ -11,6 +11,8 @@ from contextlib import AbstractContextManager, nullcontext
 
 import torch
 
+from sglang_omni import platforms
+
 
 def supports_device_streams(device: torch.device) -> bool:
     """The device types the omni audio paths stage through, which is narrower than
@@ -99,10 +101,26 @@ def resolve_concrete_device(
     )
 
 
+def resolve_native_device_index(device: str | None, gpu_id: int | None) -> int:
+    """Return the device index a native SGLang runtime of this stage starts at."""
+    concrete_device = resolve_concrete_device(device, gpu_id)
+    if concrete_device.index is not None:
+        return concrete_device.index
+    elif platforms.current_platform.is_cpu():
+        # Native picks a rank's CPU bind group by this index, and a stage owns only its own groups.
+        return 0
+    else:
+        raise ValueError(
+            "A native SGLang stage requires an indexed accelerator, "
+            "or SGLANG_USE_CPU_ENGINE=1 on a CPU host"
+        )
+
+
 __all__ = [
     "device_guard",
     "has_device_streams",
     "resolve_concrete_device",
+    "resolve_native_device_index",
     "resolve_device_spec",
     "supports_device_streams",
 ]

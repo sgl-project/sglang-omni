@@ -179,6 +179,10 @@ def test_dictation_check_accepts_only_the_listed_actions(
         ("切换到 Chrome", "open_app", {"name": "edge"}, 1),
         ("启动浏览器", "open_app", {"name": "edge"}, 0),
         ("启动浏览器", "open_app", {"name": "notepad"}, 1),
+        ("帮我换一行", "press_key", {"key": "Return"}, 0),
+        ("帮我换一行", "press_key", {"key": "Control+Enter"}, 1),
+        ("保存一下", "press_key", {"key": "Ctrl+S"}, 0),
+        ("保存一下", "press_key", {"key": "Alt+F4"}, 1),
         ("写作业。", "dictate", {"skip": ""}, 0),
         ("写作业。", "dictate", {"skip": "写"}, 1),
         ("帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 0),
@@ -192,14 +196,14 @@ def test_dictation_check_accepts_only_the_listed_actions(
         ("帮我记一下，帮我挑西瓜的师傅很热心。", "dictate", {"skip": ""}, 1),
     ],
 )
-def test_dictation_check_scores_the_app_and_typed_text(
+def test_dictation_check_scores_the_app_shortcut_and_typed_text(
     monkeypatch: pytest.MonkeyPatch,
     text: str,
     function_name: str,
     arguments: dict[str, str],
     exit_code: int,
 ) -> None:
-    """The check counted both opening the wrong app and dropping a word as correct."""
+    """The check accepted the wrong app, the wrong shortcut and missing words."""
     case = next(case for case in dictation_route_run.CASES if case[1] == text)
     monkeypatch.setattr(dictation_route_run, "CASES", [case])
 

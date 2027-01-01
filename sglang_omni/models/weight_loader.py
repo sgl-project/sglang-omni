@@ -287,16 +287,27 @@ def load_module(
     except (TypeError, RuntimeError):
         module.load_state_dict(state_dict, strict=strict)
     module.eval()
-    if device is not None or dtype is not None:
-        if device is not None and dtype is not None:
-            module = module.to(device=device, dtype=dtype)
-        elif device is not None:
-            module = module.to(device=device)
-        else:
-            module = module.to(dtype=dtype)
+    if dtype is not None:
+        # note (ratish): only what the checkpoint holds takes the dtype; a rotary table the constructor computes would turn every angle by its rounding error.
+        for tensor in module.state_dict(keep_vars=True).values():
+            if tensor.is_floating_point():
+                tensor.data = tensor.data.to(dtype)
+            else:
+                pass
+    else:
+        pass
+    if device is not None:
+        module = module.to(device=device)
     else:
         pass
     return module
+
+
+def quantize_weight_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Symmetric INT8 rows of a [output, input] weight, and the [output, 1] scale that restores them."""
+    weight = weight.float()
+    scale = weight.abs().amax(dim=1, keepdim=True).clamp_min(1e-12) / 127
+    return (weight / scale).round().to(torch.int8), scale
 
 
 # picked from sglang.srt.model_loader.weight_utils.py

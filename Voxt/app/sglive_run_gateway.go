@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
@@ -38,7 +40,7 @@ var (
 // gatewayInApp looks for SGLive once: views ask at each build. Tests replace it.
 var gatewayInApp = sync.OnceValues(func() (sglive.Gateway, bool) {
 	resources, err := mygo.App.Path(mygo.PathResources)
-	if err != nil || runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+	if err != nil || !slices.Contains([]string{"darwin/arm64", "windows/amd64"}, runtime.GOOS+"/"+runtime.GOARCH) {
 		return sglive.Gateway{}, false
 	}
 	return sglive.FindGateway(resources)
@@ -157,32 +159,41 @@ type sgliveMissing string
 
 func (m sgliveMissing) Error() string { return "Voxt does not have the permission " + string(m) }
 
-func (m sgliveMissing) trouble() *sgliveTrouble {
-	name, short := sglivePermissionName(string(m))
-	return &sgliveTrouble{missing: string(m), action: actionSGLive, short: short,
-		text: i18n.T("SGLive did not start, because Voxt does not have the permission “%s”. Allow Voxt in System Settings → Privacy & Security, then try again. If that does not help, quit and reopen Voxt.", name)}
-}
-
-// sgliveWaits is the word while a start waits for a permission.
-func sgliveWaits(permission string) *sgliveTrouble {
-	name, short := sglivePermissionName(permission)
-	return &sgliveTrouble{missing: permission, action: actionSGLive, short: short,
-		text: i18n.T("SGLive needs the permission “%s”. Allow Voxt in System Settings → Privacy & Security, and SGLive goes on by itself.", name)}
-}
-
-// sglivePermissionName is what System Settings calls it, and that it is needed.
-func sglivePermissionName(permission string) (name, short string) {
-	name = buildSGLivePermission(i18n.CurrentTranslator(), sgliveView{Missing: permission}).Title
-	return name, i18n.T("SGLive needs the permission “%s”.", name)
-}
+// sglivePermissions are those that the system asks the user for. Windows asks for
+// none of the others. Tests replace it.
+var sglivePermissions = func() []string {
+	if runtime.GOOS == "windows" {
+		return []string{proto.PermissionMicrophone}
+	}
+	return []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring}
+}()
 
 // askForSGLive gets the permissions that are missing, one after the other: macOS
 // shows one question at a time, and for most of them the user has to go to
 // System Settings. With Accessibility, Voxt can have Input Monitoring too, so
 // that one is last.
 func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gateway) error {
-	for _, name := range []string{proto.PermissionMicrophone, proto.PermissionAccessibility, proto.PermissionScreenRecording, proto.PermissionInputMonitoring} {
-		if has, err := a.sgliveHas(ctx, gateway, name); err != nil {
+	var permissions sglive.Permissions
+	for _, name := range sglivePermissions {
+		var has bool
+		var err error
+		if name == proto.PermissionMicrophone {
+			has, err = a.sgliveHas(ctx, gateway, name)
+		} else {
+			if name == proto.PermissionAccessibility {
+				got, probeErr := gateway.Permissions(ctx)
+				if probeErr != nil {
+					return fmt.Errorf("%w: %w", errSGLiveUnread, probeErr)
+				}
+				permissions = got
+			}
+			has = map[string]bool{
+				proto.PermissionAccessibility:   permissions.Accessibility,
+				proto.PermissionScreenRecording: permissions.ScreenRecording,
+				proto.PermissionInputMonitoring: permissions.InputMonitoring,
+			}[name]
+		}
+		if err != nil {
 			return err
 		} else if has {
 			continue
@@ -195,9 +206,8 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 				}
 			})
 		}
-		waits := sgliveWaits(name)
-		show(sgliveView{Phase: sgliveStarting, Problem: waits.text, Missing: name}, func() { a.showSGLiveStartNotice(waits.notice()) })
-		if err := a.waitForPermission(ctx, gateway, name); err != nil {
+		show(sgliveView{Phase: sgliveStarting, Missing: name}, func() { a.showSGLiveStartNotice(sglivePermissionNotice(name)) })
+		if err := a.waitForPermission(ctx, gateway, name, &permissions); err != nil {
 			return err
 		}
 		show(sgliveView{Phase: sgliveStarting}, a.showSGLiveStarting)
@@ -206,13 +216,30 @@ func (a *app) askForSGLive(ctx context.Context, start int, gateway sglive.Gatewa
 }
 
 // waitForPermission has macOS ask the user, and returns once Voxt has it.
-func (a *app) waitForPermission(ctx context.Context, gateway sglive.Gateway, name string) error {
+func (a *app) waitForPermission(ctx context.Context, gateway sglive.Gateway, name string, permissions *sglive.Permissions) error {
 	until, done := context.WithTimeout(ctx, permissionWait)
 	defer done()
 	// Without the question, the word in view still names it.
 	_ = a.askHelper(until, proto.MethodPermissionsRequest, proto.PermissionsRequestParams{Permission: name}, nil)
 	for {
-		has, err := a.sgliveHas(until, gateway, name)
+		var has bool
+		var err error
+		if name == proto.PermissionMicrophone {
+			has, err = a.sgliveHas(until, gateway, name)
+		} else {
+			var got sglive.Permissions
+			got, err = gateway.Permissions(until)
+			if err == nil {
+				*permissions = got
+				has = map[string]bool{
+					proto.PermissionAccessibility:   got.Accessibility,
+					proto.PermissionScreenRecording: got.ScreenRecording,
+					proto.PermissionInputMonitoring: got.InputMonitoring,
+				}[name]
+			} else {
+				err = fmt.Errorf("%w: %w", errSGLiveUnread, err)
+			}
+		}
 		if has {
 			return nil
 		} else if err != nil && until.Err() == nil {
@@ -290,7 +317,7 @@ func (a *app) followSGLiveAgain() {
 	})
 }
 
-// sgliveHolds keeps all sound from SGLive while Voxt records the microphone.
+// sgliveHolds keeps all sound from SGLive while Voxt records words for itself.
 type sgliveHolds struct {
 	mu         sync.Mutex // held during the write, so that the lines are in order
 	recordings int
@@ -323,8 +350,8 @@ func (h *sgliveHolds) count(change int) {
 	}
 }
 
-// heldAudio is the microphone of Voxt's own recordings. A hold lasts as long as
-// Record, so also a failure or a new helper ends it.
+// heldAudio is the microphone of dictations and the like, also within a meeting. A
+// hold lasts as long as Record, so also a failure or a new helper ends it.
 type heldAudio struct {
 	session.Audio
 	holds *sgliveHolds
@@ -334,4 +361,21 @@ func (h heldAudio) Record(ctx context.Context, id string, p proto.CaptureParams,
 	h.holds.count(1)
 	defer h.holds.count(-1)
 	return h.Audio.Record(ctx, id, p, fn)
+}
+
+// meetingAudio is the microphone of meetings, subtitles and voice memos. They last
+// too long to keep SGLive from hearing: its microphone only goes off as one begins,
+// and the user can turn it on again.
+type meetingAudio struct {
+	session.Audio
+	began func()
+	last  atomic.Value // the meeting that recorded last
+}
+
+func (m *meetingAudio) Record(ctx context.Context, id string, p proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	// The job is meeting/track/number: a pause or a new helper starts another one.
+	if meeting, _, _ := strings.Cut(id, "/"); m.last.Swap(meeting) != meeting {
+		m.began()
+	}
+	return m.Audio.Record(ctx, id, p, fn)
 }

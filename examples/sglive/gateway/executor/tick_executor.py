@@ -17,6 +17,7 @@ from gateway.executor.requests import (
 )
 from gateway.tick import TickPolicy, messages
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 # note (luojiaxuan): a tick task stops after this many seconds on its clock if the policy has not completed it.
 TICK_LIMIT_S = 120.0
@@ -75,6 +76,28 @@ class TickExecutor(Executor):
 
     async def run(self, task: str) -> str | None:
         """Plays task until the policy completes it, TICK_LIMIT_S passes, or the caller cancels this coroutine."""
+
+        async def follow() -> Page | None:
+            if self.tabs.opening:
+                return None
+            # A script can fill an about:blank popup long after the load event.
+            for page in reversed(self.tabs.opened):
+                if page.is_closed():
+                    continue
+                if page.url == "about:blank":
+                    try:
+                        if not await self.answered(
+                            page.evaluate(
+                                "!!(document.body?.childElementCount || document.body?.textContent.trim())"
+                            )
+                        ):
+                            return None
+                    except PlaywrightError:
+                        return None
+                break
+            self.tabs.follow()
+            return self.page
+
         self.tabs.follow()
 
         judged: dict = {}
@@ -85,15 +108,42 @@ class TickExecutor(Executor):
             async with model_call("step") as call_id:
                 yield with_call_id(body, call_id, self.base_url)
 
+        def check_tab() -> None:
+            if (
+                self.tabs.opening
+                or self.tabs.opened
+                or self.page is not self.phone.page
+            ):
+                self.forget_press(judged)
+                raise PlaywrightError("A new tab opened during the decision")
+
         async def gate(action: dict) -> bool:
             nonlocal judged
+            target = self.tabs.typing_target
             judged = gated(action)
+            check_tab()
             if not await self.allowed(
                 judged, None, decision_permission=episode.permission
             ):
                 return False
             else:
+                check_tab()
+                if (
+                    self.heard_out_at is not None
+                    and self.heard_out_at.limit_s is not None
+                    and self.words_wait()
+                ):
+                    raise PlaywrightError("Speech began before the form submission")
                 episode.permission = self.may_act.generation
+                self.phone.may_press = lambda: (
+                    not self.stopped.is_set()
+                    and not self.words_wait()
+                    and not episode.interrupted()
+                    and self.phone.page is self.page
+                    and target == self.tabs.typing_target
+                    and not self.tabs.opening
+                    and all(page.is_closed() for page in self.tabs.opened)
+                )
                 return True
 
         async def check_type_focus() -> None:
@@ -145,6 +195,7 @@ class TickExecutor(Executor):
             limit_s=TICK_LIMIT_S,
             stopped=self.stopped,
             gate=gate,
+            follow=follow,
             may_act=self.may_act,
             on_action=on_action,
             step_request=step_request,
@@ -157,7 +208,7 @@ class TickExecutor(Executor):
         async with (
             self.reading(),
             screen_upload(self.emit),
-            released_on_cancel(self.page),
+            released_on_cancel(self.tabs),
         ):
             await episode.play()
         if self.stopped.is_set() or episode.held:

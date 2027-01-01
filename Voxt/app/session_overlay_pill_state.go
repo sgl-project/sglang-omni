@@ -15,8 +15,8 @@ type sessionPillViewState struct {
 	// Quote is the selection the recording goes over, on one line, or
 	// "Selected text" when its text was not read; empty without one.
 	Quote string `json:"quote,omitempty"`
-	// TabHint is "Tab to switch mode" while the user is learning it
-	// (tabHints); LangText Translate's "→ English"; CanSwitch: the
+	// TabHint is "Tab to switch mode" while a recording can switch;
+	// LangText Translate's "→ English"; CanSwitch: the
 	// recording may change: the mode's icon switches the mode, the
 	// language opens its menu.
 	TabHint   string `json:"tab_hint,omitempty"`
@@ -42,6 +42,10 @@ type sessionPillViewState struct {
 	// pillSlowAfter, so × shows too.
 	CanSkip bool `json:"can_skip,omitempty"`
 	Slow    bool `json:"slow,omitempty"`
+	// ReadOnly and Replace tell the result-width reservation which main
+	// action the finished card will have.
+	ReadOnly bool `json:"read_only,omitempty"`
+	Replace  bool `json:"replace,omitempty"`
 	// CancelTip is the × button's tooltip, with the cancel shortcut.
 	CancelTip string `json:"cancel_tip,omitempty"`
 }

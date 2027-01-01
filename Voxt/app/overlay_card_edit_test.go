@@ -91,7 +91,8 @@ func TestCardSelectionGoesWithAFollowUp(t *testing.T) {
 func TestSlowCapsuleGrows(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	now := time.Now()
-	s := session.Snapshot{ID: "s1", Kind: store.KindTranslate, State: session.Composing, StartedAt: now.Add(-9 * time.Second), StoppedAt: now.Add(-8 * time.Second), CanSkip: true}
+	// Transcribe still uses the working capsule; Translate stays in its preview.
+	s := session.Snapshot{ID: "s1", Kind: store.KindTranscribe, State: session.Composing, StartedAt: now.Add(-9 * time.Second), StoppedAt: now.Add(-8 * time.Second), CanSkip: true}
 	snap(a, s)
 	a.overlaySync()
 	word := a.ov.w

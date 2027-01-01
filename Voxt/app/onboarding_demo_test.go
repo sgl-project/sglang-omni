@@ -121,14 +121,14 @@ func TestOnboardingDemoPermissionControls(t *testing.T) {
 		want               string
 	}{
 		{name: "microphone ask", row: "Microphone", control: "Allow…", want: "askPermission " + proto.PermissionMicrophone},
-		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyMicrophone},
+		{name: "microphone open", row: "Microphone", control: "Open System Settings", want: "openVoxtPrivacy " + privacyMicrophone},
 		{name: "accessibility ask", row: "Accessibility", control: "Allow…", want: "askPermission " + proto.PermissionAccessibility},
-		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacyAccessibility},
+		{name: "accessibility open", row: "Accessibility", control: "Open System Settings", want: "openVoxtPrivacy " + privacyAccessibility},
 		// The other rows allowed, so the row's control is the only one with its label.
 		{name: "system audio ask", row: "System audio recording", control: "Allow…", fixture: "en/permission-granted", want: "askPermission " + proto.PermissionSystemAudio},
-		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "onboardingOpenPrivacy " + privacyAudioCapture},
+		{name: "system audio open", row: "System audio recording", control: "Open System Settings", fixture: "en/permission-system-audio-denied", want: "openVoxtPrivacy " + privacyAudioCapture},
 		{name: "speech ask", row: "Speech Recognition", control: "Allow…", want: "askPermission " + proto.PermissionSpeechRecognition},
-		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "onboardingOpenPrivacy " + privacySpeech},
+		{name: "speech open", row: "Speech Recognition", control: "Open System Settings", want: "openVoxtPrivacy " + privacySpeech},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host, tester := onboardingDemoTester(t, cmp.Or(test.fixture, "en/step-permissions"))

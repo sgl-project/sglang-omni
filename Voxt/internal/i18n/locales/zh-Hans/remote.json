@@ -137,5 +137,9 @@
   "Spoken instruction": "语音指令",
   "Never switch to %s": "不再切换到 %s",
   "Show": "显示",
-  "Selected text (optional)": "选中的文字（可选）"
+  "Selected text (optional)": "选中的文字（可选）",
+  "Could not save the sign-in in the Credential Manager.": "无法把登录信息存入凭据管理器",
+  "Could not remove the sign-in from the Credential Manager.": "无法从凭据管理器删除登录信息",
+  "Could not save the key in the Credential Manager.": "无法把密钥保存到凭据管理器",
+  "Could not remove the key from the Credential Manager.": "无法从凭据管理器移除密钥"
 }

@@ -50,6 +50,8 @@ type Settings struct {
 
 // General: languages and how the app stays around.
 type General struct {
+	// Window-only bindings never go to the global hotkey service.
+	ScaleKeys ScaleKeys `json:"scaleKeys,omitzero"`
 	// Language is the UI language as a BCP-47 tag ("en", "zh-Hans"), or ""
 	// to follow the system (its first preferred language, systemLanguage);
 	// see i18n.Match.
@@ -78,6 +80,14 @@ type General struct {
 	CopyResult bool `json:"copyResult,omitempty"`
 }
 
+// ScaleKeys overrides the platform shortcuts. An empty field uses the
+// default, "off" disables that action, otherwise it holds a key chord.
+type ScaleKeys struct {
+	Increase string `json:"increase,omitempty"`
+	Decrease string `json:"decrease,omitempty"`
+	Reset    string `json:"reset,omitempty"`
+}
+
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
 type Privacy struct {
 	// KeepHistory saves each result in the history; KeepAudio also saves
@@ -92,17 +102,14 @@ type Privacy struct {
 	// what they and Export text get.
 	HistoryAccess    bool `json:"historyAccess,omitempty"`
 	HistorySelection bool `json:"historySelection,omitempty"`
-	// SendWindow sends a picture of the window the user speaks into to
-	// the language model, with the text (session/window.go); off by
-	// default.
+	// Deprecated: no feature captures a window automatically. This field
+	// remains only so older settings documents still decode; it has no effect.
+	// A composer paste or drop is the only way to attach an image.
 	SendWindow bool `json:"sendWindow,omitempty"`
-	// SendClipboardImage sends the picture on the clipboard with
-	// Rewrite's text to the language model (session/window.go); off by
-	// default.
-	SendClipboardImage bool `json:"sendClipboardImage,omitempty"`
-	// SendClipboardImageWithSelection deliberately includes that picture
-	// with selected text too; off unless the user turns it on, in fresh
-	// installs and in documents migrated from before version 5 alike.
+	// Deprecated: no feature reads the clipboard or attaches a selection's
+	// image automatically. These fields remain only so older settings
+	// documents still decode; nothing reads them anymore.
+	SendClipboardImage              bool `json:"sendClipboardImage,omitempty"`
 	SendClipboardImageWithSelection bool `json:"sendClipboardImageWithSelection,omitempty"`
 }
 
@@ -350,6 +357,7 @@ const (
 	// DefaultNote is the note shortcut's default, Voxt 1.x's: right
 	// Command tapped alone, which no ActNow app has.
 	DefaultNote = "RightCommand"
+	DefaultTask = "Control+Option+C"
 )
 
 // Defaults returns the settings of a fresh install.
@@ -368,6 +376,7 @@ func Defaults() Settings {
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Task:           Hotkey{Keys: DefaultTask, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
 			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
 			ReturnFinishes: true,
@@ -401,6 +410,8 @@ func Migrate(data []byte) (Settings, error) {
 	if len(data) == 0 {
 		return s, nil
 	}
+	// An omitted task shortcut in a saved document can mean the user cleared it.
+	s.Features.Task = Hotkey{}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Defaults(), err
 	}
@@ -426,6 +437,7 @@ func Migrate(data []byte) (Settings, error) {
 	migratePanelPlace(&s)
 	migrateReadingFont(data, &s)
 	migrateReturnFinishes(data, &s.Features)
+	migrateTaskAccount(data, &s.Features)
 	migratePickedTarget(data, &s)
 	migrateSoundPreset(&s.Audio)
 	migrateOptionsJSON(data, &s.Providers)

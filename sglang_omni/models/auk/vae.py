@@ -124,11 +124,20 @@ class UpSample1d(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        _, channels, _ = x.shape
+        batch, channels, _ = x.shape
         x = torch.nn.functional.pad(x, (self.pad, self.pad), mode="replicate")
-        x = self.ratio * torch.nn.functional.conv_transpose1d(
-            x, self.filter.expand(channels, -1, -1), stride=self.stride, groups=channels
-        )
+        if x.device.type == "cpu":
+            # oneDNN has no grouped transposed convolution, and the fallback runs one channel at a time.
+            x = self.ratio * torch.nn.functional.conv_transpose1d(
+                x.reshape(batch * channels, 1, -1), self.filter, stride=self.stride
+            ).view(batch, channels, -1)
+        else:
+            x = self.ratio * torch.nn.functional.conv_transpose1d(
+                x,
+                self.filter.expand(channels, -1, -1),
+                stride=self.stride,
+                groups=channels,
+            )
         if self.causal:
             return x[..., : -(self.kernel_size - self.stride)]
         else:
