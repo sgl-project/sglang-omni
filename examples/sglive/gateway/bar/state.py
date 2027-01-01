@@ -905,7 +905,11 @@ class Bar:
         else:
             pass
         if kind == "ignored" and event.get("reason") != "stale_progress":
-            if str(event.get("text") or unjudged).strip():
+            # The event has no words of another voice, but the bar may have shown them.
+            if (
+                str(event.get("text") or unjudged).strip()
+                or event.get("reason") == "other_voice"
+            ):
                 self.skip()
             else:
                 pass
@@ -1094,7 +1098,12 @@ class Bar:
             if not was_running:
                 pass
             elif accepted:
-                self.request = self.earlier_request = accepted[-1].strip()
+                # The executor judges each sentence for itself.
+                request = ""
+                for sentence in accepted:
+                    gap = " " if request and request[-1] not in "。！？" else ""
+                    request += gap + sentence.strip()
+                self.request = self.earlier_request = request
                 self.skipped_until = 0.0
                 # The task thinks about it before it goes on.
                 self.is_acting = False

@@ -891,10 +891,12 @@ def main() -> None:
             + growth_points
             + max(CLOSE_OVERHANG, GAP + card_height if card_height else 0),
         )
-        if last_layout is not None and last_layout[-1] != screen_key(screen):
+        if last_layout is not None and last_layout[-1] not in map(
+            screen_key, AppKit.NSScreen.screens()
+        ):
             x = max(left, min(x, left + max(0, screen_width - size[0])))
         else:
-            # The user can leave it past the side of the display.
+            # The user can leave it past the side of the display, or over the edge to the next one.
             pass
         origin = nearest_place((x, y), screen)
         layout = size, card_height, origin, screen_key(screen)

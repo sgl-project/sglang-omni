@@ -356,6 +356,39 @@ def test_a_reply_without_a_task_is_in_the_box_only() -> None:
     assert box_content(view).text == "今天晴。"
 
 
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [
+        (["先不整理了。", "把第一份发给小林。"], "先不整理了。把第一份发给小林。"),
+        (["Skip the third.", "Send the first."], "Skip the third. Send the first."),
+        (["跳过第三份"], "跳过第三份"),
+    ],
+)
+def test_all_that_a_correction_says_is_the_last_request(
+    accepted: list[str], expected: str
+) -> None:
+    bar, _ = follow(TASK)
+    dismissed = ["你几点下班？"]
+    verdict = {"type": "speech_verdict", "accepted": accepted, "dismissed": dismissed}
+    assert bar.apply(verdict).request == expected
+
+
+@pytest.mark.parametrize("is_over", [True, False])
+def test_the_words_of_another_voice_are_told_to_be_skipped(is_over: bool) -> None:
+    """The gateway keeps no words of another voice, but the bar has shown them."""
+    bar, before = follow(TASK, *([{"type": "done", "answer": "好了。"}] * is_over))
+    for event in (
+        {"type": "speech_started"},
+        {"type": "speech_preview", "text": "今晚吃火锅吗"},
+        {"type": "speech_stopped"},
+        {"type": "phase", "phase": "recognizing"},
+        {"type": "ignored", "text": "", "reason": "other_voice"},
+    ):
+        view = bar.apply(event)
+    assert brief_at(view, time.monotonic()) == "不是给 SGLive 的指令，跳过"
+    assert capsule(view) == capsule(before)
+
+
 def test_words_that_end_a_confirmation_as_no_request_are_not_its_reply() -> None:
     bar, _ = follow(TASK, TASK | {"text": "把邮件发出去"})
     words = {"type": "user_text", "text": "你几点下班？", "partial": False}
@@ -624,6 +657,87 @@ def test_a_long_windows_request_shows_its_end_and_scrolls_to_its_start(
         drawn.clear()
         windows.show(bar.apply(TASK | {"text": text + "。"}))
         assert "保留最后一条。" in "".join(drawn)
+
+    windows.run(script)
+
+
+@pytest.mark.parametrize("is_at_end", [True, False])
+def test_a_long_windows_request_shows_its_end_again_after_typing(
+    monkeypatch: pytest.MonkeyPatch, is_at_end: bool
+) -> None:
+    """The box is as wide as the capsule, which long typing makes wider and its end narrower."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    bar, _ = follow()
+    wheel = SimpleNamespace(delta=-120 if is_at_end else 1200)
+
+    def script() -> None:
+        windows.show(bar.apply(TASK | {"text": "核对每一项的日期和编号，" * 60}))
+        for _ in range(9):
+            windows.request.handlers["<MouseWheel>"](wheel)
+        picture, width = windows.request.picture, windows.request.frame[2]
+        windows.field.is_open = True
+        windows.field.fit.side_effect = lambda least, most, lines: most
+        windows.field.font.metrics.return_value = 16
+        windows.field.size = 900, 32
+        windows.field.changed()
+        assert windows.request.frame[2] > width
+        windows.field.is_open = False
+        windows.field.changed()
+        assert windows.request.frame[2] == width
+        assert windows.request.picture == picture
+
+    windows.run(script)
+
+
+def test_the_wheel_brings_back_the_first_live_words_on_windows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(self, xy, text, *args, **kwargs) -> None:
+        drawn.append(text)
+        original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    windows = FakeWindows(monkeypatch)
+    bar, _ = follow(TASK)
+    words = "第一条，" + "核对每一项的日期和编号，" * 40
+
+    def turn(delta: int) -> str:
+        drawn.clear()
+        y = windows.size[1] - 20
+        windows.handlers["<MouseWheel>"](SimpleNamespace(delta=delta, x=200, y=y))
+        return "".join(drawn)
+
+    def show(text: str) -> str:
+        drawn.clear()
+        windows.show(bar.apply({"type": "speech_preview", "text": text}))
+        return "".join(drawn)
+
+    def script() -> None:
+        windows.show(bar.apply({"type": "speech_started"}))
+        shown = show(words + "最后一条")
+        assert "最后一条" in shown and "第一条" not in shown
+        place, size = windows.places[-1], windows.size
+        for _ in range(20):
+            shown = turn(120) or shown
+        assert "第一条" in shown and "最后一条" not in shown
+        # More words do not take the reader away from the first ones.
+        assert "第一条" in show(words + "最后一条，还有")
+        for _ in range(20):
+            shown = turn(-120) or shown
+        assert "还有" in shown
+        # Back at the end it goes along with the words again.
+        assert "再加一条" in show(words + "最后一条，还有再加一条")
+        turn(1200)
+        # Another speech starts at its own end.
+        for event in ({"type": "speech_stopped"}, {"type": "speech_started"}):
+            windows.show(bar.apply(event))
+        assert "最后一条" in show(words + "最后一条")
+        assert (windows.places[-1], windows.size) == (place, size)
 
     windows.run(script)
 

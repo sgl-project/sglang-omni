@@ -378,6 +378,32 @@ def test_the_windows_caption_makes_way_for_long_live_words(
     windows.run(script)
 
 
+@pytest.mark.parametrize("y", [300, 380, 430])
+def test_a_windows_caption_that_grows_does_not_cover_the_capsule(
+    monkeypatch: pytest.MonkeyPatch, y: float
+) -> None:
+    """The newest lines went over the bar, which was under the caption and could not be used."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    session = Session()
+    caption = windows.reply
+
+    def script() -> None:
+        windows.show(session.follow(TASK, click(640, y)))
+        tops = []
+        for lines in range(1, 12):
+            text = "\n".join(["核对日期和编号"] * lines)
+            windows.show(session.follow({**PROGRESS, "text": text}))
+            left, top, width, height = caption.frame
+            bar_left, bar_top = windows.places[-1]
+            assert left < bar_left + windows.size[0] and bar_left < left + width
+            assert top + height <= bar_top
+            tops.append(top)
+        assert tops[-1] < tops[0]
+
+    windows.run(script)
+
+
 @pytest.mark.parametrize("place", ["blank", "scroller", "beside the cross"])
 @pytest.mark.parametrize(
     "events",
@@ -697,6 +723,11 @@ def test_a_reply_is_typed_out_beside_the_pointer_without_a_jump(
         windows.show(session.follow(TASK, click(600, y), done(LONG)))
         for _ in range(170):
             frames.append(windows.reply.frame)
+            _, top, _, height = windows.reply.frame
+            request = windows.request.frame
+            assert (
+                top + height <= windows.places[-1][1] or top >= request[1] + request[3]
+            )
             clock.monotonic.return_value += 0.1
             windows.polls.pop()()
 
@@ -704,11 +735,14 @@ def test_a_reply_is_typed_out_beside_the_pointer_without_a_jump(
     heights = [frame[3] for frame in frames]
     assert heights[0] < 100 and heights[-1] == pytest.approx(480, abs=LINE_HEIGHT)
     # One line at a time, and the box moves only as far as it has grown.
+    hops = 0
     for (left, top, _, height), (next_left, next_top, _, next_height) in zip(
         frames, frames[1:]
     ):
         assert 0 <= next_height - height <= LINE_HEIGHT and next_left == left
-        assert abs(next_top - top) <= LINE_HEIGHT
+        hops += abs(next_top - top) > LINE_HEIGHT
+    # There is no room for it under the bar, so it goes over the bar once.
+    assert hops == (y == 640)
 
 
 @pytest.mark.parametrize("edge_offset", [-2, -60])

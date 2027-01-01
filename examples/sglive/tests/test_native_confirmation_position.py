@@ -68,6 +68,7 @@ class NativePanelSession:
         self.screen.visibleFrame.side_effect = lambda: AppKit.NSMakeRect(
             *self.screen_frame
         )
+        self.screen.frame.side_effect = self.screen.visibleFrame
         self.screen.deviceDescription.return_value = {"NSScreenNumber": 1}
         self.panel.screen.return_value = self.screen
         self.panel.setFrame_display_.side_effect = self.place
@@ -89,6 +90,9 @@ class NativePanelSession:
                 sharedApplication=Mock(return_value=self.application)
             ),
             "NSTimer": self.timer,
+            "NSScreen": Mock(
+                screens=lambda: [self.screen], mainScreen=lambda: self.screen
+            ),
         }
         appkit = NativeAppKit(**replacements)
         monkeypatch.setattr(bar_macos, "AppKit", appkit)
@@ -264,6 +268,46 @@ def test_ordinary_refresh_does_not_pull_a_dragged_capsule_back_onscreen(
             session.event(event)
             assert session.origin() == (-60, 200)
 
+    session.run(scenario)
+
+
+def test_only_a_display_that_is_gone_or_changed_moves_the_capsule_sideways(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bar lies over the edge between two displays when the user drags it across."""
+    session = NativePanelSession(monkeypatch, (0, 0, 1440, 900), 2)
+    right_frame = [1440, 0, 1440, 900]
+    right = Mock()
+    right.visibleFrame.side_effect = lambda: AppKit.NSMakeRect(*right_frame)
+    right.deviceDescription.return_value = {"NSScreenNumber": 2}
+    displays = [session.screen, right]
+    screens = Mock(screens=lambda: displays, mainScreen=lambda: session.screen)
+    monkeypatch.setattr(bar_macos.AppKit, "NSScreen", screens, raising=False)
+
+    def scenario() -> None:
+        session.event({"type": "session_state", "connected": True})
+        for is_held in (True, False):
+            for display, x in ((right, 1300), (session.screen, 1100), (right, 1250)):
+                session.panel.grip.offset = (0, 0) if is_held else None
+                session.panel.screen.return_value = display
+                session.move((x, 300))
+                session.event({"type": "mic_state", "active": is_held})
+                session.tick()
+                assert session.origin() == (x, 300)
+        # The display it is on gets smaller, and then goes away.
+        right_frame[2] = 1024
+        session.move((2400, 300))
+        session.tick()
+        assert session.origin()[0] + session.frame.size.width == 1440 + 1024
+        displays.remove(right)
+        session.panel.screen.return_value = session.screen
+        session.tick()
+        assert session.origin()[0] + session.frame.size.width == 1440
+
+    monkeypatch.setattr(
+        bar_macos.AppKit, "NSEvent", Mock(pressedMouseButtons=lambda: 1), raising=False
+    )
+    bar_macos.AppKit.NSEvent.mouseLocation.return_value = AppKit.NSMakePoint(5, 890)
     session.run(scenario)
 
 
@@ -739,6 +783,7 @@ def test_the_native_reply_and_step_are_beside_the_pointer(
         for display, left in zip(displays, (0, 1440)):
             display.frame.return_value = AppKit.NSMakeRect(left, 0, 1440, 900)
             display.visibleFrame.return_value = AppKit.NSMakeRect(left, 0, 1440, 875)
+            display.deviceDescription.return_value = {"NSScreenNumber": left}
         monkeypatch.setattr(
             bar_macos.AppKit,
             "NSScreen",
