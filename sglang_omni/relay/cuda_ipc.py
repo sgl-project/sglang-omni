@@ -951,29 +951,24 @@ class CudaIpcRelay(Relay):
                 {acquire_task, fail_task},
                 return_when=asyncio.FIRST_COMPLETED,
             )
-            if fail_task in done:
-                if acquire_task in done:
-                    allocator.release(acquire_task.result().offset, num_slots)
-                else:
-                    pass
+            if acquire_task in done:
+                allocation = acquire_task.result()
                 self.raise_if_failed()
-                raise RuntimeError("cuda_ipc relay failed")
             else:
-                pass
-
-            allocation = acquire_task.result()
-            try:
-                self.raise_if_failed()
-            except Exception:
-                allocator.release(allocation.offset, num_slots)
-                raise
+                raise RuntimeError("cuda_ipc relay failed") from self.failed_error
             return allocation
+        except BaseException:
+            if (
+                acquire_task.done()
+                and not acquire_task.cancelled()
+                and acquire_task.exception() is None
+            ):
+                allocator.release(acquire_task.result().offset, num_slots)
+            else:
+                acquire_task.cancel()
+            raise
         finally:
-            for task in (acquire_task, fail_task):
-                if not task.done():
-                    task.cancel()
-                else:
-                    pass
+            fail_task.cancel()
 
     def get_remote_pool(
         self,

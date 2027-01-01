@@ -16,6 +16,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from multiprocessing.connection import Connection
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import torch
@@ -26,6 +27,7 @@ from sglang_omni.relay.cuda_ipc import (
     CudaIpcGetOperation,
     CudaIpcPutOperation,
     CudaIpcRelay,
+    SlotAllocation,
 )
 from tests.unit_test.fixtures.trace_capture import capture_comm_trace
 
@@ -207,6 +209,156 @@ def test_cuda_ipc_relay_traces_final_pool_state_on_close(
     assert pool_state[0]["free_slots"] == 2
     assert pool_state[0]["largest_free_run"] == 2
     assert pool_state[0]["stranded_slots_total"] == 2
+
+
+@pytest.mark.parametrize(("num_slots", "cancel_count"), [(1, 1), (2, 2)])
+def test_cuda_ipc_cancel_after_slot_allocation(
+    num_slots: int, cancel_count: int
+) -> None:
+    relay = CudaIpcRelay(engine_id="sender")
+    allocator = ContiguousSlotAllocator(slot_count=num_slots, slot_size=8)
+    acquire = allocator.acquire_async
+
+    async def run() -> None:
+        async def cancel_after_acquire(
+            count: int, *, capture_layout: bool = False
+        ) -> SlotAllocation:
+            allocation = await acquire(count, capture_layout=capture_layout)
+            assert allocator.free_slots == 0
+            for _ in range(cancel_count):
+                parent.cancel()
+            return allocation
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(allocator, "acquire_async", cancel_after_acquire)
+            parent = asyncio.create_task(relay.acquire_slots(allocator, num_slots))
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(parent, timeout=1.0)
+
+        assert allocator.free_slots == allocator.slot_count
+        following = await asyncio.wait_for(
+            relay.acquire_slots(allocator, num_slots), timeout=1.0
+        )
+        assert following.wait_rounds == 0
+        allocator.release(following.offset, num_slots)
+
+    asyncio.run(run())
+
+
+def test_cuda_ipc_cancel_while_waiting_for_slots() -> None:
+    async def run() -> None:
+        relay = CudaIpcRelay(engine_id="sender")
+        allocator = ContiguousSlotAllocator(slot_count=1, slot_size=8)
+        held = await asyncio.wait_for(allocator.acquire_async(1), timeout=1.0)
+        parent = asyncio.create_task(relay.acquire_slots(allocator, 1))
+        asyncio.get_running_loop().call_soon(parent.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(parent, timeout=1.0)
+
+        assert allocator.free_slots == 0
+        allocator.release(held.offset, 1)
+        assert allocator.free_slots == allocator.slot_count
+        following = await asyncio.wait_for(
+            relay.acquire_slots(allocator, 1), timeout=1.0
+        )
+        allocator.release(following.offset, 1)
+
+    asyncio.run(run())
+
+
+def test_cuda_ipc_relay_failure_and_allocation_finish_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        relay = CudaIpcRelay(engine_id="sender")
+        allocator = ContiguousSlotAllocator(slot_count=3, slot_size=8)
+        held = await asyncio.wait_for(allocator.acquire_async(1), timeout=1.0)
+        release = Mock(wraps=allocator.release)
+        monkeypatch.setattr(allocator, "release", release)
+        failure = TimeoutError("ack timeout")
+        wait = asyncio.wait
+
+        async def check_completed_tasks(
+            tasks: set[asyncio.Task], *, return_when: str
+        ) -> tuple[set[asyncio.Task], set[asyncio.Task]]:
+            done, pending = await wait(tasks, return_when=return_when)
+            assert len(done) == 2
+            assert done == tasks
+            return done, pending
+
+        monkeypatch.setattr(asyncio, "wait", check_completed_tasks)
+
+        parent = asyncio.create_task(relay.acquire_slots(allocator, 2))
+        asyncio.get_running_loop().call_soon(relay.mark_failed, failure)
+        with pytest.raises(RuntimeError, match="cuda_ipc relay failed") as error:
+            await asyncio.wait_for(parent, timeout=1.0)
+
+        assert error.value.__cause__ is failure
+        release.assert_called_once_with(allocator.slot_size, 2)
+        assert allocator.free_slots == 2
+        allocator.release(held.offset, 1)
+        assert allocator.free_slots == allocator.slot_count
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel_parent", [False, True])
+def test_cuda_ipc_slot_allocation_error(
+    cancel_parent: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def run() -> None:
+        relay = CudaIpcRelay(engine_id="sender")
+        allocator = ContiguousSlotAllocator(slot_count=1, slot_size=8)
+        parent = asyncio.create_task(relay.acquire_slots(allocator, 2))
+        if cancel_parent:
+            asyncio.get_running_loop().call_soon(parent.cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(parent, timeout=1.0)
+        else:
+            with pytest.raises(ValueError, match="allocation requires 2 slots"):
+                await asyncio.wait_for(parent, timeout=1.0)
+        assert allocator.free_slots == allocator.slot_count
+
+    asyncio.run(run())
+    assert "Task exception was never retrieved" not in caplog.text
+
+
+@pytest.mark.parametrize("cancel_wait", [False, True])
+def test_cuda_ipc_put_owns_slots_until_ack(
+    cancel_wait: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = CudaIpcRelay(engine_id="sender", slot_size_kb=1)
+    allocator = ContiguousSlotAllocator(slot_count=2, slot_size=relay.slot_size)
+    pool = torch.empty(2 * relay.slot_size, dtype=torch.uint8, device="cpu")
+    tensor = Mock(is_cuda=True)
+    tensor.contiguous.return_value = torch.zeros_like(pool)
+    monkeypatch.setattr(torch, "cuda", MagicMock())
+    monkeypatch.setattr(relay, "local_pool_state", lambda: (pool, "pool", allocator))
+    monkeypatch.setattr(
+        relay, "pool_storage_handle_for", Mock(return_value=({}, False))
+    )
+
+    async def run() -> None:
+        operation = await asyncio.wait_for(
+            relay.put_async(tensor, receiver_id="receiver"), timeout=1.0
+        )
+        assert allocator.free_slots == 0
+        if cancel_wait:
+            waiter = asyncio.create_task(operation.wait_for_completion())
+            asyncio.get_running_loop().call_soon(waiter.cancel)
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(waiter, timeout=1.0)
+            assert allocator.free_slots == 0
+            assert relay.stranded_slots_total == 2
+        else:
+            operation.mark_receiver_done()
+            assert allocator.free_slots == 0
+            await asyncio.wait_for(operation.wait_for_completion(), timeout=1.0)
+            assert allocator.free_slots == allocator.slot_count
+            await asyncio.wait_for(operation.wait_for_completion(), timeout=1.0)
+            assert allocator.free_slots == allocator.slot_count
+
+    asyncio.run(run())
 
 
 def test_cuda_ipc_relay_failure_wakes_blocked_slot_acquire() -> None:
