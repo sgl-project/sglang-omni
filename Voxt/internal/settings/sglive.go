@@ -2,8 +2,8 @@ package settings
 
 import "cmp"
 
-// SGLiveSteps are the limits offered for the steps of one task; the gateway takes 1 to 100.
-var SGLiveSteps = []int{10, 25, DefaultSGLiveSteps, 100}
+// SGLiveSteps are the limits offered for the steps of one task; the gateway takes 1 to 300.
+var SGLiveSteps = []int{10, 25, DefaultSGLiveSteps, 100, 300}
 
 // DefaultSGLiveSteps is the limit until the user chooses one.
 const DefaultSGLiveSteps = 50
@@ -15,8 +15,6 @@ type SGLive struct {
 	// Shortcut opens the bar with the microphone on, and then turns the
 	// microphone on and off. Only a tap; empty keys: off.
 	Shortcut Hotkey `json:"shortcut,omitzero"`
-	// StopShortcut stops what SGLive does while its bar is open. Only a tap; empty keys: Esc.
-	StopShortcut Hotkey `json:"stopShortcut,omitzero"`
 	// Model sees the screen. The zero value: none chosen yet.
 	Model TaskModel `json:"model,omitzero"`
 	// ToldModel is the Model that the user agreed to send the screen to.

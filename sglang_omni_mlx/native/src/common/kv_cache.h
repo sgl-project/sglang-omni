@@ -26,6 +26,9 @@ public:
   // Drops the newest token_count positions; the next update overwrites them.
   // Only valid on an unbounded cache (window_size == -1).
   void Trim(int token_count);
+  // Drops the oldest token_count positions; offset() then counts from the first
+  // one left. Only valid on an unbounded cache (window_size == -1).
+  void DropOldest(int token_count);
   // Keeps the batch rows at indices, int32 [rows], in their order.
   void KeepRows(const mlx::core::array &rows);
   int offset() const { return offset_; }

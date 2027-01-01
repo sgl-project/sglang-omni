@@ -122,6 +122,8 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = unfocused_page()
+        # Note (Zihao Wang): let read_pressed use the same missing element as the focus check before typing.
+        self.page.evaluate.return_value = None
         self.page.on = MagicMock()
         self.page.remove_listener = MagicMock()
         self.page.is_closed = MagicMock(return_value=False)

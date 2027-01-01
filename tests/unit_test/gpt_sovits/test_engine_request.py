@@ -17,12 +17,12 @@ import pytest
 import torch
 from sglang.srt.arg_groups import memory_hook
 from sglang.srt.arg_groups.overrides import resolution_result
-from sglang.srt.managers.schedule_batch import (
+from sglang.srt.managers.req_types import (
     FINISH_ABORT,
     FINISH_LENGTH,
     FINISH_MATCHED_TOKEN,
-    ScheduleBatch,
 )
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler_components.request_list import (
     IndexedReqList,
     ListKind,
@@ -338,8 +338,70 @@ def scheduler(monkeypatch: pytest.MonkeyPatch) -> GPTSoVITSScheduler:
     scheduler.request_finished_callback = None
     scheduler.abort_callback = None
     scheduler.stream_output_builder = None
+    scheduler.inbox = Queue()
     scheduler.result_adapter = TextToSemanticResultAdapter(eos_token_id=EOS_TOKEN_ID)
     return scheduler
+
+
+def test_the_engine_rests_behind_a_full_vocoder_backlog_until_a_batch_leaves(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    next_batch = Mock(spec=ScheduleBatch)
+    monkeypatch.setattr(OmniScheduler, "get_next_batch_to_run", lambda self: next_batch)
+    scheduler.share_process_with_vocoder(1)
+    backlog = scheduler.vocoder_backlog
+    assert backlog is not None
+    scheduler.max_running_requests = 2
+    running = build_request(100, 4096)
+    running.req.omni_data = running
+    scheduler.running_batch = SimpleNamespace(reqs=[running.req])
+    scheduler.last_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    for index in range(backlog.capacity):
+        assert scheduler.get_next_batch_to_run() is next_batch
+        backlog.add(str(index))
+    assert scheduler.get_next_batch_to_run() is None
+    # note (XXXXRT666): resting right after a prefill would lose its rows, and a full engine keeps decoding.
+    scheduler.last_batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND)
+    assert scheduler.get_next_batch_to_run() is next_batch
+    scheduler.last_batch = None
+    scheduler.running_batch.reqs.append(Mock())
+    assert scheduler.get_next_batch_to_run() is next_batch
+    scheduler.running_batch.reqs.pop()
+    assert scheduler.get_next_batch_to_run() is None
+    scheduler.abort("0")
+    assert scheduler.inbox.get_nowait().type == "wakeup"
+    assert scheduler.get_next_batch_to_run() is next_batch
+
+
+@pytest.mark.parametrize("place", ["running", "waiting"])
+def test_a_full_vocoder_backlog_does_not_hold_a_streaming_request(
+    scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    next_batch = Mock(spec=ScheduleBatch)
+    monkeypatch.setattr(OmniScheduler, "get_next_batch_to_run", lambda self: next_batch)
+    scheduler.share_process_with_vocoder(1)
+    backlog = scheduler.vocoder_backlog
+    assert backlog is not None
+    for index in range(backlog.capacity):
+        backlog.add(str(index))
+    scheduler.max_running_requests = 4
+    scheduler.last_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+    wav, stream = build_request(100, 4096), build_request(100, 4096)
+    for request in (wav, stream):
+        request.req.omni_data = request
+    scheduler.running_batch = SimpleNamespace(reqs=[wav.req])
+    if place == "running":
+        scheduler.running_batch.reqs.append(stream.req)
+    else:
+        move([stream.req], scheduler.waiting_queue)
+    assert scheduler.get_next_batch_to_run() is None
+    payload = stream.stage_payload
+    assert payload is not None
+    payload.request.params["stream"] = True
+    assert scheduler.get_next_batch_to_run() is next_batch
+    # note (XXXXRT666): a finished row leaves its data behind while a lookahead step still holds it.
+    stream.req.omni_data = None
+    assert scheduler.get_next_batch_to_run() is None
 
 
 def test_document_refills_do_not_hold_other_requests_or_the_last_rows(
@@ -425,7 +487,7 @@ def test_handoff_events_reuse_one_ring_per_stream(
     assert handoff_events.record(torch.cuda.Stream()) not in (first, second)
 
 
-def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
+def test_only_a_backlog_of_wav_requests_waits_for_free_rows(
     scheduler: GPTSoVITSScheduler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
@@ -438,7 +500,6 @@ def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
     for index, request in enumerate(pending):
         request.req.rid = str(index)
         request.req.omni_data = request
-        request.stage_payload.data.speaker_embedding = torch.zeros(1, 20480)
     running = ScheduleBatch(
         reqs=[build_request(100, 4096).req for _ in range(31)], batch_is_full=False
     )
@@ -454,10 +515,6 @@ def test_only_a_backlog_of_v2_wav_requests_waits_for_free_rows(
     second = pending[1].stage_payload
     assert second is not None
     second.request.params["stream"] = True
-    assert scheduler.get_new_batch_prefill(running) is running
-    second.request.params["stream"] = False
-    second.data.speaker_embedding = None
-    second.data.reference_mel = torch.ones(1, 80, 5)
     assert scheduler.get_new_batch_prefill(running) is running
 
 

@@ -132,9 +132,9 @@ class MossSpeechEngineBuilder(
             scheduler.model_config.context_len,
             scheduler.max_total_num_tokens - KV_RESERVE_TOKENS,
         )
-        # Upstream clipping subtracts one from this sentinel; physical KV guards remain reserved.
-        scheduler.max_req_len = context_tokens + 1
-        scheduler.max_req_input_len = context_tokens
+        # note (ratish): max_req_len caps the prompt plus the output, and the longest prompt leaves one token to generate.
+        scheduler.max_req_len = context_tokens
+        scheduler.max_req_input_len = context_tokens - 1
 
     def make_adapters(
         self, model: torch.nn.Module

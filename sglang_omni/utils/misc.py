@@ -3,12 +3,7 @@
 
 from __future__ import annotations
 
-import pickle
 import re
-
-import numpy as np
-import torch
-import torch.distributed as dist
 
 
 def get_layer_id(weight_name):
@@ -50,51 +45,6 @@ def avail_gpu_mem(gpu_id: int) -> float | None:
         return free_bytes / (1024**3)
     except (NotImplementedError, RuntimeError, ValueError):
         return None
-
-
-def broadcast_pyobj(
-    data: list[object],
-    rank: int,
-    dist_group: torch.distributed.ProcessGroup | None = None,
-    src: int = 0,
-    force_cpu_device: bool = True,
-) -> list[object]:
-    """Broadcast inputs from rank=0 to all other ranks with torch.dist backend."""
-    device = torch.device(
-        "cuda" if torch.cuda.is_available() and not force_cpu_device else "cpu"
-    )
-    if rank == src:
-        if len(data) == 0:
-            tensor_size = torch.tensor([0], dtype=torch.long, device=device)
-            dist.broadcast(tensor_size, src=0, group=dist_group)
-        else:
-            serialized_data = pickle.dumps(data)
-            size = len(serialized_data)
-
-            tensor_data = torch.ByteTensor(
-                np.frombuffer(serialized_data, dtype=np.uint8)
-            ).to(device)
-            tensor_size = torch.tensor([size], dtype=torch.long, device=device)
-
-            dist.broadcast(tensor_size, src=0, group=dist_group)
-            dist.broadcast(tensor_data, src=0, group=dist_group)
-        return data
-    else:
-        tensor_size = torch.tensor([0], dtype=torch.long, device=device)
-        dist.broadcast(tensor_size, src=0, group=dist_group)
-        size = tensor_size.item()
-
-        if size == 0:
-            return []
-        else:
-            pass
-
-        tensor_data = torch.empty(size, dtype=torch.uint8, device=device)
-        dist.broadcast(tensor_data, src=0, group=dist_group)
-
-        serialized_data = bytes(tensor_data.cpu().numpy())
-        data = pickle.loads(serialized_data)
-        return data
 
 
 def normalize_quantization(value: object) -> str | None:

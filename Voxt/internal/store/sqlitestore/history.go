@@ -47,8 +47,22 @@ ON CONFLICT(id) DO UPDATE SET ` + strings.Join(set, ", ")
 }()
 
 // historyUpdate changes a row only when it is there; its last argument is the id.
-var historyUpdate = `UPDATE history SET (` + historyColumns + `) = (` +
-	strings.TrimSuffix(strings.Repeat("?, ", strings.Count(historyColumns, ",")+1), ", ") + `) WHERE id = ?`
+// A recording cleared since the entry was read (all deleted, or expired) stays
+// cleared: a retry writes back the entry it read before its models ran.
+var historyUpdate = func() string {
+	var set []string
+	for col := range strings.SplitSeq(strings.ReplaceAll(historyColumns, "\n", " "), ",") {
+		switch col = strings.TrimSpace(col); col {
+		case "audio":
+			set = append(set, "audio = CASE WHEN audio = '' THEN '' ELSE ? END")
+		case "audio_until":
+			set = append(set, "audio_until = CASE WHEN audio = '' THEN 0 ELSE ? END")
+		default:
+			set = append(set, col+" = ?")
+		}
+	}
+	return `UPDATE history SET ` + strings.Join(set, ", ") + ` WHERE id = ?`
+}()
 
 func (r *historyRepo) Put(ctx context.Context, e store.Entry) error {
 	values, err := historyValues(e)

@@ -237,7 +237,7 @@ def test_streamlined_request_builder_preserves_exact_input_ids() -> None:
     ]
     assert data.input_ids.tolist() == expected_input_ids
     assert data.prompt_token_ids == expected_input_ids
-    assert data.req.origin_input_ids == expected_input_ids
+    assert list(data.req.origin_input_ids) == expected_input_ids
     assert audio_item.offsets == [(2, 63), (65, 67)]
     assert audio_item.model_specific_data["audio_feature_lengths"].tolist() == [
         13,

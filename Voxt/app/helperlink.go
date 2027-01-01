@@ -166,7 +166,6 @@ func (a *app) helperNotified(m proto.Message) {
 		}
 		a.hotkeys = st
 		a.syncCarbon(a.hotkeyPlan()) // the Carbon fallback while the tap is missing
-		a.tellSGLiveStopKeys()
 	case proto.MethodOutputChanged, proto.MethodOutputReleased:
 		a.muteNotified(m) // mute_link.go
 	case proto.MethodMicChanged:

@@ -10,24 +10,24 @@ import pytest
 import torch
 from sglang.srt.environ import envs
 from sglang.srt.layers.sampler import top_k_top_p_min_p_sampling_from_probs_torch
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.managers.req import Req
 from sglang.srt.model_executor.runner_utils import pool
 from sglang.srt.runtime_context import get_context, get_resources
-from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo
+from sglang.srt.sampling.sampling_batch_info import SamplingBatchInfo, SamplingFacts
 from sglang.srt.sampling.sampling_params import SamplingParams
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
+from sglang.srt.sampling.verify_accept import BlockAccept
 from sglang.srt.speculative.dflash_info_v2 import DFlashDraftInputV2
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
-from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 from sglang.srt.speculative.spec_tp_sync import SpecTpSync
 
+from sglang_omni.model_runner.base import install_row_seeds
 from sglang_omni.sampling.speculative_noise import (
     LARGEST_FLOAT32_BELOW_ONE,
     seeded_verify_noise,
 )
 from sglang_omni.speculative import min_p_dflash
 from sglang_omni.speculative.dflash_draft import ReducedVocabularyDFlashWorker
-from sglang_omni.speculative.output_penalties import apply_verify_repetition_penalty
 from tests.unit_test.fixtures.accelerator import require_cuda
 
 
@@ -36,7 +36,7 @@ def make_verify_worker(
 ) -> min_p_dflash.MinPDFlashWorker:
     worker = object.__new__(worker_class)
     worker.block_size = block_size
-    worker.selector = worker.lilicorr = None
+    worker.selector = worker.lilicorr = worker.corrector = None
     worker._target_worker = SimpleNamespace(
         verify_requests=[]
     )  # noqa: leading-underscore  # native target
@@ -62,14 +62,18 @@ def test_argmax_draft_verify_commits_tokens_drawn_from_the_target_rows(
     request_count = 200_000
     candidates = torch.tensor([[3, 1, 2]]).expand(request_count, -1)
 
-    with torch.random.fork_rng(devices=[]):
-        torch.default_generator.manual_seed(0)
-        accepted_count, bonus = min_p_dflash.verify_argmax_drafts(
-            candidates,
-            target_rows.expand(request_count, -1, -1),
-            threshold_single=1.0,
-            threshold_acc=1.0,
-        )
+    generator = torch.Generator().manual_seed(0)
+    noise = (
+        torch.rand(request_count, 2, generator=generator),
+        torch.empty(request_count, 4).exponential_(generator=generator),
+    )
+    accepted_count, bonus = min_p_dflash.verify_argmax_drafts(
+        candidates,
+        target_rows.expand(request_count, -1, -1),
+        noise,
+        threshold_single=1.0,
+        threshold_acc=1.0,
+    )
 
     first_tokens = torch.where(accepted_count >= 1, 1, bonus)
     torch.testing.assert_close(
@@ -146,13 +150,12 @@ def test_acceptance_thresholds_never_admit_zero_probability(
 @pytest.mark.parametrize(
     "mode",
     [
-        "plain",
-        "wide_top_k",
+        "unseeded",
         "greedy",
         "selector",
         "simulate",
         "target_predict",
-        "verify_shard",
+        "sparse_support",
         "cutoff_verify_lens",
     ],
 )
@@ -167,80 +170,62 @@ def test_specialized_verify_stays_with_the_native_worker(
     )
     monkeypatch.setattr(min_p_dflash, "SIMULATE_ACC_LEN", int(mode == "simulate"))
     sampling = SimpleNamespace(
-        is_all_greedy=mode == "greedy",
-        sampling_seed=None,
-        need_min_p_sampling=mode not in ("plain", "wide_top_k"),
+        facts=SamplingFacts(all_greedy=mode == "greedy", seeded=mode != "unseeded")
     )
-    monkeypatch.setattr(min_p_dflash.MinPDFlashWorker, "supports_request_seed", True)
-    draft = DFlashDraftInputV2.create_idle_input(candidates.device)
-    draft.max_top_k = 2049 if mode == "wide_top_k" else 1
     inputs = dict(
         candidates=candidates,
-        next_token_logits=torch.zeros(2, 4096),
+        next_token_logits=torch.zeros(2, 4),
         sampling_info=sampling,
-        draft_input=draft,
+        draft_input=DFlashDraftInputV2.create_idle_input(candidates.device),
         prefix_lens=torch.tensor([7]),
         bs=1,
         target_predict=candidates if mode == "target_predict" else None,
-        verify_shard=candidates if mode == "verify_shard" else None,
         cutoff_verify_lens=torch.tensor([1]) if mode == "cutoff_verify_lens" else None,
+        sparse_support=(candidates, candidates) if mode == "sparse_support" else None,
     )
     accept = worker._accept_block  # noqa: leading-underscore  # native entry point
-    sentinel = (
-        torch.tensor([1], dtype=torch.int32),
-        torch.tensor([2], dtype=torch.int32),
-        torch.tensor([3]),
-        torch.tensor([[1, 3]]),
-        None,
-        None,
+    sentinel = BlockAccept(
+        num_correct_drafts=torch.tensor([1], dtype=torch.int32),
+        bonus_tokens=torch.tensor([3]),
+        accept_lens=torch.tensor([2], dtype=torch.int32),
+        tokens=torch.tensor([[1, 3]]),
+        new_seq_lens=torch.tensor([9]),
     )
     with patch.object(
         DFlashWorkerV2, "_accept_block", autospec=True, return_value=sentinel
     ) as native:
         actual = accept(**inputs)
     native.assert_called_once_with(worker, **inputs)
-    assert actual == sentinel
+    assert actual is sentinel
 
 
 def cuda_sampling_batch(
     parameters: list[SamplingParams], seeds: torch.Tensor | None, vocab_size: int
 ) -> SamplingBatchInfo:
-    batch = ScheduleBatch(
-        reqs=[Req(str(i), "", [1], params) for i, params in enumerate(parameters)],
-        device="cuda",
-        forward_mode=ForwardMode.DECODE,
-        spec_algorithm=SpeculativeAlgorithm.DFLASH,
+    requests = [Req(str(i), "", [1], params) for i, params in enumerate(parameters)]
+    for slot, request in enumerate(requests):
+        request.kv.req_pool_idx = slot
+    params_pool = SamplingParamsPool(len(requests), vocab_size, "cuda")
+    params_pool.admit(requests)
+    slots = torch.arange(len(requests))
+    sampling = SamplingBatchInfo(vocab_size=vocab_size, device="cuda")
+    sampling.set_launch_state(
+        requests, params_pool.gather(slots.cuda(), slots), num_prefill_rows=0
     )
-    sampling = SamplingBatchInfo.from_schedule_batch(batch, vocab_size)
-    sampling.sampling_seed = seeds
+    if seeds is None:
+        pass
+    else:
+        install_row_seeds(sampling, seeds)
     return sampling
 
 
-@pytest.mark.accelerator
-def test_unseeded_min_p_still_filters_drafts_and_bonus() -> None:
-    """A filtered draft cannot be committed even when the single threshold is zero."""
-    require_cuda()
-    worker = make_verify_worker(min_p_dflash.MinPDFlashWorker, 2)
-    candidates = torch.tensor([[0, 1]], device="cuda")
-    draft = DFlashDraftInputV2.create_idle_input(candidates.device)
-    with (
-        get_context().override_server_args(
-            speculative_algorithm="DFLASH", speculative_accept_threshold_single=0.0
-        ),
-        torch.random.fork_rng(devices=[candidates.device]),
-    ):
-        torch.cuda.manual_seed(7)
-        counts, _, bonus, _, _, _ = (
-            worker._accept_block(  # noqa: leading-underscore  # native entry point
-                candidates=candidates,
-                next_token_logits=torch.eye(2, 5, device="cuda"),
-                sampling_info=cuda_sampling_batch([SamplingParams(min_p=0.5)], None, 5),
-                draft_input=draft,
-                prefix_lens=torch.tensor([3], device="cuda"),
-                bs=1,
-            )
-        )
-    assert (counts.item(), bonus.item()) == (0, 0)
+def accept_tensors(accept: BlockAccept) -> tuple[torch.Tensor, ...]:
+    return (
+        accept.num_correct_drafts,
+        accept.accept_lens,
+        accept.bonus_tokens,
+        accept.tokens,
+    )
 
 
 @pytest.mark.accelerator
@@ -259,7 +244,7 @@ def test_seeded_verify_commits_filtered_rows_and_preserves_greedy_ties(
     accumulated: float,
     acceptance: float,
 ) -> None:
-    """After the penalty, top-k, top-p or min_p leaves three equally likely tokens."""
+    """Top-k, top-p or min_p leaves three equally likely tokens."""
     require_cuda()
     worker = make_verify_worker(worker_class, 3)
     seeds = torch.tensor([0, 2, 8, 9, 0, 0], device="cuda")
@@ -268,13 +253,8 @@ def test_seeded_verify_commits_filtered_rows_and_preserves_greedy_ties(
     candidates = torch.ones((row_count, 3), dtype=torch.long, device="cuda")
     candidates[:, 0] = 0
     candidates[-1] = 0
-    logits = torch.tensor([2.0, 2.0, 1.0, 0.0, -1.0], device="cuda").repeat(
+    logits = torch.tensor([1.0, 1.0, 1.0, 0.0, -1.0], device="cuda").repeat(
         row_count, 3, 1
-    )
-    committed = torch.zeros((row_count, 5), dtype=torch.bool, device="cuda")
-    committed[:, :2] = True
-    apply_verify_repetition_penalty(
-        logits, candidates, committed, torch.full_like(seeds, 2.0, dtype=torch.float32)
     )
     with get_context().override_server_args(
         speculative_algorithm="DFLASH",
@@ -293,15 +273,13 @@ def test_seeded_verify_commits_filtered_rows_and_preserves_greedy_ties(
         draft = DFlashDraftInputV2.create_idle_input(seeds.device)
         draft.max_top_k = 5
         state = torch.cuda.get_rng_state()
-        counts, lengths, bonus, tokens, _, _ = (
-            worker._accept_block(  # noqa: leading-underscore  # native entry point
-                candidates=candidates,
-                next_token_logits=logits.flatten(0, 1),
-                sampling_info=sampling,
-                draft_input=draft,
-                prefix_lens=positions,
-                bs=row_count,
-            )
+        accept = worker._accept_block(  # noqa: leading-underscore  # native entry point
+            candidates=candidates,
+            next_token_logits=logits.flatten(0, 1),
+            sampling_info=sampling,
+            draft_input=draft,
+            prefix_lens=positions,
+            bs=row_count,
         )
         assert torch.equal(state, torch.cuda.get_rng_state())
 
@@ -314,11 +292,12 @@ def test_seeded_verify_commits_filtered_rows_and_preserves_greedy_ties(
     exponentials[expected_counts < 2, 1] = torch.inf
     expected_bonus = exponentials[:, :3].argmin(1)
     expected_bonus[-1] = 0
-    torch.testing.assert_close(counts, expected_counts)
-    torch.testing.assert_close(lengths, expected_counts + 1)
-    torch.testing.assert_close(bonus, expected_bonus)
+    torch.testing.assert_close(accept.num_correct_drafts, expected_counts)
+    torch.testing.assert_close(accept.accept_lens, expected_counts + 1)
+    torch.testing.assert_close(accept.new_seq_lens, positions + expected_counts + 1)
+    torch.testing.assert_close(accept.bonus_tokens, expected_bonus)
     for row, count in enumerate(expected_counts.tolist()):
-        assert tokens[row, : count + 1].tolist() == [
+        assert accept.tokens[row, : count + 1].tolist() == [
             *candidates[row, 1 : count + 1].tolist(),
             expected_bonus[row].item(),
         ]
@@ -338,17 +317,15 @@ def test_seeded_verify_graph_replays_with_new_positions_and_seeds() -> None:
     draft.max_top_k = draft.uniform_top_k_value = 4
 
     def verify() -> tuple[torch.Tensor, torch.Tensor]:
-        counts, _, bonus, _, _, _ = (
-            worker._accept_block(  # noqa: leading-underscore  # native entry point
-                candidates=candidates,
-                next_token_logits=logits,
-                sampling_info=sampling,
-                draft_input=draft,
-                prefix_lens=positions,
-                bs=4,
-            )
+        accept = worker._accept_block(  # noqa: leading-underscore  # native entry point
+            candidates=candidates,
+            next_token_logits=logits,
+            sampling_info=sampling,
+            draft_input=draft,
+            prefix_lens=positions,
+            bs=4,
         )
-        return counts, bonus
+        return accept.num_correct_drafts, accept.bonus_tokens
 
     with get_context().override_server_args(speculative_algorithm="DFLASH"):
         sampling = cuda_sampling_batch(
@@ -400,8 +377,8 @@ def reference_probabilities(
         sampling.top_ks.expand(logits.shape[0]),
         sampling.top_ps.expand(logits.shape[0]),
         sampling.min_ps.expand(logits.shape[0]),
-        sampling.need_min_p_sampling,
-        sampling.sampling_seed.expand(logits.shape[0]),
+        sampling.facts.need_min_p,
+        sampling.sampling_seeds.expand(logits.shape[0]),
         positions,
         return_filtered_probs=True,
     )
@@ -440,21 +417,20 @@ def test_seeded_verify_respects_tied_cutoff_alone_and_in_a_batch(
         candidates = torch.tensor([[0, excluded, excluded]], device="cuda")
         positions = torch.tensor([17], dtype=torch.int32, device="cuda")
         for seed in range(16):
-            solo.sampling_seed.fill_(seed)
+            solo.sampling_seeds.fill_(seed)
             draft.max_top_k = draft.uniform_top_k_value = target.top_k
             worker.target_worker.verify_requests = verify_reqs([target])
-            outputs = accept(
+            alone = accept(
                 candidates=candidates,
                 next_token_logits=logits,
                 sampling_info=solo,
                 draft_input=draft,
                 prefix_lens=positions,
                 bs=1,
-            )[:4]
-            counts, _, bonus, tokens = outputs
-            assert counts.item() == 0
-            assert reference[0, bonus.item()] > 0
-            assert tokens[0, 0] == bonus[0]
+            )
+            assert alone.num_correct_drafts.item() == 0
+            assert reference[0, alone.bonus_tokens.item()] > 0
+            assert alone.tokens[0, 0] == alone.bonus_tokens[0]
             for row in (0, 1):
                 params = [target, neighbor] if row == 0 else [neighbor, target]
                 worker.target_worker.verify_requests = verify_reqs(params)
@@ -470,7 +446,7 @@ def test_seeded_verify_respects_tied_cutoff_alone_and_in_a_batch(
                 mixed_positions = torch.tensor(
                     [17, 29] if row == 0 else [29, 17], device="cuda", dtype=torch.int32
                 )
-                results = accept(
+                batched = accept(
                     candidates=candidates.repeat(2, 1),
                     next_token_logits=mixed_logits,
                     sampling_info=mixed,
@@ -478,7 +454,9 @@ def test_seeded_verify_respects_tied_cutoff_alone_and_in_a_batch(
                     prefix_lens=mixed_positions,
                     bs=2,
                 )
-                for result, expected in zip(results[:4], outputs, strict=True):
+                for result, expected in zip(
+                    accept_tensors(batched), accept_tensors(alone), strict=True
+                ):
                     torch.testing.assert_close(result[row], expected[0])
 
 
@@ -513,7 +491,7 @@ def test_seeded_verify_repeats_at_top_p_boundary() -> None:
         torch.testing.assert_close(probabilities[0], reference, rtol=0, atol=0)
         peers = [params] + [SamplingParams(top_k=32, min_p=0.01)] * 7
         mixed = cuda_sampling_batch(
-            peers, sampling.sampling_seed.repeat(8), logits.numel()
+            peers, sampling.sampling_seeds.repeat(8), logits.numel()
         )
         batched = min_p_dflash.build_verify_target_probabilities(
             rows.repeat(8, 1), mixed, 8, verify_reqs(peers)
@@ -528,10 +506,11 @@ def test_seeded_verify_repeats_at_top_p_boundary() -> None:
             prefix_lens=positions,
             bs=1,
         )
-        expected = accept(**inputs)[:4]
+        expected = accept_tensors(accept(**inputs))
         for _ in range(31):
-            actual = accept(**inputs)[:4]
-            for result, initial in zip(actual, expected, strict=True):
+            for result, initial in zip(
+                accept_tensors(accept(**inputs)), expected, strict=True
+            ):
                 assert torch.equal(result, initial)
         assert torch.equal(rows, logits.expand_as(rows))
 
@@ -550,7 +529,6 @@ def test_greedy_neighbor_needs_no_sort() -> None:
         sampling = cuda_sampling_batch(
             params, torch.tensor([7, 9], device="cuda"), logits.shape[-1]
         )
-        sampling.rows_with_seed = [True, False]
         with (
             patch(
                 "sglang.srt.speculative.dflash_utils.radix_topk",
@@ -562,7 +540,7 @@ def test_greedy_neighbor_needs_no_sort() -> None:
                 side_effect=AssertionError("unexpected dense sort"),
             ),
         ):
-            counts, _, bonus, _, _, _ = (
+            accept = (
                 worker._accept_block(  # noqa: leading-underscore  # native entry point
                     candidates=torch.zeros((2, 3), dtype=torch.long, device="cuda"),
                     next_token_logits=logits,
@@ -574,7 +552,10 @@ def test_greedy_neighbor_needs_no_sort() -> None:
                     bs=2,
                 )
             )
-        assert (counts[1].item(), bonus[1].item()) == (2, 0)
+        assert (
+            accept.num_correct_drafts[1].item(),
+            accept.bonus_tokens[1].item(),
+        ) == (2, 0)
 
 
 def test_apply_min_p_in_place_matches_reference_and_preserves_zero_rows() -> None:
@@ -592,11 +573,8 @@ def test_apply_min_p_in_place_matches_reference_and_preserves_zero_rows() -> Non
         top_ks=torch.full((2,), probs.shape[-1]),
         min_ps=min_ps,
         vocab_size=probs.shape[-1],
-        is_all_greedy=False,
-        is_any_greedy=False,
-        need_top_k_sampling=False,
-        need_top_p_sampling=False,
-        need_min_p_sampling=True,
+        device="cpu",
+        facts=SamplingFacts(need_min_p=True, seeded=True),
     )
     min_p_dflash.filter_verify_probabilities(probs, sampling)
     assert torch.allclose(probs[0, 0], torch.tensor([2 / 3, 1 / 3, 0.0, 0.0]))
@@ -630,7 +608,6 @@ def test_mixed_rows_keep_top_p_one_tail_and_exact_top_k(
             torch.tensor([7, 99], dtype=torch.int64, device="cuda"),
             vocab,
         )
-        sampling.rows_with_seed = [True, False]
         probs = min_p_dflash.build_verify_target_probabilities(
             next_token_logits=logits,
             sampling_info=sampling,
@@ -661,7 +638,7 @@ def test_verify_fits_rehearsed_graph_pool(
     vocab_size: int,
     pool_mib: int,
 ) -> None:
-    """Seeded and min_p verification must fit the rehearsed pool, even for wide top-k."""
+    """Seeded verification must fit the rehearsed pool, even for wide top-k."""
     require_cuda()
     worker = make_verify_worker(min_p_dflash.MinPDFlashWorker, block_size)
     logits = torch.randn((batch_size * block_size, vocab_size), device="cuda")
@@ -676,12 +653,6 @@ def test_verify_fits_rehearsed_graph_pool(
     cases = {
         "seeded": [seeded] * batch_size,
         "seeded_wide": [seeded_wide] * batch_size,
-        "sparse_min_p": [SamplingParams(top_k=50, min_p=0.05)] * batch_size,
-        "sparse_nucleus": [SamplingParams(top_k=50, top_p=0.95, min_p=0.05)]
-        * batch_size,
-        "sparse_limit": [SamplingParams(top_k=2048, top_p=0.95, min_p=0.05)]
-        * batch_size,
-        "wide_min_p": [SamplingParams(top_k=vocab_size - 1, min_p=0.1)] * batch_size,
     }
     if batch_size > 1:
         cases["mixed"] = [full] + [wide] * (batch_size - 1)
@@ -694,14 +665,16 @@ def test_verify_fits_rehearsed_graph_pool(
         cases["small_k_peer"][batch_size // 2] = SamplingParams(top_k=32)
 
     def verify() -> tuple[torch.Tensor, ...]:
-        return worker._accept_block(  # noqa: leading-underscore  # native entry point
-            candidates=candidates,
-            next_token_logits=logits,
-            sampling_info=sampling,
-            draft_input=draft,
-            prefix_lens=positions,
-            bs=batch_size,
-        )[:4]
+        return accept_tensors(
+            worker._accept_block(  # noqa: leading-underscore  # native entry point
+                candidates=candidates,
+                next_token_logits=logits,
+                sampling_info=sampling,
+                draft_input=draft,
+                prefix_lens=positions,
+                bs=batch_size,
+            )
+        )
 
     with get_context().override_server_args(speculative_algorithm="DFLASH"):
         rehearsal = cuda_sampling_batch(
@@ -749,11 +722,7 @@ def test_verify_fits_rehearsed_graph_pool(
                     draft.uniform_top_k_value = (
                         top_ks[0] if len(set(top_ks)) == 1 else None
                     )
-                    seeded_rows = [p.sampling_seed is not None for p in params]
-                    sampling = cuda_sampling_batch(
-                        params, seeds if any(seeded_rows) else None, vocab_size
-                    )
-                    sampling.rows_with_seed = seeded_rows if any(seeded_rows) else None
+                    sampling = cuda_sampling_batch(params, seeds, vocab_size)
                     worker.target_worker.verify_requests = verify_reqs(params)
                     with envs.SGLANG_ENABLE_GRAPH_POOL_BORROW.override(False):
                         verify()
@@ -765,9 +734,8 @@ def test_verify_fits_rehearsed_graph_pool(
                         peaks[case] = round(peak / (1 << 20), 2)
                         assert peak <= native_peak, (case, peak, native_peak)
                     outputs = verify()
-                    if any(seeded_rows):
-                        for actual, expected in zip(outputs, eager, strict=True):
-                            assert torch.equal(actual, expected)
+                    for actual, expected in zip(outputs, eager, strict=True):
+                        assert torch.equal(actual, expected)
                     saved_outputs = tuple(t.clone() for t in outputs)
                     with pool.graph_pool_replay_scope():
                         graph.replay()

@@ -10,6 +10,13 @@ from gateway.tool_calls import ToolDefinition
 
 COMPUTER = "Mac" if MACOS or CLIENT else "Windows computer"
 SHORTCUTS = "Command+s, Command+w" if MACOS or CLIENT else "Control+s, Alt+F4"
+# Note (Jiaxin Deng): only a Mac finds a listed control again after it moved; Windows clicks where it was. Without this,
+# "a list reorders" in LINE_RULES made a list of 85 invitations cost one look, and one step of the limit, per click.
+SAME_CLICKS = (
+    ", also when a click before it moved the list: when several items need the same click, write a line for each at once"
+    if MACOS
+    else ""
+)
 # One short line per action: decoding dominates a step (about 13 ms a token), so the format is as terse as possible.
 # Coordinates are on a 0-1000 grid so the prompt does not depend on the screenshot size.
 # Note (Jiaxin Deng): naming the corners matters; without them DeepSeek scaled about half its y values twice (7 targets:
@@ -64,7 +71,7 @@ A request with no natural end, such as playing a game, is never done: keep actin
 DESKTOP_LINES = """You control a {computer} for a user who talks to you by voice.
 {rules}
 open NAME            open or switch to an application, for example open {editor}
-click #N             click control N of the Controls list; use it whenever the target is listed, it never misses
+click #N             click control N of the Controls list; use it whenever the target is listed, it never misses{same_clicks}
 click X Y NAME       click by position, only for things the list does not have
 double #N | double X Y NAME      double-click
 drag #N X2 Y2 | drag X1 Y1 X2 Y2 NAME   drag to X2 Y2
@@ -249,6 +256,7 @@ SYSTEM_PROMPT = (
         computer=COMPUTER,
         editor="TextEdit" if MACOS or CLIENT else "notepad",
         shortcuts=SHORTCUTS,
+        same_clicks=SAME_CLICKS,
     )
     .format(calls=CALLS_PER_STEP)
     .replace("\ndone ANSWER", (NOTE_LINES if NOTES else "") + "\ndone ANSWER", 1)

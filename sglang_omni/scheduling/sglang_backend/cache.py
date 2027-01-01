@@ -25,6 +25,7 @@ from sglang.srt.runtime_context import (
 from sglang_omni.scheduling.sglang_backend.evict_heap_radix_cache import (
     EvictHeapRadixCache,
 )
+from sglang_omni.vendor.sglang.radix_cache import slice_keys_without_media
 
 
 def create_tree_cache(
@@ -34,6 +35,7 @@ def create_tree_cache(
     sliding_window_size: int | None,
 ) -> BasePrefixCache:
     """Select the pools' cache: upstream's for radix-disabled and session stages."""
+    slice_keys_without_media()
     has_state = isinstance(req_to_token_pool, HybridReqToTokenPool)
     tracks_state = get_exec().mamba.enable_mamba_extra_buffer
     if has_state and not get_memory().disable_radix_cache and not tracks_state:

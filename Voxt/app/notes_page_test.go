@@ -59,7 +59,7 @@ func TestNotesPage(t *testing.T) {
 	}
 
 	click(t, tt, "Note settings")
-	if a.shownPath() != "/settings/shortcuts" || !has(tt, "Save a note") {
+	if a.shownPath() != "/settings/shortcuts" || !has(tt, "Press once to start, again to stop") {
 		t.Fatalf("Note settings: %v %s", a.settingsOpen, a.shownPath())
 	}
 }

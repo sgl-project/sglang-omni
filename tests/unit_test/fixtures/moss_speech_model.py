@@ -146,7 +146,7 @@ def prefill(
     token_count = sum(token_lengths)
     request_pool = ReqToTokenPool(
         size=len(token_lengths),
-        max_context_len=16,
+        row_width=16,
         device=str(device),
         enable_memory_saver=False,
     )

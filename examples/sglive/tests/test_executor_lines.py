@@ -5525,6 +5525,32 @@ def test_scroll_prompts_document_direction() -> None:
     assert "scroll X Y DY" in executor_prompts.BROWSER_LINES
 
 
+@pytest.mark.parametrize("platform,follows", [("darwin", True), ("win32", False)])
+def test_only_a_mac_is_told_to_click_a_list_that_moves_in_one_reply(
+    platform: str, follows: bool
+) -> None:
+    # The platform is read on import, and the standard library needs the real one.
+    probe = f"""
+import sys
+import gateway.tick
+from gateway import config
+config.settings = config.from_command_line(["--desktop"])
+real, sys.platform = sys.platform, {platform!r}
+import gateway.executor.options
+sys.platform = real
+from gateway.executor import prompts
+print(prompts.SYSTEM_PROMPT)
+"""
+    prompt = subprocess.check_output(
+        [sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parent.parent,
+        text=True,
+    )
+    line = next(row for row in prompt.splitlines() if row.startswith("click #N "))
+    assert "it never misses" in line
+    assert ("write a line for each at once" in line) == follows
+
+
 def test_scroll_switches_between_two_lists_without_clicking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

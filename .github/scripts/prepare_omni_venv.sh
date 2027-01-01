@@ -62,7 +62,8 @@ if [ "${#MISSING_REQUIREMENTS[@]}" -gt 0 ]; then
   echo "Installing dependencies missing from the image:"
   printf '  %s\n' "${MISSING_REQUIREMENTS[@]}"
   for requirement in "${MISSING_REQUIREMENTS[@]}"; do
-    python -m pip install "${requirement}"
+    # note (ratish): pip does not read tool.uv.sources, and only this index has the pinned CUDA build of torch.
+    python -m pip install --extra-index-url https://download.pytorch.org/whl/cu134 "${requirement}"
   done
 fi
 mapfile -t OVERRIDE_REQUIREMENTS < <(

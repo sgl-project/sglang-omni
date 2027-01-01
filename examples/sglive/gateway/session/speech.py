@@ -30,7 +30,13 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import in_simplified, is_stop, norm, only_vocabulary
+from gateway.session.phrases import (
+    ends_task,
+    in_simplified,
+    is_stop,
+    norm,
+    only_vocabulary,
+)
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
@@ -553,7 +559,7 @@ class Speech:
             self.paused_change = True
             executor = self.executor
             executor.may_act.pause()
-            await self.ask_resume_previous_task(unheard_sentence(self.chinese))
+            await self.ask_resume_previous_task(unheard_sentence(self.speaks_chinese()))
             await executor.may_act.wait()
             # Note (Jiaxin Deng): a video went on beside the task, the step was heard out again after the yes, waited
             # 72 s for words that were lost and asked again. The answer is for this step, so what came before it is void.
@@ -631,7 +637,12 @@ class Speech:
         else:
             pass
         if self.may_go_on() and not self.is_held_by_words():
-            self.executor.may_act.set()
+            permission = self.executor.may_act
+            # Note (Zihao Wang): finishing an older transcript cannot release a press held by newer speech.
+            if self.speech and permission.speech is not None:
+                return
+            else:
+                permission.set()
         else:
             pass
 
@@ -811,7 +822,7 @@ class Speech:
                 f"Could not check a short sound for a stop word ({type(error).__name__})"
             )
             text = ""
-        if is_stop(text):
+        if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
             await self.stop("voice", since)
@@ -1060,7 +1071,9 @@ class Speech:
             else:
                 pass
             if is_judged:
-                self.first_words.feed(self.speech, len(self.speech) * seconds)
+                self.first_words.feed(
+                    self.speech, len(self.speech) * seconds, starting=starting
+                )
             else:
                 pass
             utterance = self.speech
