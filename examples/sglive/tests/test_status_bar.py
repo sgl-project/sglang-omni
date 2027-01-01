@@ -408,7 +408,7 @@ def test_finished_speech_keeps_the_status_until_the_router_answers() -> None:
     bar.apply({"type": "phase", "phase": "routing"})
     view = bar.apply({"type": "speech_stopped"})
     assert view.phase is Phase.WORKING
-    assert view.command == "open" and view.status == "Understanding your request…"
+    assert not view.request and view.status == "Understanding your request…"
 
 
 def test_discarding_speech_does_not_overwrite_work_that_arrived_during_it() -> None:
@@ -442,7 +442,7 @@ def test_mic_check_acknowledges_speech_without_starting_or_finishing_a_task(
     bar.apply({"type": "phase", "phase": "recognizing"})
     bar.apply({"type": "speech_stopped"})
     active = bar.apply(ack)
-    assert active.phase is Phase.WORKING and active.command == LOOK["text"]
+    assert active.phase is Phase.WORKING and active.request == LOOK["text"]
     assert active.status == before.status
     assert active.assistant_text == ack["text"]
     update = {"type": "assistant_message", "kind": "progress", "text": "Checking"}
@@ -1280,7 +1280,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
     recognizing = bar.apply({"type": "phase", "phase": "recognizing"})
     assert (recognizing.phase, recognizing.status) == (
         Phase.WORKING,
-        "Recognizing speech…",
+        "Transcribing…",
     )
     routing = bar.apply({"type": "phase", "phase": "routing"})
     assert (routing.phase, routing.status) == (

@@ -183,6 +183,8 @@ def test_a_long_request_shows_its_end_in_six_lines_and_scrolls(
         assert (box.line_count, box.height) == (6, 176)
         assert box.text == LONG
         assert box.view.frame().size.width == 508 - 16 - 48
+        # The scroller is at the edge of the box.
+        assert box.scroll.frame().origin.x + box.scroll.frame().size.width == 508 - 4
         assert box.scroll.hasVerticalScroller()
         assert LONG.endswith(box.shown_text) and len(box.shown_text) < len(LONG)
         # The work goes on, and the user stays at the start.

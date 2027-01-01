@@ -222,7 +222,10 @@ class ConfirmationContent:
                     + room_points
                     - viewport_height_points,
                 ),
-                (text_width_points + SCROLLER_ROOM_POINTS, viewport_height_points),
+                (
+                    width_points - 2 * PADDING + SCROLLER_ROOM_POINTS,
+                    viewport_height_points,
+                ),
             )
         )
         self.action_view.setFrameSize_(
