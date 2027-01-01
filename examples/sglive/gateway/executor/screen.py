@@ -16,7 +16,10 @@ from gateway.executor.prompts import UNSEEN_DONE
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 REPEATED_BATCHES = 3
-MOUSE_HOLD_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?(?:\s+(.*))?$")
+OPTIONAL_TARGET_NAME = r"(?:[.。]|\s+(.*))?$"
+MOUSE_HOLD_LINE = re.compile(
+    rf"^(\d+)[\s,]+(\d+)\s+(\d+)(?:\s*ms\b)?{OPTIONAL_TARGET_NAME}"
+)
 PACING_THUMBNAIL_SIZE = (128, 80)
 STRONG_RGB_CHANGE = 0.5
 MIN_ACTION_CHANGE = 2.0

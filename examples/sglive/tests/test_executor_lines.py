@@ -2537,12 +2537,34 @@ def test_key_that_is_a_full_stop_is_kept(key: str) -> None:
         ("scroll -300.", {"action": "scroll", "dy": -300}),
         ("tab 2.", {"action": "tab", "index": 2}),
         ("scroll -300。", {"action": "scroll", "dy": -300}),
+        ("annotate clear.", {"action": "annotate", "kind": "clear"}),
     ],
 )
 def test_a_command_with_the_full_stop_of_a_sentence(
     line: str, action: dict[str, str | int]
 ) -> None:
     assert executor_actions.parse_action(line) == action
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "click 100 200",
+        "double 100, 200",
+        "drag #2 to 800 500",
+        "drag 100 200 300 400",
+        "hold 100 200 500",
+        "hold 100 200 500ms",
+        "scroll 750 500 -300",
+    ],
+)
+@pytest.mark.parametrize("period", [".", "。"])
+def test_coordinate_action_with_a_full_stop(line: str, period: str) -> None:
+    """A final full stop made a coordinate action unreadable or skipped it entirely."""
+    assert executor_actions.is_command(line + period)
+    assert executor_actions.parse_action(
+        line + period
+    ) == executor_actions.parse_action(line)
 
 
 @pytest.mark.parametrize("line", ["enter.", "done."])
@@ -2554,7 +2576,37 @@ def test_done_keeps_the_full_stop_of_its_answer() -> None:
     assert executor_actions.parse_action("done Paris.")["answer"] == "Paris."
 
 
-@pytest.mark.parametrize("line", ["scroll 3,000", "tab two", "tab 2.5"])
+@pytest.mark.parametrize(
+    "line,field",
+    [
+        ("click 100 200", "element"),
+        ("drag 100 200 300 400", "element"),
+        ("hold 100 200 500", "element"),
+        ("select 100 200", "option"),
+        ("annotate highlight", "text"),
+    ],
+)
+def test_a_full_stop_in_a_label_is_part_of_the_text(line: str, field: str) -> None:
+    assert executor_actions.parse_action(f"{line} Fig. 2.")[field] == "Fig. 2."
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "click 100 200.5",
+        "double 1,000.",
+        "drag #2 800 500..",
+        "drag 100 200 300 400.5",
+        "hold 100 200 500.5",
+        "select 100 200.",
+        "scroll 3,000",
+        "scroll 750 500 3,000",
+        "scroll 750 500 -300.5",
+        "scroll 750 500 -300..",
+        "tab two",
+        "tab 2.5",
+    ],
+)
 def test_a_command_with_an_unreadable_number_is_not_an_action(line: str) -> None:
     with pytest.raises(ValueError):
         executor_actions.parse_action(line)
@@ -5065,6 +5117,8 @@ def test_reasoning_none_strips_think_tags_only_before_the_first_command(
         ("type abc\n<function=enter>", ["type abc"]),
         ("type a <function=x> b\nkey a", ["type a <function=x> b", "key a"]),
         ("click 1 2 Start<tool_call>  \n<function>\nkey Tab", ["click 1 2 Start"]),
+        ("type Hello.\ndrag 1 2 3 4.\n", ["type Hello.", "drag 1 2 3 4."]),
+        ("append 你好。\nhold 10 20 500。", ["append 你好。", "hold 10 20 500。"]),
     ],
 )
 def test_only_top_level_lines_are_actions(

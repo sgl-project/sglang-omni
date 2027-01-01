@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from gateway.executor.browser import BROWSER_KEYS, CLICK_KEYS, shortcut_key_names
 from gateway.executor.options import ANNOTATE, CLIENT, DESKTOP, NOTES
 from gateway.executor.prompts import TOOLS
-from gateway.executor.screen import MOUSE_HOLD_LINE
+from gateway.executor.screen import MOUSE_HOLD_LINE, OPTIONAL_TARGET_NAME
 from gateway.tool_calls import tool_parameters, validate_tool_call
 
 # After these the screenshot the remaining calls were planned on no longer shows the screen.
@@ -163,10 +163,10 @@ SCROLL_DY_PREFIX = re.compile(r"^dy(?:\s*=\s*|\s+)(?=[+-]?\d)", re.IGNORECASE)
 DRAG_NUMBER = r"(?!-?\d,\d{3}(?!\d))(-?\d+)"
 DRAG_POINT = rf"{DRAG_NUMBER}(?:\s*,\s*|\s+){DRAG_NUMBER}"
 DRAG_CONTROL_LINE = re.compile(
-    rf"^#(\d+)\s+(?:to\s+)?{DRAG_POINT}(?:\s+.*)?$", re.IGNORECASE
+    rf"^#(\d+)\s+(?:to\s+)?{DRAG_POINT}(?:[.。]|\s+.*)?$", re.IGNORECASE
 )
 DRAG_COORDINATES_LINE = re.compile(
-    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}(?:\s+(.*))?$",
+    rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}{OPTIONAL_TARGET_NAME}",
     re.IGNORECASE,
 )
 DRAW_LINE = re.compile(r"^(\d+)[\s,]+(\d+)\s+(\S.*)$")
@@ -176,7 +176,7 @@ ANNOTATE_REGION_COORDS = re.compile(
     rf"^{DRAG_POINT}(?:\s*,\s*|\s+)(?:to\s+)?{DRAG_POINT}$", re.IGNORECASE
 )
 ANNOTATE_POINT_COORDS = re.compile(rf"^{DRAG_POINT}$")
-SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:\s+.*)?$")
+SCROLL_AT_LINE = re.compile(rf"^{DRAG_POINT}(?:\s*,\s*|\s+)([+-]?\d+)(?:[.。]|\s+.*)?$")
 HOLD_KEY = rf"(?:[A-Z]\w+|(?i:{'|'.join(BROWSER_KEYS)})|\S)"
 HOLD_LINE = re.compile(rf"^({HOLD_KEY}(?:\+{HOLD_KEY})*)\s+(\d+)(?:\s*ms)?[.。]?$")
 CLICK_KEY = "|".join(CLICK_KEYS)
@@ -260,7 +260,7 @@ def is_command(line: str, in_text: bool = False) -> bool:
 
 
 # Two coordinates with spaces or one comma between them, then the name. Models write "300, 324" and "309,180".
-POINT_LINE = re.compile(r"(\d+)(\s*,\s*|\s+)(\d+)(?:\s+(.*))?$", re.DOTALL)
+POINT_LINE = re.compile(rf"(\d+)(\s*,\s*|\s+)(\d+){OPTIONAL_TARGET_NAME}", re.DOTALL)
 # "1,000" and "1,280" may be one number with a thousands comma.
 THOUSANDS = re.compile(r"\d,\d{3}")
 
@@ -339,9 +339,13 @@ def parse_action(line: str) -> dict:
             "to_y": int(coordinates_match.group(4)),
             "element": (coordinates_match.group(5) or "").strip(),
         }
+    elif (
+        kind == "annotate"
+        and (not DESKTOP or ANNOTATE)
+        and rest in ("clear", "clear.", "clear。")
+    ):
+        return {"action": kind, "kind": "clear"}
     elif kind == "annotate" and not DESKTOP:
-        if rest == "clear":
-            return {"action": kind, "kind": "clear"}
         shape, _, target = rest.partition(" ")
         text, _, note = target.partition(" | ")
         if shape not in ANNOTATE_SHAPES or not text.strip():
@@ -359,15 +363,17 @@ def parse_action(line: str) -> dict:
             "note": note.strip(),
         }
     elif kind == "annotate" and ANNOTATE:
-        if rest == "clear":
-            return {"action": kind, "kind": "clear"}
         shape, _, target = rest.partition(" ")
         if shape not in DESKTOP_ANNOTATE_SHAPES or not target.strip():
             raise ValueError(
                 "Expected annotate highlight/circle/arrow X1 Y1 X2 Y2 [| LABEL] or annotate clear"
             )
-        coords_raw, _, note_raw = target.partition("|")
-        coords = coords_raw.strip()
+        coords_raw, separator, note_raw = target.partition("|")
+        coords = (
+            coords_raw.strip()
+            if separator
+            else re.sub(r"(?<=\d)[.。]$", "", coords_raw.strip())
+        )
         note = note_raw.strip()
         if len(note) > 120:
             raise ValueError("Use up to 120 characters for the annotation label")

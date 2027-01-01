@@ -25,6 +25,8 @@ def test_desktop_annotate_is_off_by_default_and_never_interrupts_dictation(
     assert not actions.is_command(line)
     assert not actions.is_command("annotate clear")
     with pytest.raises(ValueError):
+        actions.parse_action("annotate clear.")
+    with pytest.raises(ValueError):
         actions.parse_action(line)
 
     monkeypatch.setattr(actions, "ANNOTATE", True)
@@ -33,6 +35,21 @@ def test_desktop_annotate_is_off_by_default_and_never_interrupts_dictation(
     # Browser text syntax is rejected in desktop mode.
     with pytest.raises(ValueError):
         actions.parse_action("annotate circle HTTP")
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["annotate clear.", "annotate arrow 160 880。", "annotate circle 120 260 200 360."],
+)
+def test_desktop_annotation_with_a_full_stop(
+    monkeypatch: pytest.MonkeyPatch, line: str
+) -> None:
+    """A final full stop prevented clearing marks or drawing an unlabeled mark."""
+    monkeypatch.setattr(actions, "DESKTOP", True)
+    monkeypatch.setattr(actions, "ANNOTATE", True)
+    assert actions.is_command(line)
+    assert not actions.is_command(line, in_text=True)
+    assert actions.parse_action(line) == actions.parse_action(line[:-1])
 
 
 def test_parse_desktop_annotate_commands_shares_browser_syntax(
@@ -83,6 +100,9 @@ def test_parse_desktop_annotate_commands_shares_browser_syntax(
         actions.parse_action("annotate highlight 100 200 | needs four coords")
     with pytest.raises(ValueError):
         actions.parse_action("annotate arrow 1,000 200 | thousands comma")
+    assert actions.parse_action("annotate arrow 160 880 | Fig. 2.")["note"] == "Fig. 2."
+    with pytest.raises(ValueError):
+        actions.parse_action("annotate arrow 160 880. | Label")
     with pytest.raises(ValueError):
         actions.parse_action("annotate arrow 100 200 | " + "x" * 121)
 
