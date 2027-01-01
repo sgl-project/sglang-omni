@@ -166,7 +166,7 @@ func buildSettingsShortcutRow(translator *i18n.Translator, feature string, index
 				row.Hint = translator.T("Double-tap to record a task. Double-tap again to finish and review the draft.")
 			}
 		default:
-			row.Hint = translator.T("Press once to record a task. Press again to finish and review the draft.")
+			row.Hint = translator.T("Press once to record a task, again to review, then press the shortcut or Return to send.")
 		}
 	}
 	row.TriggerText = uitext.TriggerTextFor(translator, trigger)

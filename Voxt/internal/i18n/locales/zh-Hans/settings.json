@@ -1,7 +1,7 @@
 {
   "Choose file…": "选择文件…",
   "Double-tap to record a task. Press once to finish and review the draft.": "双击开始录音，再按一次结束并查看任务草稿",
-  "Press once to record a task. Press again to finish and review the draft.": "按一次开始录音，再按一次结束并查看任务草稿",
+  "Press once to record a task, again to review, then press the shortcut or Return to send.": "按一次开始录音，再按一次预览，确认后按快捷键或回车发送",
   "Double-tap to record a task. Double-tap again to finish and review the draft.": "双击开始录音，再次双击结束并查看任务草稿",
   "Hold to record a task. Release to finish and review the draft.": "按住开始录音，松开结束并查看任务草稿",
   "When a site needs my account": "网站需要我的账号时",
@@ -333,9 +333,7 @@
   "Summary while recording": "录音时总结",
   "Minutes per part while recording": "录音时每段分钟数",
   "Downloading speaker model… %d%%": "正在下载说话人模型… %d%%",
-  "Choose": "选择",
   "Task folder": "任务文件夹",
-  "Choose the task folder": "选择任务文件夹",
   "That folder holds your whole home folder. Choose another one.": "这个文件夹包含了整个个人文件夹，请换一个",
   "Where tasks work and put their files.": "任务在这里做事，文件也放在这里",
   "This build does not support the Neural Engine. Meetings use the speech model.": "此版本不支持神经网络引擎，会议将使用语音识别模型",

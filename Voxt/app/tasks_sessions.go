@@ -100,7 +100,7 @@ func (a *app) panelShowTask(id string) {
 	if !a.tasks.sending && !a.switchTaskDraft(id) {
 		return
 	}
-	draft := p.draft && a.tasks.to == id || !a.tasks.sending && a.tasksUI.draft != ""
+	draft := p.draft && a.tasks.to == id || !a.tasks.sending && a.hasTaskDraft()
 	if !a.tasks.sending {
 		if id != a.tasks.to {
 			a.tasks.problem = nil

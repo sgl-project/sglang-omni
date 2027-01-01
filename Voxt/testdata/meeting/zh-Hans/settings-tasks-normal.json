@@ -198,7 +198,7 @@
             "title": "快捷键",
             "icon": "transcribe",
             "key_text": "⌃⌥C",
-            "hint": "按一次开始录音，再按一次结束并查看任务草稿",
+            "hint": "按一次开始录音，再按一次预览，确认后按快捷键或回车发送",
             "trigger_text": "点按",
             "trigger": 0,
             "triggers": true,

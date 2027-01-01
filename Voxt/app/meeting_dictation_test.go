@@ -33,6 +33,9 @@ func TestDictationDuringAMeeting(t *testing.T) {
 }
 
 func TestTaskDuringMeetingLeavesChatFocused(t *testing.T) {
+	old := diskFree
+	diskFree = func(string) int64 { return meeting.DiskMinStartBytes() + 1 }
+	t.Cleanup(func() { diskFree = old })
 	s := meetingOfWords(t, "make a list of the agenda items", func(st *settings.Settings) {
 		st.Features.TasksOn, st.Features.TaskTold = true, true
 		st.Features.Task = settings.Hotkey{Keys: "RightShift", Trigger: settings.TriggerTap}

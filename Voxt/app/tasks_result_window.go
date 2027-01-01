@@ -109,7 +109,7 @@ func (a *app) pruneTaskResults() {
 	if len(n.rows) == 0 {
 		return
 	}
-	if !a.prefs.Features.TasksOn || a.prefs.Features.TaskCapsule || a.quitting || a.tasksWatched() {
+	if !a.prefs.Features.TasksOn || a.showTaskCapsule() || a.quitting || a.tasksWatched() {
 		a.clearTaskResults()
 		return
 	}

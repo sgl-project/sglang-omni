@@ -29,8 +29,8 @@ func TestSessionTask(t *testing.T) {
 	}, keys)
 	tap(a, hotkey.Task, textEditApp)
 	a.pump("the recording", func() bool { return a.sess.State == session.Recording })
-	if v := a.taskPanelModel(time.Now()); !a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovHidden {
-		t.Fatal("the first task must record in its editor without taking the source app's keyboard")
+	if v := a.taskPanelModel(time.Now()); a.panelVisible() || !v.Drafting || v.Card != nil || v.Draft.Voice == nil || !v.Draft.Voice.Recording || v.Draft.Ready || a.panel.keyed || a.overlayModeNow() != ovRecording {
+		t.Fatal("the first task must use the recording pill without taking the source app's keyboard")
 	}
 	a.speak()
 	if !strings.Contains(a.hotkeysSent, `"id":"finish"`) {
@@ -42,6 +42,9 @@ func TestSessionTask(t *testing.T) {
 		t.Fatalf("end %+v", end)
 	}
 	a.pump("the draft", func() bool { return a.tasksUI.draft != "" })
+	if v := a.taskPanelModel(time.Now()); !v.Quick || !a.panelVisible() || v.Width != 508 {
+		t.Fatalf("task preview: quick=%v, visible=%v, width=%d", v.Quick, a.panelVisible(), v.Width)
+	}
 	// The draft shows in the task panel, with the keyboard: the main window stays where it was.
 	if a.tasksUI.draft != "Tidy the folder." || a.shownPath() == tasksPath || !a.panel.draft || !a.panel.keyed || len(a.tasks.items) != 0 {
 		t.Errorf("draft %q on %s, panel %+v, %d tasks", a.tasksUI.draft, a.shownPath(), a.panel, len(a.tasks.items))
@@ -56,23 +59,24 @@ func TestSessionTask(t *testing.T) {
 
 	// The user sends it: the selection goes along as context.
 	runs := fakeTasks(t, a.app)
-	a.sendTask()
+	a.tasks.missing, a.tasks.noKey = false, false
+	tap(a, hotkey.Task, textEditApp)
 	a.pump("the task", func() bool { return len(a.tasks.items) == 1 })
 	task := (*runs)[0]
 	if len(*runs) != 1 || len(task.said) != 1 || task.said[0].words != "Tidy the folder." || !strings.Contains(task.said[0].context, "buy milk") {
 		t.Errorf("sent %+v", task.said)
 	}
-	// The selected card keeps the keyboard so Escape can close it.
-	if item := a.tasks.items[0]; a.panel.draft || !a.panel.keyed || !a.panel.open || a.panel.current != item.id {
+	// Sending gives the keyboard back while the task runs.
+	if item := a.tasks.items[0]; a.panel.draft || a.panel.keyed || a.panel.open || a.panel.current != item.id {
 		t.Errorf("after Send: panel %+v", a.panel)
 	}
-	// Insert directly from the result without reopening the card.
+	// Insert from the background result without reopening the card.
 	task.mu.Lock()
 	task.snap.State, task.snap.Result = harness.Waiting, "Here it is:\n```\nops[op](a, b)\n```"
 	task.mu.Unlock()
 	task.changes <- struct{}{}
 	a.pump("the answer", func() bool { return a.tasks.items[0].snap.State == harness.Waiting })
-	if a.notice != nil || !a.panel.open || !a.panelVisible() || a.panel.current != a.tasks.items[0].id {
+	if a.panel.open || !a.tasks.items[0].unseen || a.panel.current != a.tasks.items[0].id {
 		t.Errorf("the end: notice %+v, panel %+v", a.notice, a.panel)
 	}
 	a.insertTaskAnswer(a.tasks.items[0].id)

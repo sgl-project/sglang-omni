@@ -80,6 +80,8 @@ func voiceModeTile(c *ui.Context, icon icons.Icon, label string) {
 // voiceKindIcon is a mode's line icon.
 func voiceKindIcon(kind string) icons.Icon {
 	switch kind {
+	case "task":
+		return tasksIcon
 	case "translate":
 		return icons.VoxtTranslate
 	case "rewrite":

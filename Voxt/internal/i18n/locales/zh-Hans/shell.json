@@ -1,5 +1,7 @@
 {
   "Main window": "主窗口",
+  "All tasks…": "全部任务…",
+  "Background tasks": "后台任务",
   "%d line selected": "已选中 %d 行",
   "%d lines selected": "已选中 %d 行",
   "%d new line": "%d 条新日志",

@@ -112,15 +112,19 @@ func (a *app) sendTask() {
 	if a.taskVoiceOnCard() || a.quitting || words == "" || a.tasks.sending || !a.prefs.Features.TasksOn || !a.prefs.Features.TaskTold {
 		return
 	}
+	inputs := a.tasks.inputs
+	if inputs != nil && (a.tasks.to != "" || a.tasks.sglive || inputs.blocked()) {
+		return
+	}
 	item := a.task(a.tasks.to)
 	if item != nil && item.snap.State == harness.Stopping {
 		return // keep the draft until the user chooses to resume
 	}
 	if item == nil {
-		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.tasksDir()}
+		item = &taskItem{model: a.prefs.Features.TaskModel, sglive: a.tasks.sglive, id: core.NewID(time.Now()), dir: a.draftDir()}
 	}
 	a.tasks.sendingDraft, a.tasks.sendingTo = words, item.id
-	a.sayToTask(item, words, taskContext(a.tasks.selection), false, "")
+	a.sayToTask(item, words, inputs.context(taskContext(a.tasks.selection)), false, "")
 }
 
 // sayToTask gives item the user's words, whatever it does: harness puts
@@ -160,6 +164,11 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 	// Existing conversations stay bound to their folder, even after the
 	// default changes. A live runtime may still have its old working directory.
 	bound := a.task(item.id) != nil
+	var inputs *taskInputs
+	if !bound && a.tasks.sendingTo == item.id {
+		inputs = a.tasks.inputs
+	}
+	background := a.tasks.quick && !bound && a.panel.open && a.panel.draft && a.panel.current == "" && !a.tasksWatched() && !item.sglive
 	sleeping := item.sleeping
 	// The gateway acts in the app in front, and the click on Send left VoxtNew there.
 	back := home
@@ -187,15 +196,18 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			st, statErr := os.Stat(item.dir)
 			missingFolder = statErr != nil || !st.IsDir()
 		}
+		err = inputs.validate()
 		if missingFolder || browserProblem != "" {
 			err = errTaskBlocked
-		} else if fresh {
+		} else if err == nil && fresh {
 			cfg, err = a.taskConfig(item.dir, item.model)
 			configureTaskBrowser(&cfg, computer, remember, account)
 		}
 		var before *taskFolderScan
 		if err == nil && rests && !item.sglive { // SGLive works on the screen, not in the folder
 			before = scanTaskFolder(item.dir)
+			// Keychain access and the initial scan can outlast a file replacement.
+			err = inputs.validate()
 		}
 		if err == nil && fresh && run != nil {
 			run.Close() // a conversation is in one process at a time
@@ -284,6 +296,9 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 			a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
 			a.tasks.items = slices.Insert(a.tasks.items, 0, item)
 			if draft != "" {
+				if a.tasks.inputs == inputs {
+					a.tasks.inputs = nil
+				}
 				a.draftSent(draft)
 			}
 			item.private = item.private || private || !a.prefs.Privacy.KeepHistory
@@ -292,6 +307,10 @@ func (a *app) sayToTask(item *taskItem, words, context string, own bool, resume 
 					a.tasksUI.sent = map[string]bool{}
 				}
 				a.tasksUI.sent[item.id] = true
+			}
+			item.background = item.background || background
+			if background && a.panel.current == "" && a.tasksUI.draft == "" {
+				a.panel.selected = false
 			}
 			a.panelSaid(item)
 			snapshot := item.run.Snapshot()
@@ -473,6 +492,7 @@ func (a *app) sleepTasks() {
 func (a *app) draftSent(words string) {
 	draft := strings.TrimSpace(a.tasksUI.draft)
 	if draft == words {
+		a.tasks.quick = false
 		a.tasksUI.draft = ""
 		a.tasks.to, a.tasks.target, a.tasks.field = "", proto.App{}, ""
 		a.tasks.home, a.tasks.spoken = proto.App{}, false

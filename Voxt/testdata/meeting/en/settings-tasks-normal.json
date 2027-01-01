@@ -198,7 +198,7 @@
             "title": "Shortcut",
             "icon": "transcribe",
             "key_text": "⌃⌥C",
-            "hint": "Press once to record a task. Press again to finish and review the draft.",
+            "hint": "Press once to record a task, again to review, then press the shortcut or Return to send.",
             "trigger_text": "Tap",
             "trigger": 0,
             "triggers": true,

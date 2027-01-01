@@ -147,7 +147,8 @@ func (a *app) buildTrayMenu() {
 		act := func(fn func()) func(*mygo.MenuItem, *mygo.Window) {
 			return func(*mygo.MenuItem, *mygo.Window) { a.post(fn) }
 		}
-		items := a.sessionsMenu(act)
+		items := a.backgroundTaskMenu(act)
+		items = append(items, a.sessionsMenu(act)...)
 		if reopen := a.reopenMenu(act); len(reopen) > 0 {
 			if len(items) > 0 {
 				items = append(items, mygo.Separator())
@@ -225,6 +226,7 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		&mygo.MenuItem{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
 		&mygo.MenuItem{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
 	)
+	items = append(items, a.backgroundTaskMenu(act)...)
 	if sessions := a.sessionsMenu(act); len(sessions) > 0 {
 		items = append(items, mygo.Separator())
 		items = append(items, sessions...)

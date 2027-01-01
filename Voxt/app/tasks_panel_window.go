@@ -36,12 +36,34 @@ type taskPanelWindow struct {
 	style                 mygo.VibrancyStyle
 }
 
-func (a *app) panelVisible() bool {
-	return (a.panel.open || a.prefs.Features.TaskCapsule) && a.panelAvailable()
+func (a *app) showTaskCapsule() bool {
+	if !a.prefs.Features.TaskCapsule {
+		return false
+	}
+	if a.panel.draft || a.hasTaskDraft() {
+		return true
+	}
+	for _, item := range a.panelTasks() {
+		if !item.background {
+			return true
+		}
+	}
+	return false
 }
 
-// Hiding a folded card must not change which conversation receives speech.
+func (a *app) panelVisible() bool {
+	return (a.panel.open || a.showTaskCapsule()) && a.panelAvailable()
+}
+
+// The first recording uses the voice pill until the draft is ready.
+func (a *app) taskPill() bool {
+	return a.sess.Task && a.sess.State.Live() && a.sess.ID != "" && a.panel.pillID == a.sess.ID
+}
+
 func (a *app) panelAvailable() bool {
+	if a.taskPill() {
+		return false
+	}
 	has := a.panel.draft || len(a.panelTasks()) > 0
 	covered := (a.ov.mode == ovAnswer || a.box.open) && !a.taskInFront()
 	return a.prefs.Features.TasksOn && has && !covered && (!a.panelRecording() || a.taskVoiceOnCard()) && !a.tasksWatched() && !a.quitting
@@ -75,6 +97,11 @@ func (a *app) newTaskPanelWindow(fullscreen bool) {
 	options.NonActivating = !pw.card
 	w = mygo.NewWindow(options)
 	pw.w, pw.fullscreenPanel = w, fullscreen
+	w.OnFileDrop(func(e *mygo.FileDropEvent) {
+		if pw.w == w && pw.shown && pw.card && a.panel.open && a.panel.current == "" && a.panel.draft {
+			a.dropTaskPaths(e.Paths)
+		}
+	})
 	w.SetVisibleOnAllWorkspaces(true)
 	w.OnMove(func() {
 		a.post(func() {
@@ -106,7 +133,7 @@ func (a *app) syncTaskPanel() {
 	if available {
 		a.syncCapsule()
 	}
-	visible := available && (a.panel.open || a.prefs.Features.TaskCapsule)
+	visible := available && (a.panel.open || a.showTaskCapsule())
 	if !visible || pw.drag != nil && pw.drag.open != a.panel.open {
 		pw.drag = nil
 	}
@@ -193,9 +220,22 @@ func (a *app) taskPanelLook() taskPanelLook {
 		Alpha: layout.FaceAlpha(a.prefs.Overlay.Opacity), Motion: a.overlayMotion(), scale: a.prefs.Appearance.Scale}
 }
 
+func (a *app) quickTaskPreview() bool {
+	return a.tasks.quick && a.panel.open && a.panel.draft && a.panel.current == "" && a.tasks.to == "" && !a.tasksWatched() && !a.tasks.sglive
+}
+
 func (a *app) panelFace() (int, int) {
 	pw := &a.panel.win
 	switch {
+	case a.quickTaskPreview():
+		h := 132 + a.taskInputsView().height()
+		if a.tasks.selection.Text != "" {
+			h += 60
+		}
+		if a.tasks.problem != nil || a.tasks.missing || a.tasks.noKey || !a.prefs.Features.TaskTold || a.tasks.setup.busy {
+			h += 260
+		}
+		return fitSessionFace(508, h, pw.area)
 	case a.panel.open:
 		card := taskCardWindow{a}
 		frame := a.prefs.Features.CardFrames[card.sizeKey()]
@@ -215,6 +255,9 @@ func (a *app) panelFace() (int, int) {
 			if a.sharedSessionFace() {
 				h = a.sessionHeight(pw.area)
 			}
+		}
+		if a.panel.current == "" && a.tasks.inputs != nil {
+			h += a.taskInputsView().height()
 		}
 		return fitSessionFace(w, h, pw.area)
 	case pw.capsuleW > 0:

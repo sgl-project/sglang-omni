@@ -271,6 +271,12 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 		if d.Hold {
 			hold = e.Binding
 		}
+		if d.Feature == hotkey.Task && !d.Hold && a.quickTaskPreview() && a.taskInFront() && a.panelVisible() && strings.TrimSpace(a.tasksUI.draft) != "" {
+			if !a.tasks.sending && !a.sess.State.Live() && a.tasksUI.renameTaskID == "" && a.taskPanelModel(time.Now()).Draft.Ready {
+				a.sendTask()
+			}
+			return
+		}
 		if (d.Feature == hotkey.Task || d.Feature == hotkey.Transcribe) && isSelf(target) && a.focusedTaskSpeech() {
 			a.recordTaskCard(d.Feature, hold)
 			return
@@ -319,6 +325,9 @@ func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
 			a.taskKeyPressed() // tasks_controller.go: whom the words are for
 			req.Task = true
 			if id, _ := a.startSessionID(req); id != "" {
+				if a.tasks.heardFor == "" && a.tasksUI.draft == "" && !a.tasksWatched() {
+					a.panel.pillID = id
+				}
 				a.panelListen()
 			}
 			return

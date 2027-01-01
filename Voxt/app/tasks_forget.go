@@ -79,6 +79,7 @@ func (a *app) forgetTask(item *taskItem) {
 	item.detachRun() // forgetting closes the run before removing its files
 	a.panelDrop(item.id)
 	a.tasks.items = slices.DeleteFunc(a.tasks.items, func(other *taskItem) bool { return other == item })
+	a.buildTrayMenu()
 	if a.tasks.to == item.id {
 		a.tasks.to, a.tasks.problem = "", nil
 		if a.tasksUI.draft != "" {

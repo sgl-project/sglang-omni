@@ -97,6 +97,11 @@ func (a *app) overlayModeNow() overlayMode {
 	switch {
 	case a.notice != nil && (!live && a.taskInFront() || a.notice.over && !card && !a.box.open):
 		return ovNotice
+	case a.taskPill():
+		if snapshot.State == session.Reading || snapshot.State == session.Recording {
+			return ovRecording
+		}
+		return ovWorking
 	case a.taskInFront() && (!live || snapshot.Task):
 		return ovHidden
 	case card && a.answer.inserting:
