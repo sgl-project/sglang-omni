@@ -100,6 +100,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Chosen built-in microphone while macOS default input is Bluetooth** (#5406): selecting a non-default microphone (such as the Mac's built-in mic) while a Bluetooth headset was the macOS default input could stall twice on the audio engine watchdog and fall back to silent Bluetooth audio. Voxt now reads the chosen input directly through a Core Audio IOProc first, falling back to the bound engine only if direct capture is unavailable or delivers no audio.
 - **“Only with recordings” finds older recordings**: with more than 500 entries in History, the filter looked only at the newest 500, so an older recording did not show and the page could say that nothing matches.
 - **System audio at Bluetooth HFP rates** (#6691): system tracks and system-audio dictation now use the aggregate device's actual nominal rate, including changes to or from HFP during a recording. Before, a tap that advertised 48 kHz while delivering 16 kHz could capture one third of the duration and produce no system segments.
+- **The window buttons no longer straddle the icon sidebar's edge** (Mac): with icons only, the sidebar is narrower than the three window buttons, so its edge ran through them. The title bar now has the page's colour across the whole window, with the icons under it.
 - **Deleting a meeting**: its recording is now deleted too when the meeting was opened from outside the list shown, and is kept when the meeting itself could not be deleted.
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
@@ -272,6 +273,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **系统默认输入为蓝牙耳机时使用指定内建麦克风**（#5406）：在 macOS 系统默认输入为蓝牙耳机时手动指定内建等非默认麦克风，音频引擎可能连续两次无回调并回退到静音的蓝牙音频。现在 Voxt 会优先通过 Core Audio IOProc 直接采集所选输入，仅在无法直接采集或无回调时回退到绑定的音频引擎。
 - **“只看有录音的”能找到更早的录音**：历史超过 500 条时，这个筛选只看最新的 500 条，更早的录音不显示，页面还可能提示没有符合的记录。现在会在全部历史里找。
 - **蓝牙 HFP 下的系统音频采样率**（#6691）：系统音轨和系统音频听写现在按聚合设备的实际标称采样率处理，录音中切入或切出 HFP 时也会跟随。以前，tap 报告 48000 Hz、实际提供 16000 Hz 时，采集时长可能只有实际的三分之一，系统轨道没有识别片段。
+- **窗口按钮不再压在图标侧栏的边线上**（Mac）：只显示图标时，侧栏比左上角三个窗口按钮窄，边线从按钮中间穿过。现在标题栏整条用页面的颜色，图标在它下面。
 - **删除会议**：会议不在当前列表里时，以前录音会留在磁盘上，现在一起删除；会议没能删除时，录音也会保留。
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
