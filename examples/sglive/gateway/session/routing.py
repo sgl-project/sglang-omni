@@ -1180,11 +1180,39 @@ class Routing:
             or is_called_first(words)
             or question_replacement(words) == ""
         ]
-        if not accepted or not POLISH:
-            return event | {"accepted": accepted}
-        else:
+        skipped = [words for words in event["dismissed"] if words not in accepted]
+        if accepted and POLISH:
             self.show_request(join_sentences(accepted), as_heard=True)
-            return event | {"accepted": accepted, "is_cleaning": True}
+            event = event | {"is_cleaning": True}
+        else:
+            pass
+        if skipped and self.bar is not None:
+            # Nothing waits for it: the task goes on.
+            self.cleaning = asyncio.create_task(
+                self.show_skipped_stop(accepted, join_sentences(skipped), self.cleaning)
+            )
+        else:
+            pass
+        return event | {"accepted": accepted}
+
+    async def show_skipped_stop(
+        self, accepted: list[str], skipped: str, earlier: asyncio.Task[None] | None
+    ) -> None:
+        """Note (Jiaxin Deng): the model of the steps skipped "算了，不用了" and "取消吧" as side talk every time, and the
+        router says stop to 50 of 55. So the router reads what was skipped, for the input box only.
+        """
+        # Words that are still being cleaned up go first. Newer words cancel all of this together.
+        verdict, *_ = await asyncio.gather(
+            self.verdict_while_waiting(skipped), *([earlier] if earlier else [])
+        )
+        if verdict == "stop":
+            text = join_sentences([*accepted, skipped])
+            if POLISH:
+                await self.show_cleaned_up(text)
+            else:
+                self.bar.send({"type": "request", "text": text})
+        else:
+            pass
 
     async def verdict_while_waiting(
         self, text: str, asked: str | None = None, to_agent: bool = False

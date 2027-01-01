@@ -302,6 +302,134 @@ def test_words_said_to_sglive_that_change_no_step_are_in_the_box(
     run(scenario)
 
 
+@pytest.mark.parametrize("polishes", [True, False])
+@pytest.mark.parametrize("words", ["算了，不用了。", "取消吧", "Cancel it."])
+def test_a_stop_that_the_task_skips_is_in_the_box(
+    run: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    words: str,
+    polishes: bool,
+) -> None:
+    """The model of the steps takes them for side talk, so the router reads them once more. The task goes on."""
+
+    async def scenario(session: Session) -> None:
+        monkeypatch.setattr(routing, "POLISH", polishes)
+        session.work(speech_in_steps=True)
+        before = session.status
+        verdict = {"type": "speech_verdict", "accepted": [], "dismissed": [words]}
+        await session.gateway.on_executor_event(verdict)
+        await asyncio.sleep(0.01)
+        assert session.boxes == ["", REQUEST, words]
+        assert session.status == before
+        routing.judge_for_task.assert_awaited_once()
+        assert routing.judge_for_task.await_args.args[3] == words
+        assert not session.gateway.task.done()
+        assert not session.gateway.executor.stopped.is_set()
+
+    run(scenario, "stop")
+
+
+@pytest.mark.parametrize(
+    "verdict", ["ignore", "unsure", "change", "other", "progress", None]
+)
+def test_skipped_words_that_are_no_stop_stay_out_of_the_box(
+    run: Callable[..., None], verdict: str | None
+) -> None:
+    async def scenario(session: Session) -> None:
+        session.work(speech_in_steps=True)
+        event = {"type": "speech_verdict", "accepted": [], "dismissed": ["下班了吗"]}
+        await session.gateway.on_executor_event(event)
+        await asyncio.sleep(0.01)
+        assert session.boxes == ["", REQUEST]
+        assert session.status == NOT_FOR_SGLIVE
+
+    run(scenario, verdict)
+
+
+@pytest.mark.parametrize("newer", ["task", "correction", None])
+def test_the_task_does_not_wait_to_hear_whether_skipped_words_are_a_stop(
+    run: Callable[..., None], newer: str | None
+) -> None:
+    """And the late answer does not replace newer words."""
+
+    async def scenario(session: Session) -> None:
+        session.work(speech_in_steps=True)
+        gateway = session.gateway
+        answered = asyncio.Event()
+
+        async def judge(*arguments: object, **options: object) -> str:
+            await answered.wait()
+            return "stop"
+
+        routing.judge_for_task = judge
+        event = {"type": "speech_verdict", "accepted": [], "dismissed": ["取消吧"]}
+        await asyncio.wait_for(gateway.on_executor_event(event), 1)
+        assert session.box == REQUEST
+        if newer == "task":
+            await gateway.broadcast(
+                {"type": "task", "text": "打开邮箱", "route": "look"}
+            )
+        elif newer == "correction":
+            await gateway.on_executor_event(
+                {"type": "speech_verdict", "accepted": ["改成蓝色"], "dismissed": []}
+            )
+        else:
+            pass
+        answered.set()
+        await asyncio.sleep(0.01)
+        last = {"task": "打开邮箱", "correction": "改成蓝色", None: "取消吧"}[newer]
+        assert session.boxes == ["", REQUEST, last]
+
+    run(scenario)
+
+
+@pytest.mark.parametrize(
+    ("verdict", "boxes"),
+    [("ignore", ["改成蓝色。"]), ("stop", ["改成蓝色。", "取消吧"])],
+)
+def test_skipped_words_do_not_lose_the_correction_before_them(
+    run: Callable[..., None], verdict: str, boxes: list[str]
+) -> None:
+    """The correction can still be on its way to the box, cleaned up, when the next words are skipped."""
+
+    async def scenario(session: Session) -> None:
+        session.work(speech_in_steps=True)
+        gateway = session.gateway
+        cleaned = asyncio.Event()
+
+        async def polish(text: str) -> str:
+            await cleaned.wait()
+            return text
+
+        gateway.polish = polish
+        for accepted, dismissed in ((["改成蓝色。"], []), ([], ["取消吧"])):
+            await gateway.on_executor_event(
+                {
+                    "type": "speech_verdict",
+                    "accepted": accepted,
+                    "dismissed": dismissed,
+                }
+            )
+        cleaned.set()
+        await asyncio.sleep(0.01)
+        assert session.boxes == ["", REQUEST, *boxes]
+
+    run(scenario, verdict)
+
+
+def test_a_correction_and_a_skipped_stop_said_together_are_both_in_the_box(
+    run: Callable[..., None],
+) -> None:
+    async def scenario(session: Session) -> None:
+        session.work(speech_in_steps=True)
+        event = {"accepted": ["改成蓝色。"], "dismissed": ["取消吧"]}
+        await session.gateway.on_executor_event({"type": "speech_verdict"} | event)
+        await asyncio.sleep(0.01)
+        assert session.box == "改成蓝色。取消吧"
+
+    run(scenario, "stop")
+
+
 def test_a_question_about_the_progress_is_in_the_box(run: Callable[..., None]) -> None:
     async def scenario(session: Session) -> None:
         session.work()
