@@ -91,7 +91,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Live translation stays under its own sentence**: when the language model put blank lines between translations, a meeting’s live translation showed one sentence’s translation under the next and left some sentences without any.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
-- **A question about a whole long meeting reads its end**: when a meeting was too long to send at once, a question such as “what was the overall conclusion” got mostly the start of the transcript, and the end was cut off. It now gets the start and the end.
 - **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
 - **End of a long sentence**: speech is cut after 7 seconds without a pause, and when you stopped within about a second of the cut, the last words were dropped without a notice. This affected `Voxt transcribe` and live meeting text from speech models that take whole recordings.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
@@ -102,6 +101,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **A new task can be tried again** when DeepSeek Harness ended, or was not ready, before it took the first request. Every retry failed with “session not found”.
 - **Tasks about a Chrome extension’s code can run commands**: “In the Chrome extension, add a button” was taken as a request to browse, so the task could not run the tests.
 - **Meeting questions and summaries no longer undo each other**: a question asked while a summary was being written, or while the meeting was being processed, could disappear with its answer, and a new summary could go back to the old one.
+- **A question about a whole long meeting reads its end**: when a meeting was too long to send at once, a question such as “what was the overall conclusion” got mostly the start of the transcript, and the end was cut off. It now gets the start and the end.
 - **Commands in a task use the Mac's time zone**: `date` and scripts used to get the time in UTC, so for several hours a day the date was off by one.
 - **Tasks that hand work to helpers**: a helper now starts when the task folder is not a Git repository. The task used to say that it had started one, but the helper never ran.
 - **Tasks see more of a web page**: rows that open something, tabs, menu items and drop-down lists can be used, links come with their addresses, and a long page can be read to the end after one approval.
@@ -253,7 +253,6 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **实时翻译对应自己的句子**：语言模型在译文之间加空行时，会议的实时翻译会把一句的译文显示到后面的句子下，有的句子没有译文。现在每句译文都对应自己的句子。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
-- **对整场长会议提问能读到结尾**：会议太长、不能一次发给模型时，问“整个会议的结论是什么”这类问题，发出去的大多是开头，结尾被截掉。现在开头和结尾都会发。
 - **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
 - **长句的结尾**：连续说话超过 7 秒会自动切开；如果切开后不到一秒就说完了，最后几个字会丢掉，也没有提示。`Voxt transcribe` 和会议的实时文字（使用按整段录音识别的语音模型时）都受影响，现在会保留。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
@@ -264,6 +263,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **新任务可以重试了**：DeepSeek Harness 在收到第一句话之前就退出或没准备好时，之前每次重试都会报“session not found”。
 - **改 Chrome 扩展代码的任务可以运行命令了**：“在 Chrome 扩展里加一个按钮”以前会被当成上网任务，结果无法运行测试。
 - **会议的提问和总结不再互相覆盖**：总结还在写、会议还在整理时提的问题，以前可能连同回答一起消失，新写的总结也可能变回旧的。
+- **对整场长会议提问能读到结尾**：会议太长、不能一次发给模型时，问“整个会议的结论是什么”这类问题，发出去的大多是开头，结尾被截掉。现在开头和结尾都会发。
 - **任务里的命令使用 Mac 的时区**：`date` 和脚本以前按 UTC 取时间，每天有几个小时日期会差一天。
 - **把工作分给子任务的任务**：任务文件夹不是 Git 仓库时，子任务现在也能启动。以前任务会说已经启动，但子任务从未运行。
 - **任务能看到的网页内容更全了**：可点开的表格行、标签页、菜单项和下拉框都能用，链接带有网址，长网页允许一次就能读到末尾。
