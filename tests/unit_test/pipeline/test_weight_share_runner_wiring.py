@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 from typing import ClassVar
+from unittest.mock import Mock
 
 import pytest
 
@@ -535,19 +536,30 @@ async def test_free_memory_kv_engine_completes_before_colocated_stages_spawn(
 
 
 @pytest.mark.parametrize("talker_gpu", [0, 1], ids=["shared-gpu", "disjoint-gpus"])
+@pytest.mark.parametrize("mps", ["off", "auto"])
 @pytest.mark.asyncio
-async def test_free_memory_engines_share_the_first_wave(
-    tmp_path, monkeypatch, talker_gpu: int
+async def test_free_memory_engine_spawn_order(
+    tmp_path, monkeypatch, talker_gpu: int, mps: str
 ) -> None:
-    """Free-memory engines start together whether or not they share a GPU; colocated non-engine stages wait for all of them."""
+    """An MPS talker could allocate memory while the colocated TP thinker sized its KV cache."""
     events: list[str] = []
     patch_real_groups(monkeypatch, events)
-    thinker_gpus: int | list[int] = [0, 2] if talker_gpu == 0 else 0
+    runtime = Mock(spec=mp_runner.MpsPipelineRuntime, has_leases=False)
+    runtime.client_uuid = {"talker_engine": "GPU-A", "codec": "GPU-A"}
+    runtime.env_for_process.side_effect = lambda name: (
+        {"CUDA_MPS_PIPE_DIRECTORY": str(tmp_path)}
+        if name in runtime.client_uuid
+        else {}
+    )
+    runtime.probe_failures.return_value = {}
+    monkeypatch.setattr(mp_runner, "create_for_pipeline", lambda mode, specs: runtime)
+    thinker_gpus: int | list[int] = [0, 2] if talker_gpu == 0 or mps == "auto" else 0
     thinker_tp = 2 if isinstance(thinker_gpus, list) else 1
     config = ColocatedThinkerPipelineConfig(
         model_path="model",
         entry_stage="thinker",
         weight_share="off",
+        mps=mps,
         endpoints=EndpointsConfig(base_path=str(tmp_path)),
         stages=[
             EngineStageConfig(
@@ -579,7 +591,10 @@ async def test_free_memory_engines_share_the_first_wave(
     await runner.start(timeout=5.0)
     await runner.stop()
 
-    assert events.index("spawn talker_engine") < events.index("ready thinker")
+    if mps == "auto" and talker_gpu == 0:
+        assert events.index("ready thinker") < events.index("spawn talker_engine")
+    else:
+        assert events.index("spawn talker_engine") < events.index("ready thinker")
     assert events.index("ready thinker") < events.index("spawn codec")
     assert events.index("ready talker_engine") < events.index("spawn codec")
 
