@@ -29,7 +29,7 @@ from gateway.executor.tabs import Tabs
 
 logger = logging.getLogger(__name__)
 
-MAX_OBSERVE_CONTROLS = 80
+MAX_OBSERVE_CONTROLS = 45
 DEFAULT_INSTRUCTIONS = (
     "You are a fast, precise macOS desktop agent controlling the user's real "
     "mouse, keyboard, and apps. Each user task and each action result already "
@@ -293,7 +293,7 @@ class AsyncLLMExecutor:
         if not callable(shot_fn):
             return None
         try:
-            raw = await shot_fn(type="jpeg", quality=60, timeout=3.0)
+            raw = await shot_fn(type="jpeg", quality=60, timeout=5.0)
             if not raw:
                 return None
             from PIL import Image
@@ -312,18 +312,18 @@ class AsyncLLMExecutor:
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
             return f"data:image/jpeg;base64,{b64}"
         except Exception as exc:
+            print(f"[AsyncLLMExecutor] screenshot skipped: {exc}", flush=True)
             logger.warning(f"[AsyncLLMExecutor] screenshot capture skipped: {exc}")
             return None
 
-    def _to_target_coords(self, target: Any, x: float, y: float) -> tuple[float, float]:
-        # DesktopPage.point converts normalized or image coords into display coords.
-        # Pass display coords directly when target.display matches, or convert via bounds.
+    def _to_target_coords(self, target: Any, x: float, y: float) -> tuple[int, int]:
+        # DesktopPage.Target.point(x, y) expects integer coordinates in [0, 1000].
         left, top, right, bottom = target.display
         width = max(1.0, right - left)
         height = max(1.0, bottom - top)
-        nx = max(0.0, min(1.0, (x - left) / width))
-        ny = max(0.0, min(1.0, (y - top) / height))
-        return nx, ny
+        nx = round(max(0.0, min(1000.0, (x - left) * 1000.0 / width)))
+        ny = round(max(0.0, min(1000.0, (y - top) * 1000.0 / height)))
+        return int(nx), int(ny)
 
     async def _execute_tool(
         self, name: str, args: dict[str, Any], step_idx: int
@@ -593,6 +593,10 @@ class AsyncLLMExecutor:
                 ]
                 init_img = await self._capture_image_data_url()
                 if init_img is not None:
+                    print(
+                        f"[AsyncLLMExecutor] attached initial screenshot ({len(init_img)} chars)",
+                        flush=True,
+                    )
                     user_content.append(
                         {"type": "input_image", "image_url": init_img}
                     )
@@ -608,7 +612,7 @@ class AsyncLLMExecutor:
                         }
                     )
                 )
-                # Note: OpenAIRealtimeSessionHandler auto-starts a response when a
+                # OpenAIRealtimeSessionHandler auto-starts a response when a
                 # user message item is created, so do NOT send a duplicate response.create here.
 
                 pending_calls: list[tuple[str, str, dict[str, Any]]] = []

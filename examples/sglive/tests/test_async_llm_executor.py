@@ -163,6 +163,9 @@ def test_async_llm_executor_runs_tool_loop() -> None:
             assert result == "Done clicking OK."
             assert len(page.actions) == 1
             assert page.actions[0]["action"] == "click"
+            # Center of (100,200,200,240) on 1000x800 display must be (150, 275) in [0, 1000] scale.
+            assert page.actions[0]["x"] == 150
+            assert page.actions[0]["y"] == 275
             assert emitted[-1]["type"] == "done"
             assert emitted[-1]["status"] == "completed"
             assert any(e.get("type") == "session.update" for e in seen_client_events)
