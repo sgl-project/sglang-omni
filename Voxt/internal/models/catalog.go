@@ -72,6 +72,7 @@ const (
 	ASRParakeet     = "asr.parakeet"
 	ASRSenseVoice   = "asr.sensevoice"
 	ASRCohere       = "asr.cohere"
+	ASRCohere2Nano  = "asr.cohere-2-nano"
 	ASRNemotron     = "asr.nemotron"
 	ASRMoss         = "asr.moss"
 	ASRXASR         = "asr.xasr"
@@ -334,6 +335,16 @@ var catalog = []Model{
 			{"model.safetensors", 4131827448, "1ec6ba9ee27da02b21b3ffdb5183b77020351d3331d05a74ad8d58a09394a2b8", true},
 			{"tokenizer.model", 492827, "6d21e6a83b2d0d3e1241a7817e4bef8eb63bcb7cfe4a2675af9a35ff3bbf0e14", true},
 			{"tokenizer_config.json", 48141, "0dfeb3eeba07bccaa1b4bf78f3135ad3059acf8d18f681675832b285ac0035b0", false},
+		},
+	},
+	{
+		ID: ASRCohere2Nano, Name: "Cohere Transcribe 2 Nano (bf16)", Kind: ASR, Runtime: Omni, Needs: []string{VADSilero},
+		Family: "cohere-transcribe-2", Quant: "bf16",
+		Repo: "CohereLabs/cohere-transcribe-2.0-nano", Revision: "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
+		Files: []File{
+			{"config.json", 1936, "257e3681520efc671c34dc065cb04efdb93cb0688ace7654ea2662e5ee506d95", false},
+			{"model.safetensors", 912147414, "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14", true},
+			{"tokenizer.json", 1816684, "e1d0e811976d86979b8d4320d26b52c626b45588b1d9bb39846613bdb054fee5", false},
 		},
 	},
 	{
