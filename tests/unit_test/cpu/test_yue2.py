@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import torch
 from safetensors.torch import save_file
+from sglang.srt.arg_groups.model_override_base import resolved_view
 
 from sglang_omni.models.yue2 import engine_builder, stages
 from sglang_omni.models.yue2.engine_builder import Yue2EngineBuilder
@@ -19,8 +23,10 @@ from sglang_omni.models.yue2.request import CODEC_OFFSET, SamplingConfig
 from sglang_omni.models.yue2.runtime import Yue2Runtime
 from sglang_omni.models.yue2.sglang_request_builder import Yue2ARRequestData
 from sglang_omni.models.yue2.vae import DecoderConfig, VaeConfig, Yue2Vae
+from sglang_omni.platforms import current_platform
 from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.platforms.cuda import CUDAOmniPlatform
+from sglang_omni.scheduling import bootstrap, sglang_backend
 
 
 @pytest.fixture
@@ -40,7 +46,7 @@ def checkpoints(tmp_path: Path) -> tuple[str, str]:
         downsampling_ratio=4,
     )
     with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(7)
+        torch.default_generator.manual_seed(7)
         modules = {
             "model": (Yue2Model(model_config), model_config),
             "vae": (Yue2Vae(vae_config), vae_config),
@@ -48,10 +54,36 @@ def checkpoints(tmp_path: Path) -> tuple[str, str]:
     for name, (module, config) in modules.items():
         (tmp_path / name).mkdir()
         save_file(module.state_dict(), tmp_path / name / "model.safetensors")
-        (tmp_path / name / "config.json").write_text(config.model_dump_json())
+        (tmp_path / name / "config.json").write_text(
+            json.dumps(
+                {
+                    "architectures": ["YuE2ForCausalLM"],
+                    "model_type": "yue2",
+                    **config.model_dump(),
+                }
+            )
+        )
     return str(tmp_path / "model"), str(tmp_path / "vae")
 
 
+@pytest.fixture
+def restored_torch_settings() -> Iterator[None]:
+    flags = (
+        (torch.backends.cudnn, "benchmark"),
+        (torch.backends.cudnn, "deterministic"),
+        (torch.backends.cudnn, "allow_tf32"),
+        (torch.backends.cuda.matmul, "allow_tf32"),
+        (torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction"),
+    )
+    values = [getattr(backend, name) for backend, name in flags]
+    matmul_precision = torch.get_float32_matmul_precision()
+    yield
+    torch.set_float32_matmul_precision(matmul_precision)
+    for (backend, name), value in zip(flags, values, strict=True):
+        setattr(backend, name, value)
+
+
+@pytest.mark.usefixtures("restored_torch_settings")
 def test_acoustic_stage_renders_from_a_checkpoint_on_cpu(
     monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
 ) -> None:
@@ -90,6 +122,40 @@ def test_cpu_host_without_the_cpu_engine_is_told_how_to_enable_it(
 
     with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
         engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
+
+
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
+)
+def test_ar_stage_starts_on_cpu_by_default(
+    monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
+) -> None:
+    model_path, _ = checkpoints
+    build_server_args = Mock(wraps=sglang_backend.build_sglang_server_args)
+    create_infrastructure = Mock(return_value=(False, [Mock() for _ in range(5)]))
+    scheduler = object()
+    monkeypatch.setattr(sglang_backend, "build_sglang_server_args", build_server_args)
+    monkeypatch.setattr(
+        bootstrap,
+        "create_sglang_infrastructure_defer_cuda_graph",
+        create_infrastructure,
+    )
+    monkeypatch.setattr(sglang_backend, "SGLangOutputProcessor", Mock())
+    monkeypatch.setattr(
+        Yue2EngineBuilder, "make_adapters", lambda self, model: (None, None)
+    )
+    monkeypatch.setattr(
+        Yue2EngineBuilder, "make_scheduler", lambda self, **kwargs: scheduler
+    )
+
+    started = engine_builder.create_ar_executor(model_path, max_concurrency=16)
+
+    assert started is scheduler
+    server_args = resolved_view(create_infrastructure.call_args.args[0])
+    assert server_args.device == "cpu"
+    assert server_args.dtype == "bfloat16"
+    assert server_args.max_total_tokens == engine_builder.DEFAULT_KV_CACHE_TOKENS
+    assert "mem_fraction_static" not in build_server_args.call_args.kwargs
 
 
 @pytest.mark.parametrize(
