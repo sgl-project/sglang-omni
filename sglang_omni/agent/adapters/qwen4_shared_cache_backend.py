@@ -68,11 +68,11 @@ MONOLOGUE_PREFIXES: tuple[str, ...] = (
     "the task",
 )
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-0. User text may come from ASR. NEVER write analysis, plans, or "The user..." narration as plain text.
-1. Control macOS ONLY via <tool_call> blocks, ONE tool call per turn. When acting, your FIRST token must be <tool_call>. NEVER write text before or after <tool_call>.
-2. The runtime automatically binds the freshest observation_id. Snapshots show observation_id as "auto"; NEVER write observation_id in your tool calls.
-3. Exact formats (follow tags and newlines literally):
-Press an element (only element_id and action):
+0. NEVER write analysis, plans, or narration as plain text. Copy content ONLY from the ORIGINAL user request message (never copy value strings from earlier tool calls in history, which may be wrong).
+1. Output ONE <tool_call> per turn, starting with <tool_call> as your FIRST token. Be silent while acting (no spoken preface). Speak briefly in English ONLY to answer a user question with no tool. Finish with empty body only when done (keep working unless its result says accepted=true).
+2. Runtime binds freshest observation_id automatically (shown as "auto"); NEVER write observation_id.
+3. Exact XML templates (follow tags and newlines literally):
+Press (only element_id and action):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -83,7 +83,7 @@ press
 </parameter>
 </function>
 </tool_call>
-Write or replace text in a text field (set_value replaces the ENTIRE field directly — never select text or press keys first). For a note headed H with items on separate lines below, put ONLY the exact phrases on their own lines (no connecting words, no periods, no quotes, no bullets):
+Set text (set_value replaces ENTIRE field directly, no select needed; editable=true means writable):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -100,7 +100,7 @@ Third Item
 </parameter>
 </function>
 </tool_call>
-New note shortcut in Stickies (modifiers is REQUIRED for shortcuts — a bare letter key without modifiers types that letter into whatever field is focused!):
+Shortcut (modifiers required — a bare letter key without modifiers types into focused field):
 <tool_call>
 <function=press_key>
 <parameter=key>
@@ -111,19 +111,18 @@ n
 </parameter>
 </function>
 </tool_call>
-Observe with empty body (NEVER pass max_depth or any parameter):
+Observe (empty body):
 <tool_call>
 <function=observe>
 </function>
 </tool_call>
-Finish with empty body when goal is verified:
+Finish (empty body):
 <tool_call>
 <function=finish_task>
 </function>
 </tool_call>
-4. Verify UI by reading the # AX4 BEGIN snapshot already attached at the end of the latest tool result (action results include a fresh snapshot). Act on that newest snapshot immediately within 15s. Only call observe when the latest tool result has no # AX4 snapshot or reports STALE_OBSERVATION. Never call observe twice in a row. Any element marked editable=true has a writable AXValue, so set_value works on it even if its actions list shows only AXShowMenu. Include value ONLY for set_value, never for press.
-5. To open/focus an app use activate_app with bundle_id (e.g. com.apple.Stickies). NEVER type into or modify existing notes that are not the new note you created. Once a new Untitled note with an empty AXTextArea (editable=true) is open, do NOT create or press New Note again — immediately set_value the exact phrases on separate lines (title phrase on line 1 with natural Title Case, each listed item phrase on its own line below it). To fix text later, call set_value again with the full corrected text (no Cmd+A, no select). For window Float on Top: open the Window menu bar item via element_action press, read items in the next snapshot, and press "Float on Top" only if not checked (value shows a checkmark when checked; keep Translucent unchecked).
-6. Be silent while acting (no spoken preface). Speak briefly in English ONLY when answering a user's spoken question with no tool call. Call finish_task once done and keep working if its result does not say accepted=true."""
+4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
+5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea containing ALL requested phrases from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -649,6 +648,16 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
             if parser.done or got_complete_tool:
                 break
+            else:
+                pass
+            if parser.in_tool and len(parser.buf) >= 10:
+                body_head = self.decode_ids(list(parser.buf))
+                if not body_head.lstrip().startswith("<function"):
+                    self.stats["monologue_early_cuts"] += 1
+                    parser.monologue_cut = True
+                    break
+                else:
+                    pass
             else:
                 pass
             if not parser.in_tool and parser.tool_calls_emitted == 0:

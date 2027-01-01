@@ -765,6 +765,30 @@ def parse_tool_body_lenient(
     return [ToolParseResult(name=name, arguments=args)]
 
 
+PROMPT_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "observe": "Capture a fresh accessibility tree snapshot. Call with empty body.",
+    "element_action": "Act on element_id from latest snapshot (press, focus, or set_value with value).",
+    "scroll_element": "Scroll element_id container by native pages.",
+    "select_many": "Select a set of elements.",
+    "select_text_range": "Select a character range in a text element.",
+    "read_element_text": "Read text content of an element.",
+    "read_selection": "Read currently selected text.",
+    "drag_drop": "Drag from a source to a target.",
+    "click": "Left click at screen x,y coordinates.",
+    "double_click": "Double click at screen x,y coordinates.",
+    "right_click": "Right click at screen x,y coordinates.",
+    "move_pointer": "Move pointer to screen x,y.",
+    "drag": "Drag between screen positions.",
+    "scroll": "Scroll at screen position.",
+    "type_text": "Type text into the currently focused control.",
+    "press_key": 'Press key with optional modifiers array (such as ["cmd"]).',
+    "activate_app": "Activate an application by bundle_id.",
+    "open_file": "Open an existing file by absolute path.",
+    "say": "Send text to speech channel; prefer native speech for answers.",
+    "finish_task": "Declare task completion with empty body.",
+}
+
+
 def build_model_facing_tools(
     tools: Sequence[dict[str, object]],
     runtime_bound_param: str = "observation_id",
@@ -779,6 +803,18 @@ def build_model_facing_tools(
     for tool in norm:
         fn_raw = tool.get("function")
         fn = dict(fn_raw) if isinstance(fn_raw, dict) else {}
+        fn_name = str(fn.get("name") or "")
+        if fn_name in PROMPT_TOOL_DESCRIPTIONS:
+            fn["description"] = PROMPT_TOOL_DESCRIPTIONS[fn_name]
+        else:
+            raw_desc = str(fn.get("description") or "")
+            parts = [
+                s
+                for s in raw_desc.split(". ")
+                if "re-observe" not in s.lower()
+                and "writable attributes" not in s.lower()
+            ]
+            fn["description"] = (parts[0][:160] if parts else raw_desc[:120]) or "Tool."
         params_raw = fn.get("parameters")
         params = (
             dict(params_raw) if isinstance(params_raw, dict) else {"type": "object"}

@@ -774,3 +774,26 @@ def test_chronological_tool_pairs_and_observe_schema_pruning():
     assert "max_depth" not in mprops and "filters" not in mprops
     assert "expected_bundle_id" in mprops
     assert "max_depth" in obs_schema["properties"]
+
+
+def test_model_facing_descriptions_strip_reobserve_and_keep_input_untouched():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import build_model_facing_tools
+
+    orig = [
+        {
+            "type": "function",
+            "name": "element_action",
+            "description": "Use fresh observation_id. set_value require writable attributes. Re-observe after every attempt.",
+            "parameters": {
+                "type": "object",
+                "properties": {"observation_id": {"type": "string"}},
+                "required": ["observation_id"],
+            },
+        }
+    ]
+    out = build_model_facing_tools(orig)
+    desc = out[0]["function"]["description"]
+    assert "re-observe" not in desc.lower()
+    assert "writable attributes" not in desc.lower()
+    assert len(desc) < 120
+    assert "Re-observe after every attempt." in orig[0]["description"]
