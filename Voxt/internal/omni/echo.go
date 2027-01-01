@@ -184,13 +184,14 @@ const contextWords = 4
 
 // fromContext finds the sentences of text that stand word for word in the
 // context sent with the audio, where nothing else shows whether the user said
-// them. Sentences made only of dictionary terms are echoTail's.
-func fromContext(sentences []string, sent string, terms []string, cutOff bool) []bool {
+// them, from fewest words up. Sentences made only of dictionary terms are
+// echoTail's.
+func fromContext(sentences []string, sent string, terms []string, cutOff bool, fewest int) []bool {
 	all := " " + strings.Join(spokenWords(sent), " ")
 	found := make([]bool, len(sentences))
 	for i, s := range sentences {
 		words := spokenWords(s)
-		if len(words) < contextWords || !strings.Contains(all, " "+strings.Join(words, " ")) {
+		if len(words) < fewest || !strings.Contains(all, " "+strings.Join(words, " ")) {
 			continue
 		}
 		cut, _, _ := echoTail(s, terms, cutOff && i == len(sentences)-1)
@@ -205,7 +206,7 @@ func fromContext(sentences []string, sent string, terms []string, cutOff bool) [
 // account for: at most 8 % for noise and at least 29 % for a sentence read
 // aloud (#5645), and a word misheard without the context ("打开油箱" for
 // "打开邮箱") keeps the better text.
-func dropUnheard(sentences []string, suspected []bool, plain string) string {
+func dropUnheard(sentences []string, suspected []bool, plain string) []string {
 	heard := spokenWords(plain)
 	kept := slices.Clone(sentences)
 	for i, s := range sentences {
@@ -219,7 +220,7 @@ func dropUnheard(sentences []string, suspected []bool, plain string) string {
 			kept[i] = s
 		}
 	}
-	return strings.TrimSpace(strings.Join(kept, ""))
+	return kept
 }
 
 func letters(words []string) int { return utf8.RuneCountInString(strings.Join(words, "")) }
@@ -270,7 +271,7 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 		sentences = append(sentences, text[at:next])
 		at = next
 	}
-	suspected := fromContext(sentences, req.context, terms, cutOff)
+	suspected := fromContext(sentences, req.context, terms, cutOff, contextWords)
 	if !slices.Contains(suspected, true) {
 		return a.trimTerms(text, cutOff, terms, listen, silent), nil
 	}
@@ -278,12 +279,15 @@ func (a *ASR) trimEcho(ctx context.Context, l *lease, req finalRequest, text str
 	if ctx.Err() != nil {
 		return "", err
 	}
-	kept := dropUnheard(sentences, suspected, plain)
-	if kept == strings.TrimSpace(text) {
+	left := dropUnheard(sentences, suspected, plain)
+	if slices.Equal(left, sentences) {
 		return a.trimTerms(text, cutOff, terms, listen, silent), nil
 	}
 	a.rt.logf("info", "%s: dropped sentences the model echoed from its context", a.spec.ID)
-	if kept = a.trimTerms(kept, cutOff, terms, listen, silent); spokenTokens(kept) > 0 {
+	// The model echoed: the context's shorter sentences are no commands here.
+	left = dropUnheard(left, fromContext(left, req.context, terms, cutOff, 1), plain)
+	kept := a.trimTerms(strings.TrimSpace(strings.Join(left, "")), cutOff, terms, listen, silent)
+	if spokenTokens(kept) > 0 {
 		return kept, nil
 	}
 	if silent() {

@@ -33,6 +33,8 @@ func TestContextEcho(t *testing.T) {
 		{"after what was said", role, nil, "用 SGLang 部署。" + role, "用 S G 浪部署。", said, "用 SGLang 部署。", 2},
 		{"before what was said", role, nil, role + "用 SGLang 部署。", "用 S G 浪部署。", said, "用 SGLang 部署。", 2},
 		{"twice, said once", role, nil, role + role, "我是产品经理。", said, role, 2},
+		{"with a short sentence", "谢谢你。" + role, nil, "谢谢你。" + role, " ", said, "", 2},
+		{"with a short sentence that was said", "谢谢你。" + role, nil, "谢谢你。" + role, "谢谢你。", said, "谢谢你。", 2},
 		{"then a term", role, []string{"SGLive"}, role + "SGLive", " ", said, "", 2},
 		{"after a term", role, []string{"SGLive"}, "SGLive。" + role, " ", said, "", 2},
 		{"after a term that was said", role, []string{"SGLive"}, "SGLive。" + role, "SGLive。", said, "SGLive。", 2},
