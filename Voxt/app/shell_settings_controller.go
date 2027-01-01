@@ -24,10 +24,8 @@ type settingsState struct {
 	aboutState   // settings_about_controller.go
 	settingsForm // shell_settings.go: the controls that edit a setting
 
-	settingsRevision  uint64
-	scaleSave         chan struct{} // tail of the current queue
-	pendingScaleSaves int           // includes saves still publishing after a reset
-	generalCache      struct {
+	settingsRevision uint64
+	generalCache     struct {
 		key   generalSettingsCacheKey
 		state settingsGeneralViewState
 		valid bool
@@ -37,6 +35,9 @@ type settingsState struct {
 		state settingsDialogViewState
 		valid bool
 	}
+
+	scaleSave         chan struct{} // tail of the current queue
+	pendingScaleSaves int           // includes saves still publishing after a reset
 }
 
 // settingsDialogCacheKey is every input of the settings dialog's own
