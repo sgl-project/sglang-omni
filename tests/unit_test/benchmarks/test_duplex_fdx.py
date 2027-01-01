@@ -693,6 +693,16 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
             assert record["stop_s"] == pytest.approx(0.5)
         elif hold == 1:
             assert record["stop_s"] == pytest.approx(0.5)
+            assert record["exposed"]
+            diagnostic = cascade_diagnostic(
+                result | dict(id="a", set_id="s", version="interrupt", status="ok"),
+                dict(u2_speech=[0, 0.2]),
+                record["exposed"],
+            )
+            assert diagnostic["outcome"] == "recovered"
+            assert diagnostic["holds"][0]["duration_s"] == pytest.approx(1.0)
+            assert diagnostic["holds"][0]["recovery_latency_s"] == pytest.approx(0.0)
+            assert diagnostic["confirmed_latency_s"] is None
         else:
             assert record["stop_s"] is None
             assert len(record["stalls"]) == len(expected)
