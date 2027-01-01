@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive/sglivetest"
@@ -93,6 +94,15 @@ func TestSGLiveOpensWithTheSpareProcess(t *testing.T) {
 		t.Error("a process waits although SGLive is off")
 	}
 	b.updateSGLive(func(s *settings.SGLive) { s.On = true })
+	spare()
+	ready := b.local
+	b.local = local.NotInstalled{}
+	b.modelsChanged()
+	if b.bar.spare.run != nil {
+		t.Error("a process waits without a speech model")
+	}
+	b.local = ready
+	b.modelsChanged()
 	spare()
 	b.press()
 	b.phase(sgliveOpen)

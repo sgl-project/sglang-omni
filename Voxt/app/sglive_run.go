@@ -268,13 +268,15 @@ func (a *app) sgliveChanged() {
 	a.warmSGLive()
 }
 
-// speechMayBeReady takes back the word of a missing speech model once there is one.
+// speechMayBeReady takes back the word of a missing speech model once there is
+// one, and has a spare process only while there is one.
 func (a *app) speechMayBeReady() {
 	if b := &a.bar; b.needsSpeech && b.view.Phase == sgliveClosed {
 		if _, trouble := a.sgliveSetupNow(); trouble == nil || trouble.action != actionModels {
 			a.closeSGLive()
 		}
 	}
+	a.warmSGLive()
 }
 
 // sgliveStopped shows why the bar is not there; nil: the user closed it.
