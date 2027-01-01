@@ -460,6 +460,20 @@ def apply_history_sliding_window(
     else:
         pass
     cutoff_idx = asst_indices[-max_recent_turns]
+    tool_status: dict[str, str] = {}
+    for msg in messages[:cutoff_idx]:
+        if msg.get("role") == "tool" and msg.get("tool_call_id"):
+            cid = str(msg["tool_call_id"])
+            txt = str(msg.get("content") or "")
+            if '"ok": false' in txt or '"ok":false' in txt or '"isError": true' in txt:
+                tool_status[cid] = "err"
+            elif '"ok": true' in txt or '"ok":true' in txt or "# AX4 BEGIN" in txt:
+                tool_status[cid] = "ok"
+            else:
+                tool_status[cid] = "done"
+        else:
+            pass
+    dropped_summaries: list[str] = []
     kept: list[dict[str, object]] = []
     omitted_count = 0
     inserted_note = False
@@ -468,20 +482,45 @@ def apply_history_sliding_window(
         if i < cutoff_idx and role in ("assistant", "tool"):
             if role == "assistant":
                 omitted_count += 1
+                tcs = msg.get("tool_calls")
+                if isinstance(tcs, list):
+                    for tc in tcs:
+                        if isinstance(tc, Mapping):
+                            fn = tc.get("function")
+                            cid = str(tc.get("id") or "")
+                            if isinstance(fn, Mapping) and fn.get("name"):
+                                label = summarize_call_for_ledger(
+                                    str(fn["name"]),
+                                    str(fn.get("arguments") or "{}"),
+                                    {},
+                                )
+                                st_tag = tool_status.get(cid, "")
+                                dropped_summaries.append(
+                                    f"{label}={st_tag}" if st_tag else label
+                                )
+                            else:
+                                pass
+                        else:
+                            pass
+                else:
+                    pass
             else:
                 pass
             continue
         else:
             if not inserted_note and i >= cutoff_idx and omitted_count > 0:
-                kept.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            f"[Earlier {omitted_count} assistant/tool turns omitted to stay within "
-                            "fast context budget; rely on the latest # AX4 snapshot and recent turns.]"
-                        ),
-                    }
-                )
+                if dropped_summaries:
+                    tail_sum = "; ".join(dropped_summaries[-10:])
+                    note_text = (
+                        f"[Earlier {omitted_count} turns omitted: {tail_sum} — "
+                        "rely on latest # AX4 snapshot and recent turns.]"
+                    )
+                else:
+                    note_text = (
+                        f"[Earlier {omitted_count} assistant/tool turns omitted to stay within "
+                        "fast context budget; rely on the latest # AX4 snapshot and recent turns.]"
+                    )
+                kept.append({"role": "user", "content": note_text})
                 inserted_note = True
             else:
                 pass

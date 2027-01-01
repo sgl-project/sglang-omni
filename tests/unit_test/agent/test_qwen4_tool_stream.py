@@ -1447,3 +1447,42 @@ def test_ax4_budget_truncation_and_drag_click_repairs():
         "element_action", {"screen_id": "screen", "x": 450, "y": 230}
     )
     assert cn == "click" and ca == {"screen_id": "screen", "x": 450, "y": 230}
+
+
+def test_sliding_window_keeps_factual_summary_of_dropped_turns():
+    st = SessionState(session_id="s_drop", instructions="sys")
+    st.items.append(
+        ItemRecord(
+            item_id="u0", item_type=ItemKind.MESSAGE, role="user", text="Move files."
+        )
+    )
+    for i in range(6):
+        cid = f"d{i}"
+        st.items.append(
+            ItemRecord(
+                item_id=f"fc{i}",
+                item_type=ItemKind.FUNCTION_CALL,
+                call_id=cid,
+                tool_name="press_key" if i == 0 else "observe",
+                arguments_json=(
+                    '{"key":"n","modifiers":["cmd","shift"]}' if i == 0 else "{}"
+                ),
+            )
+        )
+        st.items.append(
+            ItemRecord(
+                item_id=f"fo{i}",
+                item_type=ItemKind.FUNCTION_CALL_OUTPUT,
+                call_id=cid,
+                text='{"ok": true}',
+            )
+        )
+    msgs = build_qwen4_messages(st, max_recent_turns=2)
+    notes = [
+        str(m.get("content"))
+        for m in msgs
+        if m.get("role") == "user"
+        and "Earlier 4 turns omitted:" in str(m.get("content"))
+    ]
+    assert len(notes) == 1
+    assert "press_key(n,['cmd', 'shift'])=ok" in notes[0]

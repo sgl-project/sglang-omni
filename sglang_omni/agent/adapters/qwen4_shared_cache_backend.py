@@ -57,7 +57,7 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 4096
-MAX_TAIL_TOKENS_BUDGET = 3900
+MAX_TAIL_TOKENS_BUDGET = 4050
 NARRATION_WITHOUT_TOOL_MARKERS: tuple[str, ...] = (
     "task complete",
     "task is complete",
@@ -650,7 +650,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 last_tail_len = len(tail_tokens)
                 if last_tail_len > MAX_TAIL_TOKENS_BUDGET:
                     gen_effort = "off" if finish_accepted else attempt_effort
-                    for fb_turns, fb_chars in ((4, 8000), (2, 5500), (1, 3500)):
+                    for fb_turns, fb_chars in (
+                        (8, 9000),
+                        (8, 6500),
+                        (6, 6500),
+                        (6, 5000),
+                        (4, 5000),
+                        (2, 3500),
+                    ):
                         tight_msgs = build_qwen4_messages(
                             snapshot,
                             self.extra_instructions,
@@ -704,6 +711,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     force_tool_open=attempt > 0 and not finish_accepted,
                     effort_override="off" if finish_accepted else None,
                     max_steps_override=80 if finish_accepted else None,
+                    temperature_override=0.3 if attempt > 0 else None,
                 )
                 total_steps += steps
                 last_invalid_count = len(parser.invalid_drafts)
@@ -1024,6 +1032,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         force_tool_open: bool = False,
         effort_override: str | None = None,
         max_steps_override: int | None = None,
+        temperature_override: float | None = None,
     ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
         parser_effort = (
             effort_override
@@ -1034,6 +1043,15 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             max_steps_override
             if max_steps_override is not None
             else self.max_new_tokens
+        )
+        step_sampling = (
+            SharedCacheSamplingParams(
+                temperature=temperature_override,
+                top_p=self.sampling_params.top_p,
+                top_k=self.sampling_params.top_k,
+            )
+            if temperature_override is not None
+            else self.sampling_params
         )
         parser = Qwen4StreamParser(
             self.control_ids,
@@ -1048,9 +1066,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             tok = int(
                 await self.llm.sample(
                     logits,
-                    temperature=self.sampling_params.temperature,
-                    top_p=self.sampling_params.top_p,
-                    top_k=self.sampling_params.top_k,
+                    temperature=step_sampling.temperature,
+                    top_p=step_sampling.top_p,
+                    top_k=step_sampling.top_k,
                 )
             )
         steps = 0
@@ -1168,7 +1186,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         self.llm.decode_step(
                             ctx,
                             input_id=tok,
-                            sampling_params=self.sampling_params,
+                            sampling_params=step_sampling,
                         )
                     ),
                     timeout=60.0,
