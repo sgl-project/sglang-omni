@@ -399,3 +399,17 @@ def test_lenient_tool_parser_handles_missing_newlines():
         "element_id": 7,
         "action": "press",
     }
+
+
+def test_empty_string_named_arg_unwrapped_when_tool_has_no_required():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import validate_parsed_tool_calls
+
+    schemas = {
+        "observe": {
+            "type": "object",
+            "properties": {"max_depth": {"type": "integer"}},
+            "additionalProperties": False,
+        }
+    }
+    valid, err = validate_parsed_tool_calls([("observe", {"observe": ""})], schemas)
+    assert err is None and valid == [("observe", "{}")]

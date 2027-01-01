@@ -174,6 +174,12 @@ def normalize_tool_arguments(
             unwrapped = {str(k): v for k, v in val_named.items()}
         elif isinstance(val_args, Mapping):
             unwrapped = {str(k): v for k, v in val_args.items()}
+        elif len(args) == 1 and tool_name in args and args[tool_name] in ("", None):
+            req = schema.get("required")
+            if not isinstance(req, list) or not req:
+                unwrapped = {}
+            else:
+                pass
         else:
             pass
         if unwrapped is not None:
