@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
 
@@ -38,7 +38,6 @@ from gateway.bar.state import (
     Phase,
     box_content,
     button_command,
-    shortened_request,
     wave_heights,
 )
 from PIL import Image, ImageDraw, ImageFont
@@ -270,18 +269,23 @@ def command_line_height(scale: float, fonts: BarFonts) -> int:
 def command_lines(
     view: BarView, scale: float, fonts: BarFonts, max_height: int | None = None
 ) -> list[str]:
-    """The newest lines of what the user is saying. The capsule on Windows does not scroll."""
-    if not view.preview:
+    """What the user is saying, and then the last request that SGLive took. It fills at most half of the height there is, and the capsule on Windows does not scroll."""
+    words = view.preview or view.request
+    if not words:
         return []
     else:
         width = (BUTTON_LEFT - 8 - STATUS_LEFT) * scale
-        lines = wrapped_lines(view.preview, fonts.body, width)
+        lines = wrapped_lines(words, fonts.body, width)
     if max_height is not None:
-        half = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
-        room = min(PREVIEW_LINES, half)
+        room = max(1, int(max_height / 2 / command_line_height(scale, fonts)))
     else:
-        room = PREVIEW_LINES
-    return lines[-room:]
+        room = len(lines)
+    if view.preview:
+        return lines[-min(PREVIEW_LINES, room) :]
+    elif len(lines) > room:
+        return [*lines[: room - 1], fit(lines[room - 1] + "…", fonts.body, width)]
+    else:
+        return lines
 
 
 def capsule_height(lines: list[str], scale: float, fonts: BarFonts) -> float:
@@ -315,15 +319,6 @@ def box_layout(
     max_height: int | None = None,
     box_size: tuple[float, float] = (WIDTH, BOX_HEIGHT),
 ) -> BoxLayout | None:
-    request_width = (box_size[0] - PADDING - CROSS_ROOM) * scale
-    view = replace(
-        view,
-        request=shortened_request(
-            view.request,
-            lambda text: len(wrapped_lines(text, fonts.body, request_width)),
-            view.chinese,
-        ),
-    )
     content = box_content(view)
     if content is None:
         return None

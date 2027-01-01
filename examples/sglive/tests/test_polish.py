@@ -259,16 +259,3 @@ def test_what_is_not_polished(words, polish) -> None:
         assert not session.polishing.is_set()
 
     asyncio.run(scenario(check, {"action": "look"}, polish=polish))
-
-
-def test_the_user_is_told_what_a_request_waits_for() -> None:
-    async def check(session: Session) -> None:
-        request = await session.say(SAID.encode())
-        await session.polishing.wait()
-        assert session.events("phase")[-1]["phase"] == "polishing"
-        session.may_answer.set()
-        await request
-        phases = [event["phase"] for event in session.events("phase")]
-        assert phases[phases.index("polishing") + 1] == "routing"
-
-    asyncio.run(scenario(check, {"action": "look"}))

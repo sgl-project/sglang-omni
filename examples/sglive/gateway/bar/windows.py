@@ -53,6 +53,7 @@ from gateway.bar.state import (
     beside_pointer,
     box_content,
     box_edges,
+    brief_at,
     button_command,
     clear_height,
     clear_of,
@@ -62,7 +63,6 @@ from gateway.bar.state import (
     is_inside,
     reply_view,
     start_reading,
-    without_closed,
 )
 from PIL import Image, ImageFont
 
@@ -337,8 +337,7 @@ class TextBox:
         self.room: tuple[float, float] = self.size
         self.layout: BoxLayout | None = None
         self.first_line = 0
-        self.shown_revision = 0
-        self.closed_revisions = -1, -1
+        self.shown_revision, self.closed_revision = 0, -1
         self.drag: BoxDrag | None = None
         # Note (Jiaxin Deng): a reader keeps the text they were at while a resize changes its lines.
         self.kept_character: int | None = None
@@ -347,14 +346,16 @@ class TextBox:
         """The view as the box shows it. A new reply starts at its first line, and new lines are followed only from the end."""
         layout = self.layout
         was_at_end = layout is None or self.first_line >= layout.last_first_line
-        view = without_closed(view, self.closed_revisions)
-        revision = view.assistant_revision + view.words_revision
+        if view.assistant_revision == self.closed_revision and view.question_id is None:
+            view = replace(view, rows=(), assistant_text="", notice="")
+        else:
+            pass
         self.layout = layout = box_layout(
             view, self.scale, self.fonts, None, self.shown_size()
         )
         if layout is None:
             self.first_line = 0
-        elif revision != self.shown_revision:
+        elif view.assistant_revision != self.shown_revision:
             self.first_line = layout.reply_line
             self.kept_character = None
         elif self.drag is not None and self.kept_character is not None:
@@ -363,7 +364,7 @@ class TextBox:
             self.first_line = layout.last_first_line
         else:
             pass
-        self.shown_revision = revision
+        self.shown_revision = view.assistant_revision
         if layout is not None:
             self.first_line = min(self.first_line, layout.last_first_line)
         else:
@@ -811,7 +812,7 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            replace(reply_view(current), command=""),
+            replace(reply_view(current), request="", preview=""),
             scale,
             fonts,
             controls=True,
@@ -1114,17 +1115,14 @@ def main() -> None:
 
     def close_caption() -> None:
         """Closes what the user should read, wherever it is now, until there is something new."""
-        box.closed_revisions = reply.closed_revisions = (
-            current.assistant_revision,
-            current.words_revision,
-        )
+        box.closed_revision = reply.closed_revision = current.assistant_revision
         reply_panel.set_visible(False)
         redraw()
 
     def show_beside_pointer(is_new: bool) -> None:
         view = reply_view(current)
         is_closed = (
-            current.assistant_revision == reply.closed_revisions[0]
+            current.assistant_revision == reply.closed_revision
             and current.question_id is None
         )
         if view is None or box_content(view) is None or is_closed:
@@ -1157,9 +1155,7 @@ def main() -> None:
         )
 
     def close_old_reply() -> None:
-        if box.closed_revisions[
-            0
-        ] != current.assistant_revision and reply_timer.is_over(
+        if box.closed_revision != current.assistant_revision and reply_timer.is_over(
             current, time.monotonic(), is_reading
         ):
             close_caption()
@@ -1249,12 +1245,17 @@ def main() -> None:
             pass
         is_new = latest is not None
         if received is not None:
+            brief = brief_at(received, time.monotonic())
             view = held_view(
-                received,
+                replace(received, brief=brief),
                 pressed_at is not None and box.layout is not None,
                 caption_point if reply.drag is not None else None,
             )
-            is_new = is_new or view.reply_point != current.reply_point
+            is_new = (
+                is_new
+                or view.reply_point != current.reply_point
+                or view.brief != current.brief
+            )
             current = view if is_new else current
         else:
             pass

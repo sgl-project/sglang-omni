@@ -32,7 +32,6 @@ from gateway.executor.options import VIEWPORT
 from gateway.executor.tabs import Tabs
 from patching import patch_all
 from PIL import Image, ImageFont
-from test_bar_box import results
 from test_windows_bar import FakeWindows
 
 FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(13.5))
@@ -128,13 +127,13 @@ def test_all_that_the_user_should_read_is_in_one_caption_beside_the_pointer(
 ) -> None:
     session = Session()
     view = session.follow(TASK, PROGRESS)
-    assert reply_view(view) is None and results(view).text == "甲：好了"
+    assert reply_view(view) is None and box_content(view).text == "甲：好了"
     view = session.follow(click(500, 300))
-    assert view.reply_point == (500, 300) and results(view) is None
+    assert view.reply_point == (500, 300) and box_content(view) is None
     assert session.follow(click(200, 100)).reply_point == (200, 100)
     view = session.follow(event)
-    assert view.reply_point == (200, 100) and results(view) is None
-    caption = results(reply_view(view))
+    assert view.reply_point == (200, 100) and box_content(view) is None
+    caption = box_content(reply_view(view))
     assert (caption.title, caption.text) == ("", text)
     assert bool(caption.needs) is (event is QUESTION)
 
@@ -160,13 +159,13 @@ def test_a_reply_without_an_action_opens_over_the_capsule(
     """macOS puts the pointer somewhere at the start, but nothing was done there."""
     session = Session(**connection)
     view = session.follow(TASK, done("今天晴。"))
-    assert reply_view(view) is None and results(view).text == "今天晴。"
+    assert reply_view(view) is None and box_content(view).text == "今天晴。"
     # It does not jump to the pointer of the next task.
     view = session.follow(TASK, click(500, 300))
-    assert reply_view(view) is None and view.is_box_old
+    assert reply_view(view) is None and box_content(view).text == "今天晴。"
     # An action of an earlier task is no place for this one.
     view = session.follow(done("好了。"), TASK, done("五点。"))
-    assert reply_view(view) is None and results(view).text == "五点。"
+    assert reply_view(view) is None and box_content(view).text == "五点。"
 
 
 @pytest.mark.parametrize("is_y_down", [True, False])
@@ -773,13 +772,13 @@ def test_the_windows_box_leaves_the_reply_to_the_window_beside_the_pointer(
 
     def script() -> None:
         windows.show(session.follow(TASK, PROGRESS, click(300, 200)))
-        assert texts[0] == "整理报告" and set(texts[1:]) == {"甲：好了"}
+        assert texts[0] == "" and set(texts[1:]) == {"甲：好了"}
         texts.clear()
         windows.show(session.follow(done("报告好了。")))
         assert texts[0] == "" and set(texts[1:]) == {"甲：好了\n\n报告好了。"}
         # Before the first action a question is over the capsule only.
         windows.show(session.follow(TASK, QUESTION))
-        assert not windows.reply.is_shown and texts[-1] == "整理报告\n\n哪份？"
+        assert not windows.reply.is_shown and texts[-1] == "哪份？"
         windows.show(replace(session.view, connected=False))
         assert not windows.reply.is_shown
 
