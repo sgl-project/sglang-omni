@@ -1323,7 +1323,12 @@ class Bar:
         elif self.is_dictating:
             return "说“结束听写”退出" if chinese else 'Say "stop dictation" to leave'
         elif self.is_paused and self.is_running():
-            return "已暂停，说“继续”接着做" if chinese else 'Paused. Say "continue"'
+            return (
+                # Note (Jiaxin Deng): Chenyang chose these words.
+                "任务已暂停，等待恢复"
+                if chinese
+                else "Task paused, waiting to resume"
+            )
         elif self.phase is Phase.WORKING and self.is_acting:
             # Note (Jiaxin Deng): it does not go back to thinking between two actions, which changed it every second.
             return "正在执行" if chinese else "Working"

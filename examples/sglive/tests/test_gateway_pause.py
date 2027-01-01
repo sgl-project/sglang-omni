@@ -87,6 +87,26 @@ def test_the_button_without_a_task_still_stops(monkeypatch: pytest.MonkeyPatch) 
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_the_cross_ends_sglive_also_during_a_pause(
+    monkeypatch: pytest.MonkeyPatch, paused: bool
+) -> None:
+    """Chenyang decided it: the cross quits, the pause button pauses."""
+
+    async def run() -> None:
+        async with working_gateway(monkeypatch) as gateway:
+            client = Mock(close=AsyncMock())
+            gateway.clients = {client}
+            if paused:
+                await gateway.handle_bar_command("pause")
+            await gateway.handle_bar_command("end")
+            gateway.stop.assert_awaited_once_with("bar")
+            client.close.assert_awaited_once_with(code=1000)
+            assert gateway.closed_by_user
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("from_text", [False, True])
 @pytest.mark.parametrize("text", ["继续", "好，继续吧。", "接着做", "Continue."])
 def test_continue_goes_on(
@@ -244,7 +264,7 @@ def shown(*events: dict) -> Bar:
 def test_the_bar_says_how_to_go_on() -> None:
     assert button_command(shown().view()) == "pause"
     view = shown({"type": "paused", "text": ""}).view()
-    assert view.brief == "已暂停，说“继续”接着做"
+    assert view.brief == "任务已暂停，等待恢复"
     assert button_command(view) == "resume"
     assert (
         button_command(shown({"type": "paused"}, {"type": "resumed"}).view()) == "pause"
