@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import os
@@ -238,11 +239,14 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
                 vae_path,
                 "--yue2_acoustic.factory.vae_halo_frames",
                 "64",
+                "--host",
+                "127.0.0.1",
                 "--port",
                 str(port),
             ],
             stdout=log,
             stderr=subprocess.STDOUT,
+            env={**os.environ, "SGLANG_OMNI_STRICT_PORT": "1"},
             start_new_session=True,
         )
     try:
@@ -276,8 +280,13 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
                 },
             )
     finally:
-        os.killpg(server.pid, signal.SIGTERM)
-        server.wait(timeout=60)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(server.pid, signal.SIGTERM)
+        try:
+            server.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(server.pid, signal.SIGKILL)
+            server.wait()
 
     assert response.status_code == 200, log_path.read_text()
     audio, sample_rate = sf.read(io.BytesIO(response.content), always_2d=True)
