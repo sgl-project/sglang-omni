@@ -15,13 +15,7 @@ from typing import Protocol
 import AppKit
 import objc
 import Quartz
-from gateway.bar.box import (
-    APPEARANCE,
-    BarGrip,
-    RequestBox,
-    TaskBox,
-    is_draggable,
-)
+from gateway.bar.box import APPEARANCE, BarGrip, RequestBox, TaskBox, is_draggable
 from gateway.bar.colors import COLORS, components
 from gateway.bar.confirmation import CAPTION_LINE_HEIGHT, ConfirmationContent
 from gateway.bar.fonts import BAR_SCALE, bar_font, bar_points
