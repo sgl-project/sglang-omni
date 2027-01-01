@@ -98,6 +98,108 @@ def unwrap_tool_output_text(raw: str) -> str:
 
 
 OBS_ID_VALUE_RE = re.compile(r'("observation_id"\s*:\s*")[^"]*(")')
+NULL_ATTR_RE = re.compile(r"\b(?:enabled|selected|editable)=null\s*")
+FLOAT_BOX_RE = re.compile(r"box=([\d.,-]+)")
+FLOAT_NUM_RE = re.compile(r"\d+\.\d+")
+BRACKET_SPACE_RE = re.compile(r"\[([^\]]*?)\s+\]")
+NON_VALUE_ELEMENT_ACTIONS = frozenset(
+    {"press", "focus", "select", "expand", "show_menu", "scroll_to"}
+)
+
+
+def round_box_coords(match: re.Match[str]) -> str:
+    parts = [p for p in match.group(1).split(",") if p]
+    return "box=" + ",".join(str(round(float(p))) for p in parts)
+
+
+def compact_ax4_for_prompt(text: str) -> str:
+    """Compact verbose AX4 snapshots for the LLM prompt without losing visible nodes.
+
+    Rounds high-precision box coordinates, drops null boolean flags and verbose
+    header metadata, and collapses hidden closed menu items (display="empty")
+    into a count line while keeping all visible controls, menu bar items, and
+    open menus intact.
+    """
+    if "# AX4 BEGIN" not in text:
+        return text
+    else:
+        pass
+    out: list[str] = []
+    hidden_count = 0
+    for ln in text.splitlines():
+        if ln.startswith("# AX4 BEGIN "):
+            if hidden_count:
+                out.append(f"  ... ({hidden_count} hidden menu items omitted)")
+                hidden_count = 0
+            else:
+                pass
+            raw_json = ln[len("# AX4 BEGIN ") :]
+            try:
+                parsed = json.loads(raw_json)
+            except (json.JSONDecodeError, ValueError):
+                out.append(mask_observation_ids_for_prompt(ln))
+                continue
+            if isinstance(parsed, Mapping):
+                meta_raw = parsed.get("meta")
+                meta = meta_raw if isinstance(meta_raw, Mapping) else {}
+                compact_meta: dict[str, object] = {}
+                for mk in (
+                    "app",
+                    "ok",
+                    "truncated",
+                    "next_cursor",
+                    "pending_count",
+                    "window_root_id",
+                    "expected_bundle_id",
+                ):
+                    if mk in meta:
+                        compact_meta[mk] = meta[mk]
+                    else:
+                        pass
+                compact_meta["observation_id"] = "auto"
+                compact_hdr: dict[str, object] = {
+                    "ax4": parsed.get("ax4"),
+                    "meta": compact_meta,
+                }
+                focus_raw = parsed.get("focus")
+                if isinstance(focus_raw, str) and focus_raw:
+                    clean_focus = NULL_ATTR_RE.sub("", focus_raw)
+                    clean_focus = FLOAT_NUM_RE.sub(
+                        lambda m: str(round(float(m.group(0)))), clean_focus
+                    )
+                    compact_hdr["focus"] = BRACKET_SPACE_RE.sub(r"[\1]", clean_focus)
+                else:
+                    pass
+                out.append(
+                    "# AX4 BEGIN "
+                    + json.dumps(compact_hdr, ensure_ascii=False, separators=(",", ":"))
+                )
+            else:
+                out.append(mask_observation_ids_for_prompt(ln))
+        elif 'display="empty"' in ln:
+            hidden_count += 1
+        elif ln.startswith("# AX4 END"):
+            if hidden_count:
+                out.append(f"  ... ({hidden_count} hidden menu items omitted)")
+                hidden_count = 0
+            else:
+                pass
+            out.append(ln)
+        else:
+            if hidden_count:
+                out.append(f"  ... ({hidden_count} hidden menu items omitted)")
+                hidden_count = 0
+            else:
+                pass
+            cleaned = NULL_ATTR_RE.sub("", ln)
+            cleaned = FLOAT_BOX_RE.sub(round_box_coords, cleaned)
+            cleaned = BRACKET_SPACE_RE.sub(r"[\1]", cleaned)
+            out.append(cleaned)
+    if hidden_count:
+        out.append(f"  ... ({hidden_count} hidden menu items omitted)")
+    else:
+        pass
+    return "\n".join(out)
 
 
 def mask_observation_ids_for_prompt(text: str) -> str:
@@ -177,7 +279,7 @@ def build_qwen4_messages(
         if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
             unwrapped_text = unwrap_tool_output_text(rec.text) if rec.text else ""
             model_text = (
-                mask_observation_ids_for_prompt(unwrapped_text)
+                compact_ax4_for_prompt(mask_observation_ids_for_prompt(unwrapped_text))
                 if unwrapped_text
                 else "(empty tool output)"
             )
@@ -253,7 +355,11 @@ def build_qwen4_messages(
             else:
                 flush_assistant_turn()
                 user_text = (
-                    mask_observation_ids_for_prompt(unwrap_tool_output_text(item.text))
+                    compact_ax4_for_prompt(
+                        mask_observation_ids_for_prompt(
+                            unwrap_tool_output_text(item.text)
+                        )
+                    )
                     if item.text
                     else ""
                 )
@@ -421,6 +527,14 @@ def normalize_tool_arguments(
             args[text_key] = val
         else:
             pass
+    if (
+        tool_name == "element_action"
+        and isinstance(args.get("action"), str)
+        and args["action"] in NON_VALUE_ELEMENT_ACTIONS
+    ):
+        args.pop("value", None)
+    else:
+        pass
     if schema.get("additionalProperties") is False and props:
         for k in list(args.keys()):
             if k not in props:
@@ -468,10 +582,12 @@ def validate_parsed_tool_calls(
         else:
             pass
         req_raw = schema.get("required")
-        if (
-            default_observation_id
-            and isinstance(req_raw, list)
-            and "observation_id" in req_raw
+        needs_obs_for_paged_observe = name == "observe" and (
+            "cursor" in norm_args or "root_id" in norm_args
+        )
+        if default_observation_id and (
+            (isinstance(req_raw, list) and "observation_id" in req_raw)
+            or needs_obs_for_paged_observe
         ):
             norm_args["observation_id"] = default_observation_id
         else:

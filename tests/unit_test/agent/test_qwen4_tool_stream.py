@@ -989,3 +989,72 @@ def test_unique_focused_editable_element_id_and_focus_with_value_repair():
         default_focused_element_id=None,
     )
     assert err_none is not None and "element_id" in err_none
+
+
+def test_compact_ax4_strips_hidden_menus_and_press_drops_value():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        compact_ax4_for_prompt,
+        normalize_tool_arguments,
+        validate_parsed_tool_calls,
+    )
+
+    raw_ax = (
+        '# AX4 BEGIN {"ax4":2,"focus":"- [6] AXTextArea [box=9.6123,377.499,360.4,225.9 enabled=null focused=true editable=true]",'
+        '"meta":{"app":{"bundle_id":"com.apple.Stickies"},"observation_id":"deadbeef","truncated":true,"next_cursor":"cur1","native_read_errors":{"x":1}}}\n'
+        '- [1] AXWindow "Untitled" [box=9.6123,362.98,360.4,240.3 enabled=null selected=null editable=null actions=["AXRaise"]]\n'
+        '  - [6] AXTextArea = "Hi" [box=9.6,377.4,360.4,225.9 focused=true editable=true]\n'
+        '  - [8] AXMenuBarItem "Apple" [box=12.01,0.0,40.84,28.84 editable=null actions=["AXPress"]]\n'
+        '    - [9] AXMenu [box=0.0,1000.0,0.0,0.0 editable=null actions=["AXCancel"] display="empty"]\n'
+        '      - [10] AXMenuItem "About" [box=0.0,1000.0,0.0,0.0 editable=null actions=["AXPress"] display="empty"]\n'
+        '  - [90] AXMenuItem "Float on Top" [box=139.0,36.0,240.0,26.0 actions=["AXPress"]]\n'
+        "# AX4 END"
+    )
+    comp = compact_ax4_for_prompt(raw_ax)
+    assert '"observation_id":"auto"' in comp
+    assert "deadbeef" not in comp
+    assert "native_read_errors" not in comp
+    assert "enabled=null" not in comp
+    assert "box=10,363,360,240" in comp
+    assert "2 hidden menu items omitted" in comp
+    assert '"Float on Top"' in comp
+    assert len(comp) < len(raw_ax)
+
+    # press must drop stray value to avoid Bench parse_error
+    el_schema = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "integer"},
+            "action": {"type": "string"},
+            "value": {"type": "string"},
+        },
+        "required": ["observation_id", "element_id", "action"],
+        "additionalProperties": False,
+    }
+    norm = normalize_tool_arguments(
+        "element_action",
+        {"element_id": 8, "action": "press", "value": "stray"},
+        el_schema,
+    )
+    assert "value" not in norm and norm["action"] == "press"
+
+    # paged observe with cursor must attach observation_id
+    obs_schema = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "cursor": {"type": "string"},
+        },
+        "required": [],
+        "additionalProperties": False,
+    }
+    v_obs, err_obs = validate_parsed_tool_calls(
+        [("observe", {"cursor": "cur1"})],
+        {"observe": obs_schema},
+        default_observation_id="real_obs_9",
+    )
+    assert err_obs is None
+    assert json.loads(v_obs[0][1]) == {
+        "cursor": "cur1",
+        "observation_id": "real_obs_9",
+    }

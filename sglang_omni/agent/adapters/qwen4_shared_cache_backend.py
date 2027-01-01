@@ -72,12 +72,12 @@ CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
 0. NEVER write analysis, plans, or narration as plain text. Copy content ONLY from the ORIGINAL user request message (never copy value strings from earlier tool calls in history, which may be wrong).
 1. Output ONE <tool_call> per turn, starting with <tool_call> as your FIRST token. Be silent while acting (no spoken preface). Speak briefly in English ONLY to answer a user question with no tool. Finish with empty body only when done (keep working unless its result says accepted=true).
 2. Runtime binds freshest observation_id automatically (shown as "auto"); NEVER write observation_id.
-3. Exact XML templates (follow tags and newlines literally):
-Press (only element_id and action):
+3. Exact XML templates (replace placeholder IDs 99/88 with real element_ids from the LATEST # AX4 snapshot):
+Press (only element_id and action; NEVER include value):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
-64
+99
 </parameter>
 <parameter=action>
 press
@@ -88,7 +88,7 @@ Set text (element_id ALWAYS required first; value uses real newlines, one phrase
 <tool_call>
 <function=element_action>
 <parameter=element_id>
-6
+88
 </parameter>
 <parameter=action>
 set_value
@@ -122,7 +122,7 @@ Finish (empty body):
 <function=finish_task>
 </function>
 </tool_call>
-4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
+4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Hidden closed menu items are summarized to save space; open a menu bar item to see its items. If truncated=true and the control you need is missing, call observe with cursor=next_cursor. Otherwise only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
 5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
 
 
@@ -555,7 +555,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         )
                         await sink.emit_action(
                             "observe",
-                            "{}",
+                            '{"max_nodes": 400}',
                             f"act_{uuid4().hex}",
                             f"call_{uuid4().hex}",
                             epoch,
@@ -568,9 +568,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         self.lease_refresh_pending.discard(session_id)
                         self.stats["actions_emitted"] += 1
                         emitted_actions_this_turn += 1
+                        out_args_json = v_args_json
+                        if v_name == "observe" and v_args_json == "{}":
+                            out_args_json = '{"max_nodes": 400}'
+                        else:
+                            pass
                         await sink.emit_action(
                             v_name,
-                            v_args_json,
+                            out_args_json,
                             f"act_{uuid4().hex}",
                             f"call_{uuid4().hex}",
                             epoch,
@@ -634,7 +639,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     )
                     await sink.emit_action(
                         "observe",
-                        "{}",
+                        '{"max_nodes": 400}',
                         f"act_{uuid4().hex}",
                         f"call_{uuid4().hex}",
                         epoch,
