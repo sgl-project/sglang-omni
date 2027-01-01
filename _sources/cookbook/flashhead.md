@@ -67,6 +67,27 @@ curl -fS http://127.0.0.1:8765/v1/realtime/capabilities
 
 The server is ready when the response contains `"interaction":"turn_based"` and lists the `jpeg_frame` port under `plugin_output_ports`.
 
+### Choose a portrait for one Session
+
+Keep the launch portrait as the default. To animate a different person on the same server, include this fragment in the first `session.update` on `/v1/realtime`:
+
+```json
+{
+  "session": {
+    "sglang": {
+      "avatar": {
+        "image": {"media_type": "image/png", "data": "<base64>"},
+        "seed": 0
+      }
+    }
+  }
+}
+```
+
+On `/v1/session`, put the same `avatar` in the open frame's `params`. The image can be a PNG or JPEG up to 8 MiB and 50 megapixels, with an aspect ratio between 1:4 and 4:1. The Session shows the center crop before the first reply. Encoding a custom portrait can delay the first chunk.
+
+Both fields are optional and fixed for the Session. Setting only `seed` changes the diffusion noise and reuses the launch portrait's encoding. The default seed is 42. FlashHead accepts no `prompt`.
+
 ## Talk to the avatar
 
 Start the cascade playground against the server:
