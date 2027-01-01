@@ -49,6 +49,7 @@ python bench/common_tasks/report.py bench/common_tasks/results/before.jsonl benc
 * To compare two versions of the gateway, check the other one out in a worktree of its own and set `SGLIVE_GATEWAY_ROOT=<worktree>/examples/sglive`. It must be recent enough to have `gateway/session/gateway.py`. Tasks and pages always come from this folder.
 * Model servers drift, so alternate the variants (`--runs 1` of each, several times, into the same files) instead of measuring one after the other. Keep `--parallel` equal: the runs share the servers.
 * `--env DUMP_DIR=<folder>` makes the gateway write every screenshot a model saw. With `--parallel` above 1 the workers overwrite each other's, so use it for one task at a time.
+* `--record-trajectories <folder>` writes one self-contained JSON trajectory per run under `<folder>/episodes/` alongside content-addressed deduplicated screenshots under `<folder>/images/`, and adds the relative `trajectory` path to each JSONL row. It is safe with `--parallel` above 1 and leaves runs without the flag unchanged.
 
 ### Many tasks in one session, and earlier requests
 
