@@ -16,7 +16,7 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. For a manual install, follow the guide's [tcmalloc and Intel OpenMP preload instructions](../other_platforms/installation_cpu.md#preload). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
+For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. For a manual install, follow the guide's [tcmalloc and Intel OpenMP preload instructions](../other_platforms/installation_cpu.md#preload). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. Keep the default BF16 AR backbone: startup on AMX CPUs rejects `float32`. Full-song validation used BF16 on an AMX-capable Xeon with 64 cores per stage; the default NUMA placement was not covered, and CPUs without AMX have not been tested.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
@@ -120,9 +120,10 @@ Run the real-checkpoint smoke tests on one CUDA GPU with:
 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
-On an Intel Xeon CPU, run the CPU unit tests and the real-checkpoint serving tests with:
+On an Intel Xeon CPU, install pytest, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:
 
 ```bash
+uv pip install "pytest>=7.0.0" "pytest-asyncio>=0.21.0"
 SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu/test_yue2.py -q
 SGLANG_USE_CPU_ENGINE=1 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
