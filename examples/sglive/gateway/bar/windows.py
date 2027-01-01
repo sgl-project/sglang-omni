@@ -29,8 +29,10 @@ from gateway.bar.image import (
     command_lines,
     control_at,
     draw_base,
+    draw_request,
     draw_step,
     draw_wave,
+    request_layout,
 )
 from gateway.bar.state import (
     BAR_HEIGHT,
@@ -323,6 +325,81 @@ class PictureWindow:
         gdi32.DeleteDC(self.memory)
 
 
+def scrolled_line(first_line: int, delta: int, layout: BoxLayout) -> int:
+    """The first line to show after a turn of the wheel."""
+    lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
+    visible = layout.visible_lines
+    wanted = first_line - max(-visible, min(lines, visible))
+    return max(0, min(wanted, layout.last_first_line))
+
+
+class RequestBox:
+    """The last request that SGLive took, under the capsule and as wide. A long one shows its end, and the user scrolls to the rest."""
+
+    def __init__(self, panel: PictureWindow, scale: float, fonts: BarFonts) -> None:
+        self.panel = panel
+        self.scale = scale
+        self.fonts = fonts
+        self.request = ""
+        self.first_line = 0
+        self.layout: BoxLayout | None = None
+        self.picture: Image.Image | None = None
+        self.placed: tuple[Image.Image, int, int] | None = None
+
+    @property
+    def room(self) -> int:
+        """The height in pixels that it takes under the capsule, with the gap."""
+        if self.layout is None:
+            return 0
+        else:
+            return round(GAP * self.scale) + int(self.layout.height)
+
+    def lay_out(self, request: str, width: int, max_height: float) -> None:
+        if not request:
+            self.request, self.layout, self.picture = "", None, None
+            return
+        else:
+            layout = request_layout(request, width, self.scale, self.fonts, max_height)
+        if request != self.request:
+            self.request, self.first_line = request, layout.last_first_line
+        elif layout == self.layout:
+            return
+        else:
+            self.first_line = min(self.first_line, layout.last_first_line)
+        self.layout = layout
+        self.draw()
+
+    def draw(self) -> None:
+        self.picture = draw_request(
+            self.layout, self.first_line, self.scale, self.fonts
+        )
+
+    def scroll(self, delta: int) -> bool:
+        if self.layout is None:
+            return False
+        else:
+            previous = self.first_line
+        self.first_line = scrolled_line(previous, delta, self.layout)
+        if self.first_line != previous:
+            self.draw()
+            return True
+        else:
+            return False
+
+    def show(self, left: int, capsule_bottom: int) -> None:
+        if self.picture is None:
+            self.panel.set_visible(False)
+            return
+        else:
+            wanted = self.picture, left, capsule_bottom + round(GAP * self.scale)
+        if wanted != self.placed:
+            self.placed = wanted
+            self.panel.show(*wanted)
+        else:
+            pass
+        self.panel.set_visible(True)
+
+
 class TextBox:
     """A text that the user scrolls, resizes and closes: over the capsule, or free beside the pointer."""
 
@@ -377,10 +454,7 @@ class TextBox:
 
     def scroll(self, delta: int) -> bool:
         previous = self.first_line
-        lines = round(delta / WHEEL_DELTA * WHEEL_LINES)
-        visible = self.layout.visible_lines
-        wanted = previous - max(-visible, min(lines, visible))
-        self.first_line = max(0, min(wanted, self.layout.last_first_line))
+        self.first_line = scrolled_line(previous, delta, self.layout)
         return self.first_line != previous
 
     def edges_at(self, event: tkinter.Event) -> tuple[int, int] | None:
@@ -655,13 +729,15 @@ def main() -> None:
     # How far the user has dragged the bar from its place.
     moved_x = moved_y = 0
     if has_controls:
-        reply_panel, step_panel = (
+        reply_panel, step_panel, request_panel = (
             PictureWindow(tkinter.Toplevel(root), f"1x1+{left}+{top}", is_shown=False)
-            for _ in range(2)
+            for _ in range(3)
         )
-        panels = panel, reply_panel, step_panel
+        panels = panel, reply_panel, step_panel, request_panel
+        request_box = RequestBox(request_panel, scale, fonts)
     else:
         panels = (panel,)
+        request_box = None
     # Kept separate from interactive panels so clicks always pass through the full-screen overlay.
     annotate_panel: PictureWindow | None = None
     annotate_revision = 0
@@ -678,8 +754,11 @@ def main() -> None:
         else (work_area.bottom - work_area.top)
     )
 
+    def request_room() -> int:
+        return request_box.room if request_box is not None else 0
+
     def place() -> None:
-        """Puts the bar where the user left it, inside the work area. A wider box has its middle over the capsule as far as it fits."""
+        """Puts the bar where the user left it, inside the work area and with room for the request under it. A wider box has its middle over the capsule as far as it fits."""
         nonlocal left, top, capsule_left
         lowest = work_area.bottom - height - round(MARGIN * scale)
         # The capsule grows to both sides.
@@ -689,7 +768,10 @@ def main() -> None:
         )
         over_capsule = capsule_left - (width - capsule_width) // 2
         left = max(work_area.left, min(over_capsule, work_area.right - width))
-        top = max(work_area.top, min(lowest + moved_y, work_area.bottom - height))
+        top = max(
+            work_area.top,
+            min(lowest + moved_y, work_area.bottom - height - request_room()),
+        )
 
     def show(picture: Image.Image) -> None:
         nonlocal width, height
@@ -699,6 +781,10 @@ def main() -> None:
         else:
             pass
         panel.show(picture, left, top)
+        if request_box is not None:
+            request_box.show(capsule_left, top + height)
+        else:
+            pass
 
     def points(*pixels: float) -> tuple[float, ...]:
         return tuple(value / scale for value in pixels)
@@ -725,7 +811,7 @@ def main() -> None:
     caption_id = -1
     caption_point: tuple[float, float] | None = None
     is_caption_held = False
-    # The height of the capsule in points, which a long request adds to.
+    # The height of the capsule in points, which long words add to.
     capsule_points: float = BAR_HEIGHT
     step_text = ""
     step_picture: Image.Image | None = None
@@ -736,10 +822,10 @@ def main() -> None:
     reply_timer = ReplyTimer(sys.argv)
 
     def fit_capsule() -> None:
-        """Gives the capsule the room of the request, or of what the user types."""
+        """Gives the capsule the room of what the user says, or of what the user types."""
         nonlocal capsule_width, capsule_points
-        request = command_lines(current, scale, fonts, max_height)
-        capsule_points = capsule_height(request, scale, fonts)
+        words = command_lines(current, scale, fonts, max_height)
+        capsule_points = capsule_height(words, scale, fonts)
         capsule_width = usual_width
         if field.is_open:
             line_height = field.font.metrics("linespace")
@@ -771,7 +857,12 @@ def main() -> None:
         nonlocal base, width, drawn_capsule
         if has_controls:
             fit_capsule()
-            box.room = screen[2], max_height / scale - GAP - capsule_points
+            request_box.lay_out(current.request, capsule_width, max_height / 2)
+            request_points = request_box.room / scale
+            box.room = (
+                screen[2],
+                max_height / scale - GAP - capsule_points - request_points,
+            )
             view = box.lay_out(current)
         else:
             view = current
@@ -799,11 +890,18 @@ def main() -> None:
         show(draw_wave(base, phase, time.monotonic(), scale, drawn_capsule))
 
     def capsule_frame() -> Rectangle:
+        """With the request under it."""
         pixels = round(capsule_points * scale)
-        return points(capsule_left, top + height - pixels, capsule_width, pixels)
+        return points(
+            capsule_left,
+            top + height - pixels,
+            capsule_width,
+            pixels + request_room(),
+        )
 
     def bar_frame() -> Rectangle:
-        return points(left, top, width, height)
+        """With the box over the capsule and the request under it."""
+        return points(left, top, width, height + request_room())
 
     def reply_frame() -> Rectangle:
         return points(reply_left, reply_top, *reply_panel.size)
@@ -812,7 +910,7 @@ def main() -> None:
         nonlocal reply_picture
         # Note (Jiaxin Deng): the capsule is drawn too and cut off, so that both boxes have one drawing.
         reply_picture = draw_base(
-            replace(reply_view(current), request="", preview=""),
+            replace(reply_view(current), preview=""),
             scale,
             fonts,
             controls=True,
@@ -915,6 +1013,12 @@ def main() -> None:
         else:
             pass
 
+    def scroll_request(event: tkinter.Event) -> None:
+        if request_box.scroll(event.delta):
+            request_box.show(capsule_left, top + height)
+        else:
+            pass
+
     def edges_at(target: TextBox, event: tkinter.Event) -> tuple[int, int] | None:
         return target.edges_at(event) if current and current.interactive else None
 
@@ -999,6 +1103,15 @@ def main() -> None:
         else:
             pass
 
+    def press_request(event: tkinter.Event) -> None:
+        """The box goes where the bar goes, so a drag of it moves the bar."""
+        nonlocal pressed_at, drag_from
+        pressed_at, drag_from = (event.x_root, event.y_root), None
+
+    def release_request(event: tkinter.Event) -> None:
+        nonlocal pressed_at
+        pressed_at = None
+
     def drag(event: tkinter.Event) -> None:
         nonlocal moved_x, moved_y, drag_from
         if pressed_at is None:
@@ -1019,6 +1132,8 @@ def main() -> None:
                 drag_from = pressed_at
                 # The field is a window of its own and would stay behind.
                 field.close(submit=False)
+                # The bar may have moved up for the request, and the drag starts from there.
+                moved_y = top - (work_area.bottom - height - round(MARGIN * scale))
         else:
             pass
         start_left, start_top = capsule_left, top
@@ -1092,6 +1207,11 @@ def main() -> None:
         reply_window.bind("<Motion>", lambda event: hover(reply_panel, reply, event))
         reply_window.bind("<ButtonRelease-1>", release_reply)
         reply_window.bind("<MouseWheel>", scroll_reply)
+        request_window = request_panel.window
+        request_window.bind("<ButtonPress-1>", press_request)
+        request_window.bind("<B1-Motion>", drag)
+        request_window.bind("<ButtonRelease-1>", release_request)
+        request_window.bind("<MouseWheel>", scroll_request)
     else:
         pass
 
@@ -1225,7 +1345,7 @@ def main() -> None:
         else:
             pass
         if latest is not None and has_controls:
-            for shown in (panel, reply_panel):
+            for shown in (panel, reply_panel, request_panel):
                 shown.set_click_through(not latest.interactive)
             for ack_id in ack_ids:
                 send_message({"type": "bar_ack", "id": ack_id})

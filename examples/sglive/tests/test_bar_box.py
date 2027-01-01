@@ -370,7 +370,8 @@ def test_the_windows_capsule_shows_no_old_reply_after_speech(
         view = replace(bar.apply({"type": event}), rows=(), assistant_text="")
         draw_base(view, 1.0, FONTS, controls=True)
         assert not [text for text in drawn if "都整理好了" in text], (event, drawn)
-    assert drawn[-2:] == ["已完成", "整理三份报告"]
+    # The request is in the box under the capsule.
+    assert drawn[-1] == "已完成" and "整理三份报告" not in drawn
 
 
 def test_each_thing_has_one_line_that_changes_in_place() -> None:
@@ -534,10 +535,49 @@ def test_the_windows_capsule_fills_its_room_with_a_long_status(
     assert room - 30 < FONTS.body.getlength(drawn[-1]) <= room
 
 
-def test_the_windows_capsule_grows_upward_with_a_long_request(
+def test_the_windows_request_is_in_a_box_under_the_capsule_and_as_wide(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """It had one line for the request, which lost its end."""
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    box = windows.request
+    bar, idle = follow()
+
+    def capsule_bottom() -> int:
+        return windows.places[-1][1] + windows.size[1]
+
+    def script() -> None:
+        windows.show(idle)
+        start = windows.places[-1]
+        assert not box.is_shown
+        heights = []
+        for text in ("查天气", "核对每一项的日期和编号，" * 14, "核对每一项，" * 900):
+            windows.show(bar.apply(TASK | {"text": text}))
+            left, top, width, height = box.frame
+            assert box.is_shown and (left, width) == (start[0], WIDTH)
+            assert top == capsule_bottom() + GAP and top + height <= 800
+            # The capsule keeps one line.
+            assert windows.size == (WIDTH, HEIGHT)
+            heights.append(height)
+        assert heights[0] < heights[1] <= heights[2] <= 800 / 2
+        # What the user says now is in the capsule, and the last request stays.
+        picture = box.picture
+        windows.show(bar.apply({"type": "speech_started"}))
+        windows.show(bar.apply({"type": "speech_preview", "text": "先不整理了，" * 20}))
+        assert windows.size[1] > HEIGHT and box.picture == picture
+        assert box.frame[1] == capsule_bottom() + GAP
+        windows.show(bar.apply(CONNECTED | {"connected": False}))
+        assert not box.is_shown
+        windows.show(bar.apply(CONNECTED))
+        # Without a request the bar is where the user had it.
+        assert windows.places[-1] == start
+
+    windows.run(script)
+
+
+def test_a_long_windows_request_shows_its_end_and_scrolls_to_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pytest.importorskip("tkinter")
     drawn: list[str] = []
     original = ImageDraw.ImageDraw.text
@@ -548,38 +588,60 @@ def test_the_windows_capsule_grows_upward_with_a_long_request(
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
     windows = FakeWindows(monkeypatch)
-    command = "核对每一项的日期和编号，" * 14 + "保留最后一条"
     bar, idle = follow()
 
-    def stop_place() -> tuple[int, int]:
-        """The lower right corner, which the buttons are at."""
-        x, y = windows.places[-1]
-        width, height = windows.module.WIDTH, windows.root.geometry.call_args.args[0]
-        return x + width, y + int(height.split("x")[1].split("+")[0])
+    def turn(delta: int) -> str:
+        drawn.clear()
+        windows.request.handlers["<MouseWheel>"](SimpleNamespace(delta=delta))
+        return "".join(drawn)
 
     def script() -> None:
         windows.show(idle)
-        corner, start = stop_place(), windows.places[-1]
         drawn.clear()
-        windows.show(bar.apply(TASK | {"text": command}))
-        assert command in "".join(drawn) and windows.places[-1][1] < start[1] - 20
-        assert stop_place() == corner
-        for event in (
-            progress("甲：好了"),
-            {"type": "confirm_request", "action": SEND},
-            {"type": "declined", "action": SEND},
-        ):
-            windows.show(bar.apply(event))
-            assert stop_place() == corner, event
+        text = "第一条，" + "核对每一项的日期和编号，" * 60 + "保留最后一条"
+        windows.show(bar.apply(TASK | {"text": text}))
+        assert "保留最后一条" in "".join(drawn) and "第一条" not in "".join(drawn)
+        assert turn(-120) == ""
+        while shown := turn(120):
+            first = shown
+        assert first.startswith("第一条")
+        # The task goes on, and the reader stays at the first line.
+        picture = windows.request.picture
+        windows.show(bar.apply(progress("甲：好了")))
+        assert windows.request.picture == picture
+        drawn.clear()
+        windows.show(bar.apply(TASK | {"text": text + "。"}))
+        assert "保留最后一条。" in "".join(drawn)
+
+    windows.run(script)
+
+
+def test_a_drag_of_the_windows_request_moves_the_bar_and_clicks_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("tkinter")
+    windows = FakeWindows(monkeypatch)
+    box = windows.request
+    bar, _ = follow()
+
+    def script() -> None:
+        windows.show(bar.apply(TASK))
         windows.sent()
-        # Clicks on the upper lines open the text field too.
-        x, y = corner
         left, top = windows.places[-1]
-        for name in ("<ButtonPress-1>", "<ButtonRelease-1>"):
-            windows.mouse(name, STATUS_LEFT + 5, y - top - BAR_HEIGHT - 20)
-        assert windows.field.open.called
-        windows.show(bar.apply(TASK | {"text": command * 60}))
-        assert windows.places[-1][1] >= 0 and stop_place() == corner
+        x, y = box.frame[0] + 40, box.frame[1] + 20
+        box.pull((x, y))
+        # The bar has moved up for the request, so the first step counts in full.
+        box.pull((x, y), (x - 30, y - 20), (x - 50, y - 60))
+        assert windows.places[-1] == (left - 50, top - 60)
+        assert box.frame[:2] == (x - 90, y - 80)
+        assert windows.sent() == [] and not windows.field.open.called
+        box.pull((x - 50, y - 60), (x - 50, y + 900))
+        assert box.frame[1] + box.frame[3] == 800
+        # A click of the agent goes through it.
+        through = windows.module.CLICK_THROUGH
+        assert not box.style & through
+        windows.show(replace(bar.view(), interactive=False))
+        assert box.style & through
 
     windows.run(script)
 
@@ -681,10 +743,10 @@ def test_the_windows_box_scrolls_and_stays_closed_until_the_next_reply(
     windows = FakeWindows(monkeypatch)
 
     def height() -> int:
-        return windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj.cy
+        return windows.size[1]
 
     def picture() -> bytes:
-        return windows.buffers[-1].raw
+        return windows.picture
 
     def script() -> None:
         view = long_reply()
@@ -871,8 +933,7 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
     windows = FakeWindows(monkeypatch)
 
     def size() -> tuple[int, int]:
-        shown = windows.module.user32.UpdateLayeredWindow.call_args.args[3]._obj
-        return shown.cx, shown.cy
+        return windows.size
 
     def pointer(name: str, x: float, y: float) -> None:
         left, top = windows.places[-1]
@@ -908,9 +969,9 @@ def test_dragging_an_edge_of_the_windows_box_resizes_it_for_the_session(
         assert size() == (WIDTH + 200, BOX_HEIGHT + 100 + around)
         assert windows.places[-1] == (left - 100, top - 100)
         assert not windows.field.close.called and windows.sent() == []
-        before = windows.buffers[-1].raw
+        before = windows.picture
         windows.mouse_wheel(-120)
-        assert windows.buffers[-1].raw != before
+        assert windows.picture != before
         # A short text has no empty space under it, and a later reply gets the chosen size.
         windows.show(replace(view, assistant_text="好了。", assistant_revision=50))
         assert size()[0] == WIDTH + 200 and size()[1] < 120 + around
