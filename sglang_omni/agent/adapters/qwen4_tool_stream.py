@@ -431,9 +431,9 @@ def build_qwen4_messages(
     system_addendum: str = "",
     goal_recency_anchor: bool = False,
     include_action_ledger: bool = False,
-    max_recent_turns: int = 8,
+    max_recent_turns: int = 16,
     reasoning_by_call_id: Mapping[str, str] | None = None,
-    max_preserved_thoughts: int = 3,
+    max_preserved_thoughts: int = 0,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
