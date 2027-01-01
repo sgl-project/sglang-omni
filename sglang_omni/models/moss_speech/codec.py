@@ -306,6 +306,7 @@ class MossSpeechCodec:
             reference_audio
         )
         validate_resample_kernel(reference_sample_rate, SAMPLE_RATE_HZ)
+        validate_resample_kernel(reference_sample_rate, TOKEN_SAMPLE_RATE_HZ)
         if reference_waveform.shape[-1] > MAX_REFERENCE_SECONDS * reference_sample_rate:
             raise RequestValidationError(
                 f"Reference audio must be at most {MAX_REFERENCE_SECONDS} seconds"

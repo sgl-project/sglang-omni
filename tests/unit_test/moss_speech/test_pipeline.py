@@ -374,6 +374,7 @@ def test_conditioning_uses_independent_token_and_speaker_resampling(
         pytest.param(False, 16001, 1600, id="token-filter"),
         pytest.param(False, 1, 3277, id="token-context"),
         pytest.param(True, 17260, 17260, id="reference-filter"),
+        pytest.param(True, 1482, 1482, id="reference-token-filter"),
         pytest.param(True, 8000, 30 * 8000 + 1, id="reference-duration"),
     ],
 )
