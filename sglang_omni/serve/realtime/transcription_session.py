@@ -117,6 +117,10 @@ class ActiveTranscriptionSegment:
     language: str | None
     decode_attempt: int = 0
     last_text: str = ""
+    # Set when the uncommitted segment is dropped by input_audio_buffer.clear;
+    # a partial refresh that was already in flight finishes its request but
+    # must not emit after the clear.
+    discarded: bool = False
 
 
 @dataclass(slots=True)
@@ -726,9 +730,16 @@ class RealtimeTranscriptionSession:
         else:
             pass
         samples = np.frombuffer(pcm, dtype="<i2")
+        if samples.size == 0:
+            return True
+        else:
+            pass
+        # note: |x| < peak for every sample is equivalent to both extremes
+        # staying inside the threshold band, and the two reductions allocate
+        # no output array - the abs-of-int32 cast this replaces spent two
+        # full-size temporaries per check (about 3.84 MB per 30 s segment).
         return bool(
-            samples.size == 0
-            or np.max(np.abs(samples.astype(np.int32))) < _SILENT_PCM16_PEAK
+            samples.max() < _SILENT_PCM16_PEAK and samples.min() > -_SILENT_PCM16_PEAK
         )
 
     async def decode_and_emit(
@@ -786,6 +797,14 @@ class RealtimeTranscriptionSession:
         end_sample: int,
         is_final: bool,
     ) -> None:
+        if not is_final and segment.discarded:
+            # The uncommitted segment was cleared while this partial refresh
+            # was in flight; the client has already been told the buffer is
+            # empty, so the stale hypothesis is dropped. Committed finals are
+            # never marked discarded and always emit.
+            return None
+        else:
+            pass
         segment.last_text = text
         await self.send(
             TranscriptionSegment(
@@ -814,22 +833,17 @@ class RealtimeTranscriptionSession:
 
     async def handle_audio_clear(self, event: InputAudioBufferClear) -> None:
         del event
-        request_id = self.inflight_request_id
-        await self.cancel_and_abort(self.decode_worker_task, request_id)
-        for final in self.pending_finals:
-            if not final.done.done():
-                final.done.cancel()
-            else:
-                pass
-        for waiter in list(self.final_waiters):
-            if not waiter.done():
-                waiter.cancel()
-            else:
-                pass
-        self.pending_finals.clear()
-        self.final_waiters.clear()
-        self.decode_event.clear()
-
+        # note: a clear discards the *uncommitted* buffer only. Committed
+        # segments were acknowledged with input_audio_buffer.committed, so their
+        # queued finals, their waiters, and the decode worker serving them
+        # survive; cancelling any of them here made transcription.completed
+        # silently lose acknowledged speech. An in-flight partial refresh of
+        # the dropped segment finishes its request, and emit_hypothesis drops
+        # it through the segment's discarded flag.
+        if self.active_segment is not None:
+            self.active_segment.discarded = True
+        else:
+            pass
         self.audio_buffer.clear()
         self.active_segment = None
         if self.vad is not None:
@@ -837,7 +851,6 @@ class RealtimeTranscriptionSession:
         else:
             pass
 
-        self.decode_worker_task = self.spawn_decode_worker()
         await self.send(TranscriptionCleared())
 
     async def commit_buffer(self, reason: str) -> None:
