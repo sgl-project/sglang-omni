@@ -333,10 +333,27 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
 
         assert await pacing.wait(transient) is white
         assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
-        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
+        assert not pacing.last_wait_deadline
         assert now() - entered == pytest.approx(0.52)
         assert pacing.last_wake_change is VisualChange.STRONG
         assert pacing.episode_saved_wait_s == pytest.approx(0.98)
+
+        pacing = wait.WaitPace()
+        pacing.decision("tab", black, remaining_steps=24)
+        entered, probes = now(), []
+        latest = with_ticker(white, 150)
+        assert latest.data != white.data
+        assert classify_wait_change(white, latest) is VisualChange.WEAK
+        assert classify_wait_change(black, latest) is VisualChange.STRONG
+        readiness = iter((white, latest))
+
+        async def weak_motion(deadline):
+            probes.append(now() - entered)
+            return next(readiness)
+
+        assert await pacing.wait(weak_motion) is latest
+        assert probes == pytest.approx([0.12, 0.22])
+        assert pacing.episode_saved_wait_s == pytest.approx(1.28)
 
         pacing = wait.WaitPace()
         pacing.decision("tab", black, remaining_steps=24)
@@ -349,7 +366,7 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
 
         assert await pacing.wait(moving_preview) is white
         assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52])
-        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
+        assert not pacing.last_wait_deadline
 
         # Strong observations remain fast while credit delays admission.
         pacing = wait.WaitPace(episode_saved_wait_s=2, saved_wait_s=0.5)
@@ -365,7 +382,7 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             [0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.75, 0.85]
         )
         assert pacing.episode_saved_wait_s == pytest.approx(2.65)
-        assert pacing.last_wait_confirmed and not pacing.late_wake_used
+        assert not pacing.last_wait_deadline and not pacing.late_wake_used
 
         # The provisional frame must not become the retained action effect.
         local = box_frame(40, (52, 28, 76, 52), (255, 255, 255))
@@ -451,7 +468,7 @@ def test_wait_pacing_continuous_motion_then_quiet(virtual_clock):
             return white
 
         assert await pacing.wait(failed_preview) is white
-        assert pacing.last_wait_confirmed and not pacing.last_wait_deadline
+        assert not pacing.last_wait_deadline
         assert probes == pytest.approx([0.12, 0.22, 0.32, 0.42, 0.52, 0.62])
         assert now() - entered == pytest.approx(0.62)
         assert pacing.episode_saved_wait_s == pytest.approx(0.88)
@@ -1588,7 +1605,7 @@ def test_ten_turn_interaction_keeps_fast_waits_at_the_same_position(
                 assert now() - entered == pytest.approx(0.52)
                 assert capture_times == pytest.approx([0, 0.12, 0.22, 0.32, 0.42, 0.52])
             else:
-                confirmed = pacing.last_wait_confirmed
+                confirmed = pacing.last_wait_eligible
                 assert now() - entered == pytest.approx(0.22 if confirmed else 0.12)
                 assert capture_times == pytest.approx(
                     [0, 0.12] if mixed_reply else [0.12, 0.22] if confirmed else [0.12]
