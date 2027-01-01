@@ -52,7 +52,7 @@ tr.mk td, tr.mk th { background: var(--mk-bg); } tr.mk td:first-child, tr.mk th:
 .mk.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mk[data-partner] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
-</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #2802 at commit e19e569afb33. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_xpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_xpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>8 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-xpu">
+</style></head><body><div style="position:sticky;top:0;z-index:9999;background:#fff3cd;color:#664d03;border-bottom:1px solid #ffe69c;padding:6px 12px;font:14px system-ui,sans-serif;text-align:center">Unreviewed preview of pull request #2802 at commit 4ea6a0add661. Nothing here is an approval.</div><div class="toolbar"><div><h1>other_platforms/installation_xpu.html</h1><p class="links"><a href="../../index.html">All changed pages</a> &middot; <a href="../../../other_platforms/installation_xpu.html">Open the rendered page</a> &middot; left is the base build, right is this pull request; blocks are compared section by section</p></div><div class="legend"><span class="chip" style="--b:var(--add-bg);--l:var(--add-line)"><i></i>8 added</span><span class="chip" style="--b:var(--del-bg);--l:var(--del-line)"><i></i>0 removed</span><span class="chip" style="--b:var(--chg-bg);--l:var(--chg-line)"><i></i>0 changed</span><span class="chip" style="--b:var(--mov-bg);--l:var(--mov-line)"><i></i>0 moved unchanged</span></div><div class="controls"><button type="button" id="prev">&#8593; Prev</button><span class="counter" id="counter">0 / 0</span><button type="button" id="next">Next &#8595;</button><label><input type="checkbox" id="sync" checked> Sync scroll</label></div></div><div class="panes"><section class="pane"><div class="pane-head"><strong>Base</strong> &middot; removed and changed blocks marked</div><div class="pane-body" id="left"><div class="article"><section class="tex2jax_ignore mathjax_ignore" id="b-installation-intel-xpu">
 <span id="b-installation--intel-xpu"></span><h1 data-eq="1">Installation — Intel XPU</h1>
 <p data-eq="2">Install SGLang-Omni on Intel GPUs (XPU). For the upstream runtime, see the
 <a class="reference external" href="https://docs.sglang.io/docs/hardware-platforms/xpu">SGLang Intel XPU guide</a>.
@@ -119,10 +119,11 @@ cp<span class="w"> </span>-f<span class="w"> </span>.pyproject.cuda.bak<span cla
 It cannot be pinned even as a range: every published wheel requires <code class="docutils literal notranslate"><span class="pre">flashinfer_python[cu13]</span></code> and the
 <code class="docutils literal notranslate"><span class="pre">nvidia-*</span></code> runtime, so <strong>any</strong> specifier pulls the CUDA stack over <code class="docutils literal notranslate"><span class="pre">torch+xpu</span></code>. Build from source:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="21"><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>sglang
-git<span class="w"> </span>checkout<span class="w"> </span>v1.0.0<span class="w">   </span><span class="c1"># the pinned release</span>
+git<span class="w"> </span>checkout<span class="w"> </span>v1.0.1<span class="w">   </span><span class="c1"># the pinned release</span>
 <span class="nb">cd</span><span class="w"> </span>python<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>cp<span class="w"> </span>pyproject_xpu.toml<span class="w"> </span>pyproject.toml
 pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.<span class="w"> </span>--no-build-isolation<span class="w"> </span>--extra-index-url<span class="w"> </span>https://download.pytorch.org/whl/xpu<span class="w"> </span>--extra-index-url<span class="w"> </span>https://docs.sglang.io/whl/xpu/
 pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span><span class="nv">xgrammar</span><span class="o">==</span><span class="m">0</span>.1.33
+pip<span class="w"> </span>install<span class="w"> </span>apache-tvm-ffi<span class="o">==</span><span class="m">0</span>.1.11
 </pre></div>
 </div>
 <p data-eq="22">Use that commit: the XPU port targets this SGLang revision’s APIs and does not carry
@@ -1524,7 +1525,7 @@ so concurrent requests raise throughput almost linearly.</p>
 <p data-eq="511">The bf16 AR backbone does not fit one 24 GB card, so <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> runs with TP=2. Its joint
 RoPE is sgl-kernel’s SYCL JIT kernel, which needs <code class="docutils literal notranslate"><span class="pre">icpx</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>; add the compiler directory
 alone rather than sourcing <code class="docutils literal notranslate"><span class="pre">setvars.sh</span></code>. Its fp32 MoE routing needs the <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code>
-wheel that SGLang v1.0.0 pins (0.6.0); sgl-kernel builds older than 0.3.0 fail with
+wheel that SGLang v1.0.1 pins (0.8.0); sgl-kernel builds older than 0.3.0 fail with
 <code class="docutils literal notranslate"><span class="pre">&quot;fused_topk_softmax_kernel&quot;</span> <span class="pre">not</span> <span class="pre">implemented</span> <span class="pre">for</span> <span class="pre">'Float'</span></code>.
 <strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="512"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"/opt/intel/oneapi/compiler/latest/bin:</span><span class="nv">$PATH</span><span class="s2">"</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STARTUP_TIMEOUT</span><span class="o">=</span><span class="m">1800</span>
@@ -1758,10 +1759,11 @@ cp<span class="w"> </span>-f<span class="w"> </span>.pyproject.cuda.bak<span cla
 It cannot be pinned even as a range: every published wheel requires <code class="docutils literal notranslate"><span class="pre">flashinfer_python[cu13]</span></code> and the
 <code class="docutils literal notranslate"><span class="pre">nvidia-*</span></code> runtime, so <strong>any</strong> specifier pulls the CUDA stack over <code class="docutils literal notranslate"><span class="pre">torch+xpu</span></code>. Build from source:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="21"><span></span>git<span class="w"> </span>clone<span class="w"> </span>https://github.com/sgl-project/sglang<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span>sglang
-git<span class="w"> </span>checkout<span class="w"> </span>v1.0.0<span class="w">   </span><span class="c1"># the pinned release</span>
+git<span class="w"> </span>checkout<span class="w"> </span>v1.0.1<span class="w">   </span><span class="c1"># the pinned release</span>
 <span class="nb">cd</span><span class="w"> </span>python<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>cp<span class="w"> </span>pyproject_xpu.toml<span class="w"> </span>pyproject.toml
 pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>.<span class="w"> </span>--no-build-isolation<span class="w"> </span>--extra-index-url<span class="w"> </span>https://download.pytorch.org/whl/xpu<span class="w"> </span>--extra-index-url<span class="w"> </span>https://docs.sglang.io/whl/xpu/
 pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span><span class="nv">xgrammar</span><span class="o">==</span><span class="m">0</span>.1.33
+pip<span class="w"> </span>install<span class="w"> </span>apache-tvm-ffi<span class="o">==</span><span class="m">0</span>.1.11
 </pre></div>
 </div>
 <p data-eq="22">Use that commit: the XPU port targets this SGLang revision’s APIs and does not carry
@@ -1797,19 +1799,19 @@ build reports <code class="docutils literal notranslate"><span class="pre">fatal
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="29"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">CPATH</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>python<span class="w"> </span>-c<span class="w"> </span><span class="s1">'import sys; print(sys.prefix)'</span><span class="k">)</span><span class="s2">/include"</span>
 </pre></div>
 </div>
-<p class="mk mk-add" data-mk="h-12550">Stage-to-stage transfers between XPU cards go through shared memory by default. Setting
+<p class="mk mk-add" data-mk="h-12677">Stage-to-stage transfers between XPU cards go through shared memory by default. Setting
 <code class="docutils literal notranslate"><span class="pre">SGLANG_OMNI_XPU_LEVEL_ZERO_IPC=1</span></code> moves GPU payloads of 1 MiB or more over Level-Zero IPC
 instead, card to card without the host copy. It needs Intel compute-runtime 26.18 or newer;
 on an older driver every edge stays on shared memory and the log names the driver build.
 These still stay on shared memory:</p>
 <ul class="simple">
-<li><p class="mk mk-add" data-mk="h-13049">transfers below <code class="docutils literal notranslate"><span class="pre">comm.level_zero_ipc_min_transfer_kb</span></code> (1 MiB by default);</p></li>
-<li><p class="mk mk-add" data-mk="h-13212">payloads larger than the sender’s staging pool, <code class="docutils literal notranslate"><span class="pre">comm.level_zero_ipc_pool_size_mb</span></code>
+<li><p class="mk mk-add" data-mk="h-13176">transfers below <code class="docutils literal notranslate"><span class="pre">comm.level_zero_ipc_min_transfer_kb</span></code> (1 MiB by default);</p></li>
+<li><p class="mk mk-add" data-mk="h-13339">payloads larger than the sender’s staging pool, <code class="docutils literal notranslate"><span class="pre">comm.level_zero_ipc_pool_size_mb</span></code>
 (64 MB by default);</p></li>
-<li><p class="mk mk-add" data-mk="h-13404">stream chunks whose metadata carries tensors;</p></li>
-<li><p class="mk mk-add" data-mk="h-13466">paged KV transfers, which require CUDA IPC and are not supported on XPU.</p></li>
+<li><p class="mk mk-add" data-mk="h-13531">stream chunks whose metadata carries tensors;</p></li>
+<li><p class="mk mk-add" data-mk="h-13593">paged KV transfers, which require CUDA IPC and are not supported on XPU.</p></li>
 </ul>
-<p class="mk mk-add" data-mk="h-13557">Each stage process that sends over Level Zero takes its pool as one allocation outside
+<p class="mk mk-add" data-mk="h-13684">Each stage process that sends over Level Zero takes its pool as one allocation outside
 torch’s allocator, on its first Level-Zero send. The KV sizing that runs at startup does
 not count it, so leave <code class="docutils literal notranslate"><span class="pre">comm.level_zero_ipc_pool_size_mb</span></code> (64 MB) plus 64 MB spare free on
 that card, by lowering the stage’s memory fraction if it is tight. The pool does not show in
@@ -1820,13 +1822,13 @@ sender’s pool mapped while it reads from it, and unmaps pools whose sender has
 keeping at most eight that no read holds. A pool being read is never unmapped, so a
 receiver reading from more than eight senders at once holds more until those reads finish;
 the log says so when it happens, and closing the stage releases them.</p>
-<p class="mk mk-add" data-mk="h-14888">If Level Zero fails on a stage (a pool that does not fit, a staging copy that does not
+<p class="mk mk-add" data-mk="h-15015">If Level Zero fails on a stage (a pool that does not fit, a staging copy that does not
 finish, or a receiver that fails a read or does not acknowledge in time), the stage logs one
 warning and sends over shared memory for the rest of the run. A payload that failed before
 it was sent goes over shared memory instead; one already sent when its read failed or timed
 out fails, as it would on shared memory. The warning for a pool that does not fit names the
 setting to lower.</p>
-<p class="mk mk-add" data-mk="h-15368">It is off by default because no shipped XPU pipeline sends payloads that large yet.</p>
+<p class="mk mk-add" data-mk="h-15495">It is off by default because no shipped XPU pipeline sends payloads that large yet.</p>
 </section>
 <section id="h-qwen3-asr-speech-to-text-single-xpu">
 <h3 data-eq="30">Qwen3-ASR (speech-to-text, single XPU)</h3>
@@ -3193,7 +3195,7 @@ so concurrent requests raise throughput almost linearly.</p>
 <p data-eq="511">The bf16 AR backbone does not fit one 24 GB card, so <code class="docutils literal notranslate"><span class="pre">tts_engine</span></code> runs with TP=2. Its joint
 RoPE is sgl-kernel’s SYCL JIT kernel, which needs <code class="docutils literal notranslate"><span class="pre">icpx</span></code> on <code class="docutils literal notranslate"><span class="pre">PATH</span></code>; add the compiler directory
 alone rather than sourcing <code class="docutils literal notranslate"><span class="pre">setvars.sh</span></code>. Its fp32 MoE routing needs the <code class="docutils literal notranslate"><span class="pre">sglang-kernel-xpu</span></code>
-wheel that SGLang v1.0.0 pins (0.6.0); sgl-kernel builds older than 0.3.0 fail with
+wheel that SGLang v1.0.1 pins (0.8.0); sgl-kernel builds older than 0.3.0 fail with
 <code class="docutils literal notranslate"><span class="pre">&quot;fused_topk_softmax_kernel&quot;</span> <span class="pre">not</span> <span class="pre">implemented</span> <span class="pre">for</span> <span class="pre">'Float'</span></code>.
 <strong>Launch</strong></p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre data-eq="512"><span></span><span class="nb">export</span><span class="w"> </span><span class="nv">PATH</span><span class="o">=</span><span class="s2">"/opt/intel/oneapi/compiler/latest/bin:</span><span class="nv">$PATH</span><span class="s2">"</span><span class="w"> </span><span class="nv">SGLANG_OMNI_STARTUP_TIMEOUT</span><span class="o">=</span><span class="m">1800</span>
