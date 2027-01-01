@@ -16,12 +16,18 @@ import (
 	"time"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/harness/fakedsh"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/taskcommand"
 )
 
 func TestMain(m *testing.M) {
 	if os.Getenv(fakedsh.Env) != "" {
 		fakedsh.Run()
 		return
+	}
+	// The plugin starts a Windows task's commands through the running
+	// program, which is this one here (internal/taskcommand).
+	if len(os.Args) > 1 && os.Args[1] == taskcommand.Arg {
+		os.Exit(taskcommand.Run(os.Args[2:]))
 	}
 	os.Exit(m.Run())
 }

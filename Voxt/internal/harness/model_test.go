@@ -11,7 +11,7 @@ import (
 func TestCompatibleModelPatch(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "official")
 	cfg := Config{BaseURL: "https://gateway.test/v1", Model: "org/model:7b\n- id: extra", Env: []string{CompatibleKeyEnv + "=service-key"}}
-	dir, patch, err := pluginDir(cfg)
+	dir, patch, err := pluginDir(cfg, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestModelErrorDoesNotStoreKey(t *testing.T) {
 func TestOptionalComputerPatch(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		cfg := Config{Computer: enabled, Command: []string{testBundles[0] + desktopCLI}}
-		dir, patch, err := pluginDir(cfg)
+		dir, patch, err := pluginDir(cfg, "")
 		if err != nil {
 			t.Fatal(err)
 		}

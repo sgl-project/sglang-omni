@@ -13,7 +13,7 @@ func TestPrivateTaskPaths(t *testing.T) {
 	home := t.TempDir()
 	setHome(t, home)
 	for _, ask := range []bool{false, true} {
-		dir, _, err := pluginDir(Config{Approve: ask})
+		dir, _, err := pluginDir(Config{Approve: ask}, "")
 		if err != nil {
 			t.Fatal(err)
 		}

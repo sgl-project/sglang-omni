@@ -60,3 +60,5 @@ func signal(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) }
 
 // closeToRemove keeps root open: a Unix folder can be removed while open.
 func closeToRemove(*os.Root) {}
+
+func openDrive(string) (string, func()) { return "", func() {} }

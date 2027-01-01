@@ -90,7 +90,7 @@ func Main() {
 		ln = &smallRecvListener{ln}
 	}
 	kind := arg(args, "--model-kind")
-	// A shutdown ends the open live sessions and waits for their records
+	// A shutdown ends the open live sessions and streams and waits for their records
 	// before it exits; mu keeps a new session from starting meanwhile.
 	var mu sync.Mutex
 	var sessions sync.WaitGroup
@@ -99,20 +99,24 @@ func Main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "healthy", "running": true})
 	})
+	// session counts a live session or stream, whose record a shutdown waits for.
+	session := func(serve func(Opts, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			sessions.Add(1)
+			mu.Unlock()
+			defer sessions.Done()
+			serve(o, w, r.WithContext(ending))
+		}
+	}
 	if kind == "sortformer" {
-		mux.HandleFunc("/v1/diarization/stream", func(w http.ResponseWriter, r *http.Request) { diarizationStream(o, w, r) })
+		mux.HandleFunc("/v1/diarization/stream", session(diarizationStream))
 	} else if kind == "silero_vad" {
 		mux.HandleFunc("/v1/vad/speech_timestamps", func(w http.ResponseWriter, r *http.Request) { timestamps(o, w, r) })
 		mux.HandleFunc("/v1/vad/stream", func(w http.ResponseWriter, r *http.Request) { vadStream(o, w, r) })
 	} else {
 		mux.HandleFunc("/v1/audio/transcriptions", func(w http.ResponseWriter, r *http.Request) { final(o, w, r) })
-		mux.HandleFunc("/v1/realtime", func(w http.ResponseWriter, r *http.Request) {
-			mu.Lock()
-			sessions.Add(1)
-			mu.Unlock()
-			defer sessions.Done()
-			realtime(o, w, r.WithContext(ending))
-		})
+		mux.HandleFunc("/v1/realtime", session(realtime))
 	}
 	go func() { _ = http.Serve(ln, mux) }()
 	emit(map[string]any{"event": "ready", "host": "127.0.0.1", "port": ln.Addr().(*net.TCPAddr).Port,

@@ -12,7 +12,7 @@ func TestPrivateTaskPaths(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	for _, ask := range []bool{false, true} {
-		dir, _, err := pluginDir(Config{Approve: ask})
+		dir, _, err := pluginDir(Config{Approve: ask}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,7 +28,7 @@ func TestPrivateTaskPaths(t *testing.T) {
 		}
 	}
 	t.Setenv("HOME", "")
-	if _, _, err := pluginDir(Config{}); err == nil {
+	if _, _, err := pluginDir(Config{}, ""); err == nil {
 		t.Fatal("started without a home directory")
 	}
 }

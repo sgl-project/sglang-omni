@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { protect } from './index.mjs';
+import { commandArgv, protect } from './index.mjs';
 
 // fileLink makes a symbolic link to a file, which Windows lets only users
 // with the privilege (Developer Mode) make; without it the test is skipped.
@@ -18,6 +18,8 @@ function fileLink(t, target, path) {
     return false;
   }
 }
+
+const runner = { voxt: 'C:\\Voxt\\Voxt.exe', list: 'C:\\plugin\\private.json', drive: 'V:' };
 
 function fixture(t, decide = () => 'allowed-once') {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'task-'));
@@ -63,7 +65,7 @@ function fixture(t, decide = () => 'allowed-once') {
       prompts.push(request);
       return decide();
     },
-  }, [root], work, dir);
+  }, [root], work, dir, runner);
   const call = file_path => ({
     name: 'read', token: Symbol(), agent: { session: { header: {} } },
     arguments: { file_path }, signal: new AbortController().signal, callId: 'call',
@@ -270,29 +272,22 @@ test('a call may see whether a parent folder has .git, and nothing else outside 
   });
 });
 
-test('Windows commands that name a place outside the task folder ask first', { skip: process.platform !== 'win32' }, async t => {
-  let answer = 'allowed-once';
-  const { call, gate, prompts, other } = fixture(t, () => answer);
-  const work = dirname(other) + '\\workspace';
-  const exec = command => ({ ...call(''), name: 'pwsh', arguments: { command } });
-  for (const command of [
-    `Get-Content '${other}'`, `Get-ChildItem ${dirname(other)}`, 'Get-Content ~\\.ssh\\id_rsa', 'Get-Content $HOME\\.aws\\credentials',
-    'Get-ChildItem $env:APPDATA', 'type %USERPROFILE%\\notes.txt', 'Get-Content ..\\workspace-other', 'Set-Location ..',
-    'Get-ChildItem \\\\server\\share', 'Get-ChildItem HKCU:\\Software', 'Get-ChildItem env:', '[Environment]::GetFolderPath("Desktop")',
-  ]) {
-    assert.equal((await gate(exec(command))).kind, 'allow', command);
-    assert.equal(prompts.pop()?.reason, 'voxt-outside-command', command);
-  }
-  for (const command of [
-    'Get-ChildItem', 'Get-Content notes.txt', `Get-Content '${work}\\notes.txt'`, 'Set-Content made.txt ok',
-    'Invoke-WebRequest https://example.com/a.txt -OutFile a.txt', 'Get-Content .\\sub\\..\\notes.txt',
-  ]) {
-    assert.equal((await gate(exec(command))).kind, 'allow', command);
-    assert.equal(prompts.length, 0, command);
-  }
-  answer = 'denied';
-  assert.equal((await gate(exec(`Get-Content '${other}'`))).kind, 'deny');
-  // The SDK asks about it already: Voxt asks no second time.
-  assert.equal((await gate(exec(`Get-Content '${other}'`), 'ask')).kind, 'ask');
-  assert.equal(prompts.length, 1);
+test('Windows commands start only through Voxt task-command, with the runner\'s arguments', { skip: process.platform !== 'win32' }, async t => {
+  const { call, gate, subprocess, prompts, run } = fixture(t);
+  const sandboxed = ['C:\\node.exe', 'C:\\dsh\\runner.js', '--workspace', 'C:\\task', '--mode', 'workspace-write', '--', 'pwsh.exe', '-Command', 'Get-ChildItem'];
+  assert.deepEqual(await run(call(''), () => subprocess.spawn({ argv: sandboxed })), [
+    runner.voxt, 'task-command', '--private', runner.list, '--drive', runner.drive,
+    '--workspace', 'C:\\task', '--mode', 'workspace-write', '--', 'pwsh.exe', '-Command', 'Get-ChildItem',
+  ]);
+  // A command without DeepSeek's runner has no sandbox, and never starts.
+  assert.throws(() => subprocess.spawn({ argv: ['pwsh.exe', '-Command', 'Get-ChildItem'] }), /only inside the task sandbox/);
+  assert.throws(() => subprocess.spawn({ argv: sandboxed.filter(arg => arg !== '--') }), /only inside the task sandbox/);
+  assert.throws(() => subprocess.spawnTerminal({ argv: sandboxed }), /Terminals are unavailable/);
+  assert.throws(() => commandArgv(sandboxed, { ...runner, drive: '' }), /No drive letter/);
+  // A command the model asks to run without the sandbox is refused before the SDK asks the user.
+  const exec = { ...call(''), name: 'pwsh', arguments: { command: 'Get-Content C:\\Users\\me\\.ssh\\id_rsa', sandbox_permissions: 'danger-full-access' } };
+  assert.equal((await gate(exec, 'ask')).kind, 'deny');
+  assert.equal((await gate({ ...exec, arguments: { command: 'Get-ChildItem' } })).kind, 'allow');
+  assert.equal(prompts.length, 0);
+  assert.throws(() => protect({ fs: {}, subprocess }, ['C:\\private'], '.', '.'), /Invalid Windows task configuration/);
 });

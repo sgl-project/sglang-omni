@@ -83,11 +83,14 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 					}
 					streamDispatchFixture(w, n, "write", map[string]string{"file_path": "report.md", "content": marker}, 110)
 				case tc.name == "shell" && n == 1:
-					streamDispatchFixture(w, n, "pwsh", map[string]string{"description": "Run a test command", "command": "Set-Content made.txt task-42-ok; Get-Content made.txt; Set-Content '" + outside + "' updated"}, 110)
+					streamDispatchFixture(w, n, "pwsh", map[string]string{"description": "Run a test command", "command": "Set-Content made.txt task-42-ok; Get-Content made.txt; Get-Content '" + secret + "'; Get-Content '" + outside + "'; Set-Content '" + outside + "' updated"}, 110)
 				case tc.name == "shell" && n == 2:
-					// It ran in the task folder, and the sandbox kept it there.
-					if !bytes.Contains(body, []byte("task-42-ok")) || !bytes.Contains(body, []byte("is denied")) {
-						t.Errorf("command result: %.600s", body[max(0, bytes.LastIndex(body, []byte(`"role":"tool"`))):])
+					// It ran in the task folder, and the container kept it there: it
+					// read neither a private file nor another of the user's.
+					result := body[max(0, bytes.LastIndex(body, []byte(`"role":"tool"`))):]
+					if !bytes.Contains(result, []byte("task-42-ok")) || !bytes.Contains(result, []byte("denied")) ||
+						bytes.Contains(result, []byte("private-key-4417")) || bytes.Contains(result, []byte(marker)) {
+						t.Errorf("command result: %.1200s", result)
 					}
 					streamDispatchFixture(w, n, "", nil, 110)
 				case tc.name == "shell-rewrite" && n == 1:
@@ -152,13 +155,10 @@ func TestSignedHarnessOnWindows(t *testing.T) {
 				}
 			}
 			now := wait()
-			// A command that names a path outside the task folder asks first too.
-			if tc.name == "outside-allow" || tc.name == "outside-deny" || strings.HasPrefix(tc.name, "read-outside") || tc.name == "shell" {
+			if tc.name == "outside-allow" || tc.name == "outside-deny" || strings.HasPrefix(tc.name, "read-outside") {
 				tool := "write"
 				if strings.HasPrefix(tc.name, "read-") {
 					tool = "read"
-				} else if tc.name == "shell" {
-					tool = "pwsh"
 				}
 				if len(now.Asks) != 1 || now.Asks[0].Step.Tool != tool {
 					t.Fatalf("missing %s approval in %s", tool, now.State)

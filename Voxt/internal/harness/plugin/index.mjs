@@ -33,14 +33,17 @@ const shellTool = (name) => name === 'bash' || name === 'pwsh';
 
 // Use the same deny rules for both permission presets. Keep the SDK's
 // workspace write policy in the same profile: macOS rejects nested sandboxes.
-export function protect(ctx, roots, cwd, pluginDir) {
-  // Windows paths are case-insensitive too, with their own separator. Its
-  // commands keep to the task folder in DeepSeek's own sandbox, which takes
-  // no list of private folders: only the file tools are kept from them there.
+export function protect(ctx, roots, cwd, pluginDir, runner) {
+  // Windows paths are case-insensitive too, with their own separator.
+  // DeepSeek's own Windows sandbox limits what a command writes, not what it
+  // reads: there each command starts through `Voxt task-command` instead
+  // (internal/taskcommand), in an app container that opens the task folder
+  // but none of the private folders.
   const windows = process.platform === 'win32', sep = windows ? '\\' : '/';
   if (!Array.isArray(roots) || !roots.length || roots.some(path => !isAbsolute(path) || path === '/' || windows && /^[A-Za-z]:\\?$/.test(path))) {
     throw Error('Missing private task paths');
   }
+  if (windows && !runner?.voxt) throw Error('Invalid Windows task configuration');
   const dataPath = path => windows ? path : path.replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
   const key = path => dataPath(path).normalize().toLowerCase() + sep;
   const denied = roots.map(key);
@@ -114,20 +117,6 @@ export function protect(ctx, roots, cwd, pluginDir) {
       signal.removeEventListener('abort', cancel);
     }
   }
-  // namesOutside reports a PowerShell command that names a place outside
-  // the task folder: a path on a drive or a share, .. out of the folder,
-  // the home folder or an environment variable, or a provider drive. It
-  // reads the text only, so it is a prompt for the user, not a sandbox.
-  const namesOutside = command => {
-    if (/(^|[\s'"(=,;|])~(?=$|[\s'"\\/])|\$home\b|\$\{?env:|%[a-z_][\w()]*%|\[(system\.)?environment\]|\b(hkcu|hklm|hkcr|hku|hkcc|env|registry|cert|variable|wsman):/i.test(command)) return true;
-    for (const [, single, double, bare] of command.matchAll(/'([^']*)'|"([^"]*)"|([^\s'"]+)/g)) {
-      const word = single ?? double ?? bare;
-      if (/^\\\\[^\\]/.test(word) || /(^|[\\/])\.\.($|[\\/])/.test(word) && !inside(resolve(workspace, word.replace(/[;,|)]+$/, '')))) return true;
-      const drive = word.match(/(?<![a-z0-9])[a-z]:[\\/].*/i);
-      if (drive && !inside(resolve(drive[0].replace(/[;,|)]+$/, '')))) return true;
-    }
-    return false;
-  };
   ctx.on('tools/pre-execute', async function (exec, next) {
     if (writes.has(exec.name)) {
       let path;
@@ -146,15 +135,10 @@ export function protect(ctx, roots, cwd, pluginDir) {
       }
       return gate;
     }
-    // Windows' sandbox keeps a command's writes in the task folder but not
-    // its reads: a command that names a place outside asks first (01).
-    if (windows && exec.name === 'pwsh') {
-      const gate = await next();
-      if (gate.kind !== 'allow' || !namesOutside(String(exec.arguments.command ?? ''))) return gate;
-      if (!exec.agent || exec.parent || exec.agent.session.header.parentSession || !exec.callId) {
-        return { kind: 'deny', reason: 'Run commands that reach outside the task folder from the main task.' };
-      }
-      return (await askOnce(this, exec, 'voxt-outside-command')) ?? gate;
+    // The SDK would ask the user about a command without its sandbox, which
+    // never runs on Windows: commandArgv refuses it.
+    if (windows && exec.name === 'pwsh' && exec.arguments.sandbox_permissions === 'danger-full-access') {
+      return { kind: 'deny', reason: 'Commands work only inside the task folder. If you need another file, ask the user to put it there.' };
     }
     const tool = exec.name === 'bash' && executable(exec.arguments.command);
     if (!tool && exec.name !== 'read') return next();
@@ -224,7 +208,12 @@ export function protect(ctx, roots, cwd, pluginDir) {
     };
   }
 
-  if (windows) return;
+  if (windows) {
+    const spawn = ctx.subprocess.spawn.bind(ctx.subprocess);
+    ctx.subprocess.spawn = (options, ...rest) => spawn({ ...options, argv: commandArgv(options.argv, runner) }, ...rest);
+    ctx.subprocess.spawnTerminal = () => { throw Error('Terminals are unavailable for Windows tasks.'); };
+    return;
+  }
   // macOS mktemp without a template ignores TMPDIR. Keep its default
   // files in the task directory without opening the user's system temp tree.
   const bin = resolve(pluginDir, 'bin');
@@ -276,6 +265,17 @@ exec /usr/bin/mktemp "$@"
         'PATH=' + bin + ':' + (options.env?.PATH ?? process.env.PATH), ...argv] }, ...rest);
     };
   }
+}
+
+// commandArgv is a Windows command's argv with `Voxt task-command` in the
+// place of DeepSeek's runner, and the same arguments. A command without that
+// runner has no sandbox, such as one the model asked to run without it: it
+// never runs.
+export function commandArgv(argv, { voxt, list, drive }) {
+  const command = argv.indexOf('--');
+  if (!/[\\/]runner\.js$/.test(argv[1] ?? '') || argv[2] !== '--workspace' || command < 0) throw Error('Commands run only inside the task sandbox.');
+  if (!drive) throw Error('No drive letter is free for the task folder. Tell the user.');
+  return [voxt, 'task-command', '--private', list, '--drive', drive, ...argv.slice(2)];
 }
 
 // Preserve any stricter SDK intent. Otherwise bind the replacement to
@@ -510,7 +510,7 @@ export function guardUsage(ctx) {
   return reset;
 }
 
-export function apply(ctx, { socket: path, home, computer, browserLabels }) {
+export function apply(ctx, { socket: path, home, computer, browserLabels, voxt, drive }) {
   const resetUsage = guardUsage(ctx);
   const history = promptHistory();
   // whys tells the model why the app refused one call of a tool.
@@ -554,7 +554,8 @@ export function apply(ctx, { socket: path, home, computer, browserLabels }) {
   });
   const cwd = process.cwd();
   if (process.platform === 'darwin' || process.platform === 'win32') {
-    protect(ctx, JSON.parse(readFileSync(new URL('./private.json', import.meta.url), 'utf8')), cwd, dirname(fileURLToPath(import.meta.url)));
+    const list = fileURLToPath(new URL('./private.json', import.meta.url));
+    protect(ctx, JSON.parse(readFileSync(list, 'utf8')), cwd, dirname(list), { voxt, list, drive });
   }
   let failed = false;
   let versions = false;

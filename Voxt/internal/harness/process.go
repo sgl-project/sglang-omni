@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -140,7 +141,15 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dir, patch, err := pluginDir(cfg)
+	// Windows commands see the task folder as a drive (internal/taskcommand).
+	drive, closeDrive := openDrive(cfg.Dir)
+	started := false
+	defer func() {
+		if !started {
+			closeDrive()
+		}
+	}()
+	dir, patch, err := pluginDir(cfg, drive)
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
@@ -175,6 +184,7 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 		return nil, fmt.Errorf("start DeepSeek Harness: %w", err)
 	}
 	p := &process{conn: newConn(stdin), cmd: cmd, stdin: stdin, dir: dir, exited: make(chan struct{})}
+	started = true
 	var pipes sync.WaitGroup
 	pipes.Go(func() {
 		if err := p.read(stdout, handle); err != nil {
@@ -193,6 +203,7 @@ func startProcess(ctx context.Context, cfg Config, handle func(incoming), ended 
 	go func() {
 		pipes.Wait() // Wait closes the pipes
 		_ = cmd.Wait()
+		closeDrive()
 		_ = os.RemoveAll(dir)
 		close(p.exited)
 		ended()
@@ -210,7 +221,7 @@ type pluginConn interface {
 
 // pluginDir makes a folder only this user reads, with the plugin and the
 // patch that loads it (pluginTemp).
-func pluginDir(cfg Config) (dir, patch string, err error) {
+func pluginDir(cfg Config, drive string) (dir, patch string, err error) {
 	if (cfg.BaseURL == "") != (cfg.Model == "") {
 		return "", "", errors.New("incomplete task model")
 	}
@@ -245,6 +256,14 @@ func pluginDir(cfg Config) (dir, patch string, err error) {
 	}
 	patch = filepath.Join(dir, "patch.yml")
 	yml := "- insert:\n    - id: voxt-host\n      name: " + yamlText(filepath.Join(dir, "index.mjs")) + "\n      config: {socket: " + yamlText(socketPath(dir)) + ", home: " + string(originals) + "}\n"
+	if runtime.GOOS == "windows" {
+		// The plugin starts each command through `Voxt task-command`.
+		voxt, err := os.Executable()
+		if err != nil {
+			return dir, patch, err
+		}
+		yml = strings.TrimSuffix(yml, "}\n") + ", voxt: " + yamlText(voxt) + ", drive: " + yamlText(drive) + "}\n"
+	}
 	if command, desktop := desktopInvocation(cfg.Command); cfg.Computer && desktop {
 		labels, err := json.Marshal(cfg.BrowserLabels)
 		if err != nil {
