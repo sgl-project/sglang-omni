@@ -1107,11 +1107,6 @@ class Routing:
             and is_only_pause(text, is_asked=self.pending_question is not None)
         )
 
-    async def pause_task(self, text: str) -> None:
-        """What words such as "停下" and "暂停" do to a task inside Voxt. They never end it."""
-        # TODO (Jiaxin Deng): hold the task with all of its context until "继续". Until then it goes on.
-        await self.broadcast({"type": "ignored", "text": text})
-
     def with_offer(self, answer: str) -> str:
         """The answer of a task that is over, with a question about the request that waited for it."""
         if not self.waiting:
@@ -1464,6 +1459,7 @@ class Routing:
             # Words that go on ask for something else, so it waits for the end of them. No model is asked.
             await final.wait()
             if self.pending is asyncio.current_task():
+                await self.broadcast(self.transcript(text, False))
                 await self.pause_task(text)
             else:
                 pass

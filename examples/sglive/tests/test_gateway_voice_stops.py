@@ -17,6 +17,8 @@ from gateway.session import first_words, routing
 from gateway.session.gateway import Gateway
 from gateway.session.phrases import is_only_pause
 from patching import patch_all
+from test_gateway_pause import hear as hear_to_the_end
+from test_gateway_pause import working_gateway as pausable_gateway
 
 
 @pytest.fixture
@@ -150,6 +152,30 @@ def test_a_stop_that_the_user_says_alone_pauses_the_task(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("text", ["停下", "暂停", "取消任务", "算了，不用了"])
+def test_the_paused_task_goes_on_or_ends_by_the_shortcut(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    async def run() -> None:
+        async with pausable_gateway(monkeypatch) as gateway:
+            await hear_to_the_end(gateway, text)
+            assert gateway.user_paused and not gateway.task.done()
+            assert not gateway.executor.may_act.is_set()
+            # The words show as the user's, which puts them into the input box.
+            assert gateway.broadcast.await_args_list[0].args[0]["text"] == text
+            assert events(gateway) == ["user_text", "paused"]
+            await hear_to_the_end(gateway, "继续")
+            assert not gateway.user_paused and gateway.executor.may_act.is_set()
+            gateway.stop.assert_not_called()
+            await hear_to_the_end(gateway, text)
+            assert gateway.is_working()
+            gateway.on_input(True)
+            await asyncio.sleep(0.01)
+            assert gateway.stop.await_args.args[0] == "key"
+
+    asyncio.run(run())
+
+
 def test_voxt_gets_this_without_any_setting() -> None:
     """The options are read on import, so this starts another process with those that Voxt passes."""
     code = """
@@ -271,21 +297,6 @@ def test_typed_and_unclear_stop_words_leave_the_task_alone(
             gateway.executor.may_act.clear.assert_not_called()
             assert not gateway.task.done()
             assert events(gateway) == ["ignored"]
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("text", ["停下", "暂停", "取消任务"])
-def test_until_there_is_a_pause_the_task_goes_on(in_voxt: None, text: str) -> None:
-    """A word must not end the task while nothing can pause it."""
-
-    async def run() -> None:
-        gateway = Gateway()
-        await gateway.http.aclose()
-        gateway.broadcast, gateway.stop = AsyncMock(), AsyncMock()
-        await gateway.pause_task(text)
-        gateway.stop.assert_not_called()
-        assert events(gateway) == ["ignored"]
 
     asyncio.run(run())
 

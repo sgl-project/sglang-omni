@@ -657,7 +657,10 @@ async def say_before_send(
         gateway.start_text("send it", 0)
         async with asyncio.timeout(40):
             while not (
-                client.of("stopped") or client.of("done") or asked_to_resume(client)
+                client.of("stopped")
+                or client.of("done")
+                or client.of("paused")
+                or asked_to_resume(client)
             ):
                 await asyncio.sleep(0.02)
         await talks[0]
@@ -700,6 +703,27 @@ def test_words_against_a_send_said_right_before_it(
         assert "stopped" in kinds
     else:
         assert "asked to resume" in kinds and "stopped" not in kinds
+
+
+@pytest.mark.parametrize(
+    ("words", "first_half", "is_pause"),
+    [("停下", "", True), ("暂停", "", True), ("让音乐停下来", "让音乐", False)],
+)
+def test_in_voxt_a_stop_said_alone_pauses_the_task_before_a_send(
+    monkeypatch: pytest.MonkeyPatch, words: str, first_half: str, is_pause: bool
+) -> None:
+    """Also if the router takes it for side talk."""
+    for package in ("session", "executor"):
+        patch_all(monkeypatch, package, "VOICE_STOPS", False)
+    judge = AsyncMock(return_value="ignore")
+    pressed, kinds = asyncio.run(
+        say_before_send(
+            monkeypatch, recognizer(words, 1.0, first_half), 1.0, 0.26, judge
+        )
+    )
+    assert pressed == ([] if is_pause else ["send"])
+    assert ("paused" in kinds) == is_pause
+    assert "stopped" not in kinds
 
 
 @pytest.mark.parametrize(
