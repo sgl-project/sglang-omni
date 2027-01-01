@@ -20,11 +20,11 @@ import pytest
 
 def pytest_collection_finish(session):
     expected = os.environ.get("OMNI_ORDER_EXPECT")
-    if expected is None or not hasattr(session.config, "workerinput"):
+    if expected is None:
         return
     observed = ",".join(item.nodeid for item in session.items)
     if observed != expected:
-        raise pytest.UsageError("worker order " + observed)
+        raise pytest.UsageError("collection order " + observed)
 """
 Lengths = tuple[tuple[str, int], ...]
 FOUR_FILES: Lengths = (
@@ -187,14 +187,13 @@ def test_serial_ignores_plan_and_inherited_worker_env(
     result = run_order(
         pytester,
         monkeypatch,
-        ("--collect-only", "-q", "-p", "no:xdist", *names),
+        names,
         module_path="test_m.py",
         queue_text="1",
+        expected=node_ids(FOUR_FILES),
     )
-    text = output_text(result)
-    assert result.ret == 0, text
-    observed = [line for line in result.outlines if "::" in line]
-    assert observed == node_ids(FOUR_FILES).split(",")
+    assert result.ret == 0, output_text(result)
+    result.assert_outcomes(passed=16)
 
 
 @pytest.mark.parametrize(
@@ -218,6 +217,8 @@ def test_serial_ignores_plan_and_inherited_worker_env(
             ("--dist", "worksteal"),
             "must be an integer",
         ),
+        (FOUR_FILES, "test_m.py", "²", ("--dist", "worksteal"), "must be an integer"),
+        (FOUR_FILES, "test_m.py", "١", ("--dist", "worksteal"), "must be an integer"),
         (
             FOUR_FILES,
             "test_m.py",

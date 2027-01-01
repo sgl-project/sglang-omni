@@ -46,7 +46,7 @@ def place_module_in_worksteal_queue(
     queue_text = os.environ.get(ORDER_QUEUE_ENV_NAME, "")
     if queue_text == "":
         raise pytest.UsageError("OMNI_ORDER_QUEUE is required")
-    elif not queue_text.removeprefix("-").isdigit():
+    elif not queue_text.isascii() or not queue_text.removeprefix("-").isdigit():
         raise pytest.UsageError("OMNI_ORDER_QUEUE must be an integer")
     else:
         queue_index = int(queue_text)
