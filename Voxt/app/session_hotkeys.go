@@ -113,9 +113,6 @@ func (a *app) cardAwaitsReturn() bool {
 // hotkeyFired acts on a shortcut (the helper's hotkey.event, or a Carbon
 // shortcut).
 func (a *app) hotkeyFired(e proto.HotkeyEventParams) {
-	if e.Binding == proto.HotkeyCancel {
-		a.stopSGLiveTask() // whatever else it does here
-	}
 	late := e.Generation > 0 && e.Generation < a.hotkeyGen
 	if e.Binding == hotkey.SGLive && (late || a.keyRec.ID != "") {
 		if a.bar.process != nil {

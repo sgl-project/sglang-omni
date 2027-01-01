@@ -10,7 +10,6 @@ import (
 
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
@@ -215,17 +214,6 @@ func (a *app) sgliveKeyPressed() {
 	default:
 		b.wantMic = on // if it stops a task instead, the gateway says how the microphone is
 		b.process.StopTaskOrSetMic(on)
-	}
-}
-
-// stopSGLiveTask passes on an Esc that Voxt swallows as its cancel shortcut: the
-// gateway does not see it, and Esc stops what SGLive does.
-func (a *app) stopSGLiveTask() {
-	if a.bar.process == nil {
-		return
-	}
-	if chord, err := hotkey.Parse(a.prefs.Features.Cancel.Keys); err == nil && chord.Key == "Escape" {
-		a.bar.process.StopTask()
 	}
 }
 

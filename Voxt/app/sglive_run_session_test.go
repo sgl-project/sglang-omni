@@ -121,7 +121,7 @@ func TestSGLiveMeetingBeginsWhileItStarts(t *testing.T) {
 }
 
 // TestSGLiveWhileAShortcutIsRecorded: the keys go to the button, so SGLive's own
-// shortcut does nothing, but an Esc that Voxt had swallowed still stops the task.
+// shortcut opens nothing. It still stops a task, and Esc does not.
 func TestSGLiveWhileAShortcutIsRecorded(t *testing.T) {
 	b := newBarApp(t, "")
 	b.keyRec.ID = "note/0"
@@ -131,15 +131,16 @@ func TestSGLiveWhileAShortcutIsRecorded(t *testing.T) {
 	b.openSGLive(false)
 	b.phase(sgliveOpen)
 	b.hotkeyFired(escapeKey)
+	b.press()
 	b.said(`{"stop":true}`, 1)
-	if b.press(); b.bar.wantMic {
+	if b.bar.wantMic {
 		t.Error("the shortcut opened the microphone")
 	}
 }
 
 // TestSGLiveInTheVoicePanel: its notice never takes the place of a recording, shows
-// on a card that is open and leads to its settings. Esc closes the card and stops
-// the task too.
+// on a card that is open and leads to its settings. Esc closes the card and leaves
+// the task alone.
 func TestSGLiveInTheVoicePanel(t *testing.T) {
 	b := newBarApp(t, "")
 	b.openSGLive(false)
@@ -167,7 +168,9 @@ func TestSGLiveInTheVoicePanel(t *testing.T) {
 	if b.app.answer.open {
 		t.Error("the card is still open")
 	}
-	b.said(`{"stop":true}`, 1)
+	b.press()
+	b.said(`{"stop_or_mic":true}`, 1)
+	b.said(`{"stop":true}`, 0)
 }
 
 // TestSGLiveTypingBesideACard: a card that waits to replace a selection has

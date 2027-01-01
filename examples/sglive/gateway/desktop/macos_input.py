@@ -468,7 +468,8 @@ class InputMonitor:
     """Listen on a dedicated run loop. Never suppress physical input."""
 
     # False while the user has another shortcut for stopping.
-    escape_stops = True
+    # Voxt has a shortcut of its own for it.
+    escape_stops = not settings.supervised
 
     def __init__(self, callback: OnInput) -> None:
         self.callback = callback
@@ -527,10 +528,11 @@ class InputMonitor:
             # Note (Zihao Wang): macOS disables a tap whose callback ran slowly and expects the callback to re-enable it.
             Q.CGEventTapEnable(self.tap, True)
             self.generation += 1
-            self.callback(True)
+            # An Esc may have been missed.
+            self.callback(self.escape_stops)
         elif kind == Q.kCGEventTapDisabledByUserInput:
             self.generation += 1
-            self.callback(True)
+            self.callback(self.escape_stops)
         elif (
             mark := Q.CGEventGetIntegerValueField(event, Q.kCGEventSourceUserData)
         ) != MARKER:

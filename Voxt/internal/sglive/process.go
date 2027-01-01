@@ -128,7 +128,7 @@ func (r *Run) SetHold(on bool) { r.send(map[string]bool{"hold": on}) }
 // applies to the whole device: it makes what Voxt records at that time quiet.
 func (r *Run) SetRawMic(on bool) { r.send(map[string]bool{"raw_mic": on}) }
 
-// StopTask stops what SGLive does, as Esc does.
+// StopTask stops what SGLive does.
 func (r *Run) StopTask() { r.send(map[string]bool{"stop": true}) }
 
 // StopTaskOrSetMic stops a task that runs, or else does what SetMic does. The

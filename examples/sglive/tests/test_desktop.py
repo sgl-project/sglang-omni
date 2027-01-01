@@ -3935,13 +3935,14 @@ def test_a_shortcut_that_voxt_swallows_does_not_reach_the_monitor(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS input monitor")
+@pytest.mark.parametrize("escape_stops", [True, False])
 @pytest.mark.parametrize(
     "reason,reenabled",
     [("timeout", True), ("user_input", False)],
     ids=["timeout", "user_input"],
 )
 def test_input_monitor_reenables_event_tap_only_after_timeout(
-    monkeypatch: pytest.MonkeyPatch, reason: str, reenabled: bool
+    monkeypatch: pytest.MonkeyPatch, reason: str, reenabled: bool, escape_stops: bool
 ) -> None:
     """A transient event-tap timeout permanently bricked macOS desktop checks until restart."""
     q = macos_input.Q
@@ -3949,6 +3950,7 @@ def test_input_monitor_reenables_event_tap_only_after_timeout(
     monitor.tap = object()
     monitor.callback = Mock()
     monitor.generation = 0
+    monitor.escape_stops = escape_stops
     tap_enabled = False
 
     def set_enabled(tap: object, enabled: bool) -> None:
@@ -3971,7 +3973,8 @@ def test_input_monitor_reenables_event_tap_only_after_timeout(
     monitor.receive(None, kind, None, None)
 
     assert monitor.generation == 1
-    monitor.callback.assert_called_once_with(True)
+    # Inside Voxt Esc stops nothing, so a lost one is no stop either.
+    monitor.callback.assert_called_once_with(escape_stops)
     assert tap_enabled is reenabled
     page = empty_macos_page()
     page.monitor = monitor

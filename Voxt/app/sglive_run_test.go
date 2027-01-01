@@ -409,8 +409,8 @@ func TestSGLiveMicDoesNotOpen(t *testing.T) {
 	}
 }
 
-// TestSGLiveEscape: Voxt passes on an Esc that it swallows as its cancel
-// shortcut, also one that ends its own recording, but no other shortcut.
+// TestSGLiveEscape: Esc ends Voxt's own recording and never SGLive's task, which
+// only SGLive's shortcut, the button of its bar and quitting stop.
 func TestSGLiveEscape(t *testing.T) {
 	b := newBarApp(t, "")
 	b.hotkeyFired(escapeKey) // without a bar
@@ -419,13 +419,11 @@ func TestSGLiveEscape(t *testing.T) {
 	b.startSession(session.StartRequest{Kind: store.KindTranscribe})
 	b.pump("the recording", func() bool { return b.sess.State == session.Recording })
 	b.hotkeyFired(escapeKey)
-	b.said(`{"stop":true}`, 1)
 	b.said(`{"hold":false}`, 1)
-	b.updateSettings(func(s *settings.Settings) { s.Features.Cancel.Keys = "Control+Option+X" })
 	b.hotkeyFired(escapeKey)
 	b.press()
 	b.said(`{"stop_or_mic":true}`, 1)
-	b.said(`{"stop":true}`, 1)
+	b.said(`{"stop":true}`, 0)
 }
 
 // TestSGLiveLeavesOutTheCleanUpSettings: they are for the text clean-up, and the
