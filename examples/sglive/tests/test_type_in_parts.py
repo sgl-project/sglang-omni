@@ -220,8 +220,8 @@ def test_no_part_holds_the_place_of_a_field(
     html = FIELDS.replace(
         "<input ",
         '<input style="position:absolute;left:0;top:400px;width:256px;height:40px" ',
-    )
-    line = f"type {text} 100 525 Other\n"
+    ).replace("aria-label=Other", "aria-label='Other notes here'")
+    line = f"type {text} 100 525 Other notes here\n"
     run_typing(
         monkeypatch,
         [["click 500 125 Body\n", *line], ["done Written"]],

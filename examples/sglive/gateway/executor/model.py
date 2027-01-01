@@ -1788,34 +1788,40 @@ class ModelCalls:
             # What a code block holds shows only later whether it is a part of the text.
             lines = lines[: open_block(lines)]
             text = self.read_text(lines)[0].get("text", "")
+            if self.field_place(text, unfinished=True):
+                return command, ""
+            else:
+                pass
             # Numbers at the end can become the place of a field.
             text = re.sub(r"(?:\s+\d+){1,2}$", "", text)
             # A quote at the start may open a JSON string, which plain type and append refuse.
             return command, "" if text.lstrip().startswith('"') else text
 
-    def field_place(self, text: str) -> str:
-        """The place of a listed field that the model wrote before or after the text for it.
+    def field_place(self, text: str, *, unfinished: bool = False) -> str:
+        """The place of a listed field that the model wrote before the text for it, or at the end of a line of it.
 
-        Gemma and small Qwen models do this, and a calendar entry got the title "Room 2 533 411".
+        Gemma and small Qwen models do this, and a calendar entry got the title "Room 2 533 411". The name of the field
+        may follow the place; other words make the numbers a part of the text. An unfinished text can end inside the name.
         """
         for place, role, name in LISTED_FIELD.findall(self.last_list):
-            before = re.match(rf"{place}\s+\S", text)
-            # Only the name of the field may follow. Other words make the numbers a part of the text.
-            labels = [
-                label.replace('"', "").lower()
-                for label in (json.loads(name), f"{role} {json.loads(name)}")
-            ]
-            after = re.search(rf"(?s:.*)\s{place}(?!\S)(.*)$", text)
-            if before or (
-                after
-                and any(
-                    label.startswith(after[1].replace('"', "").strip().lower())
-                    for label in labels
-                )
-            ):
+            if place not in text:
+                continue
+            elif re.match(rf"\s*{place}\s+\S", text):
                 return place
             else:
                 pass
+            name = json.loads(name)
+            labels = [
+                label.lower() + " "
+                for label in (name, f'"{name}"', f"{role} {name}", f'{role} "{name}"')
+            ]
+            for after in re.findall(rf"(?m)^.*\s{place}(?!\S)(.*)$", text):
+                words = after.strip().lower()
+                start = words if unfinished or not words else words + " "
+                if any(label.startswith(start) for label in labels):
+                    return place
+                else:
+                    pass
         return ""
 
     def read_text(self, lines: list[str]) -> tuple[dict, str]:
