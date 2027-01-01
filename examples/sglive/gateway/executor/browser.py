@@ -1285,9 +1285,17 @@ class BrowserActions:
                 pass
         else:
             pass
+        # Rows written with tabs into a grid: inserted at once they would all land in the focused cell.
+        grid = not DESKTOP and "\t" in text and await self.in_grid()
         check_dispatch(self.dispatch_permission)
         self.untyped_dictation = None
-        if DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
+        if grid:
+            # type() presses Enter for a line break but only inserts a tab character.
+            for index, cells in enumerate(text.replace("\r\n", "\n").split("\t")):
+                if index:
+                    await self.page.keyboard.press("Tab")
+                await self.page.keyboard.type(cells)
+        elif DESKTOP or not (inserted or any(char in text for char in ("\n", "\r"))):
             await self.page.keyboard.type(text)
         else:
             # Note (Jiaxin Deng): typing a line break presses Enter, which sends a chat message without a confirmation.
@@ -1312,6 +1320,19 @@ class BrowserActions:
                 pass
         else:
             pass
+
+    async def in_grid(self) -> bool:
+        """Whether the focus is in a cell of a table outside any form, where Tab and Enter move and send nothing."""
+        try:
+            focused = await self.answered(self.innermost())
+            return focused is not None and await self.answered(
+                focused.evaluate(
+                    'e => e.matches("input,[role=gridcell]") && !e.closest("form")'
+                    ' && !!e.closest("td,[role=gridcell]")?.closest("table,[role=grid]")'
+                )
+            )
+        except PlaywrightError:
+            return False
 
     async def focused_kind(self) -> str:
         """What FOCUS_JS reads; "text" while the page cannot say, as it still takes keystrokes then."""
