@@ -302,8 +302,8 @@ def test_validate_and_normalize_tool_calls():
     assert err2 is None
     assert '"element_id": 4' in valid2[0][1]
 
-    # Still-invalid extra property -> error message contains schema hint
-    _bad, err3 = validate_parsed_tool_calls(
+    # Extra properties are sanitized locally with zero retries.
+    _ok_extra, err_extra = validate_parsed_tool_calls(
         [
             (
                 "element_action",
@@ -312,6 +312,22 @@ def test_validate_and_normalize_tool_calls():
                     "element_id": 4,
                     "action": "press",
                     "extra": 1,
+                },
+            )
+        ],
+        schemas,
+    )
+    assert err_extra is None
+
+    # Real type error still surfaces exact parameter schema hint.
+    _bad, err3 = validate_parsed_tool_calls(
+        [
+            (
+                "element_action",
+                {
+                    "observation_id": "o1",
+                    "element_id": "not_an_int",
+                    "action": "press",
                 },
             )
         ],
@@ -797,3 +813,62 @@ def test_model_facing_descriptions_strip_reobserve_and_keep_input_untouched():
     assert "writable attributes" not in desc.lower()
     assert len(desc) < 120
     assert "Re-observe after every attempt." in orig[0]["description"]
+
+
+def test_local_arg_sanitizer_zero_retry_repairs():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        normalize_tool_arguments,
+        repair_tool_call_by_args,
+    )
+
+    click_schema = {
+        "type": "object",
+        "properties": {
+            "screen_id": {"type": "string"},
+            "x": {"type": "integer"},
+            "y": {"type": "integer"},
+        },
+        "required": ["screen_id", "x", "y"],
+        "additionalProperties": False,
+    }
+    assert normalize_tool_arguments(
+        "click",
+        {"screen_id": "s1", "coordinate": "{'x': 145, 'y': 15}"},
+        click_schema,
+    ) == {"screen_id": "s1", "x": 145, "y": 15}
+
+    tt_schema = {
+        "type": "object",
+        "properties": {"text": {"type": "string"}},
+        "required": ["text"],
+        "additionalProperties": False,
+    }
+    assert normalize_tool_arguments(
+        "type_text", {"element": 6, "text": "Access Card"}, tt_schema
+    ) == {"text": "Access Card"}
+
+    el_schema = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "integer"},
+            "action": {"type": "string"},
+            "value": {"type": "string"},
+        },
+        "required": ["observation_id", "element_id", "action"],
+        "additionalProperties": False,
+    }
+    raw_n, raw_a = repair_tool_call_by_args(
+        "element_action", {"element": 6, "value": "A"}
+    )
+    assert (
+        raw_n == "element_action"
+        and raw_a["action"] == "set_value"
+        and raw_a["element_id"] == 6
+    )
+    norm = normalize_tool_arguments(
+        "element_action",
+        {"element_id": 6, "action": "set_value", "value": "Heading\\nItem1\\nItem2"},
+        el_schema,
+    )
+    assert norm["value"] == "Heading\nItem1\nItem2" and "element" not in norm

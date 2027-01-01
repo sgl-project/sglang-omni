@@ -83,7 +83,7 @@ press
 </parameter>
 </function>
 </tool_call>
-Set text (set_value replaces ENTIRE field directly, no select needed; editable=true means writable):
+Set text (value is ONE line using literal \n to separate lines; set_value replaces ENTIRE field; editable=true means writable; value only for set_value):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -93,10 +93,7 @@ Set text (set_value replaces ENTIRE field directly, no select needed; editable=t
 set_value
 </parameter>
 <parameter=value>
-Heading Here
-First Item
-Second Item
-Third Item
+Heading Here\nFirst Item\nSecond Item\nThird Item
 </parameter>
 </function>
 </tool_call>
@@ -122,7 +119,7 @@ Finish (empty body):
 </function>
 </tool_call>
 4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
-5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea containing ALL requested phrases from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
+5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value is ONE single line with literal \n separators between phrases taken from the USER's original request in EXACT spoken order: heading phrase (Title Case)\nitem1\nitem2\n... (EVERY item on its own logical line via \n — include ALL items and count them; Title Case short phrases; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -235,7 +232,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.chat_tools: list[dict[str, object]] = []
         self.allowed_tool_names: set[str] = set()
         self.tool_schemas: dict[str, dict[str, object]] = {}
-        self.max_internal_retries = 2
+        self.max_internal_retries = 1
         self.cua_system_addendum = CUA_SYSTEM_ADDENDUM
         self.extra_instructions = ""
         self.snapshot_provider: SnapshotProvider | None = None
@@ -373,13 +370,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         prompt_all = root_ids + list(self.gen_prompt_ids)
 
         prior_branch_blocks = self.view_blocks.get(view_id, [])
-        out_block = (
-            prior_branch_blocks[-1]
-            if prior_branch_blocks
-            else await self.llm.create_block()
-        )
-        self.track_block(out_block, session_id)
-        decode_blocks = [out_block]
+        turn_blocks: list[SharedCacheBlock] = []
 
         t_pre0 = time.perf_counter()
         prefill_s = 0.0
@@ -389,56 +380,72 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         emitted_text_parts: list[str] = []
         last_invalid_count = 0
         last_draft_text = ""
+        last_failed_preview = ""
+        raw_calls: list[tuple[str, dict[str, object]]] = []
 
         try:
             for attempt in range(self.max_internal_retries + 1):
-                if attempt == 0:
-                    logits = None
-                    for s_idx in range(0, len(prompt_all), self.root_chunk_tokens):
-                        chunk = prompt_all[s_idx : s_idx + self.root_chunk_tokens]
-                        is_last = s_idx + self.root_chunk_tokens >= len(prompt_all)
-                        prompt_out = await asyncio.wait_for(
-                            asyncio.shield(
-                                self.llm.prefill_block(
-                                    chunk,
-                                    cache_view=None,
-                                    write_to=out_block,
-                                    return_logits=is_last,
-                                )
-                            ),
-                            timeout=120.0,
-                        )
-                        if is_last:
-                            logits = prompt_out.logits
-                        else:
-                            pass
-                    prefill_s = time.perf_counter() - t_pre0
-                else:
-                    fb_ids = list(
-                        self.encoder.render_tokens(
-                            [{"role": "user", "content": last_feedback}],
-                            tools=None,
-                            add_generation_prompt=True,
-                            reasoning_effort=self.reasoning_effort,
-                        )
-                    )
-                    fb_out = await asyncio.wait_for(
-                        asyncio.shield(
-                            self.llm.prefill_block(
-                                fb_ids,
-                                cache_view=None,
-                                write_to=out_block,
-                                return_logits=True,
-                            )
-                        ),
-                        timeout=120.0,
-                    )
-                    logits = fb_out.logits
-
-                if logits is None:
-                    raise RuntimeError("Generation prefill returned no logits")
+                out_block = (
+                    prior_branch_blocks[-1]
+                    if attempt == 0 and prior_branch_blocks
+                    else await self.llm.create_block()
+                )
+                if all(out_block is not b for b in turn_blocks):
+                    turn_blocks.append(out_block)
+                    self.track_block(out_block, session_id)
                 else:
                     pass
+                decode_blocks = [out_block]
+
+                if attempt == 0:
+                    cur_prompt = prompt_all
+                else:
+                    retry_messages = build_qwen4_messages(
+                        snapshot, self.extra_instructions, self.cua_system_addendum
+                    )
+                    if raw_calls:
+                        retry_messages.append(
+                            {
+                                "role": "assistant",
+                                "content": None,
+                                "reasoning_content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": f"failed_{attempt}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": str(raw_calls[0][0]),
+                                            "arguments": json.dumps(
+                                                raw_calls[0][1],
+                                                ensure_ascii=False,
+                                            ),
+                                        },
+                                    }
+                                ],
+                            }
+                        )
+                    else:
+                        retry_messages.append(
+                            {
+                                "role": "assistant",
+                                "content": (last_failed_preview or "invalid draft")[
+                                    :240
+                                ],
+                                "reasoning_content": "",
+                            }
+                        )
+                    retry_messages.append({"role": "user", "content": last_feedback})
+                    cur_prompt = list(
+                        self.encoder.render_tokens(
+                            retry_messages,
+                            tools=self.chat_tools,
+                            add_generation_prompt=True,
+                            reasoning_effort=self.reasoning_effort,
+                            preserve_thinking=True,
+                        )
+                    )
+                logits, dt_pre = await self.prefill_prompt_tokens(cur_prompt, out_block)
+                prefill_s += dt_pre
 
                 parser, raw_calls, steps = await self.run_decode_attempt(
                     decode_blocks, out_block, logits, force_tool_open=attempt > 0
@@ -447,6 +454,9 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 last_invalid_count = len(parser.invalid_drafts)
                 self.stats["invalid_drafts"] += last_invalid_count
                 last_draft_text = "".join(parser.text_parts).strip()[:160]
+                last_failed_preview = last_draft_text or (
+                    parser.invalid_drafts[0] if parser.invalid_drafts else ""
+                )
 
                 clean_calls = []
                 force_initial_observe = False
@@ -516,19 +526,16 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 else:
                     if monologue_too_long:
                         last_feedback = (
-                            "INTERNAL FEEDBACK: Plain-text narration is forbidden here and was cut off. "
-                            "The <tool_call> tag is already open for you: emit <function=NAME> and its "
-                            "<parameter=...> lines immediately with NO prose. To write text into an editable "
-                            "field use element_action with action=set_value and parameter value."
+                            "INTERNAL FEEDBACK: Plain-text narration was cut off and is not allowed. "
+                            "Call exactly ONE tool now using the exact tool name and parameter names "
+                            "from the schemas. For multi-line text in a field use element_action with "
+                            "action=set_value and write value on ONE line using literal \\n for line breaks."
                         )
                     else:
-                        last_feedback = (
-                            build_retry_feedback(
-                                err or "Unknown tool draft validation failure",
-                                self.tool_schemas,
-                                default_observation_id=latest_obs_id,
-                            )
-                            + "\nNote: <tool_call> is already open; emit <function=...> directly."
+                        last_feedback = build_retry_feedback(
+                            err or "Unknown tool draft validation failure",
+                            self.tool_schemas,
+                            default_observation_id=latest_obs_id,
                         )
                     if attempt < self.max_internal_retries:
                         self.stats["internal_schema_retries"] += 1
@@ -586,11 +593,45 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             )
         finally:
             self.view_blocks.pop(view_id, None)
-            self.allocated_blocks.get(session_id, {}).pop(id(out_block), None)
-            try:
-                await self.llm.free_block(out_block)
-            except RuntimeError:
-                self.track_block(out_block, session_id)
+            freed_ids: list[int] = []
+            for blk in turn_blocks:
+                if id(blk) not in freed_ids:
+                    freed_ids.append(id(blk))
+                    self.allocated_blocks.get(session_id, {}).pop(id(blk), None)
+                    try:
+                        await self.llm.free_block(blk)
+                    except RuntimeError:
+                        self.track_block(blk, session_id)
+                else:
+                    pass
+
+    async def prefill_prompt_tokens(
+        self, token_ids: list[int], out_block: SharedCacheBlock
+    ) -> tuple[object, float]:
+        t0 = time.perf_counter()
+        logits: object = None
+        for s_idx in range(0, len(token_ids), self.root_chunk_tokens):
+            chunk = token_ids[s_idx : s_idx + self.root_chunk_tokens]
+            is_last = s_idx + self.root_chunk_tokens >= len(token_ids)
+            prompt_out = await asyncio.wait_for(
+                asyncio.shield(
+                    self.llm.prefill_block(
+                        chunk,
+                        cache_view=None,
+                        write_to=out_block,
+                        return_logits=is_last,
+                    )
+                ),
+                timeout=120.0,
+            )
+            if is_last:
+                logits = prompt_out.logits
+            else:
+                pass
+        if logits is None:
+            raise RuntimeError("Generation prefill returned no logits")
+        else:
+            return logits, time.perf_counter() - t0
 
     async def run_decode_attempt(
         self,
@@ -651,8 +692,14 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             else:
                 pass
             if parser.in_tool and len(parser.buf) >= 10:
-                body_head = self.decode_ids(list(parser.buf))
-                if not body_head.lstrip().startswith("<function"):
+                body_head = self.decode_ids(list(parser.buf)).lstrip()
+                no_function = not body_head.startswith("<function")
+                tag_runaway = (
+                    body_head.startswith("<function=")
+                    and ">" not in body_head
+                    and len(body_head) > 34
+                )
+                if no_function or tag_runaway:
                     self.stats["monologue_early_cuts"] += 1
                     parser.monologue_cut = True
                     break

@@ -8,6 +8,7 @@ splits inside BPE pieces and never leaks thinking text into TTS or tool drafts.
 
 from __future__ import annotations
 
+import ast
 import difflib
 import json
 import re
@@ -242,30 +243,38 @@ def build_qwen4_messages(
     return messages
 
 
-def normalize_tool_arguments(
-    tool_name: str,
-    arguments: object,
-    schema: Mapping[str, object],
-) -> dict[str, object]:
-    """Normalize safe structural slips before JSON schema validation."""
-    args: dict[str, object] = {}
-    if isinstance(arguments, Mapping):
-        args = {str(k): v for k, v in arguments.items()}
-    elif isinstance(arguments, str):
-        stripped_in = arguments.strip()
-        if stripped_in.startswith("{"):
+def parse_mapping_like(val: object) -> dict[str, object]:
+    """Parse a Mapping, JSON object string, or Python literal dict string."""
+    if isinstance(val, Mapping):
+        return {str(k): v for k, v in val.items()}
+    elif isinstance(val, str):
+        stripped = val.strip()
+        if stripped.startswith("{"):
             try:
-                parsed_in = json.loads(stripped_in)
-            except json.JSONDecodeError:
-                parsed_in = None
-            if isinstance(parsed_in, dict):
-                args = {str(k): v for k, v in parsed_in.items()}
+                loaded = json.loads(stripped)
+            except (json.JSONDecodeError, ValueError):
+                try:
+                    loaded = ast.literal_eval(stripped)
+                except (ValueError, SyntaxError):
+                    loaded = None
+            if isinstance(loaded, Mapping):
+                return {str(k): v for k, v in loaded.items()}
             else:
                 pass
         else:
             pass
     else:
         pass
+    return {}
+
+
+def normalize_tool_arguments(
+    tool_name: str,
+    arguments: object,
+    schema: Mapping[str, object],
+) -> dict[str, object]:
+    """Normalize safe structural slips before JSON schema validation."""
+    args: dict[str, object] = parse_mapping_like(arguments)
     wrapper_keys = ("arguments", "parameters", "args")
     if tool_name == "observe":
         args.pop("max_depth", None)
@@ -330,6 +339,54 @@ def normalize_tool_arguments(
     if tool_name == "observe":
         args.pop("max_depth", None)
         args.pop("filters", None)
+    else:
+        pass
+    if "x" in props and "y" in props and ("x" not in args or "y" not in args):
+        for ck in ("coordinate", "coordinates", "point", "position", "pos"):
+            if ck in args:
+                pt = parse_mapping_like(args[ck])
+                px = pt.get("x")
+                py = pt.get("y")
+                if isinstance(px, (int, float)) and isinstance(py, (int, float)):
+                    args["x"] = int(px)
+                    args["y"] = int(py)
+                else:
+                    pass
+            else:
+                pass
+    else:
+        pass
+    for text_key in ("value", "text"):
+        if text_key in props and isinstance(args.get(text_key), str):
+            val = str(args[text_key])
+            if len(val) >= 2 and val.startswith('"') and val.endswith('"'):
+                try:
+                    unq = json.loads(val)
+                except (json.JSONDecodeError, ValueError):
+                    unq = None
+                if isinstance(unq, str):
+                    val = unq
+                else:
+                    pass
+            else:
+                pass
+            if "\n" not in val and "\\n" in val:
+                val = (
+                    val.replace("\\r\\n", "\n")
+                    .replace("\\n", "\n")
+                    .replace("\\t", "\t")
+                )
+            else:
+                pass
+            args[text_key] = val
+        else:
+            pass
+    if schema.get("additionalProperties") is False and props:
+        for k in list(args.keys()):
+            if k not in props:
+                args.pop(k, None)
+            else:
+                pass
     else:
         pass
     return args
@@ -847,7 +904,7 @@ def repair_tool_call_by_args(
     name: str, args: dict[str, object]
 ) -> tuple[str, dict[str, object]]:
     """Zero-token tool target repair based on unmistakable argument shapes."""
-    element_val = args.get("element_id")
+    element_val = args.get("element_id", args.get("element"))
     has_xy = "x" in args or "y" in args
     if (
         name in ("click", "double_click")
@@ -855,18 +912,25 @@ def repair_tool_call_by_args(
         and not isinstance(element_val, bool)
         and not has_xy
     ):
-        repaired: dict[str, object] = {"element_id": element_val, "action": "press"}
+        repaired: dict[str, object] = {"element_id": element_val}
         if isinstance(args.get("value"), str):
+            repaired["action"] = "set_value"
             repaired["value"] = args["value"]
         else:
-            pass
+            repaired["action"] = "press"
         return "element_action", repaired
     elif name == "element_action" and isinstance(element_val, int) and not has_xy:
-        if "action" not in args:
-            fixed = dict(args)
-            fixed["action"] = "press"
-            return "element_action", fixed
+        fixed = dict(args)
+        if "element_id" not in fixed:
+            fixed["element_id"] = element_val
         else:
-            return "element_action", dict(args)
+            pass
+        if "action" not in fixed:
+            fixed["action"] = (
+                "set_value" if isinstance(fixed.get("value"), str) else "press"
+            )
+        else:
+            pass
+        return "element_action", fixed
     else:
         return name, args
