@@ -239,14 +239,61 @@ final class QwenASR {
     /// `cancelled` is polled before the encoder, the prefill and each decode step; a cancel throws `LlamaClean.Cancelled`.
     /// `prompt`: the dictionary's terms, as the model's system message.
     func transcribe(_ samples: [Float], prompt: String? = nil, cancelled: () -> Bool = { false }) throws -> Result {
-        try Self.whole(prompt) { try transcribeOnce(samples, prompt: $0, cancelled: cancelled) }
+        try Self.whole(prompt, audioSeconds: Double(samples.count) / 16000.0) { try transcribeOnce(samples, prompt: $0, cancelled: cancelled) }
+    }
+
+    /// Detects when Qwen3-ASR echoes its system/context prompt verbatim on a short or silent clip.
+    static func looksLikePromptEcho(transcript: String, prompt: String?, audioSeconds: Double) -> Bool {
+        guard let prompt, !prompt.isEmpty else { return false }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+
+        let lowerTranscript = trimmed.lowercased()
+        let lowerPrompt = prompt.lowercased()
+        let boilerplateMarkers = ["关于说话内容", "以下词条", "这段录音", "供语音识别参考", "context:", "terms:"]
+        for marker in boilerplateMarkers {
+            if lowerPrompt.contains(marker) && lowerTranscript.contains(marker) {
+                return true
+            }
+        }
+
+        let norm = { (s: String) -> String in
+            String(s.lowercased().unicodeScalars.filter { scalar in
+                CharacterSet.alphanumerics.contains(scalar)
+                    || (0x4E00...0x9FFF).contains(scalar.value)
+                    || (0x3400...0x4DBF).contains(scalar.value)
+                    || (0x3040...0x30FF).contains(scalar.value)
+                    || (0xAC00...0xD7AF).contains(scalar.value)
+            })
+        }
+        let nt = norm(trimmed)
+        let np = norm(prompt)
+        guard nt.count >= 12, np.count >= 12 else { return false }
+        let suspiciousLength = audioSeconds < 2.5 || Double(nt.count) > max(12.0, audioSeconds * 14.0)
+        guard suspiciousLength else { return false }
+        if np.contains(nt) { return true }
+        let chars = Array(nt)
+        let win = 12
+        if chars.count >= win {
+            for i in 0...(chars.count - win) {
+                if np.contains(String(chars[i..<(i + win)])) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// A full dictionary leaves a 20 s piece about 137 tokens: speech above about 6.8 tokens/s ends without an end token,
     /// which the app reports as an error. Without the dictionary there is room for 100 more.
-    static func whole(_ prompt: String?, _ run: (String?) throws -> Result) rethrows -> Result {
+    /// Also re-runs without the prompt when a short/silent clip echoes the system prompt verbatim.
+    static func whole(_ prompt: String?, audioSeconds: Double = .infinity, _ run: (String?) throws -> Result) rethrows -> Result {
         let r = try run(prompt)
-        return r.hitEOS || (prompt ?? "").isEmpty ? r : try run(nil)
+        guard !(prompt ?? "").isEmpty else { return r }
+        if !r.hitEOS || looksLikePromptEcho(transcript: r.text, prompt: prompt, audioSeconds: audioSeconds) {
+            return try run(nil)
+        }
+        return r
     }
 
     private func transcribeOnce(_ samples: [Float], prompt: String?, cancelled: () -> Bool) throws -> Result {

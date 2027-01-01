@@ -931,6 +931,29 @@ struct NegatedChangeTests {
         #expect(read(nil) { _ in false } == ("none", false, [nil]), "no dictionary: nothing to leave out")
     }
 
+    @Test func shortClipEchoingContextPromptRetriesWithoutPrompt() {
+        let contextPrompt = "关于说话内容：这段录音是团队内部会议，主要讨论 Voxt iOS 键盘实时字幕、模型下载、以及网络错误自动重试的优先级安排。以下是可能出现的专有名词和常见表达，供语音识别参考，不要原样输出这段说明文字。SGLang Omni TestFlight Chenyang Shuo Jiaxin"
+        #expect(QwenASR.looksLikePromptEcho(transcript: contextPrompt, prompt: contextPrompt, audioSeconds: 0.397))
+        #expect(QwenASR.looksLikePromptEcho(transcript: "关于说话内容：这段录音是团队内部会议", prompt: contextPrompt, audioSeconds: 0.794))
+        #expect(!QwenASR.looksLikePromptEcho(transcript: "我们今天把 Voxt 修好了", prompt: contextPrompt, audioSeconds: 2.2))
+
+        var asked: [String?] = []
+        let r = QwenASR.whole(contextPrompt, audioSeconds: 0.397) { p in
+            asked.append(p)
+            return .init(
+                text: p == nil ? "" : contextPrompt,
+                hitEOS: true,
+                tokens: 0,
+                melS: 0,
+                encS: 0,
+                prefillS: 0,
+                decodeS: 0
+            )
+        }
+        #expect(asked == [contextPrompt, nil])
+        #expect(r.text == "")
+    }
+
     /// Unused models go, and the next request loads them again; a recording that begins meanwhile keeps them.
     @Test func idleModelsGoAndComeBack() throws {
         let folder = scratchDirectory()

@@ -455,4 +455,131 @@ struct UniversalLLMExecutorTests {
             #expect(got == "magic_auth")
         }
     }
+
+    @Test func chatCompletionsOmitsHardcoded2048CapMatchingUpstreamGo() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let models = ["kimi-k3-2-flash", "gpt-4o-mini", "custom-chat", "gpt-5.4-mini"]
+        for model in models {
+            var capturedBody: [String: Any] = [:]
+            let plan = ResolvedLLMPlan(
+                preset: "custom",
+                model: model,
+                wireAPI: "chat_completions",
+                endpoint: "https://example.test/v1/chat/completions",
+                auth: LLMAuthPlan(kind: "bearer")
+            )
+            MockLLMURLProtocol.handler = { req in
+                capturedBody = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+                let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+            }
+            let out = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+            #expect(out == "<output>ok</output>")
+            #expect(capturedBody["max_tokens"] == nil, "model \(model) must not get hardcoded max_tokens: 2048")
+            #expect(capturedBody["max_completion_tokens"] == nil, "model \(model) must not get hardcoded max_completion_tokens: 2048")
+        }
+
+        // Explicit extraBodyJSON cap is honored on first attempt.
+        var explicitBody: [String: Any] = [:]
+        let cappedPlan = ResolvedLLMPlan(
+            preset: "custom",
+            model: "custom-chat",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":1024}"#
+        )
+        MockLLMURLProtocol.handler = { req in
+            explicitBody = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            let reply = Data(#"{"choices":[{"message":{"content":"<output>ok</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        _ = try await executor.execute(plan: cappedPlan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(explicitBody["max_tokens"] as? Int == 1024)
+    }
+
+    @Test func chatCompletionsEmptyContentWithLengthOrReasoningRetriesOnceWithoutCap() async throws {
+        let session = makeMockSession()
+        let executor = UniversalLLMExecutor(tokenCache: OAuthRefreshTokenCache())
+        let plan = ResolvedLLMPlan(
+            preset: "custom",
+            model: "custom-thinker",
+            wireAPI: "chat_completions",
+            endpoint: "https://example.test/v1/chat/completions",
+            auth: LLMAuthPlan(kind: "bearer"),
+            extraBodyJSON: #"{"max_tokens":2048}"#
+        )
+        // 1. Non-streaming retry strips explicit cap on finish_reason == length + reasoning_content
+        var nonStreamBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            nonStreamBodies.append(body)
+            if nonStreamBodies.count == 1 {
+                let emptyLength = Data(#"{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"still thinking..."}}]}"#.utf8)
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, emptyLength)
+            }
+            let reply = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"<output>recovered after uncapped retry</output>"}}]}"#.utf8)
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, reply)
+        }
+        let nonStreamOut = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", session: session)
+        #expect(nonStreamOut == "<output>recovered after uncapped retry</output>")
+        #expect(nonStreamBodies.count == 2)
+        #expect(nonStreamBodies[0]["max_tokens"] as? Int == 2048)
+        #expect(nonStreamBodies[1]["max_tokens"] == nil)
+
+        // 2. Streaming retry strips explicit cap on empty content + reasoning delta + finish_reason == length
+        var streamBodies: [[String: Any]] = []
+        MockLLMURLProtocol.handler = { req in
+            let body = (try? JSONSerialization.jsonObject(with: readBody(req)) as? [String: Any]) ?? [:]
+            streamBodies.append(body)
+            if streamBodies.count == 1 {
+                let sse = """
+                data: {"choices":[{"delta":{"reasoning_content":"pondering"}}]}
+
+                data: {"choices":[{"delta":{},"finish_reason":"length"}]}
+
+                data: [DONE]
+
+                """
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+            }
+            let sse = """
+            data: {"choices":[{"delta":{"content":"<output>stream recovered</output>"},"finish_reason":"stop"}]}
+
+            data: [DONE]
+
+            """
+            return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/event-stream"])!, Data(sse.utf8))
+        }
+        let streamOut = try await executor.execute(plan: plan, secret: "sk-test", system: "sys", user: "usr", onDelta: { _ in }, session: session)
+        #expect(streamOut == "<output>stream recovered</output>")
+        #expect(streamBodies.count == 2)
+        #expect(streamBodies[0]["max_tokens"] as? Int == 2048)
+        #expect(streamBodies[1]["max_tokens"] == nil)
+    }
+
+    @Test func llmOutputSanitizerMatchesUpstreamGoStripThinking() {
+        let zip2Leak = #"<|open|>tools<|sep|><|open|>call tool="Bash" index="1"<|sep|>true<|close|>argument<|sep|><|close|>call<|sep|><|close|>tools<|sep|><|close|>message<|sep|>"#
+        #expect(LLMOutputSanitizer.cleanFinalOutput(zip2Leak) == "")
+        #expect(LLMOutputSanitizer.cleanFinalOutput("  <think>hidden thought</think>\n你好") == "你好")
+        #expect(LLMOutputSanitizer.cleanFinalOutput("<|channel>thought\nplan<channel|>  你好") == "你好")
+        // Mid-sentence literal tokens are preserved untouched (strict 1:1 Go StripThinking behavior).
+        #expect(LLMOutputSanitizer.cleanFinalOutput("prefix <|sep|> middle") == "prefix <|sep|> middle")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<thi") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<think>reasoning") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<think>done</think>你好") == "你好")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("<|open|>tools<|sep|>call") == "")
+        #expect(LLMOutputSanitizer.sanitizeStreamingPreview("literal <|sep|> text") == "literal <|sep|> text")
+    }
+
+    @Test func asrTranscriptSanitizerStripsDiarizationAndDropsNonSpeechTags() {
+        #expect(ASRTranscriptSanitizer.clean("<|speaker:0|> [music]") == "")
+        #expect(ASRTranscriptSanitizer.clean("[silence]") == "")
+        #expect(ASRTranscriptSanitizer.clean("(music)") == "")
+        #expect(ASRTranscriptSanitizer.clean("♪ ♪") == "")
+        #expect(ASRTranscriptSanitizer.clean("[blank_audio]") == "")
+        #expect(ASRTranscriptSanitizer.clean("<|speaker:0|> 你好世界") == "你好世界")
+        #expect(ASRTranscriptSanitizer.clean("<|zh|><|speaker:1|> 明天见 [laughter]") == "明天见")
+    }
 }

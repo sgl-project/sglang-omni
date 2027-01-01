@@ -1,5 +1,92 @@
 import Foundation
 
+/// Mirrors desktop Go `internal/llm/client.go` reasoning & protocol cleanup so
+/// `<think>`, `<|channel>`, and serialized tool-call replies never enter the cursor.
+public enum LLMOutputSanitizer {
+    private static let leadingTagPairs: [(open: String, close: String)] = [
+        ("<think>", "</think>"),
+        ("<|channel>", "<channel|>"),
+        ("<|open|>", ""),
+    ]
+
+    /// Removes a leading `<think>...</think>` or `<|channel>...<channel|>` block,
+    /// and discards `<|open|>` serialized tool-call messages entirely.
+    /// Strictly mirrors desktop Go `internal/llm/client.go:StripThinking` so
+    /// ordinary mid-sentence literal tokens are never stripped.
+    public static func stripLeadingThinkingAndProtocol(_ s: String) -> String {
+        let trimmedStart = s.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+        let lead = String(trimmedStart)
+        for pair in leadingTagPairs where lead.hasPrefix(pair.open) {
+            if pair.close.isEmpty {
+                return ""
+            }
+            let afterOpen = lead.index(lead.startIndex, offsetBy: pair.open.count)
+            if let closeRange = lead.range(of: pair.close, range: afterOpen..<lead.endIndex) {
+                let tail = lead[closeRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+                return String(tail)
+            }
+            return ""
+        }
+        return s
+    }
+
+    /// Cleans a finalized LLM reply before inserting into the user's cursor.
+    public static func cleanFinalOutput(_ raw: String) -> String {
+        stripLeadingThinkingAndProtocol(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Hides incomplete or active leading reasoning/protocol prefixes while streaming live deltas.
+    public static func sanitizeStreamingPreview(_ accumulated: String) -> String {
+        let trimmedStart = String(accumulated.drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" }))
+        guard !trimmedStart.isEmpty else { return "" }
+        for pair in leadingTagPairs {
+            if trimmedStart.hasPrefix(pair.open) {
+                if pair.close.isEmpty { return "" }
+                let afterOpen = trimmedStart.index(trimmedStart.startIndex, offsetBy: pair.open.count)
+                if let closeRange = trimmedStart.range(of: pair.close, range: afterOpen..<trimmedStart.endIndex) {
+                    let tail = trimmedStart[closeRange.upperBound...].drop(while: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" })
+                    return String(tail)
+                }
+                return ""
+            }
+            if trimmedStart.count < pair.open.count && pair.open.hasPrefix(trimmedStart) {
+                return ""
+            }
+        }
+        return accumulated
+    }
+}
+
+/// Strips diarization/meta tags (`<|speaker:0|>`, `<|zh|>`, etc.) and non-speech-only
+/// markers (`[music]`, `[silence]`, `(music)`, `♪`) from remote ASR outputs.
+public enum ASRTranscriptSanitizer {
+    private static let specialTagRegex = try? NSRegularExpression(pattern: #"<\|[^|>]*\|>"#)
+    private static let nonSpeechMarkerRegex = try? NSRegularExpression(
+        pattern: #"(?i)(?:\[\s*(?:music|silence|laughter|applause|noise|blank[_\s]?audio|inaudible|sigh|cough|breathing|cheering)\s*\]|\(\s*(?:music|silence|laughter|applause|noise|blank[_\s]?audio|inaudible|sigh|cough|breathing|cheering)\s*\)|[♪♫♬♩]+)"#
+    )
+
+    public static func clean(_ raw: String) -> String {
+        var s = raw
+        if let specialTagRegex {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = specialTagRegex.stringByReplacingMatches(in: s, range: range, withTemplate: " ")
+        }
+        if let nonSpeechMarkerRegex {
+            let range = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = nonSpeechMarkerRegex.stringByReplacingMatches(in: s, range: range, withTemplate: " ")
+        }
+        let collapsed = s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let hasContent = collapsed.unicodeScalars.contains { scalar in
+            CharacterSet.alphanumerics.contains(scalar)
+                || (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value)
+                || (0x3040...0x30FF).contains(scalar.value)
+                || (0xAC00...0xD7AF).contains(scalar.value)
+        }
+        return hasContent ? collapsed : ""
+    }
+}
+
 /// Bounded same-model transient HTTP retry policy shared by `UniversalLLMExecutor` and
 /// `KeyboardDirectPipeline` (never switches providers or models).
 public enum TransientHTTPRetry {
@@ -622,6 +709,8 @@ public struct UniversalLLMExecutor: Sendable {
         )
     }
 
+    private struct ReasoningBudgetExhaustedError: Error {}
+
     private func executeWithAuthRetry(
         url: URL,
         plan: ResolvedLLMPlan,
@@ -636,6 +725,7 @@ public struct UniversalLLMExecutor: Sendable {
         allowExtras: Bool,
         allowPrediction: Bool,
         allowReasoningEffort: Bool,
+        allowMaxTokensCap: Bool = true,
         forceOAuthRefresh: Bool,
         transientAttempt: Int = 0
     ) async throws -> String {
@@ -647,7 +737,8 @@ public struct UniversalLLMExecutor: Sendable {
             prediction: allowPrediction ? prediction : nil,
             stream: useStream,
             allowExtras: allowExtras,
-            allowReasoningEffort: allowReasoningEffort
+            allowReasoningEffort: allowReasoningEffort,
+            allowMaxTokensCap: allowMaxTokensCap
         )
         var req = URLRequest(url: url, timeoutInterval: 25)
         req.httpMethod = "POST"
@@ -692,6 +783,31 @@ public struct UniversalLLMExecutor: Sendable {
                     taskDelegate: taskDelegate
                 )
             }
+        } catch is ReasoningBudgetExhaustedError {
+            if allowMaxTokensCap {
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: false,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt
+                )
+            }
+            if useStream {
+                throw UniversalLLMError.emptyStream
+            }
+            return ""
         } catch let httpErr as HTTPStatusWithRetryAfter {
             let status = httpErr.status
             let detail = httpErr.detail
@@ -716,6 +832,7 @@ public struct UniversalLLMExecutor: Sendable {
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
                     allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap,
                     forceOAuthRefresh: true,
                     transientAttempt: transientAttempt
                 )
@@ -742,6 +859,7 @@ public struct UniversalLLMExecutor: Sendable {
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
                     allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap,
                     forceOAuthRefresh: forceOAuthRefresh,
                     transientAttempt: transientAttempt + 1
                 )
@@ -766,6 +884,7 @@ public struct UniversalLLMExecutor: Sendable {
                         allowExtras: allowExtras,
                         allowPrediction: allowPrediction,
                         allowReasoningEffort: false,
+                        allowMaxTokensCap: allowMaxTokensCap,
                         forceOAuthRefresh: forceOAuthRefresh,
                         transientAttempt: transientAttempt
                     )
@@ -792,6 +911,7 @@ public struct UniversalLLMExecutor: Sendable {
                         allowExtras: false,
                         allowPrediction: false,
                         allowReasoningEffort: allowReasoningEffort,
+                        allowMaxTokensCap: allowMaxTokensCap,
                         forceOAuthRefresh: forceOAuthRefresh,
                         transientAttempt: transientAttempt
                     )
@@ -825,6 +945,7 @@ public struct UniversalLLMExecutor: Sendable {
                     allowExtras: allowExtras,
                     allowPrediction: allowPrediction,
                     allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap,
                     forceOAuthRefresh: forceOAuthRefresh,
                     transientAttempt: transientAttempt + 1
                 )
@@ -838,13 +959,39 @@ public struct UniversalLLMExecutor: Sendable {
                     prediction: nil,
                     stream: false,
                     allowExtras: allowExtras,
-                    allowReasoningEffort: allowReasoningEffort
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: allowMaxTokensCap
                 )
                 var fallbackReq = req
                 fallbackReq.httpBody = try JSONSerialization.data(withJSONObject: fallbackBody)
                 do {
                     return try await performNonStreaming(request: fallbackReq, plan: plan, session: session, taskDelegate: taskDelegate)
-                } catch let httpErr as HTTPStatusWithRetryAfter {
+                } catch is ReasoningBudgetExhaustedError {
+            if allowMaxTokensCap {
+                return try await executeWithAuthRetry(
+                    url: url,
+                    plan: plan,
+                    secret: latestSecret,
+                    system: system,
+                    user: user,
+                    prediction: prediction,
+                    onDelta: onDelta,
+                    onRotatedSecret: onRotatedSecret,
+                    session: session,
+                    taskDelegate: taskDelegate,
+                    allowExtras: allowExtras,
+                    allowPrediction: allowPrediction,
+                    allowReasoningEffort: allowReasoningEffort,
+                    allowMaxTokensCap: false,
+                    forceOAuthRefresh: forceOAuthRefresh,
+                    transientAttempt: transientAttempt
+                )
+            }
+            if useStream {
+                throw UniversalLLMError.emptyStream
+            }
+            return ""
+        } catch let httpErr as HTTPStatusWithRetryAfter {
                     throw httpErr.publicError
                 }
             }
@@ -923,7 +1070,8 @@ public struct UniversalLLMExecutor: Sendable {
         prediction: String?,
         stream: Bool,
         allowExtras: Bool,
-        allowReasoningEffort: Bool
+        allowReasoningEffort: Bool,
+        allowMaxTokensCap: Bool = true
     ) -> [String: Any] {
         var body: [String: Any] = [:]
         if allowExtras,
@@ -993,13 +1141,18 @@ public struct UniversalLLMExecutor: Sendable {
                    let effort = Self.defaultReasoningEffort(for: plan.model) {
                     body["reasoning_effort"] = effort
                 }
-                body["max_completion_tokens"] = 2048
             } else if usingPrediction, let prediction {
                 body["temperature"] = 0.1
                 body["prediction"] = ["type": "content", "content": prediction]
             } else {
                 body["temperature"] = 0.1
-                body[maxField] = 2048
+            }
+            // Match upstream Go internal/llm/openai.go: never inject a hardcoded 2048 cap on
+            // chat_completions; if an explicit extraBodyJSON cap exhausted reasoning, strip it on retry.
+            if !allowMaxTokensCap {
+                body.removeValue(forKey: "max_tokens")
+                body.removeValue(forKey: "max_completion_tokens")
+                body.removeValue(forKey: maxField)
             }
             if stream {
                 body["stream"] = true
@@ -1046,12 +1199,19 @@ public struct UniversalLLMExecutor: Sendable {
     ) async throws -> String {
         struct StreamChunk: Decodable {
             struct Choice: Decodable {
-                struct Delta: Decodable { var content: String? }
+                struct Delta: Decodable {
+                    var content: String?
+                    var reasoning_content: String?
+                    var reasoning: String?
+                }
                 var delta: Delta?
+                var finish_reason: String?
             }
             var choices: [Choice]?
         }
         var full = ""
+        var sawReasoning = false
+        var finishReason = ""
         let decoder = JSONDecoder()
         for try await line in bytes.lines {
             try Task.checkCancellation()
@@ -1061,16 +1221,33 @@ public struct UniversalLLMExecutor: Sendable {
             if payload == "[DONE]" { break }
             guard let data = payload.data(using: .utf8),
                   let chunk = try? decoder.decode(StreamChunk.self, from: data),
-                  let delta = chunk.choices?.first?.delta?.content,
-                  !delta.isEmpty else {
+                  let choice = chunk.choices?.first else {
                 continue
             }
-            full += delta
-            onDelta?(full)
+            if let reason = choice.finish_reason, !reason.isEmpty {
+                finishReason = reason
+            }
+            if let r = choice.delta?.reasoning_content, !r.isEmpty {
+                sawReasoning = true
+            } else if let r = choice.delta?.reasoning, !r.isEmpty {
+                sawReasoning = true
+            }
+            if let delta = choice.delta?.content, !delta.isEmpty {
+                full += delta
+                let preview = LLMOutputSanitizer.sanitizeStreamingPreview(full)
+                if !preview.isEmpty {
+                    onDelta?(preview)
+                }
+            }
         }
-        let cleaned = full.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { throw UniversalLLMError.emptyStream }
-        return full
+        let cleaned = LLMOutputSanitizer.stripLeadingThinkingAndProtocol(full).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty {
+            if finishReason == "length" || sawReasoning {
+                throw ReasoningBudgetExhaustedError()
+            }
+            throw UniversalLLMError.emptyStream
+        }
+        return cleaned
     }
 
     private func parseResponsesSSE(
@@ -1160,13 +1337,28 @@ public struct UniversalLLMExecutor: Sendable {
         case "chat_completions":
             struct Reply: Decodable {
                 struct Choice: Decodable {
-                    struct Message: Decodable { var content: String? }
+                    struct Message: Decodable {
+                        var content: String?
+                        var reasoning_content: String?
+                        var reasoning: String?
+                    }
                     var message: Message?
+                    var finish_reason: String?
                 }
                 var choices: [Choice]?
             }
             let decoded = try JSONDecoder().decode(Reply.self, from: data)
-            return decoded.choices?.first?.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let choice = decoded.choices?.first
+            let rawContent = choice?.message?.content ?? ""
+            let cleaned = LLMOutputSanitizer.stripLeadingThinkingAndProtocol(rawContent).trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty {
+                let hasReasoning = !(choice?.message?.reasoning_content ?? "").isEmpty
+                    || !(choice?.message?.reasoning ?? "").isEmpty
+                if choice?.finish_reason == "length" || hasReasoning {
+                    throw ReasoningBudgetExhaustedError()
+                }
+            }
+            return cleaned
         default:
             throw UniversalLLMError.unsupportedWireAPI(plan.wireAPI)
         }

@@ -1046,6 +1046,15 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 let filteredPCM = PCM16HighPassFilter.filter(pcm16, sampleRate: 16_000, cutoffHz: 100)
                 let stats = Self.analyzePCM16(filteredPCM, sampleRate: 16_000)
                 audioStats = stats
+                // Digital silence gate matching AudioSilenceGate (peak < -55 dBFS AND p90 < -65 dBFS):
+                // never upload pure digital silence to remote ASR providers that hallucinate `[music]`.
+                if stats.maxAbs < 0.00178 && (stats.p90SpeechDB ?? -120.0) < -65.0 {
+                    channelRef?.appendKeyboardDiagnostic(
+                        event: "kb.webkit.audio",
+                        detail: "\(stats.summary) rawMs=\(rawDurMs) startMs=\(startDelayMs) silenceGate=drop"
+                    )
+                    throw PipelineError.emptyTranscript
+                }
                 let (normalizedPCM, appliedGainDB) = Self.normalizePCM16(filteredPCM, sampleRate: 16_000, precomputed: stats)
                 gainDB = appliedGainDB
                 dspMs = max(1, Self.elapsedMs(since: dspStart))
@@ -1101,7 +1110,11 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 }
             }
 
-            let transcript = Self.applyDictionaryAliases(rawTranscript, entries: config.dictionaryAliases)
+            let sanitizedTranscript = ASRTranscriptSanitizer.clean(rawTranscript)
+            if sanitizedTranscript.isEmpty {
+                throw PipelineError.emptyTranscript
+            }
+            let transcript = Self.applyDictionaryAliases(sanitizedTranscript, entries: config.dictionaryAliases)
             let asrMs = Self.elapsedMs(since: asrNetworkStart)
             try Task.checkCancellation()
 
@@ -1196,7 +1209,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
             }
             cleaned = Self.applyTranscribeFormatting(cleaned, feature: feature, config: config)
             let llmMs = Self.elapsedMs(since: llmStart)
-            let llmRan = (llmStatus == "ok" || llmStatus.hasPrefix("err:"))
+            let llmRan = (llmStatus == "ok" || llmStatus == "empty_output" || llmStatus.hasPrefix("err:"))
             let reportedLlmMs: Int? = llmRan ? llmMs : nil
             let totalStopMs = Self.elapsedMs(since: stopAt)
             try Task.checkCancellation()
@@ -1754,7 +1767,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 let updated = joinCleaned(baseClean, app)
                 return (attachFrozenPrefix(frozen: frozenPrefix, separator: frozenSeparator, windowResult: updated), "ok", model, "append", snap)
             }
-            let fallback = extractOutputTag(raw)
+            let fallback = LLMOutputSanitizer.cleanFinalOutput(extractOutputTag(raw))
             guard !fallback.isEmpty else {
                 return (joinCleaned(alreadyCleaned, rawDelta), "empty_output", model, "empty", snap)
             }
@@ -2906,7 +2919,7 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
                 taskDelegate: metricsCollector
             )
             let snap = metricsCollector.snapshot()
-            let extracted = extractOutputTag(raw)
+            let extracted = LLMOutputSanitizer.cleanFinalOutput(extractOutputTag(raw))
             guard !extracted.isEmpty else { return (speech, "empty_output", model, snap) }
             return (extracted, "ok", model, snap)
         } catch {
@@ -3079,7 +3092,8 @@ final class KeyboardDirectPipeline: InKeyboardVoiceBackend {
     }
 
     nonisolated private static func stripLiveOutputTags(_ raw: String) -> String {
-        var s = raw
+        var s = LLMOutputSanitizer.sanitizeStreamingPreview(raw)
+        if s.isEmpty { return "" }
         if let start = s.range(of: "<output>") {
             s = String(s[start.upperBound...])
         } else if s.hasPrefix("<") && s.count < 9 {
