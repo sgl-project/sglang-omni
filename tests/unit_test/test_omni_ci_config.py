@@ -155,6 +155,23 @@ def capture_launch(
     return launch
 
 
+@pytest.mark.parametrize(
+    ("preset", "module", "context"),
+    [
+        ("minicpmo5", "videoamme_ci", 40960),
+        ("minicpmo5", "videomme_talker_ci", 40960),
+        ("minicpmo", "videoamme_ci", 32768),
+        ("minicpmo5", "mmmu_ci", 8192),
+    ],
+)
+def test_minicpmo_context_length(
+    monkeypatch: pytest.MonkeyPatch, preset: str, module: str, context: int
+) -> None:
+    launch = capture_launch(monkeypatch, preset, module)
+    args = shlex.split(str(launch["worker_extra_args"]))
+    assert dict(dotted_pairs(args))["thinker.factory.max_seq_len"] == str(context)
+
+
 def test_minicpmo5_fixture_launches_one_tp2_worker_for_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
