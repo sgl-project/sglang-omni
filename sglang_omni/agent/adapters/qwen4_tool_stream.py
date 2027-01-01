@@ -96,6 +96,32 @@ def unwrap_tool_output_text(raw: str) -> str:
     return current
 
 
+OBS_ID_VALUE_RE = re.compile(r'("observation_id"\s*:\s*")[^"]*(")')
+
+
+def mask_observation_ids_for_prompt(text: str) -> str:
+    """Replace opaque observation_id hex values with a short token in prompt text.
+
+    The runtime binds the real latest observation_id at tool validation time, so
+    the model neither needs to read nor copy 32-hex strings from snapshots.
+    """
+    return OBS_ID_VALUE_RE.sub(r"\g<1>auto\g<2>", text)
+
+
+def strip_observation_id_from_args(arguments_json: str) -> str:
+    """Remove runtime-bound observation_id from historical tool_calls in prompt."""
+    try:
+        parsed = json.loads(arguments_json)
+    except (ValueError, TypeError):
+        return arguments_json
+    if isinstance(parsed, dict) and "observation_id" in parsed:
+        clean = dict(parsed)
+        clean.pop("observation_id", None)
+        return json.dumps(clean, ensure_ascii=False)
+    else:
+        return arguments_json
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
@@ -125,9 +151,12 @@ def build_qwen4_messages(
     for rec in state.items:
         if rec.item_type == ItemKind.FUNCTION_CALL_OUTPUT and rec.call_id:
             unwrapped_text = unwrap_tool_output_text(rec.text) if rec.text else ""
-            output_by_call_id[rec.call_id] = (
-                unwrapped_text if unwrapped_text else "(empty tool output)"
+            model_text = (
+                mask_observation_ids_for_prompt(unwrapped_text)
+                if unwrapped_text
+                else "(empty tool output)"
             )
+            output_by_call_id[rec.call_id] = model_text
         else:
             pass
 
@@ -174,7 +203,9 @@ def build_qwen4_messages(
                     "type": "function",
                     "function": {
                         "name": item.tool_name or "",
-                        "arguments": item.arguments_json or "{}",
+                        "arguments": strip_observation_id_from_args(
+                            item.arguments_json or "{}"
+                        ),
                     },
                 }
             )
@@ -192,7 +223,11 @@ def build_qwen4_messages(
                 pass
             else:
                 flush_assistant_turn()
-                user_text = unwrap_tool_output_text(item.text) if item.text else ""
+                user_text = (
+                    mask_observation_ids_for_prompt(unwrap_tool_output_text(item.text))
+                    if item.text
+                    else ""
+                )
                 if user_text:
                     messages.append({"role": role, "content": user_text})
                 else:
@@ -257,7 +292,10 @@ def normalize_tool_arguments(
             req_empty = not isinstance(req, list) or not req
             val_n = args[tool_name]
             if req_empty and (
-                val_n in ("", None) or val_n == tool_name or val_n == "{}"
+                val_n in ("", None)
+                or val_n == tool_name
+                or val_n == "{}"
+                or isinstance(val_n, (int, float))
             ):
                 unwrapped = {}
             else:
@@ -318,7 +356,6 @@ def validate_parsed_tool_calls(
             default_observation_id
             and isinstance(req_raw, list)
             and "observation_id" in req_raw
-            and "observation_id" not in norm_args
         ):
             norm_args["observation_id"] = default_observation_id
         else:

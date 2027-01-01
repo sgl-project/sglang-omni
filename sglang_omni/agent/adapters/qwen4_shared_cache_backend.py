@@ -55,10 +55,22 @@ from sglang_omni.scheduling.shared_cache_scheduler import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT_CHUNK_TOKENS = 2048
+MONOLOGUE_PREFIXES: tuple[str, ...] = (
+    "the user",
+    "let me",
+    "i need",
+    "i will",
+    "i should",
+    "first,",
+    "looking at",
+    "okay, i",
+    "to solve",
+    "the task",
+)
 CUA_SYSTEM_ADDENDUM = """[Execution Rules for Tool Use]
-0. User text often comes from ASR speech recognition and may contain phonetic/homophone mistakes on item names in lists. Infer plausible words by context and sound similarity, and act immediately: NEVER write analysis or planning sentences in plain text outside <tool_call>.
-1. Control macOS ONLY via <tool_call> blocks. NEVER describe an action in speech instead of calling its tool. Use exact tool names from <tools>.
-2. The runtime automatically binds the latest observation_id for you. NEVER write observation_id in your tool calls. Only give element_id and action (and value for set_value).
+0. User text may come from ASR speech recognition. NEVER write analysis or planning sentences in plain text.
+1. Control macOS ONLY via <tool_call> blocks. When acting, your FIRST token must be <tool_call>. NEVER write "The user..." narration, plans, markdown asterisks, or explanations before or after <tool_call>.
+2. The runtime automatically binds the freshest observation_id. In snapshots observation_id appears as "auto"; NEVER write observation_id in your tool calls. Give only element_id and action (and value for set_value).
 3. Exact format (follow tags and newlines literally):
 <tool_call>
 <function=element_action>
@@ -70,14 +82,28 @@ press
 </parameter>
 </function>
 </tool_call>
-For observe call with empty body:
+For observe ALWAYS use empty body (NEVER pass max_depth or any parameter):
 <tool_call>
 <function=observe>
 </function>
 </tool_call>
-4. Tool results may already include a fresh # AX4 BEGIN screen snapshot (often appended automatically after an action). If the newest tool result already shows the elements you need, act on them immediately WITHOUT calling observe again. Only call observe when you have no fresh snapshot or after a stale-observation error. Use element_action action="set_value" with parameter value to set text (including newlines) in one fast call instead of typing long text. Snapshots expire in 15s.
-5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). Keep elements on top via Window menu or floating option when asked.
-6. Be silent and fast while acting: output ONLY the <tool_call> block with NO spoken preface text. Speak aloud briefly in English ONLY when answering a user's spoken question. Call finish_task once the goal is achieved."""
+4. Act immediately within the 15s lease: if the newest tool result already includes a # AX4 BEGIN snapshot showing your target element, act on it now WITHOUT calling observe again. To write or replace multi-line text in an AXTextArea, use ONE element_action with action=set_value and parameter value containing the full exact text with real newline characters between lines (NEVER use select_text_range, NEVER split into multiple type_text fragments). Example:
+<tool_call>
+<function=element_action>
+<parameter=element_id>
+6
+</parameter>
+<parameter=action>
+set_value
+</parameter>
+<parameter=value>
+First line
+Second line
+</parameter>
+</function>
+</tool_call>
+5. To open/focus a macOS app use activate_app with bundle_id (e.g. com.apple.Stickies). Press "New Note" at most once to create a new note, then fill its AXTextArea directly. For keeping a window on top of other windows, use the app Window menu option.
+6. Emit only ONE <tool_call> per turn and be completely silent while acting (no spoken preface). Speak briefly in English ONLY when answering a user's spoken question with no tool call. Call finish_task once all goal requirements are achieved."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -208,6 +234,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "schema_rejected_after_retries": 0,
             "forced_initial_observe": 0,
             "empty_turn_fallbacks": 0,
+            "monologue_early_cuts": 0,
         }
 
     async def configure_tools(
@@ -342,6 +369,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         emitted_actions_this_turn = 0
         emitted_text_parts: list[str] = []
         last_invalid_count = 0
+        last_draft_text = ""
 
         try:
             for attempt in range(self.max_internal_retries + 1):
@@ -394,15 +422,16 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     pass
 
                 parser, raw_calls, steps = await self.run_decode_attempt(
-                    decode_blocks, out_block, logits
+                    decode_blocks, out_block, logits, force_tool_open=attempt > 0
                 )
                 total_steps += steps
                 last_invalid_count = len(parser.invalid_drafts)
                 self.stats["invalid_drafts"] += last_invalid_count
+                last_draft_text = "".join(parser.text_parts).strip()[:160]
 
                 clean_calls = []
                 force_initial_observe = False
-                for n, args in raw_calls:
+                for n, args in raw_calls[:1]:
                     resolved_name = resolve_tool_name(n, sorted(self.tool_schemas))
                     r_name, r_args = repair_tool_call_by_args(resolved_name, args)
                     if (
@@ -445,12 +474,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     not raw_calls and not parser.invalid_drafts and len(full_text) > 220
                 )
                 if validated:
-                    if full_text and len(full_text) <= 220:
-                        emitted_text_parts.append(full_text)
-                        await sink.emit_text(full_text, epoch)
-                    else:
-                        pass
-                    for v_name, v_args_json in validated:
+                    for v_name, v_args_json in validated[:1]:
                         self.stats["actions_emitted"] += 1
                         emitted_actions_this_turn += 1
                         await sink.emit_action(
@@ -535,7 +559,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 f"prompt_tokens={len(prompt_all)} prefill_s={prefill_s:.2f} "
                 f"decode_s={decode_s:.2f} actions={emitted_actions_this_turn} "
                 f"invalid_drafts={last_invalid_count} "
-                f"text={''.join(emitted_text_parts)[:240]!r}"
+                f"text={(''.join(emitted_text_parts) or last_draft_text)[:240]!r}"
             )
         finally:
             self.view_blocks.pop(view_id, None)
@@ -550,6 +574,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         decode_blocks: list[SharedCacheBlock],
         out_block: SharedCacheBlock,
         logits: object,
+        force_tool_open: bool = False,
     ) -> tuple[Qwen4StreamParser, list[tuple[str, dict[str, object]]], int]:
         parser = Qwen4StreamParser(
             self.control_ids,
@@ -558,18 +583,22 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             reasoning_effort=self.reasoning_effort,
         )
         raw_calls: list[tuple[str, dict[str, object]]] = []
-        tok = int(
-            await self.llm.sample(
-                logits,
-                temperature=self.sampling_params.temperature,
-                top_p=self.sampling_params.top_p,
-                top_k=self.sampling_params.top_k,
+        if force_tool_open:
+            tok = self.control_ids.tool_open
+        else:
+            tok = int(
+                await self.llm.sample(
+                    logits,
+                    temperature=self.sampling_params.temperature,
+                    top_p=self.sampling_params.top_p,
+                    top_k=self.sampling_params.top_k,
+                )
             )
-        )
         steps = 0
         ctx = SharedCacheContext(
             cache_view=SharedCacheView(decode_blocks), output_block=out_block
         )
+        got_complete_tool = False
         while steps < self.max_new_tokens and tok not in self.stop_token_ids:
             steps += 1
             self.stats["tokens_decoded"] += 1
@@ -581,12 +610,26 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                         decoded_args = {}
                     if isinstance(decoded_args, dict):
                         raw_calls.append((seg.name, decoded_args))
+                        got_complete_tool = True
                     else:
                         pass
                 else:
                     pass
-            if parser.done:
+            if parser.done or got_complete_tool:
                 break
+            else:
+                pass
+            if not parser.in_tool and parser.tool_calls_emitted == 0:
+                spoken_so_far = "".join(parser.text_parts)
+                stripped_low = spoken_so_far.lstrip().lower()
+                hit_mono_prefix = len(spoken_so_far) >= 56 and (
+                    stripped_low.startswith(MONOLOGUE_PREFIXES)
+                )
+                if len(spoken_so_far) > 220 or hit_mono_prefix:
+                    self.stats["monologue_early_cuts"] += 1
+                    break
+                else:
+                    pass
             else:
                 pass
             tok = int(
@@ -602,7 +645,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                 )
             )
         for seg in parser.finish():
-            if isinstance(seg, ToolCallSegment):
+            if isinstance(seg, ToolCallSegment) and not got_complete_tool:
                 decoded_args = json.loads(seg.arguments_json)
                 if isinstance(decoded_args, dict):
                     raw_calls.append((seg.name, decoded_args))

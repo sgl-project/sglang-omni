@@ -555,12 +555,28 @@ def test_json_content_envelope_unwrap_and_obs_id_extraction():
         )
     )
     assert extract_latest_observation_id(st) == "2e4b540c00db46a8b764dd0971187710"
+    st.items.append(
+        ItemRecord(
+            item_id="fc2",
+            item_type=ItemKind.FUNCTION_CALL,
+            tool_name="element_action",
+            call_id="c_el",
+            arguments_json='{"element_id": 6, "action": "press", "observation_id": "2e4b540c00db46a8b764dd0971187710"}',
+        )
+    )
     msgs = build_qwen4_messages(st)
     tool_msgs = [m for m in msgs if m.get("role") == "tool"]
     assert len(tool_msgs) == 1
     content = str(tool_msgs[0]["content"])
-    assert content == action_text + "\n" + ax_text
+    assert '"observation_id":"auto"' in content
+    assert action_text in content
+    assert "2e4b540c00db46a8b764dd0971187710" not in content
     assert '\\"' not in content
+    asst_calls = [m for m in msgs if m.get("tool_calls")]
+    assert asst_calls, "expected assistant tool_calls message"
+    for m in asst_calls:
+        for tc in m["tool_calls"]:
+            assert "2e4b540c00db46a8b764dd0971187710" not in json.dumps(tc)
 
     # Plain strings and non-content JSON are untouched.
     assert unwrap_tool_output_text("plain output") == "plain output"
@@ -593,3 +609,46 @@ def test_json_content_envelope_unwrap_and_obs_id_extraction():
         )
     )
     assert extract_latest_observation_id(st) == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+
+def test_obs_id_forced_fresh_override_and_bool_wrapper():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import (
+        normalize_tool_arguments,
+        validate_parsed_tool_calls,
+    )
+
+    el_schema = {
+        "type": "object",
+        "properties": {
+            "observation_id": {"type": "string"},
+            "element_id": {"type": "integer"},
+            "action": {"type": "string"},
+        },
+        "required": ["observation_id", "element_id", "action"],
+        "additionalProperties": False,
+    }
+    valid, err = validate_parsed_tool_calls(
+        [
+            (
+                "element_action",
+                {
+                    "element_id": 6,
+                    "action": "set_value",
+                    "observation_id": "stale_old_hex_000",
+                },
+            )
+        ],
+        {"element_action": el_schema},
+        default_observation_id="fresh_hex_123",
+    )
+    assert err is None
+    assert '"observation_id": "fresh_hex_123"' in valid[0][1]
+    assert "stale_old_hex_000" not in valid[0][1]
+
+    obs_schema = {
+        "type": "object",
+        "properties": {"max_depth": {"type": "integer"}},
+        "required": [],
+    }
+    assert normalize_tool_arguments("observe", {"observe": True}, obs_schema) == {}
+    assert normalize_tool_arguments("observe", {"observe": False}, obs_schema) == {}
