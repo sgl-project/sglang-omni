@@ -187,7 +187,7 @@ class VoxCPMModelRunner(ModelRunner):
                     entry.request_data.generated_pcm16.append(pcm_bytes)
                     if entry.is_streaming:
                         try:
-                            self.emit_pcm16(
+                            entry.request_data.has_streamed_audio = self.emit_pcm16(
                                 entry.request_id, pcm_bytes, queued_item.sample_rate
                             )
                         except Exception as error:
@@ -617,9 +617,9 @@ class VoxCPMModelRunner(ModelRunner):
         result.next_token_ids = next_token_ids
         schedule_batch.output_ids = next_token_ids
 
-    def emit_pcm16(self, request_id: str, pcm_bytes: bytes, sample_rate: int) -> None:
+    def emit_pcm16(self, request_id: str, pcm_bytes: bytes, sample_rate: int) -> bool:
         if self.stream_outbox is None:
-            return
+            return False
         else:
             pass
         message = OutgoingMessage(
@@ -635,9 +635,10 @@ class VoxCPMModelRunner(ModelRunner):
         )
         with self.request_admission_lock:
             if request_id in self.aborted_request_ids:
-                return
+                return False
             else:
                 self.stream_outbox.put_nowait(message)
+                return True
 
     def collect_step(
         self,
@@ -905,7 +906,9 @@ class VoxCPMModelRunner(ModelRunner):
                 audio = audio_cpu[index].flatten()
                 sched_req.data.generated_audio.append(audio)
                 if sched_req.data.is_streaming:
-                    self.emit_audio(sched_req.request_id, audio)
+                    sched_req.data.has_streamed_audio = self.emit_audio(
+                        sched_req.request_id, audio
+                    )
                 else:
                     pass
 
@@ -1007,7 +1010,7 @@ class VoxCPMModelRunner(ModelRunner):
             else:
                 pass
             if data.is_streaming:
-                self.emit_audio(sched_req.request_id, audio)
+                data.has_streamed_audio = self.emit_audio(sched_req.request_id, audio)
             else:
                 pass
 
@@ -1061,9 +1064,9 @@ class VoxCPMModelRunner(ModelRunner):
             inference_timesteps=inference_timesteps,
         )
 
-    def emit_audio(self, request_id: str, waveform: torch.Tensor) -> None:
+    def emit_audio(self, request_id: str, waveform: torch.Tensor) -> bool:
         if self.stream_outbox is None:
-            return
+            return False
         else:
             pass
         sample_rate = int(self.vae.out_sample_rate)
@@ -1082,9 +1085,10 @@ class VoxCPMModelRunner(ModelRunner):
         # Serialize publication with abort without holding the lock during audio conversion.
         with self.request_admission_lock:
             if request_id in self.aborted_request_ids:
-                return
+                return False
             else:
                 self.stream_outbox.put_nowait(message)
+                return True
 
 
 __all__ = ["VoxCPMModelRunner"]
