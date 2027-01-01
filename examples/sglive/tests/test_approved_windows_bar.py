@@ -17,6 +17,27 @@ LONG = FIRST | {"text": "把猫咪看病的发票都找出来，按日期排好�
 # The usable part of the screen is 1280 by 800, and a box of six lines has this room.
 SCREEN_HEIGHT, ROOM = 800, 184
 LOWEST, HIGHEST = SCREEN_HEIGHT - ROOM, ROOM + BAR_HEIGHT
+SEND = {"action": "click", "target": "发送"}
+# What the user says to a confirmation, what it comes to, and what the input box shows then.
+CONFIRMATION_REPLIES = [
+    (["确认"], {"type": "action", "step": 0, "action": SEND}, "确认"),
+    (["取消。"], {"type": "declined", "action": SEND}, "取消。"),
+    (["停下"], {"type": "stopped", "reason": "voice"}, "停下"),
+    (
+        ["你几点下班？", None, "确认"],
+        {"type": "action", "step": 0, "action": SEND},
+        "确认",
+    ),
+    (
+        ["你几点下班？"],
+        {"type": "ignored", "text": "你几点下班？", "terminal": True},
+        None,
+    ),
+    # Words for someone else, and a click or a key, are no input of the user.
+    (["你几点下班？", None], {"type": "declined", "action": SEND}, None),
+    ([], {"type": "action", "step": 0, "action": SEND}, None),
+    (["你几点"], {"type": "stopped", "reason": "button"}, None),
+]
 
 
 class Desktop:
@@ -38,6 +59,18 @@ class Desktop:
     def event(self, *events: dict[str, object]) -> None:
         for event in events:
             self.windows.show(self.bar.apply(event))
+
+    def record_requests(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """What the input box shows, one after the other."""
+        requests: list[str] = []
+        original = self.windows.module.request_layout
+
+        def lay_out(request: str, *arguments: object) -> object:
+            requests.append(request)
+            return original(request, *arguments)
+
+        monkeypatch.setattr(self.windows.module, "request_layout", lay_out)
+        return requests
 
     @property
     def caption(self) -> str:
@@ -158,14 +191,7 @@ def test_a_question_is_a_caption_and_its_answer_goes_through_the_bar_to_the_inpu
     desktop: Desktop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Chenyang: the input box has only what the user says, and SGLive asks in a caption."""
-    requests: list[str] = []
-    original = desktop.windows.module.request_layout
-
-    def lay_out(request: str, *arguments: object) -> object:
-        requests.append(request)
-        return original(request, *arguments)
-
-    monkeypatch.setattr(desktop.windows.module, "request_layout", lay_out)
+    requests = desktop.record_requests(monkeypatch)
     heard, polished = "嗯，那个，发给设计组的小林", "发给设计组的小林。"
 
     def script() -> None:
@@ -185,5 +211,30 @@ def test_a_question_is_a_caption_and_its_answer_goes_through_the_bar_to_the_inpu
         assert set(requests) == {FIRST["text"]}
         desktop.event({"type": "question_answered", "id": 1, "text": polished})
         assert requests[-1] == polished and desktop.place == place
+
+    desktop.windows.run(script)
+
+
+@pytest.mark.parametrize(("heard", "outcome", "expected"), CONFIRMATION_REPLIES)
+def test_what_the_user_says_to_a_confirmation_goes_to_the_input_box(
+    desktop: Desktop,
+    monkeypatch: pytest.MonkeyPatch,
+    heard: list[str | None],
+    outcome: dict[str, object],
+    expected: str | None,
+) -> None:
+    """Chenyang: "确认" and "取消" are input of the user too, and the box always has the last one."""
+    requests = desktop.record_requests(monkeypatch)
+
+    def script() -> None:
+        desktop.event(CONNECTED, FIRST, {"type": "confirm_request", "action": SEND})
+        for words in heard:
+            if words is None:
+                desktop.event({"type": "ignored", "text": "你几点下班？"})
+            else:
+                desktop.event({"type": "user_text", "text": words, "partial": False})
+        assert set(requests) == {FIRST["text"]}
+        desktop.event(outcome)
+        assert requests[-1] == (expected or FIRST["text"])
 
     desktop.windows.run(script)
