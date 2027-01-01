@@ -9,7 +9,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from gateway.bar.image import BUTTON_LEFT
 from gateway.bar.state import BAR_HEIGHT, GAP, WIDTH, Bar, brief_at
+from PIL import ImageDraw
 from test_windows_bar import FakeWindows
 
 CONNECTED = {"type": "session_state", "connected": True}
@@ -347,5 +349,60 @@ def test_words_for_someone_else_are_told_on_the_bar_only(
         desktop.windows.polls.pop()()
         assert desktop.view.brief == before
         assert set(requests) == {FIRST["text"]} and desktop.place == place
+
+    desktop.windows.run(script)
+
+
+def test_the_state_is_on_the_left_and_the_words_are_between_it_and_the_buttons(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Chenyang: Windows is like the Mac as far as possible, and may differ where that is reasonable. This is one of its differences."""
+    written: dict[str, tuple[float, float]] = {}
+    original = ImageDraw.ImageDraw.text
+
+    def write(pen, position, text, *arguments, font, **options) -> None:
+        written[text] = position[0], position[0] + font.getlength(text)
+        original(pen, position, text, *arguments, font=font, **options)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", write)
+
+    def script() -> None:
+        desktop.event(CONNECTED, {"type": "speech_started"})
+        written.clear()
+        desktop.event({"type": "speech_preview", "text": "帮我找猫咪的发票，" * 12})
+        label_left, label_right = written["HEARING"]
+        lines = [line for line in written if "发票" in line]
+        assert label_left < 60 and len(lines) > 2
+        for text in ("正在听", *lines):
+            left, right = written[text]
+            assert left == written["正在听"][0] > label_right
+            assert right <= BUTTON_LEFT
+
+    desktop.windows.run(script)
+
+
+def test_both_boxes_go_on_while_the_user_drags_the_bar(
+    desktop: Desktop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on a Mac. Only a selection of text holds them, until the user lets go of the mouse."""
+    requests = desktop.record_requests(monkeypatch)
+
+    def script() -> None:
+        desktop.event(CONNECTED, FIRST)
+        (left, bottom), handlers = desktop.place, desktop.windows.handlers
+
+        def mouse(name: str, moved: int) -> None:
+            x, y = left + 200, bottom - 20 + moved
+            at = SimpleNamespace(x=200, y=y - desktop.top, x_root=x, y_root=y)
+            handlers[name](at)
+
+        mouse("<ButtonPress-1>", 0)
+        mouse("<B1-Motion>", -100)
+        desktop.event(LONG, {"type": "done", "answer": "整理好了。"})
+        assert requests[-1] == LONG["text"] and "整理好了。" in desktop.caption
+        assert desktop.place == (left, bottom - 100)
+        mouse("<B1-Motion>", -150)
+        mouse("<ButtonRelease-1>", -150)
+        assert desktop.place == (left, bottom - 150)
 
     desktop.windows.run(script)
