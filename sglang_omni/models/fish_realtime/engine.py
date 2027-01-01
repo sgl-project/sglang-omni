@@ -29,6 +29,7 @@ from sglang_omni.scheduling.threaded_simple_scheduler import ThreadedSimpleSched
 from sglang_omni.utils.checkpoint import resolve_checkpoint
 from sglang_omni.utils.device import resolve_concrete_device
 
+THINK_CLOSE_TAG = "</think>"
 UNSPEAKABLE_MARKERS = (
     "<think",
     "</think",
@@ -43,24 +44,101 @@ UNSPEAKABLE_MARKERS = (
 MAX_UNSPEAKABLE_MARKER_LENGTH = max(len(marker) for marker in UNSPEAKABLE_MARKERS)
 
 
-def streamable_speech_prefix(speech: str) -> tuple[str, bool]:
-    """Return the safe spoken prefix to emit now and whether an unspeakable marker appeared."""
-    if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS):
-        return "", True
-    else:
-        pass
-    safe_end = len(speech.rstrip("\ufffd"))
-    search_start = max(0, safe_end - MAX_UNSPEAKABLE_MARKER_LENGTH)
-    tag_start = speech.rfind("<", search_start, safe_end)
-    if tag_start != -1:
-        trailing = speech[tag_start:safe_end].lower()
-        if any(marker.startswith(trailing) for marker in UNSPEAKABLE_MARKERS):
-            safe_end = tag_start
+class IncrementalSpeechStream:
+    """Incrementally decode streamed tokens and hold back only bounded tag and whitespace tails."""
+
+    def __init__(self, tokenizer: object, *, enable_thinking: bool) -> None:
+        self.tokenizer = tokenizer
+        self.in_thinking = enable_thinking
+        self.think_tail = ""
+        self.leading_whitespace = True
+        self.blocked = False
+        self.pending_tokens: list[int] = []
+        self.pending_whitespace: list[str] = []
+        self.pending_tail = ""
+
+    def push_tokens(self, new_token_ids: list[int]) -> str:
+        if self.blocked or not new_token_ids:
+            return ""
         else:
             pass
-    else:
-        pass
-    return speech[:safe_end].rstrip(), False
+        self.pending_tokens.extend(new_token_ids)
+        candidate = self.tokenizer.decode(
+            self.pending_tokens, skip_special_tokens=False
+        )
+        # Wait for the next token when a multi-byte UTF-8 sequence is incomplete.
+        if candidate.endswith("\ufffd"):
+            return ""
+        else:
+            self.pending_tokens.clear()
+            return self.push_text(candidate)
+
+    def push_text(self, piece: str) -> str:
+        if self.blocked or not piece:
+            return ""
+        else:
+            pass
+        if self.in_thinking:
+            window = self.think_tail + piece
+            _, separator, after = window.partition(THINK_CLOSE_TAG)
+            if not separator:
+                self.think_tail = window[-(len(THINK_CLOSE_TAG) - 1) :]
+                return ""
+            else:
+                self.in_thinking = False
+                self.think_tail = ""
+                piece = after
+        else:
+            pass
+        if self.leading_whitespace:
+            piece = piece.lstrip()
+            if not piece:
+                return ""
+            else:
+                self.leading_whitespace = False
+        else:
+            pass
+        if not self.pending_tail and piece.isspace():
+            self.pending_whitespace.append(piece)
+            return ""
+        else:
+            pass
+        tail_and_piece = self.pending_tail + piece
+        if any(marker in tail_and_piece.lower() for marker in UNSPEAKABLE_MARKERS):
+            self.blocked = True
+            self.pending_tokens.clear()
+            self.pending_whitespace.clear()
+            self.pending_tail = ""
+            return ""
+        else:
+            pass
+        safe_end = len(tail_and_piece)
+        search_start = max(0, safe_end - MAX_UNSPEAKABLE_MARKER_LENGTH)
+        tag_pos = tail_and_piece.find("<", search_start, safe_end)
+        while tag_pos != -1:
+            trailing = tail_and_piece[tag_pos:safe_end].lower()
+            if any(marker.startswith(trailing) for marker in UNSPEAKABLE_MARKERS):
+                safe_end = tag_pos
+                break
+            else:
+                tag_pos = tail_and_piece.find("<", tag_pos + 1, safe_end)
+        ready = tail_and_piece[:safe_end].rstrip()
+        whitespace_tail = tail_and_piece[len(ready) : safe_end]
+        self.pending_tail = tail_and_piece[safe_end:]
+        if ready:
+            delta = "".join(self.pending_whitespace) + ready
+            self.pending_whitespace.clear()
+            if whitespace_tail:
+                self.pending_whitespace.append(whitespace_tail)
+            else:
+                pass
+            return delta
+        else:
+            if whitespace_tail:
+                self.pending_whitespace.append(whitespace_tail)
+            else:
+                pass
+            return ""
 
 
 class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
@@ -171,8 +249,15 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
         tokenizer_manager = self.engine.tokenizer_manager
         is_incremental = bool(tokenizer_manager.incremental_streaming_output)
         output_token_ids: list[int] = []
-        emitted_characters = 0
-        is_stream_blocked = False
+        stream_state = (
+            IncrementalSpeechStream(
+                self.frontend.tokenizer,
+                enable_thinking=self.frontend.enable_thinking,
+            )
+            if generate_input.stream
+            else None
+        )
+        emitted_chunks: list[str] = []
         finish_reason: str | None = None
         prompt_tokens = 0
         completion_tokens = 0
@@ -183,8 +268,10 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
                 async for output in outputs:
                     chunk_token_ids = output["output_ids"]
                     if generate_input.stream and is_incremental:
-                        output_token_ids.extend(chunk_token_ids)
+                        new_token_ids = list(chunk_token_ids)
+                        output_token_ids.extend(new_token_ids)
                     else:
+                        new_token_ids = list(chunk_token_ids[len(output_token_ids) :])
                         output_token_ids = list(chunk_token_ids)
                     generation = output["meta_info"]
                     finish_reason_payload = generation.get("finish_reason")
@@ -194,28 +281,20 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
                         pass
                     prompt_tokens = generation["prompt_tokens"]
                     completion_tokens = generation["completion_tokens"]
-                    if not generate_input.stream or is_stream_blocked:
+                    if stream_state is None or stream_state.blocked:
                         continue
                     else:
                         pass
-                    partial_token_ids = (
-                        output_token_ids[:-1]
-                        if output_token_ids
-                        and output_token_ids[-1] == self.frontend.eos_token_id
-                        else output_token_ids
-                    )
-                    generated = self.frontend.tokenizer.decode(
-                        partial_token_ids, skip_special_tokens=False
-                    )
-                    speech = (
-                        generated.partition("</think>")[2]
-                        if self.frontend.enable_thinking
-                        else generated
-                    ).lstrip()
-                    safe_prefix, is_stream_blocked = streamable_speech_prefix(speech)
-                    if not is_stream_blocked and len(safe_prefix) > emitted_characters:
-                        delta = safe_prefix[emitted_characters:]
-                        emitted_characters = len(safe_prefix)
+                    if (
+                        new_token_ids
+                        and new_token_ids[-1] == self.frontend.eos_token_id
+                    ):
+                        new_token_ids = new_token_ids[:-1]
+                    else:
+                        pass
+                    delta = stream_state.push_tokens(new_token_ids)
+                    if delta:
+                        emitted_chunks.append(delta)
                         self.outbox.put(
                             OutgoingMessage(
                                 payload.request_id,
@@ -241,7 +320,7 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
             output_token_ids, skip_special_tokens=False
         )
         speech = (
-            generated.partition("</think>")[2]
+            generated.partition(THINK_CLOSE_TAG)[2]
             if self.frontend.enable_thinking
             else generated
         )
@@ -250,17 +329,18 @@ class FishThinkerScheduler(ThreadedSimpleScheduler[StagePayload, StagePayload]):
             if any(marker in speech.lower() for marker in UNSPEAKABLE_MARKERS)
             else speech.strip()
         )
+        emitted_text = "".join(emitted_chunks)
         if (
-            generate_input.stream
-            and not is_stream_blocked
-            and len(final_text) > emitted_characters
-            and final_text.startswith(speech.lstrip()[:emitted_characters])
+            stream_state is not None
+            and not stream_state.blocked
+            and len(final_text) > len(emitted_text)
+            and final_text.startswith(emitted_text)
         ):
             self.outbox.put(
                 OutgoingMessage(
                     payload.request_id,
                     "stream",
-                    {"text": final_text[emitted_characters:], "modality": "text"},
+                    {"text": final_text[len(emitted_text) :], "modality": "text"},
                 )
             )
         else:

@@ -16,7 +16,7 @@ import torch
 from sglang_omni.audio.wav import pcm16_wav
 from sglang_omni.models.fish_realtime.engine import (
     FishThinkerScheduler,
-    streamable_speech_prefix,
+    IncrementalSpeechStream,
 )
 from sglang_omni.models.fish_realtime.frontend import (
     AUDIO_PAD,
@@ -75,8 +75,14 @@ class FakeAudioEncoder:
 
 
 class FakeTokenizer:
-    def __init__(self, id_to_piece: dict[int, str] | None = None) -> None:
+    def __init__(
+        self,
+        id_to_piece: dict[int, str] | None = None,
+        id_to_bytes: dict[int, bytes] | None = None,
+    ) -> None:
         self.id_to_piece = id_to_piece or {}
+        self.id_to_bytes = id_to_bytes or {}
+        self.decode_call_lengths: list[int] = []
 
     def apply_chat_template(
         self,
@@ -106,7 +112,13 @@ class FakeTokenizer:
 
     def decode(self, token_ids: list[int], *, skip_special_tokens: bool) -> str:
         assert not skip_special_tokens
-        return "".join(self.id_to_piece[token_id] for token_id in token_ids)
+        self.decode_call_lengths.append(len(token_ids))
+        if self.id_to_bytes:
+            return b"".join(
+                self.id_to_bytes[token_id] for token_id in token_ids
+            ).decode("utf-8", errors="replace")
+        else:
+            return "".join(self.id_to_piece[token_id] for token_id in token_ids)
 
 
 def build_fake_frontend(
@@ -114,6 +126,7 @@ def build_fake_frontend(
     max_audio_cache_bytes: int = 1024 * 1024,
     enable_thinking: bool = False,
     id_to_piece: dict[int, str] | None = None,
+    id_to_bytes: dict[int, bytes] | None = None,
 ) -> tuple[FishFrontend, FakeAudioEncoder]:
     frontend = object.__new__(FishFrontend)
     encoder = FakeAudioEncoder()
@@ -123,7 +136,7 @@ def build_fake_frontend(
     frontend.context_limit = 16384
     frontend.eos_token_id = EOS_TOKEN_ID
     frontend.audio_pad_id = AUDIO_PAD_TOKEN_ID
-    frontend.tokenizer = FakeTokenizer(id_to_piece)
+    frontend.tokenizer = FakeTokenizer(id_to_piece, id_to_bytes)
     frontend.max_audio_cache_bytes = max_audio_cache_bytes
     frontend.audio_cache = OrderedDict[bytes, CachedAudioEmbeddings]()
     frontend.audio_cache_bytes = 0
@@ -295,14 +308,123 @@ def test_audio_cache_hit_still_enforces_history_sample_limit() -> None:
         ("Sure < 5", "Sure < 5", False),
         ("Sure <tool", "", True),
         ("Sure <|im_end|>", "", True),
-        ("你好\ufffd", "你好", False),
     ],
 )
-def test_streamable_speech_prefix_holds_partial_tags_and_blocks_unspeakable_markers(
+def test_incremental_speech_stream_holds_partial_tags_and_blocks_unspeakable_markers(
     speech: str, expected_prefix: str, expected_blocked: bool
 ) -> None:
-    prefix, is_blocked = streamable_speech_prefix(speech)
-    assert (prefix, is_blocked) == (expected_prefix, expected_blocked)
+    stream = IncrementalSpeechStream(FakeTokenizer(), enable_thinking=False)
+    delta = stream.push_text(speech)
+    assert (delta, stream.blocked) == (expected_prefix, expected_blocked)
+
+
+def test_incremental_speech_stream_handles_split_think_tag_and_split_utf8() -> None:
+    utf8_bytes = "你好".encode("utf-8")
+    id_to_bytes = {
+        1: b"<think> plan </th",
+        2: b"ink>   ",
+        3: b"Hi ",
+        4: utf8_bytes[:2],
+        5: utf8_bytes[2:4],
+        6: utf8_bytes[4:],
+    }
+    tokenizer = FakeTokenizer(id_to_bytes=id_to_bytes)
+    stream = IncrementalSpeechStream(tokenizer, enable_thinking=True)
+    deltas = [stream.push_tokens([token_id]) for token_id in range(1, 7)]
+    assert deltas == ["", "", "Hi", "", "", " 你好"]
+    assert "".join(deltas) == "Hi 你好"
+    assert not stream.blocked
+    assert max(tokenizer.decode_call_lengths) == 3
+
+
+def test_scheduler_streaming_flushes_trailing_less_than_at_eos() -> None:
+    frontend, _ = build_fake_frontend(
+        enable_thinking=False, id_to_piece={1: "Sure", 2: " <"}
+    )
+    tokenizer_manager = FakeStreamingTokenizerManager(
+        chunks=[
+            {
+                "output_ids": [1],
+                "meta_info": {
+                    "finish_reason": None,
+                    "prompt_tokens": 10,
+                    "completion_tokens": 1,
+                },
+            },
+            {
+                "output_ids": [1, 2, EOS_TOKEN_ID],
+                "meta_info": {
+                    "finish_reason": {"type": "stop"},
+                    "prompt_tokens": 10,
+                    "completion_tokens": 3,
+                },
+            },
+        ],
+        incremental_streaming_output=False,
+    )
+    scheduler, outbox = build_fake_scheduler(frontend, tokenizer_manager)
+    payload = StagePayload(
+        request_id="req-trailing-lt",
+        request=OmniRequest(
+            inputs=[{"role": "user", "content": "hi"}],
+            params={"stream": True, "max_tokens": 32},
+        ),
+        data=None,
+    )
+
+    try:
+        result = asyncio.run(scheduler.complete(payload))
+    finally:
+        scheduler.encoder_pool.shutdown(wait=True)
+
+    streamed_deltas = [message.data["text"] for message in drain_outbox(outbox)]
+    assert streamed_deltas == ["Sure", " <"]
+    assert "".join(streamed_deltas) == result.data["text"] == "Sure <"
+
+
+def test_scheduler_streaming_decodes_incrementally_across_2048_tokens() -> None:
+    token_count = 2048
+    id_to_piece = {1: "a", 2: " b"}
+    frontend, _ = build_fake_frontend(enable_thinking=False, id_to_piece=id_to_piece)
+    sequence = [1 if index % 2 == 0 else 2 for index in range(token_count)]
+    chunks = [
+        {
+            "output_ids": sequence[: index + 1],
+            "meta_info": {
+                "finish_reason": (
+                    {"type": "length"} if index == token_count - 1 else None
+                ),
+                "prompt_tokens": 10,
+                "completion_tokens": index + 1,
+            },
+        }
+        for index in range(token_count)
+    ]
+    tokenizer_manager = FakeStreamingTokenizerManager(
+        chunks=chunks, incremental_streaming_output=False
+    )
+    scheduler, outbox = build_fake_scheduler(frontend, tokenizer_manager)
+    payload = StagePayload(
+        request_id="req-long-stream",
+        request=OmniRequest(
+            inputs=[{"role": "user", "content": "hi"}],
+            params={"stream": True, "max_tokens": token_count},
+        ),
+        data=None,
+    )
+
+    try:
+        result = asyncio.run(scheduler.complete(payload))
+    finally:
+        scheduler.encoder_pool.shutdown(wait=True)
+
+    streamed_deltas = [message.data["text"] for message in drain_outbox(outbox)]
+    assert "".join(streamed_deltas) == result.data["text"]
+    assert result.data["finish_reason"] == "length"
+    streaming_decode_lengths = frontend.tokenizer.decode_call_lengths[:-1]
+    assert len(streaming_decode_lengths) == token_count
+    assert max(streaming_decode_lengths) == 1
+    assert sum(streaming_decode_lengths) == token_count
 
 
 @pytest.mark.parametrize("is_incremental", [False, True])
