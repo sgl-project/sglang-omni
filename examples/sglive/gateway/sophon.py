@@ -25,6 +25,7 @@ from collections.abc import Coroutine, Mapping
 
 import websockets
 from gateway.config import settings
+from gateway.first_step import FirstStep
 from gateway.front_hooks import FrontHooks
 from gateway.session.memory import EventKind
 
@@ -1023,6 +1024,14 @@ class SophonFront(FrontHooks):
         else:
             return prefix[self.task_lang] + outcome, spoken or SAY_DONE[self.task_lang]
 
+    def task_prompt(self, instruction: str) -> str:
+        session = "\n".join(self.gateway.memory.lines()) or "(nothing yet)"
+        return f'Session so far:\n{session}\nThe user now asks: "{instruction}"\n(If this revises or continues an earlier request, carry on from the current state of the screen.)'
+
+    def take_first_step(self, task: str) -> FirstStep | None:
+        """The first step of this task, if it was planned before the call came."""
+        return None
+
     async def run_task(
         self,
         call_id: str,
@@ -1087,9 +1096,15 @@ class SophonFront(FrontHooks):
         self.starting_own = True
         execution_started = False
         outcome, finished = None, False
+        first_step = self.take_first_step(self.task_prompt(instruction))
         try:
             # on_task: Sophon's acknowledgement starts after the request's end, before or while the call is made.
-            await gateway.begin_task(instruction, self.last_speech_end, vision=True)
+            await gateway.begin_task(
+                instruction,
+                self.last_speech_end,
+                vision=True,
+                executor=first_step.executor if first_step else None,
+            )
             if not can_execute():
                 return
             elif gateway.speech:
@@ -1109,10 +1124,8 @@ class SophonFront(FrontHooks):
                 return
             else:
                 pass
-            session = "\n".join(gateway.memory.lines())
-            gateway.record("context_characters", len(session))
-            session = session or "(nothing yet)"
-            task = f'Session so far:\n{session}\nThe user now asks: "{instruction}"\n(If this revises or continues an earlier request, carry on from the current state of the screen.)'
+            gateway.record("context_characters", len("\n".join(gateway.memory.lines())))
+            task = self.task_prompt(instruction)
             await gateway.broadcast(
                 {"type": "task", "text": instruction, "route": "look"}
             )
@@ -1121,7 +1134,7 @@ class SophonFront(FrontHooks):
             else:
                 gateway.memory.record(EventKind.INSTRUCTION, instruction)
                 execution_started = True
-                await gateway.executor.run(task)
+                await (first_step.adopt() if first_step else gateway.executor.run(task))
                 outcome, finished = self.task_outcome()
         except asyncio.CancelledError:
             # Stopped or replaced: the stop or the new task speaks for itself, and a confirmation that waits for the
@@ -1134,6 +1147,10 @@ class SophonFront(FrontHooks):
                 {"type": "error", "message": f"{type(exc).__name__}: {exc}"}
             )
         finally:
+            if first_step is not None:
+                first_step.drop()
+            else:
+                pass
             if call_generation == self.task_call_generation:
                 self.starting_own = False
                 if gateway.pending is current_task:
