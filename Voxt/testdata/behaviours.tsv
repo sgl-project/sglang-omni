@@ -192,6 +192,7 @@ Opening once per major version	L	TestOpeningOff	none
 Opening once per major version	L	TestOpeningLength	none
 Settings and appearance	L	TestSystemAppearanceIsPreserved	none
 Settings and appearance	L	TestAppearanceFont	none
+Preserve interface size in 5% steps, including rapid changes	L	TestInterfaceSizeSteps	none
 Main window reading font	L	TestMainWindowReceivesReadingFont	none
 Pure black theme	L	TestPureBlackThemeIsNeutralAndDark	none
 Settings and appearance	M	TestTextFitsItsOwnWidth	none

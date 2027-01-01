@@ -43,7 +43,14 @@ type shortcutPresetPickerViewState struct {
 	Warnings []string                        `json:"warnings"`
 }
 
+type scaleKeyViewState struct {
+	Key     keyButtonViewState `json:"key"`
+	Problem string             `json:"problem,omitempty"`
+}
+
 type settingsShortcutsViewState struct {
+	ScaleKeys              []scaleKeyViewState            `json:"scale_keys"`
+	CustomScaleKeys        bool                           `json:"custom_scale_keys,omitempty"`
 	AccessibilityInstalled bool                           `json:"accessibility_installed"`
 	NoTapNotice            string                         `json:"no_tap_notice"`
 	StrictShortcuts        bool                           `json:"strict_shortcuts"`
@@ -57,6 +64,8 @@ type settingsShortcutsViewState struct {
 }
 
 type settingsShortcutsStateInput struct {
+	ScaleKeys              []scaleShortcut
+	CustomScaleKeys        bool
 	Features               settings.Features
 	AccessibilityInstalled bool
 	Recording              keyRecording
@@ -64,6 +73,7 @@ type settingsShortcutsStateInput struct {
 
 func buildSettingsShortcutsViewState(translator *i18n.Translator, input settingsShortcutsStateInput) settingsShortcutsViewState {
 	state := settingsShortcutsViewState{
+		CustomScaleKeys:        input.CustomScaleKeys,
 		Added:                  map[string]keyButtonViewState{},
 		AccessibilityInstalled: input.AccessibilityInstalled,
 		NoTapNotice:            translator.T("Without Accessibility, only shortcuts like %s work. fn, single modifiers, double taps and long presses need it.", uitext.HotkeyText("Control+Option+Space")),
@@ -87,6 +97,10 @@ func buildSettingsShortcutsViewState(translator *i18n.Translator, input settings
 	for _, feature := range hotkey.Features {
 		id := hotkey.ID(feature, len(hotkey.HotkeysOf(input.Features, feature))) + "/new"
 		state.Added[feature] = buildKeyButtonViewState(translator, input.Recording, id, uitext.FeatureTitleFor(translator, feature), "")
+	}
+	for _, size := range input.ScaleKeys {
+		button := buildKeyButtonViewState(translator, input.Recording, hotkey.ID(size.id, 0), size.title, size.text)
+		state.ScaleKeys = append(state.ScaleKeys, scaleKeyViewState{Key: button, Problem: size.problem})
 	}
 	return state
 }
