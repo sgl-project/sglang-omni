@@ -127,3 +127,11 @@ repos:
         additional_dependencies: [emoji==2.15.0]
         files: ^(docs/.*\.(md|rst)$|scripts/check_doc_style\.py$|tests/unit_test/scripts/test_check_doc_style.*\.py$)
         pass_filenames: false
+      # Check only. Verifies documented sgl-omni CLI subcommands and flags in
+      # docs/ shell code blocks against sglang_omni/cli/ definitions.
+      - id: doc-cli-flags
+        name: documented sgl-omni CLI flags
+        entry: python3 scripts/check_doc_cli_flags.py
+        language: system
+        files: ^(docs/.*\.md$|sglang_omni/(cli|config|models)/.*\.py$|scripts/check_doc_cli_flags\.py$|tests/unit_test/scripts/test_check_doc_cli_flags\.py$)
+        pass_filenames: false
