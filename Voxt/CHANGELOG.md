@@ -82,13 +82,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **One dictionary in the instructions**: a feature’s instructions show the personal dictionary and the words together as Dictionary, and leave it out of the full text when neither is in use. Both now go to the model next to each other, before the app’s rule.
 
 ### Fixed
-- **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
+- **Bare Alt shortcuts on Windows no longer open the app menu bar** (#6048): releasing Right Alt or Left Alt after a bound Voxt shortcut now injects an unassigned menu-mask key (`0xE8`) before forwarding Alt key-up, preventing the foreground app menu bar from stealing focus and dropping the pasted transcript.
 - **Moving the recordings folder**: a recording that you delete during the move no longer leaves a copy in the new folder.
 - **Repeated words from MOSS-Transcribe-Diarize** (#7123): when it got stuck on a word or a number in a short or unclear recording, the whole run was inserted, such as `2.0.0.1.1.1.1.1.1.1.1.1.1`. One copy of a repeated word is now kept, and a run of digits alone is left out.
 - **App enhancement website rules copied from the browser**: a rule whose address has Chinese, spaces or other encoded characters in its path (`/wiki/%E8%AF%AD…`) never matched its page. It does now.
 - **Transcribe again keeps a good result when it fails**: a translation or rewrite in History lost its text when the language model could not answer.
 - **Soniox dictations keep their last words when the connection drops**: when it dropped after you stopped, before the result was complete, Voxt inserted only the words Soniox had confirmed, without a notice. It now goes on with all the words of the live text and says that recognition failed. A meeting's live transcript keeps them too, with any streaming speech model.
 - **SGLive startup and restart notices** now follow changes to Voxt’s display language immediately.
+- **Snippets beside an English word**: a Chinese trigger right after a name, as in “发给Tom我的邮箱”, ran the name into the address (`Tomme@example.com`). There is a space now. A trigger in Chinese and English, such as “我的LinkedIn”, now also works when its Chinese end touches an English word.
 - **End of a long sentence**: speech is cut after 7 seconds without a pause, and when you stopped within about a second of the cut, the last words were dropped without a notice. This affected `Voxt transcribe` and live meeting text from speech models that take whole recordings.
 - **Deleted history entries stay deleted**: an entry deleted while Voxt was recognising it again came back when that finished.
 - **Repeated replies in meetings**: a short reply said twice in a row, with a pause between ("Yes." … "Yes."), was in the final transcript only once, and a line could lose its first words when the line before ended with them.
@@ -240,13 +241,14 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **指令里只有一节词典**：各功能的提示词把个人词典和词语放在同一节“词典”里，两者都没用上时，全文里没有这一节。发给模型时两者也排在一起，在应用规则之前。
 
 #### 修复
-- **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
+- **Windows 上单按 Alt 快捷键不再唤起应用菜单栏**（#6048）：松开已绑定的右 Alt 或左 Alt 快捷键时，辅助进程会在放行 Alt 抬起前注入未分配的菜单屏蔽键（`0xE8`），避免前台应用菜单栏抢走焦点导致随后的粘贴落空。
 - **移动录音文件夹**：移动过程中删除的录音，不再在新文件夹里留下副本。
 - **MOSS-Transcribe-Diarize 输出成串的重复内容**（#7123）：录音很短或听不清时，它有时会一直重复同一个词或数字，整串都会被插入，例如 `2.0.0.1.1.1.1.1.1.1.1.1.1`。现在重复的词只留一份，只有数字的重复内容不再插入。
 - **应用增强里从浏览器复制的网址规则**：路径里有中文、空格等被编码的字符时（`/wiki/%E8%AF%AD…`），规则以前永远匹配不到对应的网页，现在可以了。
 - **重新识别失败时保留原来的结果**：以前语言模型没有回答时，历史里已有的译文或改写会丢失。
 - **用 Soniox 听写时断线不再丢掉末尾的字**：以前停止后、结果还没收全时连接断开，Voxt 只插入 Soniox 已确认的部分，也不提示；现在会用实时文字里的全部内容继续，并提示识别失败。会议的实时转录稿也会保留这些字，不限于 Soniox。
 - **SGLive 启动和重启提示**会在你切换 Voxt 的界面语言时立即更新。
+- **片段触发词紧挨着英文单词**：“发给Tom我的邮箱”以前会把名字和邮箱连成 `Tomme@example.com`，现在中间有空格。中英混合的触发词（如“我的LinkedIn”）中文一侧紧挨英文单词时，现在也会换成片段。
 - **长句的结尾**：连续说话超过 7 秒会自动切开；如果切开后不到一秒就说完了，最后几个字会丢掉，也没有提示。`Voxt transcribe` 和会议的实时文字（使用按整段录音识别的语音模型时）都受影响，现在会保留。
 - **删除的历史记录不会再回来**：重新识别一条记录时把它删掉，以前识别结束后它又会出现。
 - **会议里重复的回答**：隔一会儿又说了一遍的短句（“好的。”……“好的。”），以前在最终转录稿里只剩一句；如果一句话的开头和上一句的结尾相同，这几个字也会丢。现在都会保留。
