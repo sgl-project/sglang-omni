@@ -5,10 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from sglang.srt import platforms as srt_platforms
-from sglang.srt.arg_groups.model_override_base import (
-    attention_backends_of,
-    resolved_view,
-)
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -130,15 +127,6 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
                 "YuE2 on an AMX CPU requires a bfloat16 backbone because SGLang's "
                 "AMX RMSNorm kernel has no float32 path. Set dtype=bfloat16."
             )
-        elif (
-            current_platform.is_cpu()
-            and not cpu_has_amx_support()
-            and "intel_amx" in attention_backends_of(resolved_view(server_args))
-        ):
-            raise ValueError(
-                "YuE2 on a CPU without AMX cannot use intel_amx attention for "
-                "prefill or decode. Use torch_native instead."
-            )
         else:
             super().validate_before_infrastructure(server_args)
 
@@ -205,7 +193,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
 
     def extra_scheduler_kwargs(self) -> SchedulerExtras[Yue2ARRequestData]:
         # note (ruiling): the scheduler launches the next decode step before it reads this step's tokens.
-        return {"enable_async_decode": True}
+        return {"enable_async_decode": not self.uses_cpu()}
 
 
 def create_ar_executor(

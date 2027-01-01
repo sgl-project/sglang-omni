@@ -196,35 +196,22 @@ def test_ar_stage_starts_on_cpu_by_default(
 @pytest.mark.skipif(
     not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
 )
-@pytest.mark.parametrize(
-    ("has_amx", "overrides", "message"),
-    [
-        (True, {"dtype": "Float32"}, "bfloat16 backbone"),
-        (False, {"prefill_attention_backend": "intel_amx"}, "without AMX"),
-        (False, {"decode_attention_backend": "intel_amx"}, "without AMX"),
-    ],
-    ids=["amx-float32", "no-amx-prefill", "no-amx-decode"],
-)
-def test_unsupported_override_is_refused_before_the_engine_is_built(
-    monkeypatch: pytest.MonkeyPatch,
-    checkpoints: tuple[str, str],
-    has_amx: bool,
-    overrides: dict[str, str],
-    message: str,
+def test_mixed_case_float32_override_is_refused_before_the_engine_is_built(
+    monkeypatch: pytest.MonkeyPatch, checkpoints: tuple[str, str]
 ) -> None:
     create_infrastructure = Mock()
-    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
+    monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: True)
     monkeypatch.setattr(
         bootstrap,
         "create_sglang_infrastructure_defer_cuda_graph",
         create_infrastructure,
     )
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match="bfloat16 backbone"):
         engine_builder.create_ar_executor(
             checkpoints[0],
             max_concurrency=1,
-            server_args_overrides={"attention_backend": "torch_native", **overrides},
+            server_args_overrides={"dtype": "Float32"},
         )
     create_infrastructure.assert_not_called()
 
@@ -312,6 +299,16 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
 
 
 @pytest.mark.parametrize(
+    ("device", "uses_lookahead"), [("cpu", False), ("cuda:0", True)]
+)
+def test_decode_lookahead_is_off_only_on_cpu(device: str, uses_lookahead: bool) -> None:
+    builder = Yue2EngineBuilder(max_running_requests=16)
+    builder.device = device
+
+    assert builder.extra_scheduler_kwargs() == {"enable_async_decode": uses_lookahead}
+
+
+@pytest.mark.parametrize(
     ("platform", "expected_memory_fraction"),
     [(CPUOmniPlatform(), None), (CUDAOmniPlatform(), 0.5)],
     ids=["cpu", "cuda"],
@@ -359,12 +356,7 @@ def test_amx_engine_refuses_a_float32_backbone(
     monkeypatch.setattr(engine_builder, "current_platform", platform)
     monkeypatch.setattr(engine_builder, "cpu_has_amx_support", lambda: has_amx)
     builder = Yue2EngineBuilder(max_running_requests=16)
-    server_args = SimpleNamespace(
-        dtype=dtype,
-        attention_backend="torch_native",
-        prefill_attention_backend=None,
-        decode_attention_backend=None,
-    )
+    server_args = SimpleNamespace(dtype=dtype)
 
     if is_rejected:
         with pytest.raises(ValueError, match="bfloat16 backbone"):
