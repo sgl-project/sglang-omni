@@ -174,7 +174,7 @@ func overlayPill(c *ui.Context, state *sessionOverlayViewState, look pillLook, a
 			} else {
 				pillModeIcon(c, pill, actions)
 			}
-			pillName(c, state)
+			pillName(c, state, actions == nil)
 			if !pill.Starting && pill.Quote != "" {
 				pillQuote(c, pill.Quote)
 			}

@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
@@ -35,6 +37,83 @@ func TestSettingsPreviews(t *testing.T) {
 	frames(tt)
 	if same(before.Pix, tt.Image().Pix) {
 		t.Error("the opacity does not show in the preview")
+	}
+}
+
+// The recording preview used to lose its stop button and text at the right edge.
+func TestRecordingBarPreviewFits(t *testing.T) {
+	form := overlayForm{liveText: true, liveLayout: 1, opacity: 1, margin: 48, radius: 20}
+	state := settingsOverlayViewState{Dark: true, Palette: "#ffc21a"}
+	tt := ui.NewTester(func(c *ui.Context) {
+		overlayPreview(c, &state, &form)
+	}, 493, barPreviewH)
+	for _, width := range []int{493, 380, 460, 209, 180, 700} {
+		tt.SetSize(width, barPreviewH)
+		stop, found := tt.Find(i18n.T("Stop"))
+		if !found || stop.W != layout.CtrlBtn || stop.H != layout.CtrlBtn || stop.X < 16 || stop.X+stop.W > float32(width)-16 || stop.Y < 0 || stop.Y+stop.H > barPreviewH {
+			t.Errorf("Stop at width %d: %+v", width, stop)
+		}
+		view, _ := form.preview(&state)
+		r, ok := tt.Find(view.Pill.LiveText)
+		// Widening without a line count change must not leave the old width.
+		if width == 460 && r.W <= 380 {
+			t.Errorf("stale live text after widening: %+v", r)
+		}
+		if width == 209 && r.H < 3*layout.LineH {
+			t.Errorf("sample was measured at the full bar minimum: %+v", r)
+		}
+		if !ok || r.X < 20 || r.X+r.W > float32(width)-16 || r.Y+r.H > barPreviewH {
+			t.Errorf("preview text at width %d: %+v", width, r)
+		}
+	}
+}
+
+func TestScaledRecordingBarPreview(t *testing.T) {
+	// A narrow settings pane leaves about 209 layout points at 125%.
+	const scale = 1.25
+	state := settingsOverlayViewState{Palette: "#ffc21a"}
+	form := overlayForm{liveText: true, opacity: 1, margin: overlayMargins[len(overlayMargins)-1]}
+	tt := ui.NewTester(scaledCardView(scale, func(c *ui.Context) {
+		overlayPreview(c, &state, &form)
+	}), 262, 213)
+	stopY := func() float32 {
+		t.Helper()
+		stop, ok := tt.Find(i18n.T("Stop"))
+		if !ok || stop.W < scale*layout.CtrlBtn-0.01 || stop.H < scale*layout.CtrlBtn-0.01 || stop.X < 0 || stop.X+stop.W > 262 || stop.Y < 0 || stop.Y+stop.H > 213 {
+			t.Fatalf("position %d layout %d: Stop clipped at 125%%: %+v", form.position, form.liveLayout, stop)
+		}
+		return stop.Y
+	}
+	for _, mode := range []int{0, 1} {
+		form.liveLayout = mode
+		tt.Frame()
+		tt.Advance(previewMove)
+		bottom := stopY()
+		if mode == 1 {
+			view, _ := form.preview(&state)
+			text, ok := tt.Find(view.Pill.LiveText)
+			if !ok || text.H < 4*layout.LineH*scale-0.01 {
+				t.Fatalf("expected four wrapped lines at maximum margin, got %+v", text)
+			}
+		}
+		// Switch in both directions. The four-line sample leaves less room
+		// than the selected margin, but must still move for the full duration.
+		start := bottom
+		for _, position := range []int{1, 0} {
+			form.position = position
+			tt.Frame()
+			tt.Advance(previewMove / 2)
+			mid := stopY()
+			tt.Advance(previewMove / 2)
+			end := stopY()
+			if mid <= min(start, end) || mid >= max(start, end) {
+				t.Errorf("layout %d position %d: Stop stalled, y = %v, %v, %v", mode, position, start, mid, end)
+			}
+			start = end
+		}
+		if start != bottom {
+			t.Errorf("layout %d: Stop returned to %v, want %v", mode, start, bottom)
+		}
 	}
 }
 

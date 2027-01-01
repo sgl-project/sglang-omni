@@ -26,14 +26,17 @@ func voiceFaceFill(t *ui.Theme, alpha float32) ui.Color { return popAt(tok(t), a
 // pillName is the mode's name after its icon: dim while it starts (the
 // starting icon says what it waits for); named for a screen reader as the
 // recording's mode.
-func pillName(c *ui.Context, state *sessionOverlayViewState) {
+func pillName(c *ui.Context, state *sessionOverlayViewState, preview bool) {
 	k := tok(c.Theme())
 	color := k.Text
 	if state.Mode == ovRecording && state.Pill.Starting {
 		color = k.Text2
 	}
-	ui.Text(c, state.Pill.Title).FontSize(12).FontWeight(600).TextColor(color).SingleLine().Shrink(0).
+	name := ui.Text(c, state.Pill.Title).FontSize(12).FontWeight(600).TextColor(color).SingleLine().Shrink(0).
 		Label(i18n.T("Recording mode: %s", state.Pill.Title))
+	if preview {
+		name.MinWidth(0).Shrink(1).Ellipsis("…")
+	}
 }
 
 // pillRowW is how wide overlayPill draws its row and what shows in it:
@@ -141,7 +144,7 @@ func pillControls(c *ui.Context, recording bool, cancelTip string, actions sessi
 			ui.Box(c).Size(layout.CtrlBtn, layout.CtrlBtn).Shrink(0).Center().Children(func() {
 				ui.Icon(c, icons.Close.Linear).Size(14, 14).TextColor(tok(c.Theme()).Text70)
 			})
-			voiceEndKey(c)
+			voiceEndKey(c).Label(i18n.T("Stop"))
 		})
 		return
 	}
@@ -176,9 +179,9 @@ func pillControls(c *ui.Context, recording bool, cancelTip string, actions sessi
 
 // voiceEndKey is the face of the key that ends a recording: a green
 // square with the stop mark in it.
-func voiceEndKey(c *ui.Context) {
+func voiceEndKey(c *ui.Context) ui.Element {
 	k := tok(c.Theme())
-	ui.Box(c).Size(layout.CtrlBtn, layout.CtrlBtn).Radius(vRadiusControl).Background(k.Accent).Shrink(0).Center().Children(func() {
+	return ui.Box(c).Size(layout.CtrlBtn, layout.CtrlBtn).Radius(vRadiusControl).Background(k.Accent).Shrink(0).Center().Children(func() {
 		ui.Box(c).Size(layout.StopD, layout.StopD).Radius(2).Background(k.OnAccent)
 	})
 }
