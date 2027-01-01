@@ -331,7 +331,7 @@ class Speech:
             pass
         else:
             self.executor.may_act.clear()
-            if MACOS:
+            if MACOS and not self.is_running():
                 asyncio.create_task(self.tabs.page.stop_capture())
             else:
                 pass
