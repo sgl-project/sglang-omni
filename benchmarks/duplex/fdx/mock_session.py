@@ -209,7 +209,7 @@ class MockSession:
                 )
                 await self.emit(
                     "session.updated",
-                    session=dict(sglang=extension),
+                    session=dict(sglang=extension, model="mock-cascade"),
                 )
             elif event_type == "input_audio_buffer.append":
                 pcm = np.frombuffer(base64.b64decode(event["audio"]), dtype="<i2")

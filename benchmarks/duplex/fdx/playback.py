@@ -93,6 +93,7 @@ class Playback:
         self.packets = 0
         self.held: dict[str, list[PlayedSegment]] = {}
         self.retired: set[str] = set()
+        self.completed: set[str] = set()
         self.active_response_id: str | None = None
         self.received_samples: dict[str, int] = {}
 
@@ -135,6 +136,13 @@ class Playback:
     def pause_response(self, response_id: str, now_s: float) -> bool:
         if response_id != self.active_response_id or response_id in self.held:
             return False
+        if (
+            self.segments
+            and self.segments[-1].response_id == response_id
+            and response_id not in self.completed
+            and now_s > self.cursor_s
+        ):
+            self.late_s += now_s - self.cursor_s
         self.held[response_id] = self.split_response(response_id, now_s)
         return True
 

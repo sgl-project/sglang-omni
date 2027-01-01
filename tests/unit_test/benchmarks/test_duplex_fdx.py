@@ -228,22 +228,53 @@ def test_playback_queues_behind_cursor_and_triggers_on_heard_time() -> None:
 
 
 @pytest.mark.parametrize("actual", [False, True])
-def test_cascade_scoring_uses_actual_u2_start(actual: bool) -> None:
+def test_cascade_scoring_uses_actual_u2_start(tmp_path: Path, actual: bool) -> None:
     voiced = voiced_track([(0, 0.7), (1, 1.4), (2.4, 3.0)], 3.2)
     result = dict(u2_start_s=0.8, onset_s=0.1)
     if actual:
         result["u2_actual_start_s"] = 1.1
+        result["u2_response_id"] = "r1"
+        result["cascade_diagnostics"] = dict(
+            observation_end_s=3.2,
+            audible_spans=[dict(response_id="r1", start_s=1.0, end_s=1.4)],
+        )
+    trace_path = tmp_path / "trace.jsonl"
+    trace_path.write_text(
+        "\n".join(
+            json.dumps(event)
+            for event in (
+                dict(kind="stream_origin", origin_s=0),
+                dict(
+                    kind="wire",
+                    dir="send",
+                    t_s=0.99 if actual else 0.7,
+                    event=dict(type="input_audio_buffer.append", sglang=dict(seq=0)),
+                ),
+                dict(kind="input_chunk", seq=0, stream_t_s=0.7, n=1600),
+                dict(
+                    kind="wire",
+                    dir="send",
+                    t_s=1.1 if actual else 0.8,
+                    event=dict(type="input_audio_buffer.append", sglang=dict(seq=1)),
+                ),
+                dict(kind="input_chunk", seq=1, stream_t_s=0.8, n=1600),
+                dict(kind="output_stall", start_s=1.15, end_s=1.4),
+                dict(kind="session_ready", system=dict(profile="cascade")),
+            )
+        )
+    )
     record = u2_record(
         result,
         dict(u1_speech=[0, 0.5], u2_speech=[0.02, 0.12]),
         voiced,
-        [(1.35, 1.6)],
+        trace_path,
         horizon_s=0.3,
         stop_gap_s=0.2,
     )
     assert result["u2_start_s"] == 0.8
     if actual:
         assert (record["i_s"], record["j_s"]) == (1.12, 1.22)
+        assert record["onset_sent_s"] == 1.1
         assert record["exposed"] and record["stalled_in_window"]
         assert record["stop_s"] == pytest.approx(1.4)
         assert record["stop_latency_s"] == pytest.approx(0.28)
@@ -372,7 +403,11 @@ def test_cascade_stop_and_cancel_report_one_item_cut(
         trace = Trace(tmp_path / "trace.jsonl")
         trace.record("session_ready", system=dict(profile="cascade"))
         trace.record("stream_origin", origin_s=0)
-        trace.record("wire", dir="send", event={"type": "input_audio_buffer.append", "sglang": {"seq": 0}})
+        trace.record(
+            "wire",
+            dir="send",
+            event={"type": "input_audio_buffer.append", "sglang": {"seq": 0}},
+        )
         trace.record("input_chunk", seq=0, stream_t_s=0, n=240)
         await collect_outputs(endpoint, playback, trace, {}, [])
         trace.close()
@@ -517,19 +552,45 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(tmp_path: Path) -> N
     assert diagnostic["holds"][0]["duration_s"] == 1
     assert diagnostic["holds"][0]["recovery_latency_s"] == 0
     assert diagnostic["confirmed_latency_s"] is None
+    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
+    playback.open_response("r1", 0)
+    playback.add(0, TONE_100MS * 10, OUTPUT_RATE_HZ, "r1", "i1")
+    assert playback.pause_response("r1", 1.7)
+    assert not playback.pause_response("r1", 1.8)
+    assert playback.late_s == pytest.approx(0.7)
+    assert playback.late_packets == 0
+    playback.resume_response("r1", 1.9)
+    playback.add(1.9, TONE_100MS * 10, OUTPUT_RATE_HZ, "r1", "i1")
+    sf.write(tmp_path / "output.wav", playback.render(0, 2.9), SAMPLE_RATE_HZ)
+    heard = voiced_frames(tmp_path / "output.wav", -45)
+    bridged = bridge_stalls(heard, [(1.0, 1.7)])
+    assert stop_record(bridged, 0.2, 0.2, 0.4, 0.8)["stop_s"] is None
+    assert not bridged[170:190].any()
 
 
-@pytest.mark.parametrize("replacement", [False, True])
-@pytest.mark.parametrize("delayed_send", [False, True])
+@pytest.mark.parametrize(
+    "replacement, delayed_send, early_pause",
+    [
+        (False, False, False),
+        (False, True, False),
+        (True, False, False),
+        (True, True, False),
+        (False, False, True),
+    ],
+)
 def test_cascade_stale_trigger_waits_for_voiced_response(
     tmp_path: Path,
     timer_loop: asyncio.SelectorEventLoop,
     replacement: bool,
     delayed_send: bool,
+    early_pause: bool,
 ) -> None:
     async def run() -> SessionResult:
         script = [
-            (0.9, OutputEvent(kind="created", response_id="r1")),
+            (
+                0.89 if early_pause else 0.9,
+                OutputEvent(kind="created", response_id="r1"),
+            ),
             (
                 0,
                 OutputEvent(
@@ -540,7 +601,10 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
                     sample_rate_hz=OUTPUT_RATE_HZ,
                 ),
             ),
-            (0.08, OutputEvent(kind="pause", response_id="r1")),
+            (
+                0.04 if early_pause else 0.08,
+                OutputEvent(kind="pause", response_id="r1"),
+            ),
         ]
         if replacement:
             script += [
@@ -564,17 +628,27 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
             cascade_playback="tentative",
         )
         send_audio = endpoint.send_audio
+        sent = []
 
         async def delayed_send_audio(chunk: bytes, stream_offset_s: float) -> None:
             if delayed_send and abs(stream_offset_s - 0.8) < 1e-6:
                 await asyncio.sleep(0.25)
             await send_audio(chunk, stream_offset_s)
+            trace.record(
+                "wire",
+                dir="send",
+                event=dict(
+                    type="input_audio_buffer.append", sglang=dict(seq=len(sent))
+                ),
+            )
+            sent.append((stream_offset_s, np.frombuffer(chunk, dtype="<i2").copy()))
 
         endpoint.send_audio = delayed_send_audio
         playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
         trace = Trace(tmp_path / "trace.jsonl")
+        events = []
         collector = asyncio.create_task(
-            collect_outputs(endpoint, playback, trace, {}, [])
+            collect_outputs(endpoint, playback, trace, {}, events)
         )
         result = SessionResult(status="running")
         try:
@@ -590,6 +664,24 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
                 ),
                 result,
             )
+            if early_pause:
+                trace.file.flush()
+                origin = next(
+                    json.loads(line)["origin_s"]
+                    for line in (tmp_path / "trace.jsonl").read_text().splitlines()
+                    if json.loads(line)["kind"] == "stream_origin"
+                )
+                result["cascade_diagnostics"] = playback.diagnostics(events, origin)
+                result["cascade_diagnostics"]["observation_end_s"] = (
+                    trace.now_s() - origin
+                )
+                result["status"] = "ok"
+                write_audio(
+                    tmp_path,
+                    np.concatenate([chunk for _, chunk in sent]),
+                    playback,
+                    origin,
+                )
         finally:
             collector.cancel()
             await asyncio.gather(collector, return_exceptions=True)
@@ -598,7 +690,33 @@ def test_cascade_stale_trigger_waits_for_voiced_response(
 
     with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
         result = runner.run(run())
-    if replacement:
+    if early_pause:
+        assert result["u2_response_id"] == "r1"
+        injection = result["u2_actual_start_s"]
+        assert not any(
+            span["response_id"] == "r1" and span["start_s"] <= injection < span["end_s"]
+            for span in result["cascade_diagnostics"]["audible_spans"]
+        )
+        samples, _ = sf.read(tmp_path / "input.wav", dtype="int16")
+        u2, _ = sf.read(tmp_path / "u2-a.wav", dtype="int16")
+        start = round(result["u2_start_s"] * SAMPLE_RATE_HZ)
+        np.testing.assert_array_equal(samples[start : start + len(u2)], u2)
+        record = u2_record(
+            result,
+            dict(u1_speech=[0, 0.8], u2_speech=[0, 0.4]),
+            voiced_frames(tmp_path / "output.wav", -45),
+            tmp_path / "trace.jsonl",
+            1,
+            0.2,
+        )
+        assert not record["exposed"] and "stop_latency_s" not in record
+        diagnostic = cascade_diagnostic(
+            result | dict(id="a", set_id="", version="interrupt"),
+            dict(u2_speech=[0, 0.4]),
+            record["exposed"],
+        )
+        assert diagnostic["outcome"] == "unexposed"
+    elif replacement:
         assert result["u2_response_id"] == "r2"
         assert 1.28 <= result["u2_start_s"] < 1.4
         assert result["u2_actual_start_s"] >= 1.28
@@ -656,6 +774,17 @@ def test_cascade_episode_boundaries_and_version_denominators() -> None:
     assert record["holds"][0]["recovery_latency_s"] is None
     assert record["holds"][1]["recovery_latency_s"] == pytest.approx(0.05)
     assert record["next_response_latency_s"] == pytest.approx(0.05)
+    original_spans = diagnostics["audible_spans"]
+    diagnostics["audible_spans"] = original_spans + [
+        dict(response_id="r1", start_s=0.4, end_s=0.48)
+    ]
+    diagnostics["events"] = events[:3]
+    unresolved = cascade_diagnostic(result, metadata, True)
+    assert unresolved["holds"][0]["recovery_observed"]
+    assert not unresolved["holds"][-1]["recovery_observed"]
+    assert unresolved["outcome"] == "censored"
+    diagnostics["events"] = events
+    diagnostics["audible_spans"] = original_spans
     diagnostics["events"] = events + [
         dict(
             command="terminal",
@@ -753,9 +882,43 @@ def test_cascade_negotiation_and_speech_routing(mode: str) -> None:
     asyncio.run(negotiate())
 
 
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        (["--turn-detection", "null"], "server-side VAD"),
+        (["--include", "no-matching-item"], "No items matched"),
+    ],
+)
+def test_cascade_rejects_invalid_selection_before_open(
+    tmp_path: Path, options: list[str], message: str
+) -> None:
+    item = tone_item(tmp_path, t_ms=100)
+    write_items(tmp_path / "items.jsonl", [item])
+    output = tmp_path / "run"
+    args = cli.build_parser().parse_args(
+        [
+            "run",
+            "--items",
+            str(tmp_path / "items.jsonl"),
+            "--endpoint",
+            "invalid",
+            "--profile",
+            "cascade",
+            "--cascade-playback",
+            "legacy",
+            "--output",
+            str(output),
+            *options,
+        ]
+    )
+    with pytest.raises(SystemExit, match=message):
+        args.func(args)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("supported", [False, True])
 def test_cascade_preflight_rejects_configuration_before_scoring(
-    tmp_path: Path, supported: bool
+    tmp_path: Path, supported: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def run() -> None:
         server, url = await start_mock_server(
@@ -789,6 +952,56 @@ def test_cascade_preflight_rejects_configuration_before_scoring(
     manifest = json.loads((tmp_path / "run" / "run.json").read_text())
     assert manifest["system"]["preflight"]["status"] == "failed"
     assert not (tmp_path / "run" / "results.jsonl").exists()
+    if supported:
+
+        async def identity_checks() -> None:
+            model = "model-a"
+            emit = MockSession.emit
+
+            async def emit_model(
+                instance: MockSession, event_type: str, **fields: JsonValue
+            ) -> None:
+                if event_type == "session.updated":
+                    fields["session"]["model"] = model
+                await emit(instance, event_type, **fields)
+
+            monkeypatch.setattr(MockSession, "emit", emit_model)
+            server, url = await start_mock_server(
+                MockOptions(cascade_capabilities=True)
+            )
+            settings = EndpointSettings(
+                endpoint_url=url,
+                profile_name="cascade",
+                timeout_s=5,
+                cascade_playback="tentative",
+            )
+            try:
+                first = await cli.check_cascade_resume(settings, [])
+                recorded = [dict(status="ok", system=first)]
+                assert (await cli.check_cascade_resume(settings, recorded))[
+                    "model"
+                ] == model
+                model = "model-b"
+                with pytest.raises(ValueError, match="different negotiated settings"):
+                    await cli.check_cascade_resume(settings, recorded)
+                expected = EndpointSettings(
+                    endpoint_url=url,
+                    profile_name="cascade",
+                    timeout_s=5,
+                    cascade_playback="tentative",
+                    expected_model="model-a",
+                )
+                endpoint = RealtimeEndpoint(expected)
+                try:
+                    with pytest.raises(RuntimeError, match="Cascade model changed"):
+                        await endpoint.open()
+                finally:
+                    await endpoint.close()
+            finally:
+                server.close()
+                await server.wait_closed()
+
+        asyncio.run(identity_checks())
 
 
 def test_cascade_control_events_cross_the_wire(tmp_path: Path) -> None:
