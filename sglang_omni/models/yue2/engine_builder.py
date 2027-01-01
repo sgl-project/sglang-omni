@@ -127,7 +127,8 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             raise ValueError(
                 "YuE2 on an AMX CPU does not support a float32 backbone because "
                 "SGLang's AMX RMSNorm kernel has no float32 path. Use a bfloat16 "
-                "backbone (set dtype=bfloat16)."
+                "backbone (set --yue2_ar.engine.dtype bfloat16 or remove the "
+                "dtype override)."
             )
         else:
             super().validate_before_infrastructure(server_args)

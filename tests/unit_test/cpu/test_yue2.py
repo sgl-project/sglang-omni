@@ -322,7 +322,11 @@ def test_server_generates_a_song_from_a_small_checkpoint_on_cpu(
                     "response_format": "wav",
                     "max_new_tokens": 16,
                     "stage_params": {
-                        "synthesis": {"abc_max_tokens": 8, "ode_steps": 2}
+                        "synthesis": {
+                            "abc_max_tokens": 8,
+                            "ode_steps": 2,
+                            "cfg_scale": 1.5,
+                        }
                     },
                 },
             )
