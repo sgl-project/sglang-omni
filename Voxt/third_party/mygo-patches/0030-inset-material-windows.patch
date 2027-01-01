@@ -1,0 +1,150 @@
+diff --git a/internal/platform/platform.go b/internal/platform/platform.go
+index 3ae33df97..c189edf19 100644
+--- a/internal/platform/platform.go
++++ b/internal/platform/platform.go
+@@ -452,8 +452,8 @@ type Window interface {
+ 	SetIgnoreMouseEvents(v bool)
+ 	SetContentProtection(v bool)
+ 	SetVibrancy(material string)
+-	// SetVibrancyStyle shapes the material (macOS; elsewhere it does
+-	// nothing).
++	// SetVibrancyStyle shapes the material (macOS; Windows shows none
++	// while it is inset, elsewhere it does nothing).
+ 	SetVibrancyStyle(s VibrancyStyle)
+ 	// SetProgressBar shows progress on the taskbar button, Dock icon or
+ 	// launcher entry: state is "" (none), "normal", "indeterminate",
+diff --git a/internal/windows/surface.go b/internal/windows/surface.go
+index fc2755869..dfd8ea5fe 100644
+--- a/internal/windows/surface.go
++++ b/internal/windows/surface.go
+@@ -210,7 +210,9 @@ func (s *surface) viaComposition() bool { return s.w.noRedirect || s.layer != ni
+ 
+ // ShowsMaterial reports whether the window shows its material behind the
+ // content: it has one, and no redirection bitmap to cover it.
+-func (s *surface) ShowsMaterial() bool { return s.w.noRedirect && s.w.vibrancy != "" }
++func (s *surface) ShowsMaterial() bool {
++	return s.w.noRedirect && shownMaterial(s.w.vibrancy, s.w.vstyle) != ""
++}
+ 
+ func (s *surface) freeComp() {
+ 	if s.comp != nil {
+diff --git a/internal/windows/vibrancy_style_test.go b/internal/windows/vibrancy_style_test.go
+new file mode 100644
+index 000000000..ca6f187f1
+--- /dev/null
++++ b/internal/windows/vibrancy_style_test.go
+@@ -0,0 +1,27 @@
++package windows
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// TestShownMaterial: a backdrop fills its window, so an inset material
++// does not show; a style without insets keeps it.
++func TestShownMaterial(t *testing.T) {
++	for _, c := range []struct {
++		style platform.VibrancyStyle
++		want  string
++	}{
++		{platform.VibrancyStyle{}, "hud"},
++		{platform.VibrancyStyle{Radius: 24, Dark: true}, "hud"},
++		{platform.VibrancyStyle{Top: 1}, ""},
++		{platform.VibrancyStyle{Right: 1}, ""},
++		{platform.VibrancyStyle{Bottom: 1}, ""},
++		{platform.VibrancyStyle{Left: 1}, ""},
++	} {
++		if got := shownMaterial("hud", c.style); got != c.want {
++			t.Errorf("shownMaterial(hud, %+v) = %q, want %q", c.style, got, c.want)
++		}
++	}
++}
+diff --git a/internal/windows/window.go b/internal/windows/window.go
+index 931d14bda..2fc4f55bf 100644
+--- a/internal/windows/window.go
++++ b/internal/windows/window.go
+@@ -81,6 +81,7 @@ type window struct {
+ 	bgBrush     uintptr
+ 	bg          *platform.Color
+ 	vibrancy    string
++	vstyle      platform.VibrancyStyle // SetVibrancyStyle
+ 	shadow      bool
+ 	ignoreMouse bool
+ 
+@@ -1028,6 +1029,28 @@ func backdropFor(material string) int32 {
+ 
+ func (w *window) SetVibrancy(material string) {
+ 	w.vibrancy = material
++	w.applyBackdrop()
++	if material == "" && w.captionless() && w.shadow {
++		w.SetHasShadow(true)
++	}
++	w.withWebView(w.applyWebViewBackground)
++	procInvalidateRect(w.hwnd)
++}
++
++// shownMaterial is the material the window shows in style s. A system
++// backdrop fills the window: one inset from its edges would show in the
++// room the content leaves around itself, so such a window shows none, and
++// what the content leaves transparent shows what is behind the window.
++func shownMaterial(material string, s platform.VibrancyStyle) string {
++	if s.Top > 0 || s.Right > 0 || s.Bottom > 0 || s.Left > 0 {
++		return ""
++	}
++	return material
++}
++
++// applyBackdrop gives the window the system backdrop of its material.
++func (w *window) applyBackdrop() {
++	material := shownMaterial(w.vibrancy, w.vstyle)
+ 	backdrop := backdropFor(material)
+ 	m := margins{}
+ 	if material != "" {
+@@ -1036,19 +1059,23 @@ func (w *window) SetVibrancy(material string) {
+ 	}
+ 	procDwmExtendFrameIntoClientArea.Call(w.hwnd, uintptr(unsafe.Pointer(&m)))
+ 	procDwmSetWindowAttribute.Call(w.hwnd, dwmwaSystemBackdropType, uintptr(unsafe.Pointer(&backdrop)), 4)
+-	if material == "" && w.captionless() && w.shadow {
+-		w.SetHasShadow(true)
+-	}
+-	w.withWebView(w.applyWebViewBackground)
+-	procInvalidateRect(w.hwnd)
+ }
+ 
+ // hasAppMenu tells whether the window shows the application menu in its
+ // menu bar: flyouts and panels show none.
+ func (w *window) hasAppMenu() bool { return w.opts.Flyout == nil && !w.opts.Panel }
+ 
+-// SetVibrancyStyle does nothing: a system backdrop fills the window.
+-func (w *window) SetVibrancyStyle(platform.VibrancyStyle) {}
++// SetVibrancyStyle takes the material away while the style insets it (see
++// shownMaterial); a backdrop has no radius or appearance of its own.
++func (w *window) SetVibrancyStyle(s platform.VibrancyStyle) {
++	before := shownMaterial(w.vibrancy, w.vstyle)
++	w.vstyle = s
++	if shownMaterial(w.vibrancy, s) == before {
++		return
++	}
++	w.applyBackdrop()
++	procInvalidateRect(w.hwnd)
++}
+ 
+ func (w *window) SetMenu(m *platform.Menu) {
+ 	w.ownMenu = m != nil
+diff --git a/window.go b/window.go
+index d1cbcf78a..dbbd30021 100644
+--- a/window.go
++++ b/window.go
+@@ -1017,7 +1017,9 @@ func (w *Window) SetVibrancy(v Vibrancy) {
+ // rounded HUD with room for its own shadow around it. Dark shows the
+ // material as in the dark appearance whatever the app's, for a HUD that
+ // stays dark over anything, and Light as in the light appearance. The zero
+-// value fills the window, as without a style. Other platforms ignore it.
++// value fills the window, as without a style. On Windows, where a material
++// fills its window, one with insets does not show. Other platforms ignore
++// it.
+ type VibrancyStyle struct {
+ 	Top, Right, Bottom, Left float64
+ 	Radius                   float64

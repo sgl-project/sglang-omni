@@ -79,6 +79,7 @@ func Serve(t *testing.T, lines []string) string {
 		var pairs []string        // a recorded id, and the client's for it
 		part = slices.Clone(part) // two lines can change places
 		either := false
+		conversations := map[string]string{} // the client's for each recorded one
 		for i := range part {
 			line := part[i]
 			if line == EitherOrder {
@@ -124,6 +125,17 @@ func Serve(t *testing.T, lines []string) string {
 				}
 				pairs = append(pairs, `"request": "`+recorded+`"`, `"request": "`+sent+`"`)
 				ids, b[key] = strings.NewReplacer(pairs...), sent
+			}
+			sent, _ := a["conversation"].(string)
+			if recorded, ok := b["conversation"].(string); ok && a["type"] == b["type"] {
+				for name, other := range conversations {
+					if (name == recorded) != (other == sent) {
+						t.Errorf("client sent %s, which is not of the conversation %s", got, recorded)
+					}
+				}
+				conversations[recorded], b["conversation"] = sent, sent
+			} else if sent != "" { // the other recordings predate it
+				delete(a, "conversation")
 			}
 			if _, ok := b["pid"]; ok {
 				b["pid"] = float64(os.Getpid()) // the recording has another process's

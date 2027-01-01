@@ -15,6 +15,7 @@ SERVED_KINDS = {
     "qwen3_asr_server": ("qwen3_asr", "silero_vad", "sortformer"),
     "whisper_server": ("whisper",),
     "cohere_transcribe_server": ("cohere_transcribe",),
+    "cohere2_transcribe_server": ("cohere_transcribe_2",),
     "moss_transcribe_diarize_server": ("moss_transcribe_diarize",),
     "nemotron_asr_server": ("nemotron_asr",),
     "parakeet_server": ("parakeet",),
@@ -31,6 +32,7 @@ SERVED_KINDS = {
     "ming_tts_server": ("ming_tts",),
     "gpt_sovits_server": ("gpt_sovits",),
     "haru_server": ("haru",),
+    "firered_tts3_server": ("firered_tts3",),
 }
 SYSTEM_LIBRARY_PREFIXES = ("/usr/lib/", "/System/Library/")
 
@@ -130,6 +132,11 @@ def test_a_load_without_a_checkpoint_reports_failed(
 @pytest.mark.parametrize(
     ("binary", "flags", "message"),
     [
+        ("cohere2_transcribe_server", ("--transcript-mode", "bad"), "--transcript-mode must be verbatim or clean"),
+        ("cohere2_transcribe_server", ("--first-decode-ms", "0"), "invalid realtime interval"),
+        ("cohere2_transcribe_server", ("--decode-interval-ms", "-1"), "invalid realtime interval"),
+        ("cohere2_transcribe_server", ("--max-segment-seconds", "36"), "between 2 and 35 s"),
+        ("cohere2_transcribe_server", ("--max-segment-seconds", "1s"), "invalid value for --max-segment-seconds"),
         ("qwen3_asr_server", ("--max-segment-seconds", "0"), "--max-segment-seconds must span one sample"),
         ("qwen3_asr_server", ("--max-segment-seconds", "0.00001"), "--max-segment-seconds must span one sample"),
         ("qwen3_asr_server", ("--decode-interval-ms", "0"), "--decode-interval-ms must be positive"),
@@ -147,6 +154,7 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("qwen3_asr_server", ("--cache-limit-mb", "-2"), "--cache-limit-mb must be 0 to 1073741824"),
         ("qwen3_asr_server", ("--max-batch", "0"), "--max-batch must be at least 1"),
         ("qwen3_asr_server", ("--max-batch", "-3"), "--max-batch must be at least 1"),
+        ("qwen3_asr_server", ("--keep-weights-resident", "yes"), "--keep-weights-resident must be on or off"),
         ("music3_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
         ("music3_server", ("--stage-offload-components", "ar"), "requires both ar,dit"),
         ("music3_server", ("--stage-offload-components", "ar,dit,other"), "requires both ar,dit"),
@@ -167,6 +175,9 @@ def test_a_load_without_a_checkpoint_reports_failed(
         ("whisper_server", ("--draft-steps", "3"), "--draft-steps needs --draft-model-path"),
         ("haru_server", ("--warmup-frames", "-1"), "--warmup-frames must be >= 0"),
         ("haru_server", ("--input-sample-rate", "8000"), "--input-sample-rate must be 16000 or 24000"),
+        ("firered_tts3_server", ("--max-queued-requests", "-1"), "--max-queued-requests must not be negative"),
+        ("firered_tts3_server", ("--request-timeout-s", "0"), "--request-timeout-s must be above 0"),
+        ("firered_tts3_server", ("--allowed-local-media-path", "does-not-exist"), "--allowed-local-media-path must be a directory"),
     ],
 )  # fmt: skip
 def test_invalid_server_flags_exit_before_the_load(
@@ -204,6 +215,7 @@ def test_invalid_server_flags_exit_before_the_load(
         ("ming3_audio_chat", ("--speculative-algorithm", "EAGLE3"), "--speculative-algorithm must be NEXTN"),
         ("whisper_transcribe", ("--draft-steps", "0"), "--draft-steps must be at least 1"),
         ("whisper_transcribe", ("--draft-steps", "3"), "--draft-steps needs --draft-model-path"),
+        ("firered_tts3_synthesize", ("--task-type", "invalid"), "task_type must be one of: Base, VoiceDesign, SemanticEdit, AcousticEdit"),
     ],
 )  # fmt: skip
 def test_invalid_tool_flags_fail_before_the_load(

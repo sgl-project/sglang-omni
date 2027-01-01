@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>数字华容道</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { display: grid; grid-template-columns: 520px 300px; gap: 48px; justify-content: center; margin-top: 64px; }
+  aside h2 { margin: 12px 0 8px; font-size: 19px; }
+  aside p { margin: 0 0 18px; color: #475067; }
+  #count { font-size: 40px; font-weight: 600; color: #1f2430; }
+</style>
+</head>
+<body>
+<header><b>数字华容道</b><span class="quiet">3×3 入门</span></header>
+<main>
+  <canvas id="canvas" width="520" height="520"></canvas>
+  <aside>
+    <h2>步数</h2>
+    <p id="count">0</p>
+    <h2>玩法</h2>
+    <p>点一下空格旁边的数字，它就会滑进空格。也可以用键盘的方向键移动数字。</p>
+    <button id="again">重新开始</button>
+    <h2 id="over" hidden>拼好了！</h2>
+  </aside>
+</main>
+<script>
+const START = [1, 5, 2, 7, 4, 3, 0, 8, 6], SIZE = 3, TILE = 160, EDGE = 20;
+const canvas = document.getElementById("canvas"), pen = canvas.getContext("2d");
+const state = {tiles: [...START], moves: 0};
+
+function appState() {
+  return state;
+}
+
+function draw() {
+  pen.fillStyle = "#d9d3c7";
+  pen.beginPath();
+  pen.roundRect(0, 0, canvas.width, canvas.height, 18);
+  pen.fill();
+  state.tiles.forEach((tile, i) => {
+    const x = EDGE + i % SIZE * TILE, y = EDGE + Math.floor(i / SIZE) * TILE;
+    pen.fillStyle = tile ? "#f8f3e7" : "#c5bdae";
+    pen.beginPath();
+    pen.roundRect(x + 5, y + 5, TILE - 10, TILE - 10, 14);
+    pen.fill();
+    if (!tile) return;
+    pen.fillStyle = "#5c4a2f";
+    pen.font = '600 72px system-ui, "Segoe UI", sans-serif';
+    pen.textAlign = "center";
+    pen.textBaseline = "middle";
+    pen.fillText(tile, x + TILE / 2, y + TILE / 2 + 4);
+  });
+  document.getElementById("count").textContent = state.moves;
+  document.getElementById("over").hidden = state.tiles.some((tile, i) => tile !== (i + 1) % (SIZE * SIZE));
+}
+
+function slide(column, row) {
+  const gap = state.tiles.indexOf(0), from = row * SIZE + column;
+  if (column < 0 || row < 0 || column >= SIZE || row >= SIZE) return;
+  if (Math.abs(gap % SIZE - column) + Math.abs(Math.floor(gap / SIZE) - row) !== 1) return;
+  [state.tiles[gap], state.tiles[from]] = [state.tiles[from], 0];
+  state.moves += 1;
+  draw();
+}
+
+canvas.onclick = event => slide(Math.floor((event.offsetX - EDGE) / TILE), Math.floor((event.offsetY - EDGE) / TILE));
+document.onkeydown = event => {
+  const step = {ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1]}[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const gap = state.tiles.indexOf(0);
+  slide(gap % SIZE + step[0], Math.floor(gap / SIZE) + step[1]);
+};
+document.getElementById("again").onclick = () => {
+  Object.assign(state, {tiles: [...START], moves: 0});
+  draw();
+};
+draw();
+</script>
+</body>
+</html>

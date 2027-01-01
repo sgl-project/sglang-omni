@@ -130,6 +130,7 @@ func TestTasksClearWhileDisabled(t *testing.T) {
 			if err = b.lib.store.Documents().Put(t.Context(), tasksKey, doc); err != nil {
 				t.Fatal(err)
 			}
+			setTasksOn(b, false)
 			b.tasks.loaded = false
 			b.findHarness = func() (string, error) { t.Fatal("looked for dsh while disabled"); return "", nil }
 			b.openTasks()

@@ -1,6 +1,6 @@
 package main
 
-// The History settings dialog's Export text row.
+// Exporting the history: the page's Export… dialog and the row in History settings.
 
 import (
 	"slices"
@@ -27,6 +27,38 @@ func histExportTextRow(c *ui.Context, state *historySettingsViewState, actions h
 			}
 			shown := len(state.TextScopes) > 1 && local.textScope == state.TextScopes[1]
 			actions.exportShownHistoryText(shown, format)
+		}
+	})
+}
+
+// historyExportLocalUI is what the Export… dialog has chosen.
+type historyExportLocalUI struct {
+	format     int // 0 Markdown, 1 JSON Lines
+	recordings bool
+}
+
+func historyExportDialog(c *ui.Context, actions historyActions, local *historyLocalUI) {
+	if !local.exporting {
+		return
+	}
+	t := c.Theme()
+	dialogFrame(c, "hist-export", &local.exporting, i18n.T("Export history"), "", 420, func() {
+		ui.Column(c).Gap(px(t, sp4)).Children(func() {
+			segmentedSome(c, &local.export.format, []string{"Markdown", "JSON Lines"}, nil, nil).Label(i18n.T("Format"))
+			checkbox(c.Key("recordings"), &local.export.recordings, i18n.T("With the recordings"))
+		})
+	}, func() {
+		ui.Spacer(c)
+		if ui.Button(c.Key("cancel"), i18n.T("Cancel")).Clicked() {
+			local.exporting = false
+		}
+		if primaryButton(c.Key("go"), i18n.T("Export…")).Clicked() {
+			local.exporting = false
+			format := historyTextMarkdown
+			if local.export.format == 1 {
+				format = historyTextJSONL
+			}
+			actions.exportHistory(format, local.export.recordings)
 		}
 	})
 }

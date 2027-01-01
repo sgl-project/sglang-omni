@@ -269,6 +269,87 @@ func TestManagerSpeakersWhileRecording(t *testing.T) {
 	}
 }
 
+type speakerResumeCapture struct {
+	stopped  chan struct{}
+	once     sync.Once
+	observed chan struct{}
+}
+
+func (c *speakerResumeCapture) Record(ctx context.Context, id string, _ proto.CaptureParams, fn func(session.AudioEvent)) (proto.CaptureResult, error) {
+	if c.observed != nil {
+		// Deliver speech before Started, while Resume still opens its tracks.
+		fn(session.AudioEvent{PCM: &proto.PCMParams{Job: id, Data: make([]byte, asr.BytesPerSecond)}})
+		select {
+		case <-c.observed:
+		case <-ctx.Done():
+			return proto.CaptureResult{}, ctx.Err()
+		}
+		c.observed = nil
+	}
+	fn(session.AudioEvent{Started: &proto.CaptureStartedParams{Job: id, SampleRate: asr.SampleRate}})
+	for {
+		select {
+		case <-ctx.Done():
+			return proto.CaptureResult{}, ctx.Err()
+		case <-c.stopped:
+			return proto.CaptureResult{}, nil
+		}
+	}
+}
+
+func (c *speakerResumeCapture) Stop(context.Context, string) error {
+	c.once.Do(func() { close(c.stopped) })
+	return nil
+}
+
+// Resume must label the first speech after a pause. The first packet arrives
+// before the capture reports Started, and the snapshot wait makes the classifier
+// finish before Resume can return.
+func TestResumeKeepsFirstSpeakerFrames(t *testing.T) {
+	ctx := context.Background()
+	m, _, _ := liveFixture(t, settings.MeetingTuning{})
+	m.cfg.Dir = t.TempDir()
+	ready := make(chan struct{})
+	close(ready)
+	system := &speakerResumeCapture{stopped: make(chan struct{})}
+	mic := &speakerTestCapture{stopped: make(chan struct{})}
+	m.cfg.System = system
+	m.cfg.Mic = mic
+	m.cfg.Settings = func() settings.Meeting {
+		return settings.Meeting{LiveSpeakers: true, NoAutoSummary: true, NoFinalPass: true}
+	}
+	m.cfg.SpeakerModel = &voiceTestModel{ready: ready}
+	id, err := m.Start(ctx, StartRequest{Mode: ModeMeeting})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Discard(ctx, id) })
+	if err := m.Pause(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	observed := make(chan struct{})
+	var observedOnce sync.Once
+	armed := false
+	cancel := m.Subscribe(func(s Snapshot) {
+		if armed && (s.State == StatePaused || s.LiveSpeakers[SourceSystem] != "") {
+			observedOnce.Do(func() { close(observed) })
+		}
+	})
+	defer cancel()
+	armed = true
+	system.stopped = make(chan struct{})
+	system.once = sync.Once{}
+	system.observed = observed
+	mic.stopped = make(chan struct{})
+	mic.once = sync.Once{}
+	if err := m.Resume(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Current().LiveSpeakers[SourceSystem]; got != "~1" {
+		t.Fatalf("first speaker frames after Resume were dropped: live speakers=%v", m.Current().LiveSpeakers)
+	}
+}
+
 type speakerTestCapture struct {
 	input   chan []byte
 	stopped chan struct{}

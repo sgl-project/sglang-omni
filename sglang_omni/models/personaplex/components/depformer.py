@@ -43,10 +43,16 @@ def silu_gate(gate_up: torch.Tensor) -> torch.Tensor:
     return functional.silu(gate) * up
 
 
+def packed_linear(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """Multiply by a weight in the layout of SGLang's AMX kernels."""
+    return torch.ops.sgl_kernel.weight_packed_linear(x, weight, None, True)
+
+
 class DepformerLayer(nn.Module):
     def __init__(self, spec: DepformerSpec) -> None:
         super().__init__()
         self.spec = spec
+        self.linear = functional.linear
         self.can_fuse_pointwise: bool = (
             current_platform.is_cuda()
             and spec.dim == DEPFORMER.dim
@@ -73,7 +79,7 @@ class DepformerLayer(nn.Module):
         )
         activate_gate = fused_silu_gate if can_fuse_pointwise else silu_gate
         h = normalize_hidden_states(x_BD, self.norm1_alpha, spec.rms_norm_eps)
-        qkv = functional.linear(h, self.in_proj_weight[step])
+        qkv = self.linear(h, self.in_proj_weight[step])
         q, k, v = rearrange(qkv, "b (p h d) -> p b h d", p=3, h=spec.num_heads)
         cache_2BHSD[0, :, :, step] = k
         cache_2BHSD[1, :, :, step] = v
@@ -82,21 +88,20 @@ class DepformerLayer(nn.Module):
             cache_2BHSD[0, :, :, : step + 1],
             cache_2BHSD[1, :, :, : step + 1],
         )
-        x_BD = x_BD + functional.linear(
+        x_BD = x_BD + self.linear(
             rearrange(attn, "b h 1 d -> b (h d)"), self.out_proj_weight[step]
         )
 
         h = normalize_hidden_states(x_BD, self.norm2_alpha, spec.rms_norm_eps)
-        gate_up = functional.linear(h, self.gate_in_weight[step])
-        return x_BD + functional.linear(
-            activate_gate(gate_up), self.gate_out_weight[step]
-        )
+        gate_up = self.linear(h, self.gate_in_weight[step])
+        return x_BD + self.linear(activate_gate(gate_up), self.gate_out_weight[step])
 
 
 class Depformer(nn.Module):
     def __init__(self, spec: DepformerSpec = DEPFORMER) -> None:
         super().__init__()
         self.spec = spec
+        self.linear = functional.linear
         # Note (edwardzh): Shared temporal input lets projections run before sampling.
         self.depformer_in_weight = nn.Parameter(
             torch.empty(spec.steps, spec.dim, spec.input_dim)
@@ -189,7 +194,7 @@ class Depformer(nn.Module):
             if key_value_caches is None
             else key_value_caches
         )
-        step_inputs_BSD = functional.linear(
+        step_inputs_BSD = self.linear(
             transformer_out_BD, self.depformer_in_weight.flatten(0, 1)
         ).unflatten(-1, (spec.steps, spec.dim))
         previous = text_token_B
@@ -203,7 +208,7 @@ class Depformer(nn.Module):
             x = step_inputs_BSD[:, step] + token_emb
             for layer, cache in zip(self.layers, caches, strict=True):
                 x = layer.step(x, step, cache)
-            sampled = sample(self.linears[step](x).float())
+            sampled = sample(self.linear(x, self.linears[step].weight).float())
             forced = forced_BK[:, step]
             previous = torch.where(forced >= 0, forced, sampled)
             codes.append(previous)
@@ -211,6 +216,28 @@ class Depformer(nn.Module):
             return torch.stack(codes, dim=1)
         else:
             return torch.stack(codes, dim=1, out=output_codes)
+
+    @torch.no_grad()
+    def pack_weights(self) -> None:
+        """Repack the loaded weights in place for SGLang's AMX kernels.
+
+        Unpacked, PyTorch reorders every weight again on every step.
+        """
+        stacked_weights = [self.depformer_in_weight]
+        for layer in self.layers:
+            stacked_weights += [
+                layer.in_proj_weight,
+                layer.out_proj_weight,
+                layer.gate_in_weight,
+                layer.gate_out_weight,
+            ]
+        step_weights = [linear.weight for linear in self.linears]
+        for stacked_weight in stacked_weights:
+            step_weights += stacked_weight.unbind(0)
+        for weight in step_weights:
+            weight.copy_(torch.ops.sgl_kernel.convert_weight_packed(weight))
+        for module in (self, *self.layers):
+            module.linear = packed_linear
 
     def load_reference_weights(self, weights: dict[str, torch.Tensor]) -> None:
         """Load depformer* / linears.* tensors in the checkpoint's names.
@@ -261,6 +288,19 @@ class Depformer(nn.Module):
                 ]
             )
         self.load_state_dict(state, strict=True)
+        if (
+            current_platform.is_cpu()
+            and self.depformer_in_weight.dtype == torch.bfloat16
+        ):
+            self.pack_weights()
+        else:
+            pass
 
 
-__all__ = ["Depformer", "DepformerLayer", "rms_norm_f32", "silu_gate"]
+__all__ = [
+    "Depformer",
+    "DepformerLayer",
+    "packed_linear",
+    "rms_norm_f32",
+    "silu_gate",
+]

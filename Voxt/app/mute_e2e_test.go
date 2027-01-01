@@ -14,10 +14,17 @@ import (
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
+
+func withOutputMute(set func(*settings.Settings)) func(*settings.Settings) {
+	return func(s *settings.Settings) {
+		set(s)
+		on := true
+		s.Audio.MuteOutput = &on
+	}
+}
 
 // TestSessionMutesOutput: each feature records with the output muted,
 // and it comes back as the recording stops, while the local models work on
@@ -46,7 +53,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			}, &fakeLocal{ASRP: fakeStreamer{final: "你好，VoxtNew"}}
 		}, events: []string{hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(600, "transcribe/0", proto.PhaseTrigger)}, end: session.Done},
 		{name: "translate by voice", events: []string{hotkeyLine(0, "translate/0", proto.PhaseTrigger), hotkeyLine(500, "translate/0", proto.PhaseTrigger)}, end: session.Done},
-		{name: "rewrite", opts: "readonly", events: []string{hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "rewrite/0", proto.PhaseTrigger)}, end: session.Done},
+		{name: "rewrite", opts: "readonly", events: []string{hotkeyLine(0, "rewrite/0", proto.PhaseTrigger), hotkeyLine(500, "finish", proto.PhaseTrigger)}, end: session.Done},
 		{name: "cancelled", events: []string{hotkeyLine(0, "transcribe/0", proto.PhaseTrigger), hotkeyLine(400, proto.HotkeyCancel, proto.PhaseTrigger)}, end: session.Cancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +87,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			if tc.opts != "" {
 				opts = tc.opts + "," + opts
 			}
-			a := newSessionApp(t, opts, set, svc)
+			a := newSessionApp(t, opts, withOutputMute(set), svc)
 			seen := false
 			a.pump("the output muted while recording", func() bool {
 				seen = seen || a.sess.State == session.Recording && muted()
@@ -115,7 +122,7 @@ func TestSessionMutesOutput(t *testing.T) {
 			a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
 			a.pump("the follow-up muted", func() bool { return a.sess.State == session.Recording && muted() })
 			time.Sleep(300 * time.Millisecond)
-			a.hotkeyFired(proto.HotkeyEventParams{Binding: "rewrite/0", Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap, Front: &front})
+			a.boxSend()
 			a.pump("the follow-up's end", func() bool { return a.sess.State.Ended() })
 			a.mute.Wait()
 			if muted() {
@@ -132,7 +139,7 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	muted := func() bool { return helpertest.LoadOutputSystem(state).Muted(testSpeakers) }
 	set, svc, _ := fileSetup(t, "hello", &fakeChat{text: "x"})
 	ev := script(t, hotkeyLine(0, "transcribe/0", proto.PhaseTrigger))
-	a := newSessionApp(t, "crash-mute,"+helpertest.Opt("out", state)+","+ev, set, svc)
+	a := newSessionApp(t, "crash-mute,"+helpertest.Opt("out", state)+","+ev, withOutputMute(set), svc)
 	a.pump("the session's end", func() bool { return a.sess.State.Ended() })
 	if a.sess.State != session.Failed {
 		t.Fatalf("end %s", a.sess.State)
@@ -147,46 +154,5 @@ func TestSessionMuteHelperCrash(t *testing.T) {
 	}
 	if muted() {
 		t.Fatal("the next helper did not unmute")
-	}
-}
-
-// TestSessionPointsToMeetings: Transcribe starting while another app is in
-// a call says in the pill that Meetings records calls; not when none is,
-// not for Translate, not while Meetings already records, and not when
-// Meetings is hidden.
-func TestSessionPointsToMeetings(t *testing.T) {
-	for _, tc := range []struct {
-		name, opts, binding   string
-		meeting, hidden, want bool
-	}{
-		{name: "transcribe, another app playing", opts: "out-playing", binding: "transcribe/0", want: true},
-		{name: "transcribe, quiet", binding: "transcribe/0"},
-		{name: "translate, another app playing", opts: "out-playing", binding: "translate/0"},
-		{name: "transcribe, older helper", opts: "out-playing,no-output", binding: "transcribe/0"},
-		{name: "transcribe, meeting recording", opts: "out-playing", binding: "transcribe/0", meeting: true},
-		{name: "transcribe, Meetings hidden", opts: "out-playing", binding: "transcribe/0", hidden: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			set, svc, _ := fileSetup(t, "hello there", &fakeChat{text: "Hello there."})
-			if tc.hidden {
-				set = func(s *settings.Settings) { s.Features.Hidden = []string{settings.HideMeetings} }
-			}
-			opts := script(t, hotkeyLine(0, tc.binding, proto.PhaseTrigger), hotkeyLine(800, tc.binding, proto.PhaseTrigger))
-			if tc.opts != "" {
-				opts = tc.opts + "," + opts
-			}
-			a := newSessionApp(t, opts, set, svc)
-			if tc.meeting {
-				a.meetSnap.ID, a.meetSnap.State = "m1", meeting.StateRecording
-			}
-			seen := false
-			a.pump("the end", func() bool {
-				seen = seen || a.sess.State == session.Recording && a.pillNote.text == meetingsHintText()
-				return a.sess.State.Ended()
-			})
-			if seen != tc.want {
-				t.Fatalf("Meetings hint shown %v, want %v", seen, tc.want)
-			}
-		})
 	}
 }

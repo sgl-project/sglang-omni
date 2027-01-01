@@ -148,7 +148,7 @@ func chatgptLoginTextFor(translator *i18n.Translator, err error) (msg, more stri
 	case codexauth.KindNetwork:
 		return translator.T("Could not reach ChatGPT's sign-in service. Check your network and proxy."), more
 	case codexauth.KindStore:
-		return translator.T("Could not save the sign-in in the Keychain."), more
+		return i18n.PlatformFor(translator, "Could not save the sign-in in the Keychain.", "Could not save the sign-in in the Credential Manager."), more
 	}
 	return translator.T("ChatGPT did not finish the sign-in. Try again."), more
 }
@@ -160,7 +160,7 @@ func (a *app) signOutChatGPT() {
 		err := sess.SignOut()
 		a.post(func() {
 			if err != nil {
-				a.chatLogin.err, a.chatLogin.more = i18n.T("Could not remove the sign-in from the Keychain."), err.Error()
+				a.chatLogin.err, a.chatLogin.more = i18n.Platform("Could not remove the sign-in from the Keychain.", "Could not remove the sign-in from the Credential Manager."), err.Error()
 				return
 			}
 			a.chatgptGone()

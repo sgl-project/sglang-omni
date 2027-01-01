@@ -18,7 +18,7 @@ func TestDictionaryProfileControls(t *testing.T) {
 		t.Errorf("one profile shows its name: %q", firstTexts(tt))
 	}
 	click(t, tt, "More actions")
-	if err := tt.ChooseMenuItem("New profile…"); err != nil {
+	if err := tt.ChooseMenuItem("Separate lists for work and personal…"); err != nil {
 		t.Fatal(err)
 	}
 	click(t, tt, "Profile name")
@@ -61,7 +61,7 @@ func TestDictionaryProfileControls(t *testing.T) {
 	if !has(tt, "Delete “Office”?") {
 		t.Fatalf("no delete confirmation: %q", firstTexts(tt))
 	}
-	click(t, tt, "Delete")
+	clickControl(t, tt, "Delete")
 	profiles, _ = a.lib.store.Dictionary().Profiles(context.Background())
 	if len(profiles) != 1 || !profiles[0].Active || len(terms(t, a)) != 5 {
 		t.Errorf("delete did not restore Default: %+v", profiles)

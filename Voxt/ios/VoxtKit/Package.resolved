@@ -1,0 +1,15 @@
+{
+  "originHash" : "18854275719ce9287efea741e6929aee32da15d0e663497b03f50a9cbb9b91fa",
+  "pins" : [
+    {
+      "identity" : "kotocore",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/jt-wang/kotocore.git",
+      "state" : {
+        "revision" : "d23d27c45c68225f4a0c299bd65e6c11015a5d4c",
+        "version" : "0.7.0"
+      }
+    }
+  ],
+  "version" : 3
+}

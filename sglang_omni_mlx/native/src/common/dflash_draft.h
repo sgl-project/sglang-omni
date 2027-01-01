@@ -20,6 +20,9 @@
 
 namespace omni_common {
 
+// The group size of the draft's linear layers that --draft-bits quantizes.
+inline constexpr int kDraftQuantizationGroupSize = 64;
+
 enum class DraftPolicy { kAdaptive, kFixed };
 
 DraftPolicy ParseDraftPolicy(const std::string &value);
@@ -128,14 +131,14 @@ public:
   // Greedy decoding with the draft: each round the target verifies the block
   // the draft proposed, cut to the tokens max_new_tokens still allows, and
   // commits the accepted tokens plus one more. Tokens go to commit until it
-  // reports the output complete. A positive prefill_step_tokens bounds prompt
-  // chunks, leaving the last token for the first logits; zero prefills the
-  // prompt in one pass.
+  // reports the output complete. A positive prefill_step_tokens bounds the
+  // prompt tokens of each pass; zero prefills the prompt in one.
   DraftStatistics Decode(const Qwen3Decoder &target,
                          const mlx::core::array &embeddings, int max_new_tokens,
                          int prefill_step_tokens,
                          const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel) const;
+                         const std::atomic<bool> &cancel,
+                         float repetition_penalty = 1.0f) const;
   // The same decode over caches the caller keeps: the target's keys and
   // values and the draft's context, over the same positions, which embeddings
   // and the committed tokens but the last extend. guessed_ids, tokens likely
@@ -146,16 +149,15 @@ public:
   // note (chenye): When set, reports guesses accepted in initial verification.
   // verified_guess_count, when set, reports the guesses that verification
   // checked.
-  DraftStatistics Decode(const Qwen3Decoder &target,
-                         const mlx::core::array &embeddings,
-                         const std::vector<int> &guessed_ids,
-                         int max_new_tokens, int prefill_step_tokens,
-                         const std::function<bool(int)> &commit,
-                         const std::atomic<bool> &cancel,
-                         std::vector<omni_common::KVCache> &caches,
-                         std::vector<omni_common::KVCache> &draft_caches,
-                         int *accepted_guess_count = nullptr,
-                         int *verified_guess_count = nullptr) const;
+  DraftStatistics
+  Decode(const Qwen3Decoder &target, const mlx::core::array &embeddings,
+         const std::vector<int> &guessed_ids, int max_new_tokens,
+         int prefill_step_tokens, const std::function<bool(int)> &commit,
+         const std::atomic<bool> &cancel,
+         std::vector<omni_common::KVCache> &caches,
+         std::vector<omni_common::KVCache> &draft_caches,
+         float repetition_penalty = 1.0f, int *accepted_guess_count = nullptr,
+         int *verified_guess_count = nullptr) const;
   // Decodes the sequences together, each round proposing every unfinished
   // sequence's block in one draft pass and verifying them in one target pass.
   // commit(index, token_id) takes each sequence's tokens and returns true once

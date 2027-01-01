@@ -35,6 +35,11 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.simple_scheduler import SimpleScheduler
 from sglang_omni.utils.device import resolve_concrete_device
 
+# note (zhaochenyang20): Reference loading and encoding of four requests overlap; one serial worker capped SeedTTS EN throughput on one H200. With the 20 s encoder lanes all four were busy 5% of the time and a request waited under 0.1 ms for a worker (streaming SeedTTS EN, one H100).
+SOLO_ENCODE_WORKERS = 4
+# note (XXXXRT666): On CUDA the workers that wait for one encode fill the next batch, so two per row keep a full batch queued.
+WORKERS_PER_ENCODE_ROW = 2
+
 
 def create_preprocessing_executor(
     model_path: str,
@@ -45,7 +50,8 @@ def create_preprocessing_executor(
     max_reference_seconds: float,
     max_input_seconds: float,
     silence_prefill_frames: int,
-    max_concurrency: int,
+    max_concurrency: int | None = None,
+    max_encode_batch: int,
 ) -> SimpleScheduler[StagePayload, StagePayload]:
     """Build the prompt preprocessor with the encoders required by the checkpoint."""
     snapshot_directory = serving_checkpoint(model_path)
@@ -61,7 +67,14 @@ def create_preprocessing_executor(
         snapshot_directory, encoder_device
     )
     if reference_encoder.input_conv.weight.is_cuda:
-        reference_encoder.capture_encode_graphs()
+        reference_encoder.capture_encode_graphs(max_encode_batch)
+        default_concurrency = max(
+            SOLO_ENCODE_WORKERS, WORKERS_PER_ENCODE_ROW * max_encode_batch
+        )
+    else:
+        default_concurrency = SOLO_ENCODE_WORKERS
+    if max_concurrency is None:
+        max_concurrency = default_concurrency
     else:
         pass
     if config.chat_format is not None:
@@ -163,7 +176,8 @@ def create_vocoder_executor(
     max_stream_frames: int,
     max_running_requests: int,
     use_shared_device_graph: bool,
-    use_shared_codec_state: bool,
+    max_full_decode_batch: int,
+    max_captured_batch_frames: int,
     stream_slots: int | None = None,
 ) -> Zonos3StreamingVocoderScheduler:
     """One codec handles whole requests and streaming prefixes at 44.1 kHz, at the registry's headroom.
@@ -176,7 +190,9 @@ def create_vocoder_executor(
     )
     # note (zhaochenyang20): A fresh server otherwise captures or eagerly decodes about 40 single-request trunk lengths and builds a synthesis plan per new length while serving SeedTTS EN non-streaming; capturing them first served 3.5% more requests per second on one H100 (4 ABBA pairs, streaming unchanged) for about 2.5 s more startup and 0.25 GB.
     if decoder.graph_backend is not None:
-        decoder.capture_decode_graphs()
+        decoder.capture_decode_graphs(
+            max(max_full_decode_batch, max_step_streams), max_captured_batch_frames
+        )
     else:
         pass
     stream_slot_count = max_running_requests if stream_slots is None else stream_slots
@@ -189,7 +205,6 @@ def create_vocoder_executor(
         slots = Zonos3DecoderSlots(
             decoder,
             stream_slots=stream_slot_count,
-            use_shared_codec_state=use_shared_codec_state,
             row_buckets=tuple(
                 sorted(
                     {
@@ -212,4 +227,5 @@ def create_vocoder_executor(
         initial_chunk_frames=initial_chunk_frames,
         steady_chunk_frames=steady_chunk_frames,
         max_step_streams=max_step_streams,
+        max_full_decode_batch=max_full_decode_batch,
     )

@@ -219,6 +219,52 @@ AutoRound quantization provides:
 - **~25% memory reduction** compared to FP8 (from ~40GB to ~30GB)
 - **Accuracy at ultra-low bit widths**: maintains high accuracy even at 2–4 bits, requiring minimal tuning effort thanks to its sign-gradient descent optimization.
 
+## MXFP4 Thinker Experts on Intel XPU
+
+Only the Thinker's routed experts are quantized. Attention, dense layers, the audio and vision encoders, Talker, and code2wav stay in BF16, so this recipe serves text only.
+
+**Checkpoint.** Export the Thinker's expert `gate_proj`, `up_proj`, and `down_proj` as compressed-tensors `mxfp4-pack-quantized` with `expert_layout: split` and group size 32. E8M0 scales must be stored as `uint8`. The loader rejects a packed tensor or byte scale that has no matching runtime parameter instead of skipping it silently. It also rejects packed weights or scales that are not `uint8`, instead of casting them.
+
+Write `config_groups.*.targets` and `ignore` in checkpoint names (`thinker.model.layers...`). Each stage localizes them before SGLang matches runtime names: a leading `thinker.`, `.*thinker\.`, or `(?:thinker\.)?` (optionally after `^` or inside a leading `(?!...).*` exclusion) is stripped for the Thinker, and a bare `thinker\.` regex matches the whole stage. Entries scoped to another stage are dropped, and a Thinker-only exclusion becomes a catch-all `ignore` for the Talker, so the Talker stays BF16 in speech mode. The validated checkpoint uses:
+
+```json
+"quantization_config": {
+  "quant_method": "compressed-tensors",
+  "format": "mxfp4-pack-quantized",
+  "expert_layout": "split",
+  "ignore": ["re:(?!(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$).*"],
+  "config_groups": {
+    "thinker_experts": {
+      "targets": ["re:(?:thinker\\.)?model\\.layers\\.\\d+\\.mlp\\.experts\\.\\d+\\.(gate|up|down)_proj$"],
+      "weights": {"num_bits": 4, "type": "float", "symmetric": true, "strategy": "group", "group_size": 32, "dynamic": false, "scale_dtype": "torch.uint8"},
+      "input_activations": null
+    }
+  }
+}
+```
+
+For W4A4, set `input_activations` to the same 4-bit float group-32 scheme with `"dynamic": true`.
+
+**Activation precision.**
+
+| Checkpoint activation metadata | Intel Arc Pro B60/B70 (Xe2) | Intel CRI (Xe3P) |
+|---|---|---|
+| None (weight-only) | W4A16 grouped GEMM | W4A16 grouped GEMM |
+| Dynamic group-32 MXFP4 | W4A16 fallback | Native W4A4 grouped GEMM |
+
+**Runtime.** Follow the [Intel XPU installation](../other_platforms/installation_xpu.md) with SGLang 1.0.1 or later, which includes the split MXFP4 loader from [sgl-project/sglang#35441](https://github.com/sgl-project/sglang/pull/35441). The SGLang 1.0.0 pin in `pyproject.toml` does not load this layout, but a plain upgrade to 1.0.1 is not enough yet: [sgl-project/sglang#52002](https://github.com/sgl-project/sglang/pull/52002) removed `sglang.srt.sampling.penaltylib`, which the Thinker still imports through `sglang_omni/sampling/sampler_compile.py`. Serving these checkpoints requires the Omni compatibility port that moves to `sglang.srt.sampling.penalties`, which ships with the Omni SGLang 1.0.1 bump. Native W4A4 on CRI also requires a CRI-enabled `sglang-kernel-xpu` build that provides `torch.ops.sgl_kernel.mxfp4_blockwise_scaled_grouped_mm`.
+
+**Launch.** Start from the [multi-XPU text-only launch](../other_platforms/installation_xpu.md#qwen3-omni-30b-a3b-moe-multi-xpu-tensor-parallel) and replace its model path, `--thinker.tp_size`, and `--thinker.gpu` values (keep `--thinker.process thinker`). Then add the remaining flags:
+
+```bash
+--text-only --thinker.tp_size 2 --thinker.gpu '[0, 1]' \
+--thinker.engine.attention_backend intel_xpu --thinker.engine.page_size 128 \
+--thinker.engine.disable_radix_cache true --thinker.engine.disable_overlap_schedule true \
+--thinker.engine.disable_cuda_graph true --thinker.engine.cuda_graph_backend_prefill disabled
+```
+
+At startup, check the log for `Using Intel XPU grouped GEMM for weight-only MXFP4 MoE` (W4A16) or `Using Intel XPU grouped GEMM for native MXFP4 W4A4 MoE` (W4A4), then send a text request.
+
 ## Server Readiness
 
 Qwen3-Omni warms up with a chat request containing a small image, one second of audio, and a short instruction. Speech mode requests text and audio output; text-only mode requests text. Each stage that generates tokens is limited to 8 new tokens. See [Server Readiness](../basic_usage/omni.md#server-readiness) for health status, replica coverage, timeout, and the skip option.
@@ -299,7 +345,7 @@ sgl-omni serve \
 
 - **Acceptance statistics.** Set `return_spec_tokens_details: true` to include thinker draft statistics in `sglext.spec_tokens_details`.
 - **Context.** SpeechSpec's drafts have an 8,192-token context; the prompt, output budget, and speculative reservations must fit. Set `--preprocessing.factory.max_seq_len 8192` to reject oversized prompts early.
-- **Sampling.** On CUDA, DFlash and EAGLE3 with `--thinker.engine.speculative_eagle_topk 1` apply `repetition_penalty` exactly as decoding without the draft does; a wider EAGLE3 tree needs `repetition_penalty=1` and `presence_penalty=0`, because the runner takes no ownership of either there. `presence_penalty` applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash: the scheduler takes the value over at admission, so SGLang's own relaxed presence never reaches the verify rows, and a prefill after a retraction gets it over the output the request kept. Another model's chat stage ignores the field as it did before. Use `frequency_penalty=0`. DFlash on CUDA also applies `min_p` exactly. Under EAGLE3 a sampled request needs `min_p=0`, except on CUDA with `top_p=1` and no logprobs, where `min_p` applies exactly; a greedy request keeps `min_p`. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after `presence_penalty` and `repetition_penalty`, in that order, and before top-k, top-p and `min_p`. Disable `return_hidden_states`.
+- **Sampling.** On CUDA, DFlash and EAGLE3 with `--thinker.engine.speculative_eagle_topk 1` apply `repetition_penalty` exactly as decoding without the draft does; a wider EAGLE3 tree needs `repetition_penalty=1` and `presence_penalty=0`, because the runner takes no ownership of either there. `presence_penalty` applies exactly too, on this model, MiniCPM-o and Ming-3.0-audio-flash, and a prefill after a retraction gets it over the output the request kept. Another model's chat stage ignores the field as it did before. Use `frequency_penalty=0`. Every draft applies `min_p` exactly. Logprobs are returned for every token, each computed from the verify logits as decoding without the draft computes it: after `presence_penalty` and `repetition_penalty`, in that order, and before top-k, top-p and `min_p`. Disable `return_hidden_states`.
 - **Scheduling.** With the DFlash draft, a request server overlaps each verify round with host work by default. Add `--thinker.factory.enable_async_decode false` to run the synchronous verify loop instead. EAGLE3 and the session profile are synchronous by default; add `--thinker.factory.enable_async_decode true` to overlap EAGLE3. With `--thinker.factory.async_decode_min_batch_size` set above 1, a decode batch smaller than it has its result processed before the next batch is chosen; larger decode batches overlap. Mixed prefill/decode batches (`enable_mixed_chunk=true`) and weight updates are unsupported with a draft.
 - **Prefill drain.** With overlap, the scheduler processes every prefill's result before it chooses the next batch by default, so a new request's first text token does not wait for the verify round launched after its prefill. Decode rounds still overlap. `--thinker.factory.prefill_drain_below_batch_size N` drains a prefill only while fewer than N requests are decoding, and values below 2 never drain. It applies only with the draft and overlap.
 - **Preprocessing.** The DFlash command above and `examples/configs/qwen3_omni_dflash.yaml` set `--preprocessing.factory.max_concurrency 4`. The draft serves requests faster, so with serial preprocessing more of them wait for it, and at 16 requests first text p95 was more than 5% later than the server without a draft in every scheduling mode. With 4 on both servers, the default was within 5% at every load from 1 to 16 requests on one H200. Preprocessing stays serial by default because threaded preprocessing changes how requests are batched in the thinker, which changed greedy answers in the Video-MME CI ([#1958](https://github.com/sgl-project/sglang-omni/pull/1958)); on MMMU, two serial runs already disagreed on as many answers as a serial and a threaded run.

@@ -6,5 +6,9 @@
 	<array>
 		<string>$(VOXT_APP_GROUP)</string>
 	</array>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(VOXT_BUNDLE_ID)</string>
+	</array>
 </dict>
 </plist>

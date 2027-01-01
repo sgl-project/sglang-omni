@@ -15,7 +15,10 @@ from sglang_omni.config.runtime import resolve_stage_factory_args
 from sglang_omni.config.schema import EngineStageConfig
 from sglang_omni.models.registry import PIPELINE_CONFIG_REGISTRY
 from sglang_omni.models.voxcpm2.config import VoxCPM2PipelineConfig
-from sglang_omni.models.voxcpm.config import VoxCPMPipelineConfig
+from sglang_omni.models.voxcpm.config import (
+    VoxCPMPipelineConfig,
+    build_server_warmup_request,
+)
 from sglang_omni.models.voxcpm_common import engine_builder
 from sglang_omni.models.voxcpm_common.engine_builder import VoxCPMEngineBuilder
 from sglang_omni.models.voxcpm_common.engine_io import (
@@ -388,6 +391,17 @@ def test_voxcpm2_long_text_patch_budget(
     state = build_voxcpm_state(payload, variant="voxcpm2")
     maximum = int(state.generation_kwargs["max_new_tokens"])
     assert cap_generation_length(target_tokens, maximum) == expected_patches
+
+
+def test_warmup_request_decodes_every_streaming_window_width() -> None:
+    request = build_server_warmup_request(VoxCPMPipelineConfig(model_path="checkpoint"))
+    service = SpeechRequestValidator(default_model="voxcpm")
+    generation = service.build_generate_request(request)
+    payload = StagePayload(
+        request_id="warmup", request=Client.build_omni_request(generation), data={}
+    )
+    values = build_voxcpm_state(payload, variant="voxcpm").generation_kwargs
+    assert values["min_len"] + 1 >= values["streaming_prefix_len"]
 
 
 @pytest.mark.parametrize("maximum_patches", [1, 2])

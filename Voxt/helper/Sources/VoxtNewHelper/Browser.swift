@@ -98,8 +98,10 @@ enum Browser {
     private static func role(_ e: AXUIElement) -> String { attribute(e, kAXRoleAttribute) as? String ?? "" }
 
     /// A web area's address.
-    private static func webURL(_ e: AXUIElement) -> String? {
-        let v = attribute(e, kAXURLAttribute)
+    private static func webURL(_ e: AXUIElement) -> String? { address(attribute(e, kAXURLAttribute)) }
+
+    /// What AXURL holds.
+    static func address(_ v: CFTypeRef?) -> String? {
         if let u = v as? URL { return u.absoluteString }
         if let s = v as? String, !s.isEmpty { return s }
         return nil

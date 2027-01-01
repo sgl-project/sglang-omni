@@ -139,6 +139,28 @@ def test_factory_builds_isolated_native_mtp_configs(
         )
 
 
+def test_a_breakable_prefill_graph_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A captured prefill graph has no buffer for audio embeddings and would replay without them."""
+    checkpoint = Path(__file__).parent / "fixtures" / "config.json"
+    (tmp_path / "config.json").write_text(checkpoint.read_text())
+    monkeypatch.setattr(
+        memory_hook, "get_device_memory_capacity", lambda device: 80 * 1024
+    )
+    with pytest.raises(RuntimeError, match="Ming 3 audio has not adopted"):
+        stages.create_thinker_executor(
+            str(tmp_path),
+            max_seq_len=8192,
+            enable_async_decode=False,
+            device="cpu",
+            server_args_overrides={
+                "device": "cuda",
+                "cuda_graph_backend_prefill": "breakable",
+            },
+        )
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [

@@ -1,0 +1,26 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.55 system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f5f6f8; color: #1f2430; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 20px; height: 60px; padding: 0 32px; background: #fff; border-bottom: 1px solid #e2e5ea; }
+header b { font-size: 20px; }
+header .right { margin-left: auto; color: #667085; }
+h1, h2, h3 { line-height: 1.3; }
+button { font: inherit; white-space: nowrap; padding: 9px 18px; border: 1px solid transparent; border-radius: 8px; background: #2f6fed; color: #fff; cursor: pointer; }
+button.quiet { background: #fff; color: #344054; border-color: #c9ced8; }
+button.link { padding: 0; border: 0; background: none; color: #2459c9; text-align: left; white-space: normal; }
+input[type=text], select, textarea { width: 100%; padding: 9px 12px; font: inherit; color: inherit; border: 1px solid #c9ced8; border-radius: 8px; background: #fff; }
+textarea { resize: none; }
+.card { background: #fff; border: 1px solid #e2e5ea; border-radius: 12px; }
+.field { display: block; margin-bottom: 14px; }
+.field > span { display: block; margin-bottom: 4px; color: #475067; font-size: 15px; }
+.actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.hint { color: #667085; font-size: 14px; }
+dialog { width: 480px; padding: 24px 28px; border: 0; border-radius: 14px; color: inherit; box-shadow: 0 20px 60px #10182840; }
+dialog::backdrop { background: #10182866; }
+dialog h2 { margin: 0 0 14px; font-size: 20px; }
+.menu-holder { position: relative; }
+.more { padding: 2px 12px; font-size: 20px; line-height: 1.4; background: #fff; color: #475067; border-color: #d5d9e1; }
+.menu { position: absolute; right: 0; top: 40px; z-index: 4; min-width: 190px; padding: 6px; background: #fff; border: 1px solid #e2e5ea; border-radius: 10px; box-shadow: 0 10px 30px #10182826; }
+.menu button { display: block; width: 100%; text-align: left; background: none; color: #1f2430; }
+.menu button:hover { background: #f0f3f9; }
+#toast { position: fixed; left: 50%; bottom: 24px; z-index: 6; transform: translateX(-50%); padding: 14px 32px; border-radius: 10px; background: #1f2430; color: #fff; white-space: nowrap; pointer-events: none; }
+[hidden] { display: none !important; }

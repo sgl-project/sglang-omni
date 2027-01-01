@@ -109,10 +109,10 @@ func buildShareCardViewState(translator *i18n.Translator, input shareCardInput) 
 	return state
 }
 
-// shareMeta is a said sentence's footer: "0:11 · 2027年2月6日".
+// shareMeta is a said sentence's footer: "0:11, Feb 6, 2027".
 func shareMeta(translator *i18n.Translator, audio time.Duration, said time.Time) string {
 	seconds := int(audio.Round(time.Second) / time.Second)
-	return fmt.Sprintf("%d:%02d", seconds/60, seconds%60) + " · " + homeActivityDate(translator, said)
+	return translator.T("%s, %s", fmt.Sprintf("%d:%02d", seconds/60, seconds%60), homeActivityDate(translator, said))
 }
 
 // shareSentence is what a finished try leaves on the card: its result,
@@ -134,4 +134,9 @@ func shareSentence(snapshot session.Snapshot) (text string, audio time.Duration,
 		said = time.Now()
 	}
 	return snapshot.Result, audio, said, true
+}
+
+func tryElapsedText(elapsed time.Duration) string {
+	seconds := int(elapsed.Seconds())
+	return itoa(seconds/60) + ":" + string(rune('0'+seconds%60/10)) + string(rune('0'+seconds%10))
 }

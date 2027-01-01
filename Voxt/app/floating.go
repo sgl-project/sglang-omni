@@ -113,9 +113,9 @@ const (
 type cardFront struct {
 	lowered bool // at the windows' level
 	waiting bool // raised, VoxtNew not in front yet
-	// floats: a panel over another app's full screen (boxPanel), which
-	// takes the keyboard while VoxtNew stays behind: at the windows' level
-	// the app in front would cover it, so it stays above every window.
+	// floats: it stays above every window: a panel over another app's
+	// full screen (boxPanel, overlayOnSpace), which the app in front would
+	// cover.
 	floats bool
 }
 
@@ -125,6 +125,31 @@ func (c *cardFront) float(win cardWindow) {
 		win.SetAlwaysOnTop(true)
 	}
 	c.lowered, c.waiting = false, false
+}
+
+// floatASR keeps a voice preview above other windows without cancelling the
+// card's pending activation. settleASR still takes the front when allowed,
+// but never lowers the window while its own voice/ASR is live.
+func (c *cardFront) floatASR(win cardWindow) {
+	if c.lowered {
+		win.SetAlwaysOnTop(true)
+	}
+	c.lowered = false
+}
+
+func (c *cardFront) settleASR(win cardWindow, may func() cardMay) {
+	if !c.waiting {
+		return
+	}
+	switch may() {
+	case cardWait:
+		return
+	case cardTake:
+		if win.IsOnActiveSpace() {
+			win.Focus()
+		}
+	}
+	c.waiting = false
 }
 
 // raise shows win above every window at once: the user acted on it.
@@ -222,11 +247,24 @@ func (a *app) cardMayTake(target int) cardMay {
 	return cardLeave
 }
 
-// giveFrontBack hands the front back to target when a card closes and
-// leaves VoxtNew in front with no window of its own open, as closing a
-// launcher's window does. Main thread.
-func (a *app) giveFrontBack(target int) {
-	if !a.overlayNative() || target == 0 || target == os.Getpid() || frontmostPID() != os.Getpid() || a.win != nil && a.win.IsVisible() {
+// giveFrontBack hands the front back when a card closes and leaves VoxtNew
+// in front, as closing a launcher's window does: to the app the user was
+// in last, else target. The main window may be open behind other apps:
+// it stays there, as macOS would bring it forward once the card is gone.
+// Call it before the card's window goes; the result, after. Main thread.
+func (a *app) giveFrontBack(target int) func() {
+	if a.lastOther.PID != 0 && target != os.Getpid() {
+		target = a.lastOther.PID
+	}
+	if !a.overlayNative() || target == 0 || target == os.Getpid() || a.win != nil && a.win.IsFocused() {
+		return func() {} // the user is in the main window
+	}
+	return func() { a.activateBack(target) }
+}
+
+// activateBack brings target in front if VoxtNew still is.
+func (a *app) activateBack(target int) {
+	if frontmostPID() != os.Getpid() {
 		return
 	}
 	go func() { _, _ = activateTarget(target) }() // it waits: the card is gone, nothing to report

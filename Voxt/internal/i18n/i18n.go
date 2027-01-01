@@ -200,6 +200,17 @@ func Platform(mac, windows string, args ...any) string {
 	return T(mac, args...)
 }
 
+// Keys is a shortcut of Voxt's own windows, given as macOS writes it
+// (⇧⌘L), as the current OS writes it: Ctrl+Shift+L on Windows.
+func Keys(mac string) string { return keysOn(runtime.GOOS, mac) }
+
+func keysOn(goos, mac string) string {
+	if goos != "windows" {
+		return mac
+	}
+	return strings.NewReplacer("⇧⌘", "Ctrl+Shift+", "⌘", "Ctrl+", "↵", "Enter", "⏎", "Enter").Replace(mac)
+}
+
 // X translates msg in a context, for one English text that needs two
 // translations; the catalog key is "context\x04msg" (gettext's convention).
 func X(context, msg string, args ...any) string {

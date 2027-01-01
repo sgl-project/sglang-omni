@@ -9,7 +9,10 @@ import torch
 
 from sglang_omni.models.minicpm_o.components.tts_runtime import CODEC_CHUNK_SIZE
 from sglang_omni.models.minicpm_o.session_adapters import OutputConverter
-from sglang_omni.models.minicpm_o.talker_session import TalkerAdapter
+from sglang_omni.models.minicpm_o.talker_session import (
+    TALKER_TOKENS_PER_UNIT,
+    TalkerAdapter,
+)
 from sglang_omni.proto.session import OutputChunk, SessionIdentity, TimedChunk
 from sglang_omni.serve.realtime.output import ResponseFinished
 
@@ -52,6 +55,7 @@ SILENT_RESET = Spoken(False, 0, False, False, reset_history=True)
 
 def talker_model() -> SimpleNamespace:
     return SimpleNamespace(
+        config=SimpleNamespace(text_model_type=None),
         codec_eos_id=CODEC_VOCAB_SIZE - 1,
         num_audio_tokens=CODEC_VOCAB_SIZE,
         emb_text=torch.nn.Embedding(8, HIDDEN_SIZE),
@@ -235,6 +239,51 @@ def run_talker(units: list[Unit]) -> list[Spoken]:
                 Spoken(True, 2, True, True, masks_chunk_boundary_eos=True),
             ],
         ),
+        (
+            [REPLY, Unit(False, 10), Unit(False)],
+            [
+                Spoken(True, 1, False, False),
+                Spoken(True, 1, True, False),
+                SILENT_RESET,
+            ],
+        ),
+        (
+            [
+                REPLY,
+                Unit(False, FULL),
+                Unit(False, FULL),
+                Unit(False, FULL),
+                Unit(False, FULL),
+            ],
+            [
+                Spoken(True, 1, False, False),
+                Spoken(True, 1, False, False),
+                Spoken(True, 1, False, False),
+                Spoken(True, 1, True, True),
+                SILENT_RESET,
+            ],
+        ),
+        (
+            [REPLY, Unit(True, FULL)],
+            [
+                Spoken(True, 1, False, False),
+                Spoken(
+                    True,
+                    1,
+                    False,
+                    False,
+                    min_new_tokens=TALKER_TOKENS_PER_UNIT,
+                ),
+            ],
+        ),
+        (
+            [REPLY, Unit(False, hears_user=True)],
+            [Spoken(True, 1, False, False), Spoken(False, 0, True, True)],
+        ),
+        (
+            [REPLY, Unit(False, is_interrupted=True)],
+            [Spoken(True, 1, False, False), Spoken(False, 0, True, True)],
+        ),
     ],
     ids=[
         "model-turn-end-speaks-the-owed-text-to-the-codec-eos",
@@ -248,6 +297,11 @@ def run_talker(units: list[Unit]) -> list[Spoken]:
         "input-end-mid-reply-speaks-what-is-owed-in-one-request",
         "a-codec-token-in-the-windows-extra-slot-still-owes-speech",
         "input-end-while-owing-speaks-the-rest-of-the-budget",
+        "a-listen-unit-speaks-the-owed-reply-to-the-codec-eos",
+        "a-reply-owed-speech-past-the-drain-budget-ends-incomplete",
+        "a-new-reply-continues-the-open-turns-owed-speech",
+        "the-users-voice-stops-a-replys-owed-speech",
+        "a-client-stop-stops-a-replys-owed-speech",
     ],
 )
 def test_a_reply_the_model_ends_speaks_the_text_the_talker_still_owes(
@@ -258,8 +312,26 @@ def test_a_reply_the_model_ends_speaks_the_text_the_talker_still_owes(
 
 
 def voice(
-    text: str, *, end_of_turn: bool, is_speech_cut: bool, is_input_end: bool = False
+    text: str,
+    *,
+    end_of_turn: bool,
+    is_speech_cut: bool,
+    is_input_end: bool = False,
+    speak_probability: float | None = None,
 ) -> OutputChunk:
+    payload = dict(
+        text=text,
+        pcm=b"\x00\x00",
+        end_of_turn=end_of_turn,
+        is_listen=False,
+        model_end_of_turn=end_of_turn,
+        is_speech_cut=is_speech_cut,
+        delegates=[],
+    )
+    if speak_probability is not None:
+        payload["speak_probability"] = speak_probability
+    else:
+        pass
     return OutputChunk(
         IDENTITY,
         0,
@@ -267,15 +339,7 @@ def voice(
         "voice",
         0,
         1000,
-        dict(
-            text=text,
-            pcm=b"\x00\x00",
-            end_of_turn=end_of_turn,
-            is_listen=False,
-            model_end_of_turn=end_of_turn,
-            is_speech_cut=is_speech_cut,
-            delegates=[],
-        ),
+        payload,
         None,
         eos=is_input_end,
         turn=1,

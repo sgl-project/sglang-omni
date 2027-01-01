@@ -55,7 +55,7 @@ func snapshotsShortcuts(t *testing.T, out string) {
 			a.updateSettings(func(s *settings.Settings) {
 				s.Features.Transcribe.Hotkeys = append(s.Features.Transcribe.Hotkeys, settings.Hotkey{Keys: "RightCommand", Trigger: settings.TriggerLong})
 			})
-			for _, p := range []string{"/transcribe", "/translate", "/rewrite"} {
+			for _, p := range []string{"/settings/transcribe", "/settings/translate", "/settings/rewrite"} {
 				a.navigate(p)
 				save("shortcuts-" + filepath.Base(p))
 			}
@@ -67,12 +67,12 @@ func snapshotsShortcuts(t *testing.T, out string) {
 			save("shortcuts-rewrite-card")
 			// No shortcut.
 			a.updateSettings(func(s *settings.Settings) { s.Features.Translate.Hotkeys = nil })
-			a.navigate("/translate")
+			a.navigate("/settings/translate")
 			save("shortcuts-translate-none")
 
 			// App enhancement: a group's apps, then none.
 			a.setRules(sampleRules())
-			a.navigate("/app-enhancement")
+			a.navigate(appRulesPath)
 			for _, g := range []struct{ id, name string }{{"g-chat", "ae-apps"}, {"g-code", "ae-apps-none"}} {
 				a.aeUI.sel = g.id
 				frames(tt)

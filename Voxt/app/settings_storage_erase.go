@@ -9,40 +9,28 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-// modelFolderRows are the model library's folder, shared by the family,
-// and the room VoxtNew's models take in it. With no other ActNow app
-// installed and nothing shared, the family goes unsaid: one row of VoxtNew's
-// models.
-func modelFolderRows(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, open func(key, dir string)) {
-	t := c.Theme()
-	sectionTitle(c, i18n.T("Model folder"))
-	settingRowNote(c, "st-models", state.ModelPath, state.ModelNote, func() {
-		open("st-open-models", state.ModelDirectory)
-		if state.CanChangeModelFolder &&
-			ui.Button(c.Key("st-models-change"), i18n.T("Change…")).Disabled(state.ModelMoving).Clicked() {
-			actions.chooseStorageModelFolder()
-		}
-	})
-	if state.ShowModelBackup {
-		// Time Machine (family spec §7.12): the family's models.backup,
-		// off by default.
-		on := state.ModelBackup
-		settingRow(c, "st-models-backup", i18n.T("Back up models with Time Machine"), state.ModelBackupHint, func() {
-			if ui.Switch(c.Key("st-models-backup-switch"), &on).Label(i18n.T("Back up models with Time Machine")).Changed() {
+func modelFolderRows(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI, open func(key, title, dir string)) {
+	title := i18n.T("Model library")
+	navRow(c, "st-models", title, state.ModelNote, state.ModelPath, func() { local.toggle("models") })
+	if local.shows("models", title) {
+		groupBlock(c, func() {
+			ui.Row(c).Gap(px(c.Theme(), sp2)).Children(func() {
+				open("st-open-models", title, state.ModelDirectory)
+				if state.CanChangeModelFolder &&
+					ui.Button(c.Key("st-models-change"), i18n.T("Change…")).Disabled(state.ModelMoving).Clicked() {
+					actions.chooseStorageModelFolder()
+				}
+			})
+		})
+	}
+	if on := state.ModelBackup; state.ShowModelBackup {
+		title := i18n.T("Back up models with Time Machine")
+		settingRowTip(c, "st-models-backup", title, state.ModelBackupHint, func() {
+			if toggle(c.Key("st-models-backup-switch"), &on).Label(title).Changed() {
 				actions.setStorageModelBackup(on)
 			}
 		})
 	}
-	if len(state.ModelUsage) == 0 {
-		return
-	}
-	ui.Grid(c.Key("st-models-use")).ColumnTracks(ui.Fr(1), ui.Fixed(px(t, 90)), ui.Fixed(storageButtonWidth(c))).GapX(px(t, sp3)).GapY(px(t, 6)).AlignItems(ui.Center).Children(func() {
-		for _, row := range state.ModelUsage {
-			ui.Text(c, row.Title)
-			ui.Text(c, row.Size).TextColor(t.TextMuted).TextAlign(ui.End)
-			ui.Box(c)
-		}
-	})
 }
 
 // modelMoveDialog is the model folder change's progress.
@@ -51,7 +39,7 @@ func modelMoveDialog(c *ui.Context, state settingsStorageViewState, actions sett
 	moving := state.ModelMoving
 	ui.DialogBase(c.Key("st-models-moving"), &moving, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, 0.3))
-		panel.Width(px(t, 440)).Radius(px(t, radiusCard)).Background(t.Background).Border(1, t.Border).Padding(px(t, sp5)).Label(i18n.T("Moving the models"))
+		panel.Width(px(t, 440)).Radius(px(t, radiusCard)).Background(tok(t).PopWindow).Border(hairline, tok(t).PopLine).Padding(px(t, sp5)).Label(i18n.T("Moving the models"))
 		ui.Column(c).Gap(px(t, 10)).Children(func() {
 			ui.Text(c, i18n.T("Moving the models")).Bold()
 			ui.Text(c, state.ModelMoveText).FontSize(px(t, fsCaption))
@@ -70,13 +58,13 @@ func modelMoveDialog(c *ui.Context, state settingsStorageViewState, actions sett
 func eraseDialog(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI) {
 	t := c.Theme()
 	erase := local.resetAsk == "everything"
-	ui.Modal(c.Key("st-ask-erase"), &erase, func() {
+	modal(c.Key("st-ask-erase"), &erase, func() {
 		ui.Text(c, i18n.T("Erase everything?")).Bold()
-		ui.Text(c, i18n.T("This deletes your history and meetings with their recordings, your dictionary, app enhancement rules, every setting, the logs and the local models no other app uses. It cannot be undone. Voxt then restarts from scratch, and the models download again.")).Width(px(t, 420))
+		ui.Text(c, i18n.T("This deletes your history and meetings with their recordings, your dictionary, app rules, every setting, the logs and the local models no other app uses. It cannot be undone. Voxt then restarts from scratch, and the models download again.")).Width(px(t, 420))
 		if state.KeptModelsText != "" {
 			ui.Text(c, state.KeptModelsText).Width(px(t, 420))
 		}
-		ui.Text(c, i18n.T("Type DELETE to confirm.")).FontSize(px(t, fsCaption)).TextColor(t.TextMuted)
+		ui.Text(c, i18n.T("Type DELETE to confirm.")).FontSize(px(t, fsCaption)).TextColor(tok(t).Text2)
 		ui.TextInput(c.Key("st-erase-text"), &local.resetText).Placeholder("DELETE").Width(px(t, 200)).Label(i18n.T("Type DELETE to confirm."))
 		ui.Row(c).Gap(px(t, sp2)).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("st-erase-cancel"), i18n.T("Cancel")).AutoFocus().Clicked() {

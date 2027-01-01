@@ -124,9 +124,7 @@ func (m *Manager) generateMeetingSummary(ctx context.Context, meetingID string, 
 	if err != nil {
 		return err
 	}
-	mt.Title = sum.Title
-	mt.Summary = blob
-	if err := m.cfg.Store.UpdateMeeting(ctx, mt); err != nil {
+	if err := m.cfg.Store.SetMeetingSummary(ctx, meetingID, sum.Title, blob); err != nil {
 		return err
 	}
 	if activeID == meetingID {

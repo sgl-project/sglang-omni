@@ -34,7 +34,7 @@ func snippetsImportDialog(c *ui.Context, actions snippetsActions, local *snippet
 		case zone.FileDragOver():
 			zone.Background(k.AccentSoft)
 		case zone.Pressed():
-			zone.Background(k.G[4])
+			zone.Background(k.Ink(.14))
 		case zone.Hovered():
 			zone.Background(k.Pressed)
 		}
@@ -121,7 +121,7 @@ func snippetsImportNotice(c *ui.Context, local *snippetsLocalUI, top float32) {
 	k := tok(t)
 	ui.Box(c.Key("snippet-import-notice-layer")).Absolute().Left(0).Right(0).Top(top).Bottom(0).PassThrough().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
 		ui.Box(c.Key("snippet-import-notice")).Padding(px(t, 10), px(t, 16)).Radius(px(t, radiusControl)).
-			MaxWidth(px(t, 420)).Background(k.Ink.Alpha(0.82)).TextColor(k.OnInk).Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.18)).
+			MaxWidth(px(t, 420)).Background(k.Accent.Alpha(0.82)).TextColor(k.OnAccent).Shadow(0, 6, 20, 0, k.Shade(.5)).
 			Transition(ui.ElementTransition{Duration: 200 * time.Millisecond, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{}}).
 			Children(func() { ui.Text(c, local.notice).Wrap() })
 	})

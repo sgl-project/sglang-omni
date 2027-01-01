@@ -18,17 +18,27 @@ def test_router_server_runs_with_priority_and_its_own_python() -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the script runs in a container")
-@pytest.mark.parametrize("own_python", [True, False])
-def test_router_server_drafts_with_the_mtp_head_on_its_own_python_only(
-    tmp_path: Path, own_python: bool
+@pytest.mark.parametrize(
+    "own_python, peer_access", [(True, True), (True, False), (False, True)]
+)
+def test_router_server_gets_the_flags_for_newer_sglang_on_its_own_python_only(
+    tmp_path: Path, own_python: bool, peer_access: bool
 ) -> None:
     (tmp_path / "src" / "sglang-omni").mkdir(parents=True)
     (tmp_path / "venv" / "bin").mkdir(parents=True)
     for name in ("python", "sgl-omni"):
         program = tmp_path / "venv" / "bin" / name
-        program.write_text('#!/bin/bash\necho "$@"\n', newline="\n")
+        program.write_text(
+            f'#!/bin/bash\n[ "$1" = -c ] && exit {int(not peer_access)}\n'
+            'echo "$SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND" "$@"\n',
+            newline="\n",
+        )
         program.chmod(0o755)
-    env = {k: v for k, v in os.environ.items() if k != "LLM_PYTHON"}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("LLM_PYTHON", "SGLANG_ENABLE_GDN_PREFILL_GRAPH_EXTEND")
+    }
     env["WORK_DIR"] = tmp_path.as_posix()
     if own_python:
         env["LLM_PYTHON"] = str(tmp_path / "venv" / "bin" / "python")
@@ -36,3 +46,6 @@ def test_router_server_drafts_with_the_mtp_head_on_its_own_python_only(
     launch = (tmp_path / "logs" / "llm.log").read_text()
     assert "sglang.launch_server" in launch
     assert ("--speculative-algorithm EAGLE" in launch) is own_python
+    assert ("--linear-attn-prefill-backend triton" in launch) is own_python
+    assert launch.startswith("1 ") is own_python
+    assert ("cuda_ipc" in launch) is (own_python and peer_access)

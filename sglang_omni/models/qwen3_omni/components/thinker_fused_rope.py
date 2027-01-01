@@ -90,7 +90,8 @@ def fused_apply_qk_norm_rope(
     gate: ThinkerFusedRopeGate,
     kernel: QKNormRopeWithCacheKernel,
     cos_sin_cache: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Return q, k, v and the positions RoPE still needs, None once applied."""
     if not gate.is_evaluated_for(forward_batch):
         gate.evaluate(positions, forward_batch)
     else:
@@ -116,8 +117,7 @@ def fused_apply_qk_norm_rope(
         attn.rotary_emb.is_neox_style,
         attn.q_norm.variance_epsilon,
     )
-    attn._used_fused_qk_norm_rope_last_call = True  # noqa: leading-underscore
-    return q, k, v
+    return q, k, v, None
 
 
 def is_prefill_graph_enabled() -> bool:
@@ -217,7 +217,7 @@ def install_thinker_fused_rope(
             _gate: ThinkerFusedRopeGate = gate,
             _kernel: QKNormRopeWithCacheKernel = kernel,
             _cache: torch.Tensor = cos_sin_cache,
-        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
             return fused_apply_qk_norm_rope(
                 attn_self,
                 qkv,

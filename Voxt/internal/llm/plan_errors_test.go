@@ -18,7 +18,7 @@ const fakeToken = "at-FAKE-access-token-0001"
 // signedInBackend is a preset like the ChatGPT one, at srv.
 func signedInBackend(t *testing.T, srv *httptest.Server, src TokenSource) *OpenAI {
 	t.Helper()
-	p, err := ProviderConfig{ID: "codex", BaseURL: srv.URL + "/backend-api/codex"}.Resolve()
+	p, err := ProviderConfig{ID: "codex", BaseURL: srv.URL + "/v1"}.Resolve()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestSignedInRequest(t *testing.T) {
 	if err != nil || res.Text != "hello" {
 		t.Fatalf("%q %v", res.Text, err)
 	}
-	if path != "/backend-api/codex/responses" {
+	if path != "/v1/responses" {
 		t.Errorf("path %s", path)
 	}
 	want := map[string]bool{"model": true, "input": true, "instructions": true, "store": true, "stream": true}
@@ -88,10 +88,13 @@ func TestSignedInRequest(t *testing.T) {
 	if len(input) != 1 || input[0].(map[string]any)["content"] != "ping" {
 		t.Errorf("input %v", got["input"])
 	}
-	for k, v := range map[string]string{"Authorization": "Bearer " + fakeToken, "ChatGPT-Account-ID": "acct-1", "originator": "codex_cli_rs", "User-Agent": "codex_cli_rs/0.0.0 (Voxt)", "Accept": "text/event-stream, application/json"} {
+	for k, v := range map[string]string{"Authorization": "Bearer " + fakeToken, "User-Agent": UserAgent, "Accept": "text/event-stream, application/json"} {
 		if hdr.Get(k) != v {
 			t.Errorf("header %s = %q, want %q", k, hdr.Get(k), v)
 		}
+	}
+	if hdr.Get("originator") != "" || hdr.Get("ChatGPT-Account-ID") != "" {
+		t.Errorf("unexpected legacy headers: originator=%q account=%q", hdr.Get("originator"), hdr.Get("ChatGPT-Account-ID"))
 	}
 }
 
@@ -354,5 +357,57 @@ func TestHTTPErrorModelNotFoundClipsDetail(t *testing.T) {
 	e := HTTPError("p", "m", 404, strings.Repeat("x", 900), 0)
 	if e.Code != CodeModelNotFound || len(e.Params["detail"]) != 300+len("…") {
 		t.Errorf("%s detail of %d bytes", e.Code, len(e.Params["detail"]))
+	}
+}
+
+func TestSIWCRoutesAndHeaders(t *testing.T) {
+	var path string
+	var hdr http.Header
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, hdr = r.URL.Path, r.Header.Clone()
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		completedStream(w, "ok")
+	}))
+	defer srv.Close()
+
+	o := signedInBackend(t, srv, func(context.Context, string) (Credential, error) {
+		return Credential{
+			Token:            fakeToken,
+			AccountID:        "acct-ignored",
+			BaseURL:          srv.URL + "/v1",
+			OmitCodexHeaders: true,
+		}, nil
+	})
+	res, err := o.Chat(context.Background(), Request{Messages: []Message{{Role: User, Content: "ping"}}})
+	if err != nil || res.Text != "ok" {
+		t.Fatalf("SIWC Chat: %q %v", res.Text, err)
+	}
+	if path != "/v1/responses" {
+		t.Errorf("path = %q, want /v1/responses", path)
+	}
+	if hdr.Get("Authorization") != "Bearer "+fakeToken {
+		t.Errorf("Authorization = %q", hdr.Get("Authorization"))
+	}
+	if hdr.Get("originator") != "" {
+		t.Errorf("expected no originator header, got %q", hdr.Get("originator"))
+	}
+	if hdr.Get("ChatGPT-Account-ID") != "" {
+		t.Errorf("expected no ChatGPT-Account-ID header, got %q", hdr.Get("ChatGPT-Account-ID"))
+	}
+	if hdr.Get("User-Agent") != UserAgent {
+		t.Errorf("User-Agent = %q, want %q", hdr.Get("User-Agent"), UserAgent)
+	}
+	if got["store"] != false || got["stream"] != true {
+		t.Errorf("body = %+v", got)
+	}
+}
+
+func TestPlanErrorSIWCCodes(t *testing.T) {
+	if e := planError("codex", 429, "subscription_sharing_usage_limit_exceeded"); e == nil || e.Code != CodeUsageLimit {
+		t.Fatalf("limit err = %#v, want %s", e, CodeUsageLimit)
+	}
+	if e := planError("codex", 403, "subscription_sharing_user_not_eligible"); e == nil || e.Code != CodeNotEligible {
+		t.Fatalf("eligible err = %#v, want %s", e, CodeNotEligible)
 	}
 }

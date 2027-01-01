@@ -36,7 +36,7 @@ func insightsDeckDialog(c *ui.Context, state *insightsDeckViewState, actions ins
 	if state.Elapsed < insightsEntrance {
 		c.After(time.Second / 60) // the entrance plays
 	}
-	ui.Modal(c.Key("insights-dialog"), &open, func() {
+	modal(c.Key("insights-dialog"), &open, func() {
 		ui.Box(c.Key("insights-fit")).Size(insightsDeckW*s, insightsDeckH*s).Children(func() {
 			ui.Column(c.Key("insights-deck")).Absolute().Left(0).Top(0).Size(insightsDeckW, insightsDeckH).TransformOrigin(0, 0).Scale(s, s).
 				Padding(insightsDeckPad).AlignItems(ui.Center).Children(func() {
@@ -119,12 +119,15 @@ func insightsDeckDots(c *ui.Context, state *insightsDeckViewState, actions insig
 	})
 }
 
-// insightsDeckButtons are Another color, then what to do with the card:
+// insightsDeckButtons are the personal card, Another color, then what to do with the card:
 // Copy picture, Save picture, Share to LinkedIn and Share to X, an icon
 // each.
 func insightsDeckButtons(c *ui.Context, state *insightsDeckViewState, actions insightsActions) {
 	t := c.Theme()
 	ui.Row(c.Key("buttons")).Height(insightsDeckButton).Gap(10).AlignItems(ui.Center).Children(func() {
+		if insightsDeckRoundButton(c.Key("hat"), icons.ShareHat, i18n.T("Share a card of Voxt and you"), false).Clicked() {
+			actions.openShare()
+		}
 		if insightsDeckRoundButton(c.Key("shuffle"), icons.ShareShuffle, i18n.T("Another color"), false).Clicked() {
 			actions.shuffleInsightsShare()
 		}
@@ -162,13 +165,13 @@ func insightsDeckRoundButton(c *ui.Context, ic icons.Icon, label string, main bo
 	switch {
 	case main:
 		ink = k.Bg
-		b.Background(k.Ink)
+		b.Background(k.Ink(1))
 	case b.Pressed():
-		b.Background(k.Pressed).Border(1, k.Line)
+		b.Background(k.Pressed).Border(hairline, k.PopLine)
 	case hot > 0:
-		b.Background(k.Hover).Border(1, k.Line)
+		b.Background(k.Hover).Border(hairline, k.PopLine)
 	default:
-		b.Border(1, k.Line)
+		b.Border(hairline, k.PopLine)
 	}
 	grow := 1 + .1*b.AnimateTo("hot", hot, ui.Snappy)
 	return b.Scale(grow, grow).Children(func() { ui.Icon(c, ic.Linear).Size(18, 18).TextColor(ink) })
@@ -181,13 +184,13 @@ func insightsDeckPasteHint(c *ui.Context, site string) {
 	t := c.Theme()
 	k := tok(t)
 	c.After(500 * time.Millisecond) // the dots come back
-	text := i18n.T("Picture copied. Press ⌘V in your LinkedIn post to paste it.")
+	text := i18n.T("Picture copied. Press %s in your LinkedIn post to paste it.", i18n.Keys("⌘V"))
 	if site == "x" {
-		text = i18n.T("Picture copied. Press ⌘V in your post on X to paste it.")
+		text = i18n.T("Picture copied. Press %s in your post on X to paste it.", i18n.Keys("⌘V"))
 	}
 	ui.Row(c.Key("paste-hint")).Height(26).Gap(6).AlignItems(ui.Center).Margin(9, 0, 11, 0).Padding(0, 12).Radius(13).
 		Background(k.Hover).Children(func() {
-		ui.Icon(c, icons.ShareCopied.Linear).Size(14, 14).TextColor(k.Text2)
+		ui.Icon(c, icons.ShareCopied.Linear).Size(14, 14).TextColor(k.Text70)
 		ui.Text(c, text).FontSize(12).FontWeight(500).TextColor(k.Text).SingleLine()
 	})
 }

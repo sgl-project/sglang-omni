@@ -9,6 +9,7 @@ prefill, so this wrapper keeps only the text model and LM head.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -24,8 +25,10 @@ from sglang.srt.layers.moe.moe_runner.triton_utils.fused_moe_triton_config impor
 )
 from sglang.srt.layers.moe.topk import StandardTopKOutput, TopK, TopKOutput
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod
-from sglang.srt.layers.utils.common import add_prefix
+from sglang.srt.layers.quantization.unquant import (
+    UnquantizedFusedMoEMethod,
+    UnquantizedLinearMethod,
+)
 from sglang.srt.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -35,17 +38,20 @@ from sglang.srt.model_loader.weight_utils import default_weight_loader
 from sglang.srt.models.qwen3_moe import Qwen3MoeDecoderLayer, Qwen3MoeSparseMoeBlock
 from sglang.srt.models.qwen3_vl_moe import Qwen3MoeLLMModel, load_fused_expert_weights
 from sglang.srt.runtime_context import get_exec, max_prefill_buffer_tokens
-from sglang.srt.utils import logger
 from transformers import PretrainedConfig
 
 from sglang_omni.models.qwen3_omni.components.thinker_fused_rope import (
     install_thinker_fused_rope,
 )
+from sglang_omni.platforms import current_platform
 from sglang_omni.quantization import get_weight_preprocessor
 from sglang_omni.sampling.sampler_compile import (
     SamplerCompileForms,
     compile_sampler_functions,
 )
+from sglang_omni.utils.misc import add_prefix
+
+logger = logging.getLogger(__name__)
 
 
 def config_uses_mrope(config: PretrainedConfig) -> bool:
@@ -99,6 +105,29 @@ class PaddedRowsTopK(nn.Module):
         return self.topk.empty_topk_output(device, layer_id=layer_id)
 
 
+class FP32OutputLinearMethod(UnquantizedLinearMethod):
+    """A product of bf16 tensors that keeps its fp32 output."""
+
+    def apply(
+        self,
+        layer: nn.Module,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        assert bias is None, "a router gate has no bias"
+        return torch.mm(x, layer.weight.t(), out_dtype=torch.float32)
+
+
+def sparse_moe_blocks(model: Qwen3MoeLLMModel) -> list[Qwen3MoeSparseMoeBlock]:
+    """The routed feed forwards of the text model, in layer order."""
+    return [
+        layer.mlp
+        for layer in model.layers
+        if isinstance(layer, Qwen3MoeDecoderLayer)
+        and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
+    ]
+
+
 class Qwen3OmniThinkerForCausalLM(nn.Module):
     """Qwen3-Omni thinker text model without duplicated audio/vision towers."""
 
@@ -140,19 +169,20 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             )
         self.logits_processor = LogitsProcessor(self.config)
         install_thinker_fused_rope(self.model)
+        moe_blocks = sparse_moe_blocks(self.model)
+        if current_platform.is_cuda():
+            # note (ratish): rounded to bf16, close expert scores swap or tie and a token goes to other experts.
+            for moe_block in moe_blocks:
+                moe_block.gate.quant_method = FP32OutputLinearMethod()
+        else:
+            pass
         # note (ratish): a quantized MoE can share one activation scale across rows,
         # so a padded row's experts could change the live rows' rounding.
         self.decode_live_rows: DecodeLiveRows | None = None
-        if quant_config is None:
-            live_rows = DecodeLiveRows()
-            for layer in self.model.layers:
-                if isinstance(layer, Qwen3MoeDecoderLayer) and isinstance(
-                    layer.mlp, Qwen3MoeSparseMoeBlock
-                ):
-                    layer.mlp.topk = PaddedRowsTopK(layer.mlp.topk, live_rows)
-                    self.decode_live_rows = live_rows
-                else:
-                    pass
+        if quant_config is None and moe_blocks:
+            self.decode_live_rows = DecodeLiveRows()
+            for moe_block in moe_blocks:
+                moe_block.topk = PaddedRowsTopK(moe_block.topk, self.decode_live_rows)
         else:
             pass
 
@@ -316,12 +346,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                 ),
             )
         )
-        moe = next(
-            layer.mlp
-            for layer in self.model.layers
-            if isinstance(layer, Qwen3MoeDecoderLayer)
-            and isinstance(layer.mlp, Qwen3MoeSparseMoeBlock)
-        )
+        moe = sparse_moe_blocks(self.model)[0]
         experts = moe.experts
         if not (
             isinstance(experts.quant_method, UnquantizedFusedMoEMethod)
@@ -375,6 +400,12 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             f"counts in {time.perf_counter() - start:.1f} s"
         )
 
+    @staticmethod
+    def is_unused_checkpoint_weight(name: str) -> bool:
+        return name.removeprefix("thinker.").startswith(
+            ("audio_tower.", "code2wav.", "talker.", "visual.")
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> None:
         """Load only thinker text/LM-head weights from the Omni checkpoint."""
         stacked_params_mapping = [
@@ -384,7 +415,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
             ("gate_up_proj", "up_proj", 1),
             ("gate_up_proj", "gate_proj", 0),
         ]
-        base_expert_params_mapping = FusedMoE.make_expert_params_mapping(
+        split_expert_params_mapping = FusedMoE.make_expert_params_mapping(
             ckpt_gate_proj_name="gate_proj",
             ckpt_down_proj_name="down_proj",
             ckpt_up_proj_name="up_proj",
@@ -415,29 +446,17 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
         )
 
         for name, loaded_weight in weights:
+            if self.is_unused_checkpoint_weight(name):
+                continue
+            else:
+                pass
             name = name.replace("model.language_model.", "model.")
             if name.startswith("thinker."):
                 name = name[len("thinker.") :]
-            elif name.startswith(("talker.", "code2wav.")):
-                continue
             else:
                 pass
-
-            if name.startswith(("audio_tower.", "visual.")):
-                continue
-            else:
-                pass
-
-            is_fused_expert = False
-            expert_params_mapping = base_expert_params_mapping
 
             for param_name, weight_name, shard_id in stacked_params_mapping:
-                if "experts.gate_up_proj" in name or "experts.down_proj" in name:
-                    is_fused_expert = True
-                    expert_params_mapping = fused_expert_params_mapping
-                else:
-                    pass
-
                 if weight_name not in name:
                     continue
                 else:
@@ -448,20 +467,32 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                     pass
 
                 mapped = name.replace(weight_name, param_name)
-                if mapped.endswith(ignore_suffixes) and mapped not in params_dict:
-                    continue
-                else:
-                    pass
                 param = params_dict.get(mapped)
                 if param is None:
                     continue
                 else:
                     pass
                 loaded_weight = preprocess_weight(mapped, loaded_weight)
-                weight_loader = getattr(param, "weight_loader", default_weight_loader)
-                weight_loader(param, loaded_weight, shard_id)
+                weight_loader = getattr(param, "weight_loader", None)
+                if (
+                    not callable(weight_loader)
+                    or weight_loader is default_weight_loader
+                ):
+                    raise ValueError(
+                        f"Thinker tensor {name} needs a shard-aware loader for {mapped}"
+                    )
+                else:
+                    weight_loader(param, loaded_weight, shard_id)
                 break
             else:
+                is_fused_expert = (
+                    "experts.gate_up_proj" in name or "experts.down_proj" in name
+                )
+                expert_params_mapping = (
+                    fused_expert_params_mapping
+                    if is_fused_expert
+                    else split_expert_params_mapping
+                )
                 is_expert_weight = False
                 for mapping in expert_params_mapping:
                     param_name, weight_name, expert_id, shard_id = mapping
@@ -490,33 +521,95 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                                 num_experts,
                             )
                     else:
-                        if (
-                            mapped.endswith(ignore_suffixes)
-                            and mapped not in params_dict
-                        ):
-                            continue
+                        param = params_dict.get(mapped)
+                        if param is None and mapped.endswith("_weight_packed"):
+                            fused_name = mapped[: -len("_packed")]
+                            fused_param = params_dict.get(fused_name)
+                            if fused_param is None:
+                                pass
+                            elif fused_param.dtype != torch.uint8:
+                                raise ValueError(
+                                    f"Packed thinker expert tensor {name} needs a uint8 "
+                                    f"parameter, but {fused_name} is {fused_param.dtype}"
+                                )
+                            else:
+                                mapped = fused_name
+                                param = fused_param
                         else:
                             pass
-                        param = params_dict.get(mapped)
-                        if param is None:
+                        is_byte_scale = (
+                            name.endswith(".weight_scale")
+                            and loaded_weight.dtype == torch.uint8
+                        )
+                        if param is None and (
+                            name.endswith(".weight_packed") or is_byte_scale
+                        ):
+                            raise ValueError(
+                                f"Packed thinker expert tensor {name} has no parameter "
+                                f"{mapped}; check the checkpoint's quantization scheme"
+                            )
+                        elif param is None:
                             continue
+                        elif name.endswith(".weight_packed") and (
+                            loaded_weight.is_floating_point()
+                            or (loaded_weight.dtype == torch.uint8)
+                            != (param.dtype == torch.uint8)
+                        ):
+                            raise ValueError(
+                                f"Packed thinker expert tensor {name} ({loaded_weight.dtype}) "
+                                f"does not match parameter {mapped} ({param.dtype}); "
+                                "MXFP4 packs FP4 into uint8 on both sides"
+                            )
+                        elif is_byte_scale and param.dtype != torch.uint8:
+                            raise ValueError(
+                                f"Thinker expert scale {name} needs a uint8 parameter, "
+                                f"but {mapped} is {param.dtype}"
+                            )
+                        elif (
+                            name.endswith(".weight_scale")
+                            and param.dtype == torch.uint8
+                            and not is_byte_scale
+                        ):
+                            raise ValueError(
+                                f"Thinker expert scale {name} must be uint8 E8M0 bytes "
+                                f"for {mapped}, got {loaded_weight.dtype}"
+                            )
                         else:
                             pass
                         loaded_weight = preprocess_weight(mapped, loaded_weight)
-                        weight_loader = getattr(
-                            param, "weight_loader", default_weight_loader
-                        )
-                        weight_loader(
-                            param,
-                            loaded_weight,
-                            mapped,
-                            shard_id=shard_id,
-                            expert_id=expert_id,
-                        )
+                        weight_loader = getattr(param, "weight_loader", None)
+                        if (
+                            not callable(weight_loader)
+                            or weight_loader is default_weight_loader
+                        ):
+                            raise ValueError(
+                                f"Thinker expert tensor {name} needs a shard-aware loader for {mapped}"
+                            )
+                        else:
+                            weight_loader(
+                                param,
+                                loaded_weight,
+                                mapped,
+                                shard_id=shard_id,
+                                expert_id=expert_id,
+                            )
                     break
                 else:
                     if is_expert_weight:
                         continue
+                    else:
+                        pass
+                    if "mlp.experts." in name and (
+                        name.endswith(".weight_packed")
+                        or (
+                            name.endswith(".weight_scale")
+                            and loaded_weight.dtype == torch.uint8
+                        )
+                    ):
+                        raise ValueError(
+                            f"Packed thinker expert tensor {name} does not match any "
+                            f"configured expert (num_experts={num_experts})"
+                        )
                     else:
                         pass
                     if name.endswith(ignore_suffixes) and name not in params_dict:
@@ -532,8 +625,7 @@ class Qwen3OmniThinkerForCausalLM(nn.Module):
                         weight_loader(param, loaded_weight)
                     elif name.startswith(("model.", "lm_head.")):
                         logger.warning(
-                            "Loaded thinker weight %s not found in text-only params",
-                            name,
+                            f"Loaded thinker weight {name} not found in text-only params"
                         )
                     else:
                         pass

@@ -5,12 +5,17 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.runtime_context import get_context
+from sglang.srt.sampling.sampling_params_pool import SamplingParamsPool
 
-from sglang_omni.model_runner.base import PendingStep
+from sglang_omni.model_runner.base import ModelRunner, PendingStep
 from sglang_omni.model_runner.prefill_inputs import get_omni_prefill_inputs
 from sglang_omni.models.personaplex.architecture import (
     AGENT_STREAM_OFFSET,
     NUM_STREAMS,
+    SILENCE_CODES,
+    TEXT_PAD_ID,
     USER_STREAM_OFFSET,
 )
 from sglang_omni.models.personaplex.model_runner import (
@@ -120,6 +125,7 @@ def scheduled(request, output_ids=(), prefix_len: int = 0) -> SimpleNamespace:
 def prefill(runner, request, req) -> torch.Tensor:
     extend_len = len(req.origin_input_ids) + len(req.output_ids)
     forward_batch = SimpleNamespace(
+        forward_mode=ForwardMode.EXTEND,
         replace_embeds=None,
         input_ids=torch.zeros(extend_len - req.prefix_len),
     )
@@ -153,7 +159,11 @@ def test_prefill_uses_stored_voice_rows_and_embeds_the_rest():
     voice_timeline = with_voice.data.talker_model_inputs["timeline"]
     plain_timeline = without_voice.data.talker_model_inputs["timeline"]
     total = voice_timeline.num_prompt_positions + plain_timeline.num_prompt_positions
-    forward_batch = SimpleNamespace(replace_embeds=None, input_ids=torch.zeros(total))
+    forward_batch = SimpleNamespace(
+        forward_mode=ForwardMode.EXTEND,
+        replace_embeds=None,
+        input_ids=torch.zeros(total),
+    )
 
     runner.before_prefill(
         forward_batch,
@@ -233,7 +243,11 @@ def run_prefill(runner, requests, text_token_ids) -> None:
         for request in requests
     )
     runner.before_prefill(
-        SimpleNamespace(replace_embeds=None, input_ids=torch.zeros(prompt_positions)),
+        SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
+            replace_embeds=None,
+            input_ids=torch.zeros(prompt_positions),
+        ),
         SimpleNamespace(reqs=[scheduled(request) for request in requests]),
         requests,
     )
@@ -399,6 +413,7 @@ def test_resume_after_a_retract_replays_the_generated_positions() -> None:
     fresh_timeline = fresh.data.talker_model_inputs["timeline"]
     replayed_positions = prompt_positions + len(generated)
     forward_batch = SimpleNamespace(
+        forward_mode=ForwardMode.EXTEND,
         replace_embeds=None,
         input_ids=torch.zeros(replayed_positions + fresh_timeline.num_prompt_positions),
     )
@@ -521,6 +536,146 @@ def test_resolve_waits_for_its_copy_and_does_not_wait_for_next_step() -> None:
     assert torch.equal(frames[-1], first_frame)
     runner.execute_resolve(second)
     assert len(frames) == 3
+
+
+class StubForwardBatchRunner(ModelRunner):
+    def build_forward_batch(self, scheduler_output):
+        batch = scheduler_output.batch_data
+        forward_batch = SimpleNamespace(forward_mode=batch.forward_mode)
+        return forward_batch, batch, batch.forward_mode.is_extend()
+
+
+class SessionExtendRunner(PersonaPlexModelRunner, StubForwardBatchRunner):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("replays_as_decode", "mode", "extend_lens", "prefix_lens", "forward_mode"),
+    [
+        pytest.param(
+            True, ForwardMode.EXTEND, [1, 1], [40, 7], ForwardMode.DECODE, id="units"
+        ),
+        pytest.param(
+            True, ForwardMode.EXTEND, [1], [0], ForwardMode.EXTEND, id="first-unit"
+        ),
+        pytest.param(
+            True,
+            ForwardMode.EXTEND,
+            [1, 9],
+            [40, 12],
+            ForwardMode.EXTEND,
+            id="unit-beside-longer-extend",
+        ),
+        pytest.param(
+            True, ForwardMode.DECODE, None, None, ForwardMode.DECODE, id="decode"
+        ),
+        pytest.param(
+            False, ForwardMode.EXTEND, [1], [40], ForwardMode.EXTEND, id="not-enabled"
+        ),
+    ],
+)
+def test_only_one_position_session_extends_are_built_as_decode_steps(
+    replays_as_decode: bool,
+    mode: ForwardMode,
+    extend_lens: list[int] | None,
+    prefix_lens: list[int] | None,
+    forward_mode: ForwardMode,
+) -> None:
+    runner = object.__new__(SessionExtendRunner)
+    runner.replays_session_extend_as_decode = replays_as_decode
+    batch = SimpleNamespace(
+        forward_mode=mode, extend_lens=extend_lens, prefix_lens=prefix_lens
+    )
+
+    forward_batch, schedule_batch, is_prefill = runner.build_forward_batch(
+        SimpleNamespace(batch_data=batch)
+    )
+
+    assert forward_batch.forward_mode == forward_mode
+    assert schedule_batch.forward_mode == mode
+    assert is_prefill is mode.is_extend()
+
+
+def test_a_silenced_unit_pads_the_text_and_forces_silent_codes_for_its_row_only() -> (
+    None
+):
+    model = FakeModel()
+    runner = make_runner(model)
+    silenced, free = make_request(5, request_id="a"), make_request(5, request_id="b")
+    for request in (silenced, free):
+        generate(runner, request, [77, 78])
+        request.data.talker_model_inputs["silences_agent"] = request is silenced
+    requests = [silenced, free]
+    batch = SimpleNamespace(
+        reqs=[
+            scheduled(request, [77, 78], len(request.data.req.origin_input_ids) + 1)
+            for request in requests
+        ]
+    )
+    runner.before_prefill(
+        SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
+            replace_embeds=None,
+            input_ids=torch.zeros(2),
+        ),
+        batch,
+        requests,
+    )
+    forced = [
+        request.data.talker_model_inputs["prefill_forced"].tolist()
+        for request in requests
+    ]
+    result = SimpleNamespace(next_token_ids=torch.tensor([90, 91]))
+    runner.post_prefill(result, None, batch, requests)
+
+    assert forced == [list(SILENCE_CODES), runner.free_codes().tolist()]
+    assert result.next_token_ids.tolist() == [TEXT_PAD_ID, 91]
+
+
+def test_a_silenced_unit_is_penalized_for_the_pad_it_emits() -> None:
+    """Later tokens of a silenced unit are penalized for the pad it emitted, not for the sampled token the pad replaced."""
+    vocab_size, sampled_token = 32000, 90
+    runner = make_runner(FakeModel())
+    request = make_request(5, params={"repetition_penalty": 2.0})
+    request.data.req.kv.req_pool_idx = 0
+    request.data.talker_model_inputs["silences_agent"] = True
+    request.data.talker_model_inputs["prefill_forced"] = torch.tensor(SILENCE_CODES)
+    slots = torch.tensor([0])
+    logits = torch.ones(1, vocab_size)
+
+    with get_context().override_server_args():
+        params_pool = SamplingParamsPool(1, vocab_size, "cpu")
+        params_pool.admit([request.data.req])
+        params_pool.gather(slots, slots).penalties.commit(torch.tensor([sampled_token]))
+        runner.tp_worker = SimpleNamespace(
+            model_runner=SimpleNamespace(sampling_params_pool=params_pool)
+        )
+        result = SimpleNamespace(next_token_ids=torch.tensor([sampled_token]))
+        runner.post_prefill(result, None, SimpleNamespace(reqs=[]), [request])
+        params_pool.gather(slots, slots).penalties.apply(logits)
+
+    assert logits[0, [sampled_token, TEXT_PAD_ID]].tolist() == [1.0, 0.5]
+
+
+def test_a_session_extend_run_as_a_decode_reads_the_row_an_extend_would() -> None:
+    model = FakeModel()
+    runner = make_runner(model)
+    first, second = make_request(5, request_id="a"), make_request(5, request_id="b")
+    scheduled_requests, expected = [], []
+    for request, tokens in ((first, [77, 78, 79]), (second, [87, 88])):
+        generate(runner, request, tokens)
+        positions = len(request.data.req.origin_input_ids) + len(tokens)
+        scheduled_requests.append(scheduled(request, tokens, positions - 1))
+        expected.append(prefill(runner, request, scheduled_requests[-1]))
+    model.fusion_buffer.zero_()
+    forward_batch = SimpleNamespace(forward_mode=ForwardMode.DECODE)
+
+    runner.before_prefill(
+        forward_batch, SimpleNamespace(reqs=scheduled_requests), [first, second]
+    )
+
+    assert torch.equal(model.fusion_buffer, torch.cat(expected))
+    assert get_omni_prefill_inputs(forward_batch) is None
 
 
 @pytest.mark.parametrize(
@@ -670,6 +825,7 @@ def test_retract_discards_uncommitted_audio_draw_and_replays_it() -> None:
     request.data.req.is_retracted = False
     runner.before_prefill(
         SimpleNamespace(
+            forward_mode=ForwardMode.EXTEND,
             replace_embeds=None,
             input_ids=torch.zeros(
                 request.data.talker_model_inputs["timeline"].num_prompt_positions + 2

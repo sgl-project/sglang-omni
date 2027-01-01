@@ -37,6 +37,10 @@ func Load() error {
 			load.err = fmt.Errorf("sqlite: %s/%s: %w", runtime.GOOS, runtime.GOARCH, errors.ErrUnsupported)
 			return
 		}
+		if builtinLibrary {
+			load.err = loadNative("<static>")
+			return
+		}
 		path, err := LibraryPath()
 		if err == nil {
 			err = loadNative(path)

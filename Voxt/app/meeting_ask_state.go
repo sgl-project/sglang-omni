@@ -7,76 +7,51 @@ import (
 
 // Menu items of the card that offers to record a detected meeting.
 const (
-	meetingAskSnooze   = "snooze"
-	meetingAskAuto     = "auto"
-	meetingAskDisable  = "disable"
-	meetingAskSettings = "settings"
+	meetingAskAuto       = "auto"
+	meetingAskDisable    = "disable"
+	meetingAskSettings   = "settings"
+	meetingAskNoCaptions = "no-captions"
 )
 
-// meetingAskViewState is the card shown when a meeting is detected: what
-// was found, the button that records it, and the menu beside the button.
-// Compact is the card after a while without the pointer: one line, no
-// button.
+// meetingAskViewState is the card shown when a call is detected, or when
+// captions are offered.
 type meetingAskViewState struct {
-	Visible    bool                 `json:"visible"`
-	Title      string               `json:"title"`
-	App        string               `json:"app"`
-	StartLabel string               `json:"start_label"`
-	MenuLabel  string               `json:"menu_label"`
-	CloseLabel string               `json:"close_label"`
-	Compact    bool                 `json:"compact"`
-	End        bool                 `json:"end,omitempty"`
-	MenuOpen   bool                 `json:"menu_open"`
-	Menu       []meetingAskMenuItem `json:"menu"`
+	Visible  bool                     `json:"visible"`
+	Title    string                   `json:"title"`
+	Detail   string                   `json:"detail"`
+	Captions bool                     `json:"captions,omitempty"`
+	Start    string                   `json:"start"` // its button
+	MenuOpen bool                     `json:"menu_open"`
+	Menu     []meetingMoreOptionState `json:"menu"`
 }
 
-type meetingAskMenuItem struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	// Rule draws a line under the item: what follows changes a setting.
-	Rule bool `json:"rule,omitempty"`
-}
-
-// meetingAskInput is what the card shows: the meeting app (a meetdetect
-// name, "" for no card unless End) and the card's own state.
-type meetingAskInput struct {
-	App      string
-	Compact  bool
-	MenuOpen bool
-	// End: the card asks whether the meeting Voxt records is over.
-	End bool
-}
-
-func buildMeetingAskViewState(translator *i18n.Translator, input meetingAskInput) meetingAskViewState {
-	if input.End {
-		// One answer, no menu: End recording, or close the card.
-		return meetingAskViewState{
-			Visible: true, Title: translator.T("Meeting ended?"), App: translator.T("Nobody spoke for 5 minutes"),
-			StartLabel: translator.T("End recording"), CloseLabel: translator.T("Dismiss"),
-			Compact: input.Compact, End: true, Menu: []meetingAskMenuItem{},
-		}
+// buildMeetingAskViewState is the card about app, a meetdetect name ("": no card).
+func buildMeetingAskViewState(translator *i18n.Translator, app string, menuOpen bool) meetingAskViewState {
+	if app == "" {
+		return meetingAskViewState{Menu: []meetingMoreOptionState{}}
 	}
-	if input.App == "" {
-		return meetingAskViewState{Menu: []meetingAskMenuItem{}}
-	}
-	menu := []meetingAskMenuItem{{ID: meetingAskSnooze, Label: translator.T("Ask again in 2 minutes"), Rule: true}}
-	if !meetdetect.IsChat(input.App) {
-		menu = append(menu, meetingAskMenuItem{ID: meetingAskAuto, Label: translator.T("Start recording automatically")})
+	var menu []meetingMoreOptionState
+	if !meetdetect.IsChat(app) { // a chat app asks every time
+		menu = append(menu, meetingMoreOptionState{ID: meetingAskAuto, Label: translator.T("Record calls without asking")})
 	}
 	menu = append(menu,
-		meetingAskMenuItem{ID: meetingAskDisable, Label: translator.T("Don't remind me again")},
-		meetingAskMenuItem{ID: meetingAskSettings, Label: translator.T("Detection settings")},
+		meetingMoreOptionState{ID: meetingAskDisable, Label: translator.T("Don’t ask again")},
+		meetingMoreOptionState{ID: meetingAskSettings, Label: translator.T("Meeting settings…")},
 	)
 	return meetingAskViewState{
-		Visible:    true,
-		Title:      translator.T("Meeting detected"),
-		App:        meetingAppNameFor(translator, input.App),
-		StartLabel: translator.T("Start recording"),
-		MenuLabel:  translator.T("More options"),
-		CloseLabel: translator.T("Dismiss"),
-		Compact:    input.Compact,
-		MenuOpen:   input.MenuOpen && !input.Compact,
-		Menu:       menu,
+		Visible: true, Start: translator.X("a button", "Record"), Title: translator.T("Record this meeting?"), Detail: translator.T("%s is using your microphone", meetingAppNameFor(translator, app)),
+		MenuOpen: menuOpen, Menu: menu,
+	}
+}
+
+// buildCaptionOfferViewState is the card that offers captions, detail why.
+func buildCaptionOfferViewState(translator *i18n.Translator, detail string, menuOpen bool) meetingAskViewState {
+	return meetingAskViewState{
+		Visible: true, Captions: true, Title: translator.T("Show live captions?"), Detail: detail, Start: translator.T("Show captions"),
+		MenuOpen: menuOpen, Menu: []meetingMoreOptionState{
+			{ID: meetingAskNoCaptions, Label: translator.T("Don’t offer captions again")},
+			{ID: meetingAskSettings, Label: translator.T("Meeting settings…")},
+		},
 	}
 }
 

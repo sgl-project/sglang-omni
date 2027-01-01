@@ -23,6 +23,9 @@ import (
 // the task folder so removing that folder does not remove the backup.
 func (s *Session) saveFolder(dest string) error {
 	dir := s.cfg.Dir
+	if err := checkBackupPath(dir, true); err != nil {
+		return err
+	}
 	stopped := func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()

@@ -53,7 +53,12 @@ from sglang_omni.pipeline.stage_workers import (
     stage_gpu_ids,
 )
 from sglang_omni.pipeline.weight_share import WeightSharePlan, plan_weight_share
-from sglang_omni.utils.cpu import effective_cpu_count, gpu_local_affinity
+from sglang_omni.platforms import current_platform
+from sglang_omni.utils.cpu import (
+    cgroup_cpu_quota_count,
+    effective_cpu_count,
+    gpu_local_affinity,
+)
 from sglang_omni.utils.imports import import_string
 from sglang_omni.utils.port_claim import NCCL_PORT_BASE, NCCL_PORT_SPAN, claim_tcp_port
 
@@ -68,6 +73,7 @@ class StageByteBudgets(TypedDict):
     kv_cache_bytes: int | None
     total_reserve_bytes: int | None
     enforce_total_reserve: bool
+    holds_kv_cache: bool
 
 
 def group_gpu_ids(group: StageGroup) -> set[int]:
@@ -290,24 +296,50 @@ def apply_cpu_thread_plan(groups: list[StageGroup]) -> dict[str, int]:
     else:
         pass
 
-    cpu_budget = effective_cpu_count()
-    process_count = len(process_specs)
-    threads_per_process = max(1, cpu_budget // process_count)
-    plan = {}
     # note (Richard Wang): CPU-only processes stay near the GPUs the pipeline
     # uses, not every visible one, and are left alone when it uses none.
     pipeline_gpu_ids = sorted(
         {gpu_id for spec in process_specs for gpu_id in stage_gpu_ids(spec.stage_specs)}
     )
     for spec in process_specs:
-        # note (Richard Wang): a process bound near its GPUs gets at most one
-        # thread per bound CPU, so a share of the whole host cannot oversubscribe.
         gpu_ids = stage_gpu_ids(spec.stage_specs) or pipeline_gpu_ids
         spec.cpu_affinity = gpu_local_affinity(gpu_ids) if gpu_ids else None
+
+    current_platform.plan_process_placement(process_specs)
+    cpu_budget = effective_cpu_count()
+    process_count = len(process_specs)
+    host_share = max(1, cpu_budget // process_count)
+    platform_budget = current_platform.get_process_thread_budget()
+    threads_per_process = (
+        host_share if platform_budget is None else min(platform_budget, host_share)
+    )
+    cpu_quota = cgroup_cpu_quota_count()
+    # Only engines run thread pools sized to their cores, so a CPU quota is split among them, as the container memory cap is.
+    kv_process_count = sum(
+        any(stage_spec.holds_kv_cache for stage_spec in spec.stage_specs)
+        for spec in process_specs
+    )
+    plan = {}
+    for spec in process_specs:
+        # note (Richard Wang): a process bound near its GPUs gets at most one
+        # thread per bound CPU, so a share of the whole host cannot oversubscribe.
+        # Cores reserved for one process, such as an engine's share of its NUMA node, replace the
+        # host-wide share, which every light process and SMT sibling dilutes; a CPU quota still bounds them.
+        reserved_threads = current_platform.get_process_reserved_threads(
+            spec.process_name
+        )
+        if reserved_threads is None:
+            process_threads = threads_per_process
+        elif cpu_quota is None:
+            process_threads = reserved_threads
+        else:
+            process_threads = min(
+                reserved_threads, max(1, cpu_quota // max(1, kv_process_count))
+            )
         spec.cpu_threads = (
-            threads_per_process
+            process_threads
             if spec.cpu_affinity is None
-            else min(threads_per_process, len(spec.cpu_affinity))
+            else min(process_threads, len(spec.cpu_affinity))
         )
         plan[spec.process_name] = spec.cpu_threads
 
@@ -460,7 +492,7 @@ def resolve_same_process_targets(
 
 
 def stage_byte_budget_kwargs(stage_cfg: StageConfig) -> StageByteBudgets:
-    """Spec fields carrying the stage's byte budgets to the worker process."""
+    """Spec fields carrying the stage's byte budgets, and whether it holds a KV cache, to the worker process."""
 
     return {
         "kv_cache_bytes": (
@@ -468,6 +500,7 @@ def stage_byte_budget_kwargs(stage_cfg: StageConfig) -> StageByteBudgets:
         ),
         "total_reserve_bytes": stage_cfg.total_reserve_bytes,
         "enforce_total_reserve": stage_cfg.enforce_total_reserve,
+        "holds_kv_cache": stage_cfg.engine_stage,
     }
 
 

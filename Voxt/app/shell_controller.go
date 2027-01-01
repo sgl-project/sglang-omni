@@ -8,6 +8,8 @@ import (
 	"context"
 	"io"
 	"log"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/logs"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/notify"
@@ -31,10 +34,11 @@ type shellState struct {
 	// nav is the sidebar's choice; navShown the router path it was last
 	// synced from (see syncNav).
 	nav, navShown string
-	lastSettings  string // settings section shown last
 	// The settings dialog (0.3): open, and the router of its sections
 	// ("/general"), which navigate drives from "/settings/…" paths.
 	settingsOpen bool
+	pageAt       string                    // the page pageShown last ran for
+	scrolls      map[string]*uiScrollState // pageScrolls
 	setRouter    *uiRouter
 	// mainUI is the main window's services, kept by its build: read
 	// between frames (textFocused).
@@ -61,11 +65,9 @@ type shellState struct {
 	logsHeight   float32
 	logsDirty    atomic.Bool // a redraw for new lines is on its way
 
-	// The palette and transparency saves (settings_appearance_controller.go).
-	paletteRevision         atomic.Uint64
-	paletteSavePending      bool
-	transparencySavePending bool
-	transparencyRevision    atomic.Uint64
+	// The palette's saves (settings_appearance_controller.go).
+	paletteRevision    atomic.Uint64
+	paletteSavePending bool
 	// historyWidthRevision invalidates a detail-width save still in
 	// flight when the look or every setting is reset.
 	historyWidthRevision atomic.Uint64
@@ -74,6 +76,7 @@ type shellState struct {
 	navState      // shell_nav_controller.go
 	commandsState // shell_commands_controller.go
 	shellUI       shellLocalUI
+	typing        bool // a text field of the window had the focus in the last frame
 	// shellViewModel is the frame's aggregate, reused between frames
 	// (shellModel).
 	shellViewModel shellViewState
@@ -84,11 +87,12 @@ type shellState struct {
 
 func newShellState() shellState {
 	return shellState{
-		router:       newShellRouter("/home", true),
-		setRouter:    newShellRouter("/general", false),
-		lastSettings: "general",
-		logsHeight:   220,
-		prefs:        settings.Defaults(),
+		router:     newShellRouter("/home", true),
+		pageAt:     "/home",
+		scrolls:    map[string]*uiScrollState{},
+		setRouter:  newShellRouter("/general", false),
+		logsHeight: 220,
+		prefs:      settings.Defaults(),
 	}
 }
 
@@ -100,6 +104,8 @@ func (a *app) openShell(lib *library) {
 	a.bus = lib.bus
 	a.settings = lib.settings
 	a.prefs = lib.settings.Get()
+	resolveTasks(&a.prefs)           // tasks_platform.go
+	hotkey.Settle(&a.prefs.Features) // saved with the next change
 	a.prefs.Overlay.Dark = settings.OverlayDark(a.prefs, a.systemDark)
 	notes, err := notify.Open(context.Background(), lib.store.Documents(), a.bus)
 	if err != nil {
@@ -170,21 +176,20 @@ func (a *app) closeShell() {
 }
 
 // navigate goes to a router path ("/transcribe"); it does nothing when that
-// page shows already. "/settings/general" opens the settings dialog at
-// that section, over the page, and "/settings" at the section shown last;
-// any other path closes it.
+// page shows already. "/settings/general" opens that section in the content
+// area, "/settings" the section shown last, and any other path closes Settings.
 func (a *app) navigate(path string) {
 	if to, ok := movedPaths[path]; ok {
 		path = to
 	}
-	if path == "/settings" || path == "/settings/" {
-		path = "/settings/" + a.lastSettings
+	if path == settingsPath || path == "/settings/" {
+		path = settingsPath + a.setRouter.Path()
 	}
-	if !a.prefs.Features.TasksOn && (path == tasksPath || path == tasksSettingsPath) {
-		path = "/settings/experimental"
+	// Vocode's Settings page reopens it, even while its top-level page is off.
+	if !a.prefs.Features.TasksOn && path == tasksPath || path == sglivePath && a.pageHidden(path) {
+		path = "/home"
 	}
 	if rest, ok := strings.CutPrefix(path, "/settings/"); ok && rest != "" {
-		a.lastSettings, _, _ = strings.Cut(rest, "/")
 		a.openSettings("/" + rest)
 		return
 	}
@@ -192,8 +197,52 @@ func (a *app) navigate(path string) {
 	if path == a.router.Path() {
 		return
 	}
-	a.router.Push(path)
+	maps.DeleteFunc(a.scrolls, func(id string, _ *uiScrollState) bool { return strings.HasPrefix(id, path+" ") }) // a new visit starts at the top
+	a.router.Push(path + "?from=" + url.QueryEscape(a.router.Path()))
 	a.pageShown(path) // pages.go
+}
+
+// headerBack is the way back in the top bar and the name of the page it goes to, nil on the sidebar's own pages and in Settings.
+func (a *app) headerBack() (title string, back func()) {
+	path := a.router.Path()
+	if a.settingsOpen {
+		return "", nil
+	}
+	if topLevel(path) || !a.router.CanGoBack() {
+		return "", nil
+	}
+	return a.pageName(a.router.Query("from")), func() {
+		a.router.Back()
+		a.syncPage()
+	}
+}
+
+// pageName is what the way back calls the page at path.
+func (a *app) pageName(path string) string {
+	switch {
+	case path == llmDebugPath:
+		return i18n.T("Language model debug")
+	case meetingOf(path) != "":
+		if view := a.mv.detailView; view != nil && view.Title != "" && a.mv.detail != nil && a.mv.detail.id == meetingOf(path) {
+			return view.Title
+		}
+		return pageTitle("/meetings")
+	case topLevel(path) || path == "/logs":
+		return pageTitle(path)
+	}
+	return i18n.T("Not found")
+}
+
+// syncPage runs pageShown when the router went through its history by itself (⌘[ and ⌘]).
+func (a *app) syncPage() {
+	path := a.router.Path()
+	if path == a.pageAt {
+		return
+	}
+	if meetingOf(a.pageAt) != "" {
+		a.dropMeetingDetail()
+	}
+	a.pageShown(path)
 }
 
 // currentPage is the name of the page shown: the first part of its path.
@@ -223,6 +272,7 @@ func (a *app) openWindow() {
 		Transparent:    true,
 		Content:        shellContent(a.view),
 		Hidden:         hidden,
+		AlwaysOnTop:    a.prefs.General.KeepOnTop,
 	}
 	if runtime.GOOS == "windows" {
 		// Keep the window controls above the page so its header can use
@@ -232,6 +282,7 @@ func (a *app) openWindow() {
 		opts.AutoHideMenuBar = true
 	}
 	a.win = mygo.NewWindow(opts)
+	a.win.OnFocus(func() { a.post(a.resumeTaskPermissions) })
 	a.life = a.win
 	a.maybeOnboard()        // onboarding.go: the setup guide, on the first start
 	a.offerLegacy()         // legacy_import.go: the previous Voxt's data, for who set up without the guide's card
@@ -257,20 +308,21 @@ func (a *app) shellModel(now time.Time) *shellViewState {
 	model := &a.shellViewModel
 	*model = shellViewState{
 		Theme: a.prefs.Appearance.Theme, Scale: a.prefs.Appearance.Scale,
+		ReadingFont:   settings.ResolveFont(a.prefs.Appearance.Font),
 		AccentPalette: a.prefs.Appearance.Palette,
 		Transparent:   a.prefs.Appearance.Theme == settings.ThemeTransparent,
 		Still:         a.win == nil || a.prefs.Appearance.ReduceMotion,
-		Toasts:        a.toasts,
-		Nav:           a.navModel(), Notices: a.noticesModel(),
+		Toasts:        a.toasts, Undos: a.undos,
+		Nav: a.navModel(), Notices: a.noticesModel(),
 		Update:  a.sidebarUpdateModel(),
 		Palette: &a.paletteView, Sheet: &a.sheetView,
 		LogsHeight:   a.logsHeight,
 		SettingsOpen: a.settingsOpen,
 	}
 	if a.openingStarted.IsZero() {
-		a.toasts = nil
+		a.toasts, a.undos = nil, nil
 	} else {
-		model.Toasts = nil // shown after the opening
+		model.Toasts, model.Undos = nil, nil // shown after the opening
 	}
 	if a.logsPanel && section(a.router.Path()) != "/logs" {
 		model.Logs = a.logsModel()
@@ -303,20 +355,24 @@ func (a *app) view(c *uiContext) {
 	a.mainUI = c.Services()
 	shellShortcuts(c, a.navModel(), a, &a.sheetOpen)
 	a.syncNav()
+	a.syncPage()
 	now := a.now()
 	model := a.shellModel(now)
 	model.Opening = a.openingModel(c.Preferences().ReduceMotion) // opening_controller.go
-	shellView(c, model, a, a.shellLocal(), func() { a.pages(c) }, func() {
-		a.transparencyDragging = false
-		settingsDialog(c, a.settingsDialogModel(now), a, settingsDialogLocalUI{
-			Open: &a.settingsOpen, Router: a.setRouter, Form: &a.settingsForm,
-			HistoryAccess: &a.histAccessUI, Storage: &a.storageState.settingsStorageLocalUI,
-			Updates: &a.updUI, Models: &a.modelsLocalUI,
-			Remote: remoteLocalUI{wait: &a.llmWaitLocalUI, dialog: &a.provDlg.providerDialogLocalUI},
-		})
-		// The transparency slider previews while dragged and saves once it rests.
-		if !a.transparencyDragging && int(a.windowTransparency) != a.prefs.Appearance.WindowTransparency {
-			a.saveWindowTransparency()
+	settings := a.settingsDialogModel(now)
+	headerNav.title, headerNav.back = a.headerBack()
+	defer func() { headerNav.title, headerNav.back = "", nil }()
+	shellView(c, model, a, a.shellLocal(), func() {
+		if !a.settingsOpen {
+			a.storageState.clearTransferPassword()
+			a.pages(c)
+			return
+		}
+		settingsPage(c, settings, a, a.settingsDialogLocal())
+	}, func() {
+		if settings.Open {
+			settingsSheets(c, settings, a.labSheetModel(), a, &a.lab.ui, &a.aeUI, a) // shell_settings.go
+			a.flushIcons()
 		}
 		// The Speech and Language models sections' dialogs, over Settings.
 		models := a.modelsPageModel()
@@ -332,17 +388,19 @@ func (a *app) view(c *uiContext) {
 		}
 		shortcutPromptDialog(c, a.shortcutPromptModel(), a) // settings_shortcuts_family.go
 		announcementDialog(c, a.announcementModel(now), &a.announceShownOpen)
+		if a.histSetUI.pruneAsk {
+			state := a.historySettingsModel()
+			historyPruneQuestion(c, state.PrunePrompt, state.PruneDetail, a, &a.histSetUI)
+		}
 		m, u := a.releaseDialogModel(), &a.updUI
 		releaseDialog(c, m, a, u) // updates_view.go
 		a.legacyReportDialog(c)   // legacy_report.go
 	})
-	a.saveClosedSections()
-	// A shortcut field took the focus or lost it.
-	if a.keysHeard != a.keysListening {
-		a.keysListening = a.keysHeard
-		a.syncHotkeys()
+	a.keysFrame() // key_recorder_controller.go
+	if focused := a.textFocused(); focused != a.typing {
+		a.typing = focused
+		a.syncHotkeys() // cardAwaitsReturn: Return is the field's
 	}
-	a.keysHeard = false
 }
 
 // syncNav makes the sidebar follow the router (Back, deep links, ⌘1…),

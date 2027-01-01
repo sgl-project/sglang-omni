@@ -293,12 +293,15 @@ func TestLocalChineseRulesKeepAHoldAndAClosingQuestion(t *testing.T) {
 			t.Errorf("local system prompt lacks %q", want)
 		}
 	}
+	if strings.Contains(system, "自动把握分寸") {
+		t.Error("local system prompt has the remote models' rules")
+	}
 	f, provider := serveChat(t, "<output>先别发，改成 POST，不是 PUT，可以吗？</output>")
 	req.Provider = provider
 	if _, err := Process(context.Background(), req, nil); err != nil {
 		t.Fatal(err)
 	}
-	if calls := f.calls(); len(calls) != 1 || strings.Contains(calls[0].system(), "叫停") || strings.Contains(calls[0].system(), "附件换成") {
+	if calls := f.calls(); len(calls) != 1 || strings.Contains(calls[0].system(), "叫停") || strings.Contains(calls[0].system(), "附件换成") || !strings.Contains(calls[0].system(), "自动把握分寸") {
 		t.Errorf("remote system prompt has the local rules: %+v", calls)
 	}
 }

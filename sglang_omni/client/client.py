@@ -52,6 +52,7 @@ from sglang_omni.proto.session import (
     TimedChunk,
 )
 from sglang_omni.proto.streams import RESUME_OUTPUT, YIELD_OUTPUT, control_type
+from sglang_omni.sampling.seed import validate_request_seed
 from sglang_omni.scheduling.types import SpecTokensDetailsDict
 
 
@@ -195,6 +196,9 @@ class Client:
         self, session_identity: SessionIdentity, sink: OutputControlSink | None
     ) -> None:
         self.coordinator.set_output_control_sink(session_identity, sink)
+
+    def tentative_barge_in_enabled(self, session_identity: SessionIdentity) -> bool:
+        return self.coordinator.tentative_barge_in_enabled(session_identity)
 
     async def close_session(self, session_identity: SessionIdentity) -> None:
         await self.coordinator.close_session(session_identity)
@@ -1252,8 +1256,8 @@ def build_params(request: GenerateRequest) -> dict[str, object]:
         params["stage_params"] = request.stage_params
     else:
         pass
-    if request.extra_params:
-        params.update(request.extra_params)
-    else:
-        pass
+    for name, value in request.extra_params.items():
+        params[name] = (
+            validate_request_seed(value) if name in ("seed", "sampling_seed") else value
+        )
     return params

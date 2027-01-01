@@ -18,6 +18,35 @@ The BF16 weights occupy approximately 57 GiB before KV cache and runtime allocat
 
 For Intel GPUs, follow the [Hy-SimulMT XPU recipe](../other_platforms/installation_xpu.md#hy-simulmt-speech-translation-multi-xpu-tensor-parallel): 24 GB cards need the stage sharded across four of them.
 
+### Intel CPU
+
+Install `sglang-omni` with the [Intel CPU installation guide](../other_platforms/installation_cpu.md), including its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload); Hy-SimulMT needs no extra packages. The checkpoint is not gated and downloads on the first start. Then serve with the CPU engine:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
+  --model-path tencent/Hy-SimulMT-30B-A3B \
+  --enable-realtime \
+  --port 8000
+```
+
+The requests below work unchanged. The audio encoder and the decoder both run on CPU in BF16 with SGLang's AMX attention and expert kernels, without graph capture. The output head runs in FP32, as the checkpoint asks. `--asr.factory.dtype float32` is refused at startup, because SGLang's CPU kernels have no FP32 path.
+
+The process holds about 71 GiB of RAM: the weights plus a 12 GiB KV pool, which is one full 8,192-token context for each of the 16 running requests. `--asr.engine.max_running_requests` resizes the pool with it, and `--asr.engine.max_total_tokens` or `--asr.engine.kv_cache_bytes` replaces the cap.
+
+The server binds one NUMA node and starts one OpenMP thread for each of its physical cores. To choose the node, set `SGLANG_OMNI_CPU_NUMA_MAP="asr=1"`; see [NUMA placement](../other_platforms/installation_cpu.md#numa). Keep other busy processes off that node: they slow decoding several times over.
+
+Measured on one socket of a two-socket Intel Xeon 6980P (128 physical cores, AMX BF16) with PyTorch 2.14.0+cpu, SGLang 1.0.0 and checkpoint revision `56c233df75bf09e386aa6282b01730b461afc83f`, one request at a time with the prefix cache flushed before each. Values are medians of three runs, with the range in parentheses:
+
+| Request | First text | Complete translation | Processing time / audio time |
+| --- | ---: | ---: | ---: |
+| Chinese speech, 4.2 seconds | 0.39 s (0.37-0.57) | 1.33 s (1.31-1.47) | 0.32 |
+| English speech, 15.05 seconds | 0.36 s (0.34-0.38) | 2.53 s (2.48-3.13) | 0.17 |
+| Chinese speech, 30 seconds | 0.42 s (0.41-0.46) | 5.46 s (5.27-6.26) | 0.18 |
+
+The first request after a start is slower, 6.5 s for the 4.2-second clip in one launch. Over the realtime WebSocket, the 15.05-second English clip sent at speaking pace showed its first partial translation after 1.8 to 2.2 s, and the final translation arrived 2.1 to 2.5 s after the audio ended. Four overlapping uploads of 4 to 8 seconds finished together in 2.9 and 3.2 s. Heavier concurrency and tensor parallelism across sockets have not been measured on CPU.
+
+For seven clips from 3.9 to 30 seconds, the translations were scored against Tencent's reference audio encoder and adapter with the Transformers decoder in BF16. The reference's top choice matches 292 of the 295 text tokens, and the other three are near-ties, at most 0.19 logits apart.
+
 ## Translate an audio file
 
 For Chinese speech to English text, use the audio translation endpoint:

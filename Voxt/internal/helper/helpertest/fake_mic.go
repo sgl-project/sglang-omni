@@ -23,6 +23,7 @@ func (f *fake) serveMic(m proto.Message) {
 		f.fail(m.ID, proto.CodeMethodNotFound, "Unknown method %s", m.Method)
 		return
 	}
+	// Presentations and sound come from an events= script, not from here.
 	res := proto.MicUsers{Apps: []proto.App{}}
 	for i, id := range strings.FieldsFunc(f.opts["recording"], func(r rune) bool { return r == '/' }) {
 		res.Apps = append(res.Apps, proto.App{PID: 7000 + i, BundleID: id})

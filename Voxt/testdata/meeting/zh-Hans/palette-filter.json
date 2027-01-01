@@ -10,17 +10,17 @@
       {
         "id": "go/models",
         "group": "设置",
-        "title": "语音识别模型"
+        "title": "模型"
       },
       {
         "id": "go/language-models",
         "group": "设置",
-        "title": "语言模型"
+        "title": "LLM"
       },
       {
-        "id": "llm-debug",
-        "group": "显示",
-        "title": "语言模型调试"
+        "id": "go/settings/tasks",
+        "group": "设置",
+        "title": "Vocode"
       }
     ]
   }

@@ -21,7 +21,7 @@ func notesPlaceholder() string {
 func dictionaryNotesView(c *ui.Context, state *dictionaryNotesViewState, actions dictionaryActions, local *dictionaryLocalUI, matches [][2]int) {
 	t := c.Theme()
 	moved := local.notesFind.advance(len(matches))
-	ui.Scroll(c.Key("dict-notes-scroll")).Grow(1).MinHeight(0).Children(func() {
+	pageScroll(c, "dict-notes-scroll").Grow(1).MinHeight(0).Children(func() {
 		ui.Column(c).Gap(px(t, sp3)).Children(func() {
 			off := !state.Enabled
 			if off {
@@ -35,7 +35,7 @@ func dictionaryNotesView(c *ui.Context, state *dictionaryNotesViewState, actions
 				Gap(px(t, sp4)).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, i18n.T("Add to the language model prompt")).Grow(1).MinWidth(0)
 				on := !state.NotesOff
-				if ui.Switch(c.Key("dict-notes-on"), &on).Label(i18n.T("Add to the language model prompt")).Disabled(off).Changed() {
+				if toggle(c.Key("dict-notes-on"), &on).Label(i18n.T("Add to the language model prompt")).Disabled(off).Changed() {
 					actions.setDictionaryNotesOff(!on)
 				}
 			})

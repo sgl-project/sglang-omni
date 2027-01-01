@@ -18,6 +18,9 @@ type FocusResult struct {
 	Selection   *TextRange `json:"selection,omitempty"`
 	ValueLength int        `json:"valueLength"` // UTF-16 units of its value (0: none or unknown)
 	Error       string     `json:"error,omitempty"`
+	// SystemPrompt: the app in front or that of the element asks the user for
+	// a permission, a password or the keychain.
+	SystemPrompt bool `json:"systemPrompt,omitempty"`
 }
 
 // TextRange is a range of UTF-16 units.
@@ -94,6 +97,9 @@ type PasteParams struct {
 	// TargetOnly sends the paste directly to TargetPID, never to the global keyboard.
 	TargetOnly bool   `json:"targetOnly,omitempty"`
 	TaskField  string `json:"taskField,omitempty"`
+	// YieldToPrompt, with TargetOnly, pastes nothing while macOS asks the user
+	// for a permission, a password or the keychain (PasteResult.SystemPrompt).
+	YieldToPrompt bool `json:"yieldToPrompt,omitempty"`
 	// Press are keys posted after ⌘V (app enhancement's auto key: Return,
 	// ⌘Return…), PressDelayMS (default 120) after it.
 	Press        []KeyPress `json:"press,omitempty"`
@@ -141,6 +147,8 @@ type PasteResult struct {
 	// change: the user can paste it).
 	PressSkipped bool `json:"pressSkipped,omitempty"`
 	Kept         bool `json:"kept,omitempty"`
+	// SystemPrompt: not posted because of PasteParams.YieldToPrompt.
+	SystemPrompt bool `json:"systemPrompt,omitempty"`
 }
 
 // PasteField is the focused element a paste's check watched: its role

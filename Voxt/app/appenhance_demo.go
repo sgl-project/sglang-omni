@@ -6,10 +6,14 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 )
 
-func (host *meetingDemoHost) setAppEnhancementEnabled(on bool) {
-	host.record("setAppEnhancementEnabled %t", on)
-}
 func (host *meetingDemoHost) addAppEnhancementGroup() { host.record("addAppEnhancementGroup") }
+func (host *meetingDemoHost) saveAppEnhancementGroup() {
+	host.appEnhancementUI.editing = false
+	host.record("saveAppEnhancementGroup")
+}
+func (host *meetingDemoHost) duplicateAppEnhancementGroup(id string) {
+	host.record("duplicateAppEnhancementGroup %s", id)
+}
 func (host *meetingDemoHost) deleteAppEnhancementGroup(id string) {
 	host.appEnhancementUI.delAsk = false
 	host.record("deleteAppEnhancementGroup %s", id)
@@ -36,9 +40,6 @@ func (host *meetingDemoHost) setAppEnhancementGroupTranscribeCleanup(id, value s
 }
 func (host *meetingDemoHost) setAppEnhancementGroupPrompt(id, prompt string) {
 	host.record("setAppEnhancementGroupPrompt %s %q", id, prompt)
-}
-func (host *meetingDemoHost) copyAppEnhancementVariable(token string) {
-	host.record("copyAppEnhancementVariable %q", token)
 }
 func (host *meetingDemoHost) toggleAppEnhancementApp(bundleID string) {
 	host.record("toggleAppEnhancementApp %s", bundleID)
@@ -70,15 +71,7 @@ func (host *meetingDemoHost) addAppEnhancementBrowser(bundleID, name string) {
 func (host *meetingDemoHost) removeAppEnhancementBrowser(bundleID string) {
 	host.record("removeAppEnhancementBrowser %s", bundleID)
 }
-func (host *meetingDemoHost) refreshAppEnhancementPreview() {
-	host.record("refreshAppEnhancementPreview")
-}
-func (host *meetingDemoHost) addAppEnhancementPreviewApp() {
-	host.record("addAppEnhancementPreviewApp")
-}
-func (host *meetingDemoHost) addAppEnhancementPreviewSite() {
-	host.record("addAppEnhancementPreviewSite")
-}
+
 func (host *meetingDemoHost) appEnhancementIcon(ref appEnhancementIconRef, want bool) (*appIconBitmap, bool) {
 	return nil, true
 }
@@ -101,13 +94,18 @@ func (host *meetingDemoHost) appEnhancementState() *appEnhancementViewState {
 			}
 		}
 	}
+	if !local.editing {
+		state.Editor = nil
+	} else if (state.Editor == nil || state.Editor.ID != local.sel) && state.Detail != nil {
+		state.Editor = &appEnhancementEditorState{appEnhancementGroupDetail: *state.Detail, Heading: state.Detail.Title, Sub: i18n.T("Works when you use %s", state.Detail.Where)}
+	}
 	synthesizedApps := false
 	if !local.appsOpen {
 		state.Apps = nil
 	} else if state.Apps == nil && state.Detail != nil {
 		synthesizedApps = true
 		state.Apps = &appEnhancementAppsDialog{
-			GroupID: state.Detail.ID, Title: i18n.T("Add apps to %s", state.Detail.Name), BundleInput: local.bundleIn,
+			GroupID: state.Detail.ID, Title: i18n.T("Apps and websites for %s", state.Detail.Name), BundleInput: local.bundleIn,
 		}
 	}
 	if state.Apps != nil && (synthesizedApps || local.appsQuery != state.Apps.Query) {
@@ -144,7 +142,6 @@ func (host *meetingDemoHost) appEnhancementState() *appEnhancementViewState {
 	} else if state.Delete == nil && state.Detail != nil {
 		state.Delete = &appEnhancementDeleteDialog{GroupID: state.Detail.ID, Title: i18n.T("Delete “%s”?", state.Detail.Name)}
 	}
-	appEnhancementPreviewActionsFor(i18n.CurrentTranslator(), &state.Preview, state.Detail)
 	return &state
 
 }

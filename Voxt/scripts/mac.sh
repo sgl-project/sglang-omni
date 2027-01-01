@@ -10,7 +10,8 @@
 # MAC_HOST (default mac-air) and MAC_DIR (default code/VoxtNew) pick the
 # target; MAC_GOPROXY its Go module proxy (proxy.golang.org times out there).
 # The Omni runtime's sources (../sglang_omni_mlx/native, 3 MB) go along to
-# MAC_DIR/.omni-native, for scripts/build-omni.sh.
+# MAC_DIR/.omni-native, for scripts/build-omni.sh, and those of the SGLive
+# gateway to MAC_DIR/.sglive-gateway, for scripts/build-sglive.sh.
 #
 # ACTNOW_INGEST_TOKEN, when set here, reaches the command's environment
 # through ssh's standard input (never a command line, which the Mac's ps
@@ -40,10 +41,13 @@ ssh "$HOST" "mkdir -p '$DIR'"
 rsync -a --delete \
   --exclude .git --exclude /build --exclude /.mygo \
   --exclude /helper/.build --exclude /helper/.swiftpm --exclude /llm/.build --exclude /llm/.swiftpm --exclude /resources/darwin-arm64 \
-  --exclude /Voxt --exclude /VoxtNew --exclude /.omni-native \
+  --exclude /Voxt --exclude /VoxtNew --exclude /.omni-native --exclude /.sglive-gateway \
   "$ROOT/" "$HOST:$DIR/"
 if [[ -d "$ROOT/../sglang_omni_mlx/native" ]]; then
   rsync -a --delete "$ROOT/../sglang_omni_mlx/native/" "$HOST:$DIR/.omni-native/"
+fi
+if [[ -d "$ROOT/../examples/sglive/gateway" ]]; then
+  rsync -a --delete --exclude __pycache__ "$ROOT/../examples/sglive/gateway/" "$HOST:$DIR/.sglive-gateway/"
 fi
 
 [[ $# -eq 0 ]] && exit 0

@@ -1,8 +1,10 @@
 Example (it only illustrates the rules above; it is not the text to clean, so never output it). The user message is:
 <input>
-Um, can you send the, uh, the weekly report to Tom, sorry, I mean to Anna, before five? I need it before five, I really, I really need it before five.
+Um, can you send the, uh, the weekly report to Tom, sorry, I mean to Anna, before five? I really, I really need it before five. Also, on a separate note, we tracked down yesterday's crash to the cache layer and we're pushing a hotfix this afternoon.
 </input>
 You answer:
 <output>
-Can you send the weekly report to Anna before 5? I really need it before 5.
+Can you send the weekly report to Anna before 5? I really need it sent today.
+
+Separately, we tracked down yesterday's crash to the cache layer and are pushing a hotfix this afternoon.
 </output>

@@ -41,25 +41,7 @@
     },
     "delete": {},
     "network": {
-      "open": false,
-      "proxy_mode": 0,
-      "source": 0,
-      "source_labels": [
-        "Automatic",
-        "Hugging Face only",
-        "hf-mirror.com only"
-      ],
-      "source_caption": "",
-      "proxy_family": {
-        "key": "network.proxy",
-        "kind": "",
-        "text": ""
-      },
-      "source_family": {
-        "key": "network.hfEndpoints",
-        "kind": "",
-        "text": ""
-      }
+      "open": false
     },
     "speech_context": "",
     "speech_context_unused": false

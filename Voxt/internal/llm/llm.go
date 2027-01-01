@@ -51,7 +51,7 @@ type Request struct {
 	// Model is the backend's model id. Empty: the backend's default.
 	Model    string
 	Messages []Message
-	// Images, JPEGs, go with the last user message, for a model that
+	// Images (JPEG, PNG, WebP, GIF) go with the last user message, for a model that
 	// takes images (the window the user speaks into, a copied picture,
 	// the Rewrite box's). A server that refuses the request (400) gets
 	// it again without the images, unless ImagesRequired: then the
@@ -99,6 +99,10 @@ type Request struct {
 	// selection and the instruction), for Generation.ThinkOffUnder; 0:
 	// unknown.
 	InputChars int
+	// Prediction supplies an OpenAI Predicted Output hint (e.g. raw dictation
+	// wrapped in <output>...</output>) to accelerate speculative decoding on
+	// supported OpenAI chat models (gpt-4.1*, gpt-4o*). Ignored on other models.
+	Prediction string
 	// warmUp: the request only reads the prompt (Prefill): one output token.
 	warmUp bool
 

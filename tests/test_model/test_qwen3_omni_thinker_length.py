@@ -88,7 +88,7 @@ def test_overlong_prompt_returns_400(
 
     assert resp.status_code == 400, resp.text
     body = resp.json()
-    if omni_ci_model.name == "minicpmo":
+    if omni_ci_model.is_minicpmo:
         assert_minicpmo_length_error(
             body["detail"], max_new_tokens=16, overlong_prompt=True
         )
@@ -113,7 +113,7 @@ def test_total_token_overflow_returns_400(
 
     assert resp.status_code == 400, resp.text
     body = resp.json()
-    if omni_ci_model.name == "minicpmo":
+    if omni_ci_model.is_minicpmo:
         input_tokens = assert_minicpmo_length_error(
             body["detail"], max_new_tokens=200, overlong_prompt=False
         )

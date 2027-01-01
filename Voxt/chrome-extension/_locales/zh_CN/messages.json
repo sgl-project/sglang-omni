@@ -1,0 +1,17 @@
+{
+  "description": {"message": "让 Voxt 任务在这个 Chrome 的后台标签页中使用你在 Voxt 中允许的网站。"},
+  "connect": {"message": "连接"},
+  "disconnect": {"message": "断开连接"},
+  "extensionId": {"message": "安装本地桥接程序所需的扩展 ID"},
+  "setup": {"message": "请先安装 Voxt 本地桥接程序，然后点击“连接”。重新启动 Chrome 后需要再次连接。"},
+  "failure": {"message": "请检查 Voxt 本地桥接程序是否按此扩展 ID 安装、版本是否一致，然后重新连接。"},
+  "idle": {"message": "已连接。任务使用你在请求中未写明的网站之前，Voxt 会在自己的窗口中征求你的同意。"},
+  "usingNote": {"message": "任务正在后台标签页中使用以下网站。在页面中点击或输入即可接管，关闭标签页即可停止。"},
+  "pausedNote": {"message": "任务的页面当前由你操作。点击页面上的“继续”或切换到其他标签页后，任务将继续执行。"},
+  "stop": {"message": "停止"},
+  "continue": {"message": "继续"},
+  "pageUsing": {"message": "Voxt 正在操作此页面，点击页面可接管"},
+  "pageTaken": {"message": "由你操作，Voxt 已暂停"},
+  "error": {"message": "操作失败，请重试。"},
+  "scope": {"message": "任务会使用此 Chrome 当前的登录状态。Voxt 无法判断登录的是哪个账号。"}
+}

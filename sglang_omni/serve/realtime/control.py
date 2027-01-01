@@ -15,6 +15,8 @@ class Created:
     session_id: str
     model: str
     session_type: SessionType = "realtime"
+    supports_priority_output_control: bool = False
+    supports_tentative_barge_in: bool = False
 
 
 @dataclass(frozen=True)

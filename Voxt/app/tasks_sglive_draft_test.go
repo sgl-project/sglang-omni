@@ -61,7 +61,7 @@ func TestSGLiveComposing(t *testing.T) {
 		t.Fatalf("while recording: %v", told)
 	}
 	a.speak()
-	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.FinishID, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
+	a.hotkeyFired(proto.HotkeyEventParams{Binding: hotkey.Task, Phase: proto.PhaseTrigger, Behavior: proto.BehaviorTap})
 	a.pump("the draft", func() bool { return a.tasksUI.draft == "tidy up" && !a.sess.State.Live() })
 	if !slices.Equal(told, []bool{false, true}) {
 		t.Fatalf("with a draft: %v", told)

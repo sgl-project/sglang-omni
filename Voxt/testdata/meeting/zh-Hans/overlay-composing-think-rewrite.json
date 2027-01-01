@@ -5,13 +5,12 @@
     "revision": 2,
     "session_id": "shot22",
     "state": "composing",
-    "mode": "working",
+    "mode": "recording",
     "pill": {
       "kind": "rewrite",
-      "title": "改写",
-      "working_label": "正在生成…",
+      "title": "写作中",
+      "working_label": "写作中",
       "elapsed_text": "0:00",
-      "thinking_label": "思考强度：高（默认）",
       "levels": [
         0,
         0,
@@ -33,86 +32,19 @@
       "heard": false,
       "starting": false,
       "waiting": "",
-      "can_skip": false,
-      "can_think": true
+      "can_think": false,
+      "cancel_tip": "取消 Esc"
     }
   },
   "session_ui": {
     "overlay": {
       "position": "bottom",
       "opacity": 0.8,
-      "radius": 24,
+      "radius": 16,
       "margin": 96,
       "show_time": false,
-      "live_lines": false
-    },
-    "pill_thinking_menu": {
-      "kind": "pill-thinking",
-      "label": "思考强度",
-      "options": [
-        {
-          "thinking": {},
-          "label": "高（默认）",
-          "selected": true
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "none"
-          },
-          "label": "无",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "minimal"
-          },
-          "label": "极低",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "low"
-          },
-          "label": "低",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "medium"
-          },
-          "label": "中",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "high"
-          },
-          "label": "高",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "xhigh"
-          },
-          "label": "超高",
-          "selected": false
-        },
-        {
-          "thinking": {
-            "mode": "effort",
-            "effort": "max"
-          },
-          "label": "最高",
-          "selected": false
-        }
-      ],
-      "selected_index": 0
+      "live_lines": false,
+      "reading_font": "Charter, Songti SC"
     }
   }
 }

@@ -1,0 +1,30 @@
+name: SGLive & Voxt Auto-Merge Review Relay
+run-name: >-
+  ${{ github.event.review.state == 'approved' && github.event.pull_request.base.ref == 'main'
+      && format('SGLive & Voxt Auto-Merge Review Relay (PR #{0} @ {1})', github.event.pull_request.number, github.event.pull_request.head.sha)
+      || 'SGLive & Voxt Auto-Merge Review Relay (ignored)' }}
+
+# Unprivileged relay so pull_request_review events (including on fork PRs) can
+# wake the default-branch workflow_run gate without granting write permissions
+# to PR-controlled workflow definitions.
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: sglive-voxt-auto-merge-review-relay
+    if: >-
+      github.event.review.state == 'approved' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record approval relay target
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "Relaying approval event for PR #${PR_NUMBER} @ ${HEAD_SHA}"

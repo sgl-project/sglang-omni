@@ -7,7 +7,7 @@ import pytest
 import torch
 from flashinfer.sampling import get_sampling_module
 from sglang.srt.layers.sampler import multinomial_with_seed
-from sglang.srt.sampling.penaltylib.repetition_penalty import apply_scaling_penalties
+from sglang.srt.sampling.penalties import apply_scaling_penalties
 from sglang.srt.utils import DynamicGradMode
 from torch._dynamo.utils import counters
 

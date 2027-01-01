@@ -8,11 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	fammodels "github.com/hehehai/actnowkit/models"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/asr/ane"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/models"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
 
@@ -59,13 +60,13 @@ func TestMeetingANESetup(t *testing.T) {
 		t.Fatal("a second meeting got another engine")
 	}
 	a.setMeetingANEModel(models.ANECohereNano)
-	if aneModelIndex(a.prefs.Features.Meeting) != 0 {
+	if aneModelID(a.prefs.Features.Meeting) != models.ANECohere2B {
 		t.Fatal("the model changed while the switch was on")
 	}
 	a.prefs.Features.Meeting.PowerSaving = false
 	a.setMeetingANEModel(models.ANECohereNano)
 	a.prefs.Features.Meeting.PowerSaving = true
-	if e := a.meetingANE(); e != nil || aneModelIndex(a.prefs.Features.Meeting) != 1 {
+	if e := a.meetingANE(); e != nil || aneModelID(a.prefs.Features.Meeting) != models.ANECohereNano {
 		t.Fatalf("Nano chosen, not downloaded: %+v, want none", e)
 	}
 	a.setMeetingPowerSaving(false)
@@ -125,8 +126,7 @@ func TestMeetingOnTheNeuralEngine(t *testing.T) {
 }
 
 // TestPowerSavingSwitchWaitsForModel: the switch turns on only once the
-// chosen model is installed and loaded (a refused switch shows the setting
-// again); a failed load sends meetings to the speech model; a missing or
+// chosen model is installed and loaded; a failed load sends meetings to the speech model; a missing or
 // deleted model turns the switch off; an installed model not loaded (a
 // delete that failed) is loaded again, and again once Nemotron 3 arrives.
 func TestPowerSavingSwitchWaitsForModel(t *testing.T) {
@@ -134,9 +134,8 @@ func TestPowerSavingSwitchWaitsForModel(t *testing.T) {
 	t.Setenv(aneModelEnv, "")
 	a.models, _ = openTestModels(t, models.ANECohere2B)
 	aneHelper(t, a)
-	a.settingsForm.powerSaving = true // the switch, flipped by the click
 	a.setMeetingPowerSaving(true)
-	if a.prefs.Features.Meeting.PowerSaving || a.settingsForm.powerSaving {
+	if a.prefs.Features.Meeting.PowerSaving {
 		t.Fatal("turned on before the model loaded")
 	}
 	a.warm = aneWarm{ready: true}
@@ -175,7 +174,7 @@ func TestPowerSavingSwitchWaitsForModel(t *testing.T) {
 	}
 	a.models, _ = openTestModels(t, models.ANECohere2B)
 	a.prefs.Features.Meeting.PowerSaving = true
-	a.deleteMeetingANE(models.ANECohere2B)
+	a.deleteModel(models.ANECohere2B, fammodels.ThisApp)
 	if a.prefs.Features.Meeting.PowerSaving {
 		t.Fatal("deleted the model in use: the switch stayed on")
 	}
@@ -199,73 +198,85 @@ func TestPowerSavingSwitchWaitsForModel(t *testing.T) {
 	}
 }
 
-// The power-saving row shows both models with Download, progress and
-// Cancel, or Delete, and the chosen model's load status, with the switch on
-// or off. The switch can turn on only once the chosen model is ready, and
-// the model is locked while it is on.
-func TestPowerSavingRow(t *testing.T) {
-	tr := i18n.NewTranslator("en")
-	row := func(change func(*settingsExperimentalStateInput)) powerSavingViewState {
-		c := settingsExperimentalStateInput{ANEBin: true, ANEStatus: map[string]models.Status{}}
-		change(&c)
-		return buildPowerSavingViewState(tr, c)
+// The Neural Engine models that are installed are choices of a meeting's
+// speech model, and the chosen one says how it is doing.
+func TestMeetingSpeechModelsOnTheNeuralEngine(t *testing.T) {
+	ready := func() meetingANEInput {
+		return meetingANEInput{Bin: true, Speakers: true, Warm: aneWarm{ready: true}, Status: map[string]models.Status{
+			models.ANECohere2B: {Installed: true}, models.AuxNemotronDiar: {Installed: true}}}
 	}
-	if r := row(func(c *settingsExperimentalStateInput) { c.ANEBin = false }); r.Warning == "" || len(r.Models) > 0 {
-		t.Errorf("no voxtnew-ane: %+v", r)
+	build := func(on bool, change func(*meetingANEInput)) settingsMeetingViewState {
+		input := ready()
+		change(&input)
+		return buildSettingsMeetingViewState(i18n.NewTranslator("en"), settingsMeetingStateInput{Meeting: settings.Meeting{PowerSaving: on}, ANE: input})
 	}
-	r := row(func(*settingsExperimentalStateInput) {})
-	if r.On || r.CanTurnOn || r.ModelLocked || len(r.Models) != 2 || r.Models[0].ID != models.ANECohere2B || r.Choice != 0 || r.Choices[0] != "2B (recommended)" || r.Choices[1] != "Nano" ||
-		!r.Models[0].CanDownload || !strings.Contains(r.Models[0].Size, "download") || !strings.HasPrefix(r.Status, "Download the chosen model") ||
-		!strings.Contains(r.NeedsNote, "Nemotron 3") {
-		t.Errorf("not downloaded: %+v", r)
+	off := build(false, func(*meetingANEInput) {})
+	if len(off.ASROptions) != 2 || off.ASROptions[1].Code != models.ANECohere2B || off.ASRDisabled || off.ASRSelected != "Automatic" || off.ASRNote != "" {
+		t.Errorf("2B installed, not chosen: %+v", off)
 	}
-	r = row(func(c *settingsExperimentalStateInput) {
-		c.Features.Meeting.PowerSavingModel = models.ANECohereNano
-		c.ANEStatus[models.ANECohereNano] = models.Status{Downloading: true, Done: 1, Total: 4}
-		c.ANEStatus[models.ANECohere2B] = models.Status{Err: errors.New("offline")}
-	})
-	if r.Choice != 1 || !r.Models[1].CanCancel || r.Models[1].Progress != 0.25 || !r.Models[0].CanDownload || r.Models[0].Error == "" {
-		t.Errorf("Nano downloading, 2B failed: %+v", r)
+	if s := build(true, func(in *meetingANEInput) { in.Bin = false }); len(s.ASROptions) != 1 || !strings.HasPrefix(s.ASRNote, "This build does not support") {
+		t.Errorf("no voxtnew-ane: %+v", s)
 	}
-	installed := func(w aneWarm) func(*settingsExperimentalStateInput) {
-		return func(c *settingsExperimentalStateInput) {
-			c.ANEStatus[models.ANECohere2B], c.ANEWarm = models.Status{Installed: true}, w
-			c.ANEStatus[models.AuxNemotronDiar], c.ANESpeakers = models.Status{Installed: true}, w.ready
+	for _, test := range []struct {
+		name, note string
+		on         bool
+		change     func(*meetingANEInput)
+	}{
+		{"in use", "Runs on the Neural Engine", true, func(*meetingANEInput) {}},
+		{"chosen, loading", "Preparing", false, func(in *meetingANEInput) { in.Wanted, in.Warm = true, aneWarm{loading: true} }},
+		{"load failed", "Could not load the Neural Engine model (no ANE)", true, func(in *meetingANEInput) { in.Warm = aneWarm{err: "no ANE"} }},
+		{"Nemotron 3 downloading", "Downloading Nemotron 3, which tells the speakers apart (50%)", true, func(in *meetingANEInput) {
+			in.Status[models.AuxNemotronDiar] = models.Status{Downloading: true, Done: 1, Total: 2}
+		}},
+		{"Nemotron 3 failed", "Could not download Nemotron 3", true, func(in *meetingANEInput) {
+			in.Status[models.AuxNemotronDiar] = models.Status{Err: errors.New("offline")}
+		}},
+		{"engine without Nemotron 3", "Preparing", true, func(in *meetingANEInput) { in.Speakers = false }},
+		{"in a meeting", "You can change it once the meeting ends", true, func(in *meetingANEInput) { in.MeetingActive = true }},
+	} {
+		if s := build(test.on, test.change); s.ASRSelected != s.ASROptions[1].Label || !strings.HasPrefix(s.ASRNote, test.note) {
+			t.Errorf("%s: selected %q, note %q", test.name, s.ASRSelected, s.ASRNote)
 		}
 	}
-	nemotron := func(st models.Status, speakers bool) func(*settingsExperimentalStateInput) {
-		return func(c *settingsExperimentalStateInput) {
-			installed(aneWarm{ready: true})(c)
-			c.ANEStatus[models.AuxNemotronDiar], c.ANESpeakers = st, speakers
-		}
+}
+
+// TestChooseNeuralEngineModel: chosen, a Neural Engine model takes over once
+// it is ready; another speech model takes meetings off it; neither happens
+// during a meeting.
+func TestChooseNeuralEngineModel(t *testing.T) {
+	a, _, _ := newTestApp(t)
+	t.Setenv(aneModelEnv, "")
+	a.models, _ = openTestModels(t, models.ANECohere2B, models.VADSilero, models.AuxNemotronDiar)
+	aneHelper(t, a)
+	a.aneNeedsTried = true
+	on := func() bool { return a.prefs.Features.Meeting.PowerSaving }
+	a.setMeetingASR(models.ANECohere2B)
+	if on() || !a.aneWanted {
+		t.Fatal("used before it is ready")
 	}
-	if r := row(nemotron(models.Status{Downloading: true, Done: 1, Total: 2}, false)); r.CanTurnOn || !strings.Contains(r.Status, "Nemotron 3") || !strings.Contains(r.Status, "50%") {
-		t.Errorf("Nemotron 3 downloading: %+v", r)
+	a.warm = aneWarm{ready: true}
+	e := a.aneEngine()
+	a.aneMu.Lock()
+	a.aneWarmed = e
+	a.aneMu.Unlock()
+	a.meetingANEWanted()
+	if !on() || a.aneWanted {
+		t.Fatal("ready, and not used")
 	}
-	if r := row(nemotron(models.Status{Err: errors.New("offline")}, false)); r.CanTurnOn || !strings.Contains(r.Warning, "Nemotron 3") || !r.CanRetryNeeds {
-		t.Errorf("Nemotron 3 failed: %+v", r)
+	a.meetSnap.State = meeting.StateRecording
+	a.setMeetingASR(models.ASRFast)
+	if !on() || a.prefs.Features.Meeting.ASR == models.ASRFast {
+		t.Fatal("changed during a meeting")
 	}
-	if r := row(nemotron(models.Status{Installed: true}, false)); r.CanTurnOn || !strings.HasPrefix(r.Status, "Preparing") {
-		t.Errorf("Nemotron 3 installed, the loaded engine without it: %+v", r)
+	a.meetSnap.State = meeting.StateIdle
+	a.setMeetingASR(models.ASRFast)
+	if on() || a.prefs.Features.Meeting.ASR != models.ASRFast {
+		t.Fatalf("another model: %+v", a.prefs.Features.Meeting)
 	}
-	if r := row(installed(aneWarm{loading: true})); !strings.HasPrefix(r.Status, "Preparing") || !r.Models[0].CanDelete || r.CanTurnOn {
-		t.Errorf("loading: %+v", r)
-	}
-	if r := row(installed(aneWarm{err: "no ANE"})); !strings.Contains(r.Warning, "no ANE") || r.CanTurnOn {
-		t.Errorf("load failed: %+v", r)
-	}
-	if r := row(installed(aneWarm{ready: true})); !r.CanTurnOn || !strings.HasPrefix(r.Status, "The model is ready") {
-		t.Errorf("ready, off: %+v", r)
-	}
-	on := func(c *settingsExperimentalStateInput) {
-		installed(aneWarm{ready: true})(c)
-		c.Features.Meeting.PowerSaving = true
-	}
-	if r := row(on); !r.On || !r.ModelLocked || !strings.HasPrefix(r.LockNote, "Using 2B.") || r.Status != "Meetings are recognised on the Neural Engine." {
-		t.Errorf("ready, on: %+v", r)
-	}
-	if r := row(func(c *settingsExperimentalStateInput) { on(c); c.MeetingActive = true }); !r.Locked || !strings.Contains(r.Status, "current meeting ends") {
-		t.Errorf("during a meeting: %+v", r)
+	a.meetSnap.State = meeting.StateRecording
+	a.setMeetingASR(models.ANECohere2B)
+	if on() || a.aneWanted {
+		t.Error("chosen during a meeting")
 	}
 }
 
@@ -278,15 +289,8 @@ func TestMeetingDetailOffersSpeechModel(t *testing.T) {
 		t.Errorf("on the GPU: %+v", s)
 	}
 	in.OnNeuralEngine = true
-	s := buildMeetingDetailViewState(tr, in)
-	if !s.CanReprocessSpeech {
+	if s := buildMeetingDetailViewState(tr, in); !s.CanReprocessSpeech {
 		t.Errorf("on the Neural Engine: %+v", s)
-	}
-	// The page then says what the dictionary still does.
-	tt := ui.NewTester(func(c *ui.Context) { meetingDetailHeader(c, *s, nil, &meetingsLocalUI{}) }, 600, 200)
-	frames(tt)
-	if _, ok := tt.Find("In power saving, recognition does not get the dictionary's terms. Reprocess with the speech model to use them."); !ok {
-		t.Errorf("no dictionary line on the Neural Engine (texts %q)", tt.Texts())
 	}
 	in.Meeting.Audio = ""
 	if s := buildMeetingDetailViewState(tr, in); s.CanReprocessSpeech {

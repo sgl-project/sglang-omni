@@ -5,10 +5,24 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 	"unsafe"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+)
+
+const (
+	emGetSel           = 0x00B0
+	smtoAbortIfHung    = 0x0002
+	editReplyTimeoutMS = 200
+)
+
+var (
+	procRealGetWindowClass = user32.NewProc("RealGetWindowClassW")
+	procSendMessageTimeout = user32.NewProc("SendMessageTimeoutW")
 )
 
 type selectionProbe struct {
@@ -55,6 +69,16 @@ func (server *helperServer) selection(automation *comObject, params proto.Select
 		}
 	}
 	probe := readSelectionProbe(element)
+	if !probe.available {
+		probe = readEditProbe(element)
+	}
+	if !probe.available && err == nil {
+		var wpsNote string
+		probe, wpsNote = readWPSProbe(identity.processID, nativeWindow(element))
+		if wpsNote != "" {
+			result.Steps = append(result.Steps, wpsNote)
+		}
+	}
 	switch {
 	case !probe.available:
 		result.Steps = append(result.Steps, "range=nil")
@@ -122,6 +146,41 @@ func readSelectionProbe(element *comObject) selectionProbe {
 	}
 	probe.text, _ = rangeText(selection, -1)
 	return probe
+}
+
+// readEditProbe asks a classic Edit control, such as the one of Notepad on Windows 10, which has no TextPattern.
+func readEditProbe(element *comObject) selectionProbe {
+	window := nativeWindow(element)
+	if window == 0 {
+		return selectionProbe{}
+	}
+	return editProbe(window)
+}
+
+// nativeWindow is the element's own window; 0 for one drawn inside another's.
+func nativeWindow(element *comObject) uintptr {
+	var window uintptr
+	if result := element.call(elementCurrentNativeWindow, uintptr(unsafe.Pointer(&window))); int32(result) < 0 {
+		return 0
+	}
+	return window
+}
+
+func editProbe(window uintptr) selectionProbe {
+	// The real class is still Edit where a framework registered its own on top, as Windows Forms does.
+	var class [32]uint16
+	length, _, _ := procRealGetWindowClass.Call(window, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+	if !strings.EqualFold(windows.UTF16ToString(class[:min(int(length), len(class))]), "Edit") {
+		return selectionProbe{}
+	}
+	var start, end uint32
+	var reply uintptr
+	if sent, _, _ := procSendMessageTimeout.Call(window, emGetSel,
+		uintptr(unsafe.Pointer(&start)), uintptr(unsafe.Pointer(&end)),
+		smtoAbortIfHung, editReplyTimeoutMS, uintptr(unsafe.Pointer(&reply))); sent == 0 {
+		return selectionProbe{}
+	}
+	return selectionProbe{available: true, hasSelection: start != end}
 }
 
 func (server *helperServer) copySelection(timeout time.Duration) (string, string, error) {

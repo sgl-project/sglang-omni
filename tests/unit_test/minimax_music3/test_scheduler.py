@@ -7,14 +7,14 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import (
-    FINISH_LENGTH,
-    NextBatchPlan,
-    Req,
-    ScheduleBatch,
-)
-from sglang.srt.managers.schedule_policy import AddReqResult, PrefillAdder
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.req_types import FINISH_LENGTH
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler_components.pause_state import PauseState
+from sglang.srt.managers.scheduler_components.prefill_admission import (
+    AddReqResult,
+    PrefillAdder,
+)
 from sglang.srt.managers.scheduler_components.request_list import move
 from sglang.srt.runtime_context import get_context, get_schedule
 
@@ -27,6 +27,7 @@ from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from tests.unit_test.fixtures.minimax_music3_scheduler import (
     admit_prefill,
+    order_queue,
     paired_requests,
 )
 
@@ -105,7 +106,7 @@ def test_serial_offload_owns_the_pair_selected_after_sorting(
         lambda: coordinator,
     )
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     requests = paired_requests([128, 128], 10)
     for index, request in enumerate(requests):
         request.priority = index // 2
@@ -125,7 +126,7 @@ def test_sorted_pairs_wait_for_running_kv_then_resume(
 ) -> None:
     """Sorting must preserve full decode reservations and the deferred queue."""
     monkeypatch.setattr(OmniScheduler, "get_new_batch_prefill", admit_prefill)
-    scheduler.policy.enable_priority_scheduling = True
+    order_queue(scheduler, policy="fcfs", by_priority=True)
     running_requests = paired_requests([697], 9001)
     allocated_pages = []
     for request, request_id in zip(running_requests, ("running", "running-cfg")):
@@ -173,7 +174,9 @@ def test_prefill_exception_restores_queue_budget_and_releases_new_owner(
         scheduler: MiniMaxMusic3Scheduler, running_batch: ScheduleBatch
     ) -> NextBatchPlan:
         scheduler.waiting_queue.reorder(
-            scheduler.policy.calc_priority(scheduler.waiting_queue, running_batch)
+            scheduler.schedule_planner.calc_priority(
+                scheduler.waiting_queue, running_batch.reqs
+            )
         )
         assert coordinator.owner_request_id == requests[0].rid
         raise RuntimeError("Prefill interrupted")

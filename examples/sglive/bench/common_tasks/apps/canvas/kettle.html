@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>智能水壶</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { width: 760px; margin: 44px auto; padding: 30px 44px 36px; border: 1px solid #e2e5ea; border-radius: 18px; background: #fff; }
+  h1 { margin: 0; font-size: 22px; }
+  .quiet { color: #667085; }
+  .reading { display: flex; align-items: flex-end; gap: 28px; margin: 26px 0 14px; }
+  #degrees { font-size: 128px; font-weight: 600; line-height: 1; }
+  #status { margin-bottom: 12px; font-size: 22px; color: #475067; }
+  .scale { height: 22px; border-radius: 11px; background: #e9ecf1; overflow: hidden; }
+  #level { height: 100%; background: #f2793a; }
+  .marks { position: relative; height: 24px; margin: 6px 0 96px; color: #667085; }
+  .marks span { position: absolute; transform: translateX(-50%); }
+  .actions { display: flex; gap: 20px; }
+  .actions button { flex: 1; padding: 16px; font-size: 20px; }
+  .keep { display: flex; align-items: center; gap: 12px; margin-top: 26px; }
+  .keep input { width: 22px; height: 22px; }
+</style>
+</head>
+<body>
+<header><b>我的家</b><span class="quiet">厨房</span></header>
+<main>
+  <h1>智能水壶</h1>
+  <div class="reading"><span id="degrees"></span><span id="status"></span></div>
+  <div class="scale"><div id="level"></div></div>
+  <div class="marks"><span style="left: 0%">0</span><span style="left: 20%">20</span><span style="left: 40%">40</span><span style="left: 60%">60</span><span style="left: 80%">80</span><span style="left: 100%">100</span></div>
+  <div class="actions"><button class="main" id="start">开始加热</button><button id="stop">停止加热</button></div>
+  <label class="keep"><input type="checkbox" id="warm">停止后保温 30 分钟</label>
+</main>
+<script>
+// Note (Jiaxin Deng): 12 s until 75 and then 6 s before 90, so an agent that looks every 2 s sees the right moment.
+const STEP_MS = 2000, STEP = 5, BOILING = 100;
+const state = {temperature: 45, heating: false, status: "待机"};
+const find = id => document.getElementById(id);
+let heater = null;
+
+function appState() {
+  return {...state, keepWarm: find("warm").checked};
+}
+
+function draw() {
+  find("degrees").textContent = `${state.temperature}°C`;
+  find("status").textContent = state.status;
+  find("level").style.width = `${state.temperature}%`;
+  find("start").disabled = state.heating || state.temperature >= BOILING;
+  find("stop").disabled = !state.heating;
+}
+
+function halt(status) {
+  clearInterval(heater);
+  Object.assign(state, {heating: false, status});
+}
+
+find("start").onclick = () => {
+  Object.assign(state, {heating: true, status: "加热中"});
+  heater = setInterval(() => {
+    state.temperature += STEP;
+    if (state.temperature >= BOILING) halt("水开了，已自动断电");
+    draw();
+  }, STEP_MS);
+  draw();
+};
+find("stop").onclick = () => { halt("已停止"); draw(); };
+draw();
+</script>
+</body>
+</html>

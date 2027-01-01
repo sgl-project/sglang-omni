@@ -75,6 +75,8 @@ def review_input_sha256(
     review_input: str,
     prompt_version: str,
     policy_version: str,
+    *,
+    legacy_model_settings: bool = False,
 ) -> str:
     """Hash every input that can change the report; the reviewed commit pins file contents."""
     # note (estellaliu233): the request timeout does not change the review, so it does not invalidate cached reports.
@@ -83,6 +85,9 @@ def review_input_sha256(
         if request.model_settings is not None
         else None
     )
+    # Historical model settings predate the tool result budget.
+    if legacy_model_settings and model_configuration is not None:
+        model_configuration.pop("max_tool_result_bytes", None)
     parts = [
         changes.repository_identity,
         changes.base_commit_sha,

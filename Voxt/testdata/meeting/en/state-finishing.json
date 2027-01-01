@@ -1,0 +1,26 @@
+{
+  "name": "state-finishing",
+  "kind": "overlay",
+  "overlay": {
+    "visible": true,
+    "shape": "chat",
+    "id": "fixture-live",
+    "state": "finishing",
+    "mode": "meeting",
+    "dot": "off",
+    "elapsed_text": "1:05:02",
+    "collapsed": false,
+    "starting": false,
+    "paused": false,
+    "controls": false,
+    "time_stays": true,
+    "mode_title": "Meeting",
+    "modes": null,
+    "translates": false,
+    "target_title": "",
+    "targets": null,
+    "more_items": null,
+    "note": "Writing the summary",
+    "rows": null
+  }
+}

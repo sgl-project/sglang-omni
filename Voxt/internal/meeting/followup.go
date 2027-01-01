@@ -232,11 +232,18 @@ func RenderFollowUpSystem(mainLanguage string, summary *Summary, transcriptConte
 }
 
 func formatFollowUpSummary(summary *Summary) string {
-	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
+	if summary == nil || (strings.TrimSpace(summary.Body) == "" && len(summary.Takeaways) == 0 && len(summary.Todos) == 0 && strings.TrimSpace(summary.Title) == "") {
 		return "No generated summary is available yet."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n\nTODO:\n", summary.Title, summary.Body)
+	fmt.Fprintf(&b, "Title: %s\nBody:\n%s\n", summary.Title, summary.Body)
+	if len(summary.Takeaways) > 0 {
+		b.WriteString("\nTakeaways:\n")
+		for i, item := range summary.Takeaways {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, item)
+		}
+	}
+	b.WriteString("\nTODO:\n")
 	if len(summary.Todos) == 0 {
 		b.WriteString("None")
 	} else {

@@ -111,7 +111,7 @@ func coreSidebarSection(c *context, title string, open *bool, fn func()) *node {
 	}
 	shown := open == nil || *open
 	sec.Children(func() {
-		head := coreRow(c).AlignItems(Center).Padding(t.Space(1), t.Space(2)).Radius(t.Radius).Role(RoleTreeItem)
+		head := coreRow(c).AlignItems(Center).Padding(t.Space(1), t.Space(3.2)).Radius(t.Radius).Role(RoleTreeItem)
 		head.level = 1
 		if open != nil {
 			head.flags |= flagClickable | flagHover
@@ -131,7 +131,7 @@ func coreSidebarSection(c *context, title string, open *bool, fn func()) *node {
 			})
 		}
 		head.Children(func() {
-			coreText(c, title).FontSize(t.FontSize - 1).FontWeight(600).TextColor(t.TextMuted).Grow(1).SingleLine()
+			coreText(c, title).FontSize(t.FontSize - 2).FontWeight(600).TextColor(t.TextMuted).Grow(1).SingleLine()
 			if open != nil {
 				arrow := disclosureArrow(c, 0)
 				turn := arrow.Animate("open", 90*b2f(shown), 150*time.Millisecond)

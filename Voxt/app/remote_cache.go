@@ -8,7 +8,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/appctx"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
@@ -105,8 +104,7 @@ func (a *app) remoteInputsCacheKey(kind local.Kind) remoteInputsCacheKey {
 
 func (a *app) remotePageCacheKey() remoteViewCacheKey {
 	return remoteViewCacheKey{
-		remoteInputsCacheKey: a.remoteInputsCacheKey(local.LLM), wait: a.prefs.Models.LLMWait,
-		llmSwitch: a.prefs.Models.LLMSwitch, llmOrder: strings.Join(a.prefs.Models.LLMOrder, "\n"), translateFirst: a.prefs.Features.Translate.Fallback, awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
+		remoteInputsCacheKey: a.remoteInputsCacheKey(local.LLM), awayTo: a.ob.awayTo, onboardingOpen: a.ob.open, onboardingStep: a.ob.step,
 	}
 }
 
@@ -150,8 +148,6 @@ func (a *app) remotePageModel() remoteViewState {
 		return cache.state
 	}
 	input := remotePageStateInput{
-		Wait:   remoteWaitStateInput{Value: a.prefs.Models.LLMWait, Locale: i18n.Locale(), CurrentMinutes: a.prefs.Models.LLMWaitFor().Minutes()},
-		Switch: a.prefs.Models.LLMSwitch, Models: a.installed(local.LLM), Order: a.prefs.Models.LLMOrder, TranslateFirst: a.prefs.Features.Translate.Fallback,
 		Cards: a.remoteCardsStateInput(local.LLM), Dialog: a.remoteDialogStateInput(),
 	}
 	if a.ob.awayTo == remotePath && !a.ob.open {

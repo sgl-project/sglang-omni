@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>报销单</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  main { width: 1040px; margin: 24px auto; }
+  .new { padding: 20px 28px; margin-bottom: 20px; }
+  .new h2, .rows h2 { margin: 0 0 14px; font-size: 18px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+  .new .actions { align-items: center; margin-top: 4px; }
+  #problem { margin-right: auto; color: #b42318; }
+  .rows { padding: 20px 28px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 9px 6px; text-align: left; border-bottom: 1px solid #eceff3; }
+  th { color: #667085; font-weight: 400; }
+  .money { text-align: right; }
+</style>
+</head>
+<body>
+<header><b>报销单</b><span>五月出差</span><span class="right" id="status"></span><button type="button" id="hand">提交审批</button></header>
+<main>
+  <div class="card new">
+    <h2>添加一笔</h2>
+    <div class="grid">
+      <label class="field"><span>商家</span><input type="text" id="merchant" autocomplete="off"></label>
+      <label class="field"><span>日期</span><input type="text" id="date" placeholder="年-月-日" autocomplete="off"></label>
+      <label class="field"><span>类别</span><select id="category"><option value="">请选择</option><option>交通</option><option>住宿</option><option>餐饮</option><option>其他</option></select></label>
+      <label class="field"><span>金额（元）</span><input type="text" id="amount" autocomplete="off"></label>
+    </div>
+    <div class="actions"><span id="problem" role="status"></span><button type="button" id="add">加入清单</button></div>
+  </div>
+  <div class="card rows">
+    <h2>清单</h2>
+    <table><thead><tr><th>日期</th><th>商家</th><th>类别</th><th class="money">金额</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</main>
+<script src="kit.js"></script>
+<script>
+const FIELDS = ["merchant", "date", "category", "amount"];
+const state = {
+  rows: [
+    {merchant: "临江东站", date: "2025-05-16", category: "交通", amount: 186},
+    {merchant: "小满面馆", date: "2025-05-17", category: "餐饮", amount: 54},
+  ],
+  submitted: false,
+};
+
+function appState() {
+  return {...state, draft: Object.fromEntries(FIELDS.map(id => [id, find(id).value]))};
+}
+
+function readDate(text) {
+  const parts = text.trim().match(/^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?$/);
+  return parts && [parts[1], parts[2].padStart(2, "0"), parts[3].padStart(2, "0")].join("-");
+}
+
+function readAmount(text) {
+  const plain = text.replace(/[,，\s¥￥元]/g, "");
+  return /^\d+(\.\d{1,2})?$/.test(plain) ? Number(plain) : null;
+}
+
+function draw() {
+  find("rows").replaceChildren(...state.rows.map(row => make("tr", {},
+    make("td", {textContent: row.date}), make("td", {textContent: row.merchant}), make("td", {textContent: row.category}),
+    make("td", {className: "money", textContent: row.amount.toFixed(2)}),
+    make("td", {className: "money"}, make("button", {type: "button", className: "link", textContent: "移出", onclick: () => {
+      state.rows.splice(state.rows.indexOf(row), 1);
+      draw();
+    }})))));
+  find("status").textContent = state.submitted ? "审批中" : "草稿";
+  find("hand").hidden = state.submitted;
+}
+
+find("add").onclick = () => {
+  const row = {merchant: find("merchant").value.trim(), date: readDate(find("date").value), category: find("category").value, amount: readAmount(find("amount").value)};
+  const problem = !row.merchant ? "请填商家" : !row.date ? "日期请写成 2025-01-31 这样" : !row.category ? "请选类别" : row.amount === null ? "请填金额" : "";
+  find("problem").textContent = problem;
+  if (problem) return;
+  state.rows.push(row);
+  for (const id of FIELDS) find(id).value = "";
+  draw();
+};
+find("hand").onclick = () => { state.submitted = true; draw(); };
+draw();
+</script>
+</body>
+</html>

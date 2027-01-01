@@ -49,9 +49,9 @@ func TestReady(t *testing.T) {
 		t.Errorf("an address Resolve accepts: %q", m)
 	}
 	// Removing a setup takes it off the features that used it.
-	s.Features.Translate.LLM, s.Features.Rewrite.LLM = "deepseek", "llm.fast"
+	s.Features.Translate.LLM, s.Features.Rewrite.LLM, s.Features.Meeting.LLM = "deepseek", "llm.fast", "deepseek"
 	Remove(&s, "deepseek")
-	if _, ok := Setup(s, "deepseek"); ok || s.Features.Translate.LLM != "" || s.Features.Rewrite.LLM != "llm.fast" {
+	if _, ok := Setup(s, "deepseek"); ok || s.Features.Translate.LLM != "" || s.Features.Rewrite.LLM != "llm.fast" || s.Features.Meeting.LLM != "" {
 		t.Fatalf("after Remove: %+v %+v", s.Providers.LLM, s.Features)
 	}
 }
@@ -169,7 +169,7 @@ func (emptyStore) Set(string) error     { return nil }
 
 func TestChatGPTSetup(t *testing.T) {
 	pr, ok := llm.LookupPreset(ChatGPT)
-	if !ok || !pr.SignIn || pr.API != llm.APIResponses || pr.KeyURL != "" || pr.BaseURL != "https://chatgpt.com/backend-api/codex" {
+	if !ok || !pr.SignIn || pr.API != llm.APIResponses || pr.KeyURL != "" || pr.BaseURL != "https://api.openai.com/v1" {
 		t.Fatalf("preset %+v %v", pr, ok)
 	}
 	if want := []string{"gpt-6.1-sol", "gpt-6-astra", "gpt-6.1-terra", "gpt-6-luna"}; pr.DefaultModel != want[0] || !slices.Equal(pr.Models, want) {

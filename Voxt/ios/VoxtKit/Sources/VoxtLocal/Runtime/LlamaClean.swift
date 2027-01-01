@@ -25,7 +25,8 @@ enum LlamaClean {
         return p
     }
 
-    /// Up to k source tokens after the latest place in `src` whose tokens match the end of `hist` (longest match, at most 4).
+    /// Up to k source tokens after the place in `src` whose tokens match the end of `hist` (longest match, at most 4; of
+    /// equal ones the first past `cursor`, else the latest).
     /// With no match, drafts from two past `cursor`, the source index of the last draft token the model accepted: the
     /// model most often swapped one source token for its own. Returns the source index of the first draft and the drafts.
     static func draft(src: [Int32], hist: [Int32], k: Int, cursor: Int = -1) -> (at: Int, toks: [Int32]) {
@@ -33,7 +34,7 @@ enum LlamaClean {
         for e in 0..<src.count {  // src[...e] ends like hist
             var m = 0
             while m < 4 && m <= e && m < hist.count && src[e - m] == hist[hist.count - 1 - m] { m += 1 }
-            if m > 0 && m >= bestLen { bestLen = m; bestEnd = e }
+            if m > 0 && (m > bestLen || m == bestLen && (cursor < 0 || bestEnd <= cursor)) { bestLen = m; bestEnd = e }
         }
         let at = bestEnd >= 0 ? bestEnd + 1 : cursor >= 0 ? cursor + 2 : src.count
         return (at, at < src.count ? Array(src[at..<min(src.count, at + k)]) : [])

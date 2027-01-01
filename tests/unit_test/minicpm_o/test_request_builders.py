@@ -11,6 +11,7 @@ from sglang_omni.client.client import Client
 from sglang_omni.models.minicpm_o.payload_types import MiniCPMOPipelineState
 from sglang_omni.models.minicpm_o.request_builders import build_sglang_thinker_request
 from sglang_omni.serve.openai_api import build_chat_generate_request
+from sglang_omni.serve.openai_errors import is_bad_request_error
 from sglang_omni.serve.protocol import ChatCompletionRequest
 
 VOCAB_SIZE = 256
@@ -125,3 +126,56 @@ def test_prompt_ids_are_checked_before_media_placeholders_are_remapped() -> None
         )
 
     assert media_request.req.origin_input_ids[1] >= VOCAB_SIZE
+
+
+def build_beam_request(params: dict) -> object:
+    return build_sglang_thinker_request(
+        MiniCPMOPipelineState(prompt={"input_ids": torch.tensor([1, 2, 3])}),
+        params=params,
+        tokenizer=None,
+        vocab_size=32000,
+    )
+
+
+def test_chat_request_forwards_beam_search_options() -> None:
+    gen_req = build_chat_generate_request(
+        ChatCompletionRequest(
+            model="minicpmo",
+            messages=[{"role": "user", "content": "hello"}],
+            num_beams=3,
+            temperature=0,
+            beam_search_diversity_rate=0.4,
+            beam_search_diversity_mode="rank",
+            beam_search_length_penalty=0.7,
+            beam_search_early_stopping="never",
+        )
+    )
+
+    params = Client.build_omni_request(gen_req).params
+    beam_search = build_beam_request(params).beam_search
+
+    assert params["beam_search_diversity_rate"] == 0.4
+    assert params["beam_search_diversity_mode"] == "rank"
+    assert params["beam_search_length_penalty"] == 0.7
+    assert params["beam_search_early_stopping"] == "never"
+    assert beam_search.beam_width == 3
+    assert beam_search.diversity_rate == 0.4
+    assert beam_search.diversity_mode == "rank"
+    assert beam_search.length_penalty == 0.7
+    assert beam_search.early_stopping == "never"
+
+
+def test_beam_request_defaults_to_temperature_zero() -> None:
+    data = build_beam_request({"beam_width": 3})
+
+    assert data.temperature == 0.0
+    assert data.beam_search.beam_width == 3
+    assert data.beam_search.repetition_penalty == 1.0
+
+
+def test_beam_search_refuses_a_thinking_budget() -> None:
+    thinking = {"enable_thinking": True, "thinking_budget": 9}
+    with pytest.raises(ValueError, match="does not support thinking_budget") as error:
+        build_beam_request({"beam_width": 3, **thinking})
+    assert is_bad_request_error(error.value)
+    build_beam_request(thinking)

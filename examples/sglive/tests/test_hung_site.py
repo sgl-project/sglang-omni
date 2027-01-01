@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from gateway.executor import browser as executor_browser
+from gateway.executor import executor as executor_module
 from gateway.executor import options
 from gateway.executor.executor import Executor
 from gateway.executor.prefill import FramePrefill
@@ -35,11 +36,12 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
         writer.write((head + body).encode())
         writer.close()
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, *_):
         yield next(self.lines, "done ok") + "\n"
 
     monkeypatch.setattr(Executor, "deltas", deltas)
     monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
     patch_all(monkeypatch, "executor", "STYLE", "line")
     web = await asyncio.start_server(serve, "127.0.0.1", 0)
     base = f"http://127.0.0.1:{web.sockets[0].getsockname()[1]}"
@@ -48,7 +50,8 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
             browser = await playwright.chromium.launch()
         except Exception as exc:
             pytest.skip(f"no Chromium for Playwright: {exc}")
-        page = await browser.new_page(viewport=options.VIEWPORT)
+        context = await browser.new_context(viewport=options.VIEWPORT)
+        page = await context.new_page()
         await page.goto(f"{base}/old")
         gateway = Gateway()
         gateway.tabs, gateway.broadcast = Tabs([page]), AsyncMock()
@@ -68,6 +71,97 @@ async def browsing(monkeypatch: pytest.MonkeyPatch):
         await browser.close()
 
 
+def test_a_tab_that_never_answers_does_not_hold_up_the_others() -> None:
+    """A second tab that was busy in a script for good kept every later request waiting for its title."""
+
+    async def scenario() -> None:
+        answer, asked = asyncio.Event(), []
+
+        async def late() -> str:
+            asked.append("busy")
+            await answer.wait()
+            return "busy"
+
+        tabs = Tabs(
+            [
+                AsyncMock(url="/old", title=AsyncMock(return_value="old")),
+                AsyncMock(url="/busy", title=late),
+            ]
+        )
+        for _ in range(3):
+            assert await asyncio.wait_for(tabs.titles(), timeout=5) == ["old", "/busy"]
+        # Each wait would hold up a step.
+        assert asked == ["busy"]
+        answer.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert await tabs.titles() == ["old", "busy"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("preview_first", [True, False])
+def test_single_tab_router_skips_a_stalled_title_until_it_recovers(
+    preview_first: bool,
+) -> None:
+    """The router waited for the same unresponsive tab on every request."""
+
+    async def run() -> None:
+        answer = asyncio.Event()
+        page = AsyncMock(url="https://example.test/?private")
+
+        async def late() -> str:
+            await answer.wait()
+            return "Late"
+
+        page.title.side_effect = late
+        gateway = Gateway()
+        gateway.tabs = Tabs([page])
+        try:
+            if preview_first:
+                assert await gateway.tabs.titles() == [page.url]
+            else:
+                assert await gateway.screen_for_router() == ""
+                await asyncio.sleep(0)
+            calls = page.title.await_count
+            for _ in range(2):
+                assert await gateway.screen_for_router() == ""
+                assert await gateway.tabs.titles() == [page.url]
+            assert page.title.await_count == calls
+            answer.set()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            page.title.side_effect = None
+            page.title.return_value = "Recovered"
+            assert await gateway.screen_for_router() == "Open page: Recovered"
+            page.title.return_value = ""
+            assert await gateway.screen_for_router() == ""
+        finally:
+            answer.set()
+            await gateway.http.aclose()
+
+    asyncio.run(run())
+
+
+def test_alt_arrow_skips_an_unfocused_frame_that_never_loads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alt+Left failed to go back when an unrelated frame was still loading."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, _, _):
+            await page.goto(f"{base}/other")
+            await page.locator("a").focus()
+            async with page.expect_request(f"{base}/hung"):
+                await page.evaluate(
+                    """document.body.insertAdjacentHTML('beforeend', '<iframe src="/hung"></iframe>')"""
+                )
+            await executor_browser.press_shortcut(page, "Alt+ArrowLeft")
+            assert page.url == f"{base}/old"
+
+    asyncio.run(run())
+
+
 def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) -> None:
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, gateway, start):
@@ -78,6 +172,31 @@ def test_after_a_stop_the_next_request_can_act(monkeypatch: pytest.MonkeyPatch) 
             assert time.perf_counter() - started < 1
             await asyncio.wait_for(start(f"goto {base}/other"), timeout=5)
             assert page.url == f"{base}/other"
+
+    asyncio.run(run())
+
+
+def test_a_tab_that_crashed_is_opened_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a crash, as when memory ran out, every request ended with an error until the gateway was started again."""
+
+    async def run() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            gateway.tabs.watch(page.context)
+            session = await page.context.new_cdp_session(page)
+            async with page.expect_event("crash"):
+                crash = asyncio.ensure_future(session.send("Page.crash"))
+            # A look while the user still speaks can come at the same time; it must not open the tab once more.
+            looks = asyncio.gather(start("done ok"), gateway.executor.screenshot())
+            await asyncio.wait_for(looks, timeout=20)
+            await asyncio.gather(crash, return_exceptions=True)
+            assert len(page.context.pages) == 1
+            assert gateway.tabs.page.url == f"{base}/old"
+            # The new tab took the place of the old one, and the browser reported it as a window too.
+            async with asyncio.timeout(5):
+                while not gateway.tabs.opened:
+                    await asyncio.sleep(0.02)
+            await asyncio.wait_for(start(f"goto {base}/other"), timeout=20)
+            assert await gateway.tabs.titles() == ["/other"]
 
     asyncio.run(run())
 
@@ -93,7 +212,7 @@ def test_a_goto_that_timed_out_is_a_failed_step(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "goto", quick)
-            task = start(f"goto {base}/hung", f"goto {base}/other")
+            task = start(f"goto {base}/hung", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=5)
             assert page.url == f"{base}/other"
 
@@ -123,7 +242,7 @@ def test_a_hung_link_leaves_the_old_page_usable(
     async def run() -> None:
         async with browsing(monkeypatch) as (base, page, _, start):
             monkeypatch.setattr(Page, "screenshot", quick)
-            task = start("click 100 100 Next", f"goto {base}/other")
+            task = start("click 100 100 Next", f"note hung\ngoto {base}/other")
             await asyncio.wait_for(task, timeout=10)
             assert page.url == f"{base}/other"
             # A form may have reached the site all the same, so the model must not take it for a click that missed.
@@ -141,7 +260,7 @@ def test_a_link_that_hangs_every_time_ends_the_request(
     async def quick(self, **kwargs) -> bytes:
         return await screenshot(self, **{**kwargs, "timeout": 100})
 
-    async def deltas(self, client, image: str, text: str):
+    async def deltas(self, client, image: str, text: str, *_):
         nonlocal looks
         looks += 1
         yield "click 100 100 Next\n"
@@ -271,3 +390,23 @@ def test_a_stop_that_comes_too_late_is_not_sent_to_the_next_page() -> None:
 
     asyncio.run(scenario())
     assert sent == ["detached"]
+
+
+def test_the_partial_result_lets_a_slow_page_go_on_opening(monkeypatch) -> None:
+    """The look at the end of the steps pressed the browser's stop button, so the page of the last click never opened."""
+    monkeypatch.setattr(
+        executor_module, "PARTIAL_RESULT_SHOT_TIMEOUT_S", 2, raising=False
+    )
+
+    async def scenario() -> None:
+        async with browsing(monkeypatch) as (base, page, gateway, start):
+            await start()
+            stopped = AsyncMock(wraps=gateway.executor.stop_loading)
+            monkeypatch.setattr(gateway.executor, "stop_loading", stopped)
+            await page.evaluate("setTimeout(() => location.href = '/hung')")
+            await asyncio.sleep(0.3)
+            result = await gateway.executor.partial_result(gateway.http, "request", [])
+            assert result == ""
+            stopped.assert_not_awaited()
+
+    asyncio.run(scenario())

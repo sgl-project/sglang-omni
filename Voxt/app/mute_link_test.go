@@ -13,6 +13,7 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
@@ -35,6 +36,7 @@ type muteRig struct {
 
 func newMuteRig(t *testing.T) *muteRig {
 	a, fs, _ := newTestApp(t)
+	a.setMuteOutput(true) // Exercise the opt-in path, even during meeting tests.
 	r := &muteRig{app: a, fs: fs}
 	r.ft = new(fakeTimers).install(a)
 	a.postQueue = func(fn func()) { r.mu.Lock(); r.queue = append(r.queue, fn); r.mu.Unlock() }
@@ -82,13 +84,30 @@ func (r *muteRig) takeCues() []string {
 	return c
 }
 
+func TestRecordingKeepsPlaybackByDefault(t *testing.T) {
+	a, fs, _ := newTestApp(t)
+	a.prefs.Audio.Sounds = false
+	for _, task := range []bool{false, true} {
+		s := session.Snapshot{ID: "voice", State: session.Recording, Kind: store.KindTranscribe, Task: task}
+		a.recordingAudio(session.Snapshot{}, s)
+		if a.muting != "" {
+			t.Fatalf("recording claimed the output, task=%v", task)
+		}
+		a.recordingAudio(s, session.Snapshot{State: session.Done})
+	}
+	a.mute.Wait()
+	if writes := fs.out.Sys.WriteLog(); len(writes) != 0 {
+		t.Fatalf("changed playback: %v", writes)
+	}
+}
+
 // TestRecordingMutesOutput: the output is muted once the start cue
 // played and back before the stop cue; a cancel, a failure and a new
 // session give it back too; off in Settings → Audio, nothing is touched.
 func TestRecordingMutesOutput(t *testing.T) {
 	r := newMuteRig(t)
 	if !r.prefs.Audio.MuteOn() {
-		t.Fatal("off by default")
+		t.Fatal("explicit mute did not take effect")
 	}
 	r.feed("s1", session.Recording)
 	if !r.muted() {
@@ -139,7 +158,7 @@ func TestRecordingMutesOutput(t *testing.T) {
 		t.Fatal("muted while off")
 	}
 	r.feed("s6", session.Done)
-	r.updateSettings(func(s *settings.Settings) { s.Audio.MuteOutput = nil })
+	r.setMuteOutput(true)
 	r.feed("s7", session.Recording)
 	if !r.muted() {
 		t.Fatal("not muted once on again")
@@ -204,7 +223,7 @@ func TestRecordingCannotMute(t *testing.T) {
 		t.Fatalf("pill %q, mode %s, height %d", got, r.ov.mode, r.ov.h)
 	}
 	r.ft.advance(pillNoteTime)
-	if r.pillSession().Partial != "" || r.ov.h != layout.PillH || r.ov.w != recordingPillFaceW(r.pillSession(), false) {
+	if r.pillSession().Partial != "" || r.ov.h != layout.PillH || r.ov.w != recordingPillFaceW(r.pillSession()) {
 		t.Fatalf("the note stays: %q %dx%d", r.pillSession().Partial, r.ov.w, r.ov.h)
 	}
 	r.feed("s1", session.Recognizing)
@@ -309,36 +328,37 @@ func TestOutputJournalPlace(t *testing.T) {
 	}
 }
 
-// A meeting card must suppress the pill hint, including a card that
-// arrives while output.playing's answer is waiting on the UI queue.
-func TestMeetingsHintWithPendingCard(t *testing.T) {
+// TestTranscribeSaysNothingOfMeetings: Transcribe starting while another
+// app plays sound shows no hint of Meetings in the pill; a meeting is
+// offered by its own card (#4573).
+func TestTranscribeSaysNothingOfMeetings(t *testing.T) {
 	a, fs, _ := newTestApp(t)
 	fs.handlers[proto.MethodOutputPlaying] = func(json.RawMessage) (any, error) {
 		return proto.OutputPlayingResult{Others: true}, nil
 	}
-	a.sess = session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe}
-	a.ask.key = "com.electron.lark"
-	a.meetingsHint(session.Snapshot{}, a.sess)
+	snap(a, session.Snapshot{ID: "s1", State: session.Recording, Kind: store.KindTranscribe})
 	if a.pillNote.text != "" || slices.Contains(fs.methods(), proto.MethodOutputPlaying) {
-		t.Fatal("a pending meeting card did not suppress the hint request")
+		t.Errorf("the pill says %q", a.pillNote.text)
 	}
-	a.ask.key = ""
-	var queued []func()
-	a.postQueue = func(fn func()) { queued = append(queued, fn) }
-	a.meetingsHint(session.Snapshot{}, a.sess)
-	if len(queued) != 1 {
-		t.Fatalf("output.playing queued %d answers", len(queued))
+}
+
+func TestMeetingKeepsOutputAudible(t *testing.T) {
+	r := newMuteRig(t)
+	r.meetMgr = meeting.NewManager(meeting.Config{})
+	r.meetSnap = meeting.Snapshot{ID: "meeting", State: meeting.StateRecording}
+	r.feed("dictation", session.Recording)
+	if r.muted() || r.muting != "" {
+		t.Fatal("dictation muted the meeting")
 	}
-	a.ask.key = "com.electron.lark"
-	queued[0]()
-	if a.pillNote.text != "" {
-		t.Fatal("a late output.playing answer duplicated the meeting card")
+	r.feed("dictation", session.Done)
+	r.meetSnap = meeting.Snapshot{}
+	r.feed("after", session.Recording)
+	if !r.muted() {
+		t.Fatal("lost the user's mute preference after the meeting")
 	}
-	a.ask.key = ""
-	queued = nil
-	a.meetingsHint(session.Snapshot{}, a.sess)
-	queued[0]()
-	if a.pillNote.text != meetingsHintText() {
-		t.Fatal("the hint did not return once the card was gone")
+	r.meetingChanged(meeting.Snapshot{ID: "next", State: meeting.StateStarting})
+	if r.muted() || r.muting != "" {
+		t.Fatal("starting a meeting did not release the existing mute")
 	}
+	r.feed("after", session.Cancelled)
 }

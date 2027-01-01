@@ -1,0 +1,22 @@
+{
+  "name": "ask-captions",
+  "kind": "meeting-ask",
+  "ask": {
+    "visible": true,
+    "title": "Show live captions?",
+    "detail": "You’re presenting in Keynote",
+    "captions": true,
+    "start": "Show captions",
+    "menu_open": false,
+    "menu": [
+      {
+        "id": "no-captions",
+        "label": "Don’t offer captions again"
+      },
+      {
+        "id": "settings",
+        "label": "Meeting settings…"
+      }
+    ]
+  }
+}

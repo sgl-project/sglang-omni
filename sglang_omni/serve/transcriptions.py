@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
@@ -43,6 +44,8 @@ from sglang_omni.serve.transcription_chunking import (
 logger = logging.getLogger(__name__)
 
 TRANSCRIPTIONS_ENDPOINT = "/v1/audio/transcriptions"
+# The caller's X-Request-Id names the request in the server's logs and its answer; no ":" or "/", which some request builders and debug dumps give a meaning.
+CALLER_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 TRANSCRIPTION_RESPONSE_FORMATS = (
     speech_to_text.DEFAULT_RESPONSE_FORMATS | speech_to_text.SEGMENT_RESPONSE_FORMATS
 )
@@ -250,7 +253,16 @@ def register_transcriptions(app: FastAPI) -> None:
     ) -> Response:
         client: Client = app.state.client
         default_model: str = app.state.model_name
-        request_id = f"transcription-{uuid.uuid4()}"
+        caller_request_id = request.headers.get("X-Request-Id")
+        if caller_request_id is None:
+            request_id = f"transcription-{uuid.uuid4()}"
+        elif CALLER_REQUEST_ID.fullmatch(caller_request_id) is None:
+            raise HTTPException(
+                status_code=400,
+                detail="X-Request-Id must be 1 to 128 letters, digits, '.', '_' or '-'",
+            )
+        else:
+            request_id = caller_request_id
 
         response_format = form.response_format.strip().lower()
         segment_timestamps = response_format in speech_to_text.SEGMENT_RESPONSE_FORMATS
@@ -414,7 +426,7 @@ def register_transcriptions(app: FastAPI) -> None:
                 admitted = False
             else:
                 pass
-            return await transcribe_planned_upload(
+            response = await transcribe_planned_upload(
                 request,
                 app,
                 form,
@@ -424,6 +436,8 @@ def register_transcriptions(app: FastAPI) -> None:
                 request_id=request_id,
                 segment_timestamps=segment_timestamps,
             )
+            response.headers["X-Request-Id"] = request_id
+            return response
         finally:
             if admitted:
                 admission.release()

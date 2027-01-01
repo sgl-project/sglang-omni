@@ -243,3 +243,23 @@ func TestTaskLateSpeechDuringNewSend(t *testing.T) {
 		t.Fatal("the follow-up must go to its own task exactly once")
 	}
 }
+
+func TestLateSpeechAfterTabSwitch(t *testing.T) {
+	r := newPanelRig(t)
+	a := r.a
+	first := r.begin("first")
+	second := r.begin("second")
+	a.panelShowTask(first.id)
+	a.taskSpoken("draft", "selection", panelNotes, "draft-field", first.id)
+	a.taskKeyPressed()
+	a.panel.micSession = "late"
+	a.panelShowTask(second.id)
+	a.sessionEnded(session.Snapshot{ID: "late", State: session.Done, Task: true, Result: "for first"})
+	if a.tasksUI.draft != "" || a.panel.current != second.id {
+		t.Fatal("late speech switched tasks")
+	}
+	a.panelShowTask(first.id)
+	if a.tasks.to != first.id || a.tasksUI.draft != "draft\nfor first" || a.tasks.field != "draft-field" || a.tasks.selection.Text != "selection" {
+		t.Fatalf("lost draft context: %+v", a.currentTaskDraft())
+	}
+}

@@ -389,3 +389,43 @@ test("saved settings are kept per model and an entry without a model is ignored"
   const otherReloaded = await createSettings(CAPABILITIES.streaming_cascade, { storage });
   assert.equal(sessionUpdate(otherReloaded.settings).instructions, "Answer in English.");
 });
+
+
+test("Orb renders and sends non-numeric sampling controls with their real types", async () => {
+  const capabilities = {
+    ...CAPABILITIES.minicpm_o,
+    sampling_parameters: [
+      ...CAPABILITIES.minicpm_o.sampling_parameters,
+      "duplex_protocol",
+      "listen_speak_decision_mode",
+      "strict_unit",
+      "tts_pad_protocol",
+    ],
+  };
+  const { settings, ui } = await createSettings(capabilities);
+  const inputs = Object.fromEntries(ui.samplingFields.children.map((label) => {
+    const [caption, input] = label.children;
+    return [input.name, { caption: caption.textContent, input }];
+  }));
+  assert.equal(inputs.duplex_protocol.input.type, undefined);
+  assert.equal(inputs.duplex_protocol.caption, "Duplex protocol");
+  assert.deepEqual(optionValues(inputs.duplex_protocol.input), ["", "chat", "fc"]);
+  assert.equal(inputs.strict_unit.input.type, "checkbox");
+  assert.equal(inputs.listen_speak_decision_mode.caption, "Listen/speak decision");
+  assert.deepEqual(optionValues(inputs.listen_speak_decision_mode.input), ["", "legacy", "binary"]);
+  assert.equal(inputs.tts_pad_protocol.caption, "TTS pad protocol");
+
+  settings.state.sampling = {
+    duplex_protocol: "fc",
+    listen_speak_decision_mode: "binary",
+    strict_unit: true,
+    tts_pad_protocol: "revised",
+  };
+  const session = sessionUpdate(settings);
+  assert.deepEqual(session.sglang.sampling, {
+    duplex_protocol: "fc",
+    listen_speak_decision_mode: "binary",
+    strict_unit: true,
+    tts_pad_protocol: "revised",
+  });
+});

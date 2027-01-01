@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from sglang_omni.models.qwen3_tts.compat import compute_default_rope_parameters
 
 
 class CausalConv(nn.Module):
@@ -269,3 +273,12 @@ def full_transformer(
         hidden_states = layer.mlp(hidden_states)
         hidden_states = residual + layer.mlp_layer_scale(hidden_states)
     return transformer.output_proj(transformer.norm(hidden_states))
+
+
+def fake_codec_decoder_with_rotary() -> SimpleNamespace:
+    rotary = SimpleNamespace(
+        config=SimpleNamespace(rope_theta=10000.0, head_dim=8),
+        rope_init_fn=compute_default_rope_parameters,
+        inv_freq=torch.full((4,), torch.nan),
+    )
+    return SimpleNamespace(pre_transformer=SimpleNamespace(rotary_emb=rotary))

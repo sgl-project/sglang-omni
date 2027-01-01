@@ -13,6 +13,9 @@ else:
 INPUT_SAMPLE_RATE = 16_000
 OUTPUT_SAMPLE_RATE = 22_050
 VOICECHAT_FORMAT = "voicechat"
+# One frame between stages that are separate Session nodes, and how many frames the finished input has.
+FRAME_FORMAT = "voicechat_frame"
+INPUT_END_FORMAT = "voicechat_input_end"
 TOOL_CALLS = "tool_calls"
 
 

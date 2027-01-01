@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"slices"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
 func (a *app) appearanceSettingsModel() settingsAppearanceViewState {
-	return buildSettingsAppearanceViewState(i18n.CurrentTranslator(), a.prefs.Appearance)
+	return buildSettingsAppearanceViewState(i18n.CurrentTranslator(), a.prefs.Appearance, a.prefs.Features)
 }
 
 func (a *app) setTheme(theme string) {
@@ -27,10 +28,8 @@ func (a *app) setFont(font string) {
 // windows and open meeting details in the new reading font.
 func (a *app) fontChanged() {
 	a.ov.textW = nil
-	a.ov.live.id, a.ov.live.w = "", 0
+	a.ov.live = liveFace{}
 	a.ov.stream.h = 0
-	a.pill.textW = nil
-	a.pill.live.id, a.pill.live.w = "", 0
 	if a.mv.detail != nil {
 		a.rebuildMeetingDetail()
 	}
@@ -38,51 +37,67 @@ func (a *app) fontChanged() {
 	a.invalidatePaletteOverlays()
 }
 
-func (a *app) setSidebarChoice(choice string) {
-	a.updateSettings(func(current *settings.Settings) {
-		switch choice {
-		case settingsSidebarAutomatic:
-			current.Appearance.Rail, current.Appearance.RailChosen = false, false
-		case settingsSidebarIcons:
-			current.Appearance.Rail, current.Appearance.RailChosen = true, true
-		default:
-			current.Appearance.Rail, current.Appearance.RailChosen = false, true
-		}
-	})
-}
-
 func (a *app) setReduceMotion(on bool) {
 	a.updateSettings(func(current *settings.Settings) { current.Appearance.ReduceMotion = on })
 }
 
-func (a *app) setOpening(on bool) {
-	a.updateSettings(func(current *settings.Settings) { current.Appearance.Opening = on })
+// Hiding a link never disables a feature. Restore legacy disabled pages
+// only when explicitly switched back on in Appearance.
+func (a *app) setSidebarVisible(path string, show bool) {
+	if !sidebarOptional(path) {
+		return
+	}
+	id := path[1:]
+	enable := show && a.prefs.Features.IsHidden(id)
+	a.updateSettings(func(s *settings.Settings) {
+		without := func(ids []string) []string {
+			return slices.DeleteFunc(slices.Clone(ids), func(item string) bool { return item == id })
+		}
+		if enable {
+			if path == tasksPath {
+				s.Features.TasksOn = true
+			} else {
+				s.Features.Hidden = without(s.Features.Hidden)
+			}
+		}
+		s.Appearance.SidebarHidden = without(s.Appearance.SidebarHidden)
+		if !show {
+			s.Appearance.SidebarHidden = append(s.Appearance.SidebarHidden, id)
+		}
+	})
+	if enable && path == tasksPath {
+		a.openTasks()
+	}
 }
 
-// setOpeningLength sets how long the opening plays, in milliseconds.
-func (a *app) setOpeningLength(ms int) {
-	a.updateSettings(func(current *settings.Settings) { current.Appearance.OpeningMillis = ms })
+func (a *app) setNotesOn(on bool)    { a.setFeatureOn(settings.HideNotes, on) }
+func (a *app) setMeetingsOn(on bool) { a.setFeatureOn(settings.HideMeetings, on) }
+
+func (a *app) setTasksFeatureOn(on bool) {
+	a.updateSettings(func(current *settings.Settings) { current.Features.TasksOn = on })
 }
 
-// syncSavedAppearancePreview puts the saved palette and transparency in
-// appearance, except those of a preview still being saved.
-func (a *app) syncSavedAppearancePreview(appearance *settings.Appearance) {
-	saved := a.settings.Get().Appearance
-	if a.paletteSavePending {
-		saved.Palette = a.prefs.Appearance.Palette
-	}
-	if a.transparencySavePending {
-		saved.WindowTransparency = a.prefs.Appearance.WindowTransparency
-	}
-	appearance.Palette, appearance.WindowTransparency = saved.Palette, saved.WindowTransparency
+// setFeatureOn turns Notes or Meetings on or off: its page, shortcut and the rest.
+func (a *app) setFeatureOn(id string, on bool) {
+	a.updateSettings(func(current *settings.Settings) {
+		hidden := slices.DeleteFunc(slices.Clone(current.Features.Hidden), func(have string) bool { return have == id })
+		if !on {
+			hidden = append(hidden, id)
+		}
+		current.Features.Hidden = hidden
+	})
 }
 
-// loadAppearancePreview sets the slider from a.prefs, leaving one being
-// dragged alone (the picker follows the view state's Palette).
-func (a *app) loadAppearancePreview() {
-	if !a.transparencyDragging {
-		a.windowTransparency = float64(a.prefs.Appearance.WindowTransparency)
+// syncSavedPalette puts the saved accent in appearance, unless one is
+// still being saved.
+func (a *app) syncSavedPalette(appearance *settings.Appearance) {
+	if !a.paletteSavePending {
+		appearance.Palette = a.settings.Get().Appearance.Palette
 	}
+}
+
+func (a *app) setCardTint(color string) {
+	a.updateSettings(func(s *settings.Settings) { s.Appearance.CardTint = color })
 }
 
 func (a *app) setPaletteColor(color string) {
@@ -111,39 +126,6 @@ func (a *app) setPaletteColor(color string) {
 				a.prefs.Appearance.Palette = saved
 				a.settingsRevision++
 				a.invalidatePaletteOverlays()
-				a.toast(i18n.T("Could not save the settings: %v", err))
-			}
-		})
-	})
-}
-
-// saveWindowTransparency commits the preview after the drag ends, or
-// immediately for a keyboard or accessibility edit.
-func (a *app) saveWindowTransparency() {
-	percent := int(a.windowTransparency)
-	a.prefs.Appearance.WindowTransparency = percent
-	a.settingsRevision++
-	a.transparencySavePending = true
-	store := a.settings
-	revision := a.transparencyRevision.Add(1)
-	a.async(func() {
-		err := store.Update(context.Background(), func(s *settings.Settings) {
-			if a.transparencyRevision.Load() == revision {
-				s.Appearance.WindowTransparency = percent
-			}
-		})
-		a.post(func() {
-			if a.transparencyRevision.Load() != revision {
-				return
-			}
-			a.transparencySavePending = false
-			if err != nil {
-				saved := store.Get().Appearance.WindowTransparency
-				a.prefs.Appearance.WindowTransparency = saved
-				a.settingsRevision++
-				if !a.transparencyDragging {
-					a.windowTransparency = float64(saved)
-				}
 				a.toast(i18n.T("Could not save the settings: %v", err))
 			}
 		})

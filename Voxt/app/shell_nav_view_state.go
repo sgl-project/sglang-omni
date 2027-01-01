@@ -6,6 +6,8 @@ package main
 // sidebar's width.
 
 import (
+	"slices"
+
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
@@ -27,8 +29,8 @@ type navGroupViewState struct {
 	Pages []navPageViewState `json:"pages"`
 }
 
-// navShortcutViewState is one of the ⌘1–⌘6 pages: hidden ones keep
-// their numbers (hiding Translate leaves ⌘5 on Rewrite).
+// navShortcutViewState is one of the ⌘1–⌘5 pages: hidden ones keep
+// their numbers (hiding Notes leaves ⌘4 on Meetings).
 type navShortcutViewState struct {
 	Path string `json:"path"`
 	Num  int    `json:"num"`
@@ -36,6 +38,7 @@ type navShortcutViewState struct {
 
 // navViewState is the sidebar's display data.
 type navViewState struct {
+	Footer           []navPageViewState     `json:"footer,omitempty"`
 	Groups           []navGroupViewState    `json:"groups"`
 	Current          string                 `json:"current"` // the router's section ("/home")
 	ShortcutPages    []navShortcutViewState `json:"shortcut_pages,omitempty"`
@@ -43,10 +46,9 @@ type navViewState struct {
 	SettingsSelected bool                   `json:"settings_selected"`
 	NoticesCount     int                    `json:"notices_count"`
 	NoticesLabel     string                 `json:"notices_label,omitempty"` // "3 notifications" (the rail's tooltip)
-	ClosedSections   []string               `json:"closed_sections,omitempty"`
-	RailChosen       bool                   `json:"rail_chosen"`   // the user chose the layout
-	Rail             bool                   `json:"rail"`          // their choice: icons only
-	SidebarWidth     float64                `json:"sidebar_width"` // DIPs at 100 %, 0 for the default
+	RailChosen       bool                   `json:"rail_chosen"`             // the user chose the layout
+	Rail             bool                   `json:"rail"`                    // their choice: icons only
+	SidebarWidth     float64                `json:"sidebar_width"`           // DIPs at 100 %, 0 for the default
 	MinSidebarWidth  float64                `json:"min_sidebar_width"`
 	MaxSidebarWidth  float64                `json:"max_sidebar_width"`
 	// Transparency is how much of the sidebar and page backgrounds the
@@ -58,14 +60,10 @@ type navViewState struct {
 type navViewStateInput struct {
 	Appearance   settings.Appearance
 	Features     settings.Features
-	Closed       []string // the sections the settings keep closed
-	Current      string   // the router's section ("/home")
+	Current      string // the router's section ("/home")
 	SettingsOpen bool
 	Notices      int
 	Badges       map[string]string
-	// WindowTransparency is the transparency shown, in percent: the
-	// saved one, or the slider's while it is dragged.
-	WindowTransparency float64
 }
 
 // buildNavViewState decides the sidebar's content in translator's language.
@@ -75,7 +73,6 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 		Settings:         navPageViewState{Path: settingsPath, Title: pageTitleFor(translator, settingsPath), Keys: "⌘,"},
 		SettingsSelected: input.SettingsOpen,
 		NoticesCount:     input.Notices,
-		ClosedSections:   input.Closed,
 		RailChosen:       input.Appearance.Rail || input.Appearance.RailChosen,
 		Rail:             input.Appearance.Rail,
 		SidebarWidth:     input.Appearance.SidebarWidth,
@@ -83,7 +80,7 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 		MaxSidebarWidth:  settings.MaxSidebarWidth,
 	}
 	if input.Appearance.Theme == settings.ThemeTransparent {
-		state.Transparency = float32(input.WindowTransparency) / 100
+		state.Transparency = float32(input.Appearance.WindowTransparency) / 100
 	}
 	if input.Notices > 0 {
 		state.NoticesLabel = translator.N(input.Notices, "%d notification", "%d notifications", input.Notices)
@@ -94,13 +91,22 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 		}
 		state.ShortcutPages = append(state.ShortcutPages, navShortcutViewState{Path: path, Num: i + 1})
 	}
+	state.Footer = append(state.Footer, state.Settings)
 	for _, g := range navGroups {
+		if g.id == "System" {
+			continue
+		}
 		group := navGroupViewState{ID: g.id}
 		if g.id != "" {
 			group.Title = groupTitleFor(translator, g.id)
 		}
 		for _, p := range g.pages {
-			if input.Features.IsHidden(p.path[1:]) {
+			if pageHiddenIn(input.Features, p.path) {
+				continue
+			}
+			// Keep approvals and the open SGLive bar reachable until they finish.
+			urgent := (p.path == tasksPath || p.path == sglivePath) && input.Badges[p.path] != ""
+			if !urgent && sidebarOptional(p.path) && slices.Contains(input.Appearance.SidebarHidden, p.path[1:]) {
 				continue
 			}
 			group.Pages = append(group.Pages, navPageViewState{
@@ -111,7 +117,9 @@ func buildNavViewState(translator *i18n.Translator, input navViewStateInput) nav
 				Selected: !input.SettingsOpen && input.Current == p.path,
 			})
 		}
-		state.Groups = append(state.Groups, group)
+		if len(group.Pages) > 0 {
+			state.Groups = append(state.Groups, group)
+		}
 	}
 	return state
 }

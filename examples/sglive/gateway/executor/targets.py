@@ -22,6 +22,25 @@ KINDS = {
     "button": "button,[role=button],input[type=submit],input[type=button]",
     "dropdown": "select,[role=combobox],[role=listbox]",
 }
+# Browser mode reads those with a kind above, and desktop mode reads all of them.
+CHINESE_ROLES = {
+    "按钮": "button",
+    "按鈕": "button",
+    "链接": "link",
+    "連結": "link",
+    "复选框": "checkbox",
+    "核取方塊": "checkbox",
+    "单选框": "radio",
+    "单选按钮": "radio",
+    "單選按鈕": "radio",
+    "下拉框": "dropdown",
+    "下拉菜单": "dropdown",
+    "下拉選單": "dropdown",
+    "输入框": "field",
+    "文本框": "field",
+    "菜单": "menu",
+    "标签页": "tab",
+}
 CONTAINERS = set("html body main form div ul ol li section nav table tbody tr".split())
 NAME_WORD = re.compile(r"[a-z0-9]{3,}|[\u4e00-\u9fff]+")
 

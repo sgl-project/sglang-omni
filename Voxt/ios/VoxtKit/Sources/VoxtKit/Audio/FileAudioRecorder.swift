@@ -1,6 +1,6 @@
 import Foundation
 
-/// Deterministic file-backed audio recorder
+/// Deterministic file-backed recorder (learned from Voxt Mobile 1.x `FileAudioCapture`)
 /// for UI and integration tests driven by `VOXT_TEST_AUDIO_FILE` without touching
 /// physical microphone hardware.
 public final class FileAudioRecorder: AudioRecorder, MicrophoneHolder, @unchecked Sendable {
@@ -25,7 +25,7 @@ public final class FileAudioRecorder: AudioRecorder, MicrophoneHolder, @unchecke
         then = Array(urls.dropFirst())
     }
 
-    public func hold(onLost: @escaping @Sendable (Error?) -> Void) async throws {}
+    public func hold(onLost: @escaping @Sendable () -> Void) async throws {}
 
     public func release() {}
 

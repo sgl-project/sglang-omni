@@ -46,16 +46,16 @@ func TestSessionCardBuilderLocaleRedoAndActions(t *testing.T) {
 	if !english.CanInsert || !english.CanLanguage || !english.CanFollowUp || !english.CanThink || english.Busy {
 		t.Errorf("settled actions: %+v", english)
 	}
-	if english.InsertTooltip != "Insert into Arc" || !strings.Contains(english.FollowTooltip, "Follow up by voice") {
+	if english.CopyTooltip != "Copy" || english.FollowTooltip != "Ask about this" {
 		t.Errorf("action labels: %+v", english)
 	}
-	input.CopyKey, input.InsertKey = true, true
+	input.CopyKey, input.InsertKey, input.FollowKeys = true, true, "R"
 	english = buildSessionCardViewState(i18n.NewTranslator("en"), input)
-	if english.InsertTooltip != "Insert into Arc (R)" || english.CopyTooltip != "Copy (C)" {
+	if english.MainKey != "↵" || english.CopyTooltip != withKeys("Copy", "C") || english.FollowTooltip != withKeys("Ask about this", "R") {
 		t.Errorf("card key labels: %+v", english)
 	}
 	chinese = buildSessionCardViewState(i18n.NewTranslator("zh-Hans"), input)
-	if chinese.InsertTooltip != "插入到 Arc（R）" || chinese.CopyTooltip != "复制（C）" {
+	if chinese.CopyTooltip != withKeys("复制", "C") {
 		t.Errorf("Chinese card key labels: %+v", chinese)
 	}
 }
@@ -217,6 +217,36 @@ func TestSessionOverlayProjectionUpdatesWritingTitle(t *testing.T) {
 	}
 }
 
+func TestSessionCardScreenshotAttachmentOnlyForRewrite(t *testing.T) {
+	for _, kind := range []store.Kind{store.KindTranscribe, store.KindTranslate, store.KindRewrite} {
+		for _, streaming := range []bool{false, true} {
+			name := string(kind)
+			if streaming {
+				name += "-writing"
+			}
+			t.Run(name, func(t *testing.T) {
+				input := sessionCardProjectionInput{
+					Snapshot: session.Snapshot{ID: "s1", Kind: kind, State: session.Done, ImageHint: "window"},
+				}
+				if streaming {
+					input.Snapshot.State = session.Composing
+					input.Writing = true
+				} else {
+					input.Answer = answerCard{open: true, id: "s1", kind: kind, attach: "window"}
+				}
+				state := buildSessionCardViewState(i18n.NewTranslator("en"), input)
+				want := ""
+				if kind == store.KindRewrite {
+					want = "window"
+				}
+				if state.Attachment != want {
+					t.Fatalf("%s attachment = %q, want %q", kind, state.Attachment, want)
+				}
+			})
+		}
+	}
+}
+
 func TestSessionCardBuilderUsesTranslatorForModelErrors(t *testing.T) {
 	i18n.SetLocale("en")
 	t.Cleanup(func() { i18n.SetLocale("en") })
@@ -230,18 +260,5 @@ func TestSessionCardBuilderUsesTranslatorForModelErrors(t *testing.T) {
 	want := translator.T("The language model failed: %s", translator.T("The model is not installed."))
 	if first.Blocks[0].Text != want || second.Blocks[0].Text != want {
 		t.Fatalf("failure text used the global locale: %q, %q; want %q", first.Blocks[0].Text, second.Blocks[0].Text, want)
-	}
-}
-
-func TestSessionOverlayCopyBubbleUsesDisplayedBytes(t *testing.T) {
-	var copied string
-	a := &app{copyText: func(text string) error { copied = text; return nil }}
-	a.copyBubble(sessionCardBlock{Title: "Answer", Text: "…"})
-	if copied != "Answer\n\n…" || a.ov.ui.bubbleCopied != "…" {
-		t.Fatalf("empty displayed block copy: %q, mark %q", copied, a.ov.ui.bubbleCopied)
-	}
-	a.copyBubble(sessionCardBlock{Text: "trimmed display text"})
-	if copied != "trimmed display text" {
-		t.Errorf("displayed block copy: %q", copied)
 	}
 }

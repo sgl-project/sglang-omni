@@ -7,6 +7,7 @@ import asyncio
 import base64
 import struct
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -695,7 +696,7 @@ def bare_stage(*, is_terminal: bool, owns_io: bool = True) -> Stage:
     s.name = "decode" if is_terminal else "thinker"
     s.is_terminal = is_terminal
     s.owns_external_io = owns_io
-    s.aborted = set()
+    s.aborted = OrderedDict()
     s.active_requests = set()
     s.replica_bindings = {}
     s.stream_queue = None
@@ -742,7 +743,7 @@ def test_send_stream_to_coordinator_short_circuits_for_followers():
 def test_queue_stream_error_aborted_request_no_op():
     """An aborted request must not surface another failure to the coordinator."""
     s = bare_stage(is_terminal=True)
-    s.aborted.add("req-1")
+    s.record_aborted_request_id("req-1")
     asyncio.run(
         s.queue_stream_error("req-1", from_stage="thinker", error=RuntimeError("late"))
     )

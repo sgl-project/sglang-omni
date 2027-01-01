@@ -19,9 +19,10 @@ type meetingFixtureScenario struct {
 	snapshot                   meeting.Snapshot
 	page                       meetingsViewStateInput
 	err                        error
-	ask                        meetingAskInput
-	collapsed                  bool
-	cardSize                   int
+	ask                        string
+	askMenu                    bool
+	askCaptions                string // why captions are offered
+	card                       meetingCardInput
 	history                    historyViewStateInput
 	historySettings            historySettingsStateInput
 	historyAccess              historyAccessStateInput
@@ -42,6 +43,7 @@ type meetingFixtureScenario struct {
 	dictionary                 dictionaryViewStateInput
 	notes                      notesViewStateInput
 	snippets                   snippetsFixtureInput
+	sglivePage                 sgliveFixture
 	remote                     remotePageStateInput
 	remoteCards                remoteCardsStateInput
 	remoteDialog               *remoteDialogStateInput
@@ -52,7 +54,7 @@ type meetingFixtureScenario struct {
 	settings                   settingsFixtureInput
 	meetingSettings            settingsMeetingStateInput
 	shortcutPrompt             shortcutPromptFixtureInput
-	keyRecorder                keyRecorderViewState
+	keyRecorder                keyButtonViewState
 	shell                      shellFixtureScenario
 }
 
@@ -61,7 +63,7 @@ var meetingFixtureNow = time.Date(2026, time.January, 2, 15, 4, 0, 0, time.UTC)
 func meetingFixtureScenarios() []meetingFixtureScenario {
 	var scenarios []meetingFixtureScenario
 	addOverlay := func(name string, snapshot meeting.Snapshot) {
-		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "overlay", snapshot: snapshot, cardSize: 1})
+		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "overlay", snapshot: snapshot})
 	}
 	addOverlay("empty-initial", meeting.Snapshot{})
 	for _, state := range []meeting.State{
@@ -74,7 +76,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	}
 	mistake := meetingFixtureSnapshot()
 	mistake.State, mistake.Mistake = meeting.StateAsking, true
-	addOverlay("state-asking-mistake", mistake)
+	addOverlay("meeting-card-keep", mistake)
 	for _, mode := range []meeting.Mode{meeting.ModeMeeting, meeting.ModeSubtitles, meeting.ModeCaptions, meeting.ModeRecording} {
 		snapshot := meetingFixtureSnapshot()
 		snapshot.Mode = mode
@@ -83,13 +85,9 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		}
 		addOverlay("state-recording-"+string(mode), snapshot)
 	}
-	for _, stage := range []meeting.Stage{meeting.StageSaving, meeting.StageTranscribing, meeting.StageSummary} {
-		snapshot := meetingFixtureSnapshot()
-		snapshot.State = meeting.StateFinishing
-		snapshot.Stage = stage
-		snapshot.Progress = 0.4
-		addOverlay("state-finishing-"+string(stage), snapshot)
-	}
+	finishing := meetingFixtureSnapshot()
+	finishing.State, finishing.Stage, finishing.Progress = meeting.StateFinishing, meeting.StageTranscribing, 0.4
+	addOverlay("state-finishing", finishing)
 	for _, problem := range []struct {
 		name string
 		key  string
@@ -108,17 +106,41 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 		snapshot.Problem = &meeting.Problem{Key: problem.key}
 		addOverlay("problem-"+problem.name, snapshot)
 	}
-	scenarios = append(scenarios,
-		meetingFixtureScenario{name: "state-collapsed", kind: "overlay", snapshot: meetingFixtureSnapshot(), collapsed: true, cardSize: 1},
-		meetingFixtureScenario{name: "state-card-largest", kind: "overlay", snapshot: meetingFixtureSnapshot(), cardSize: len(meetingOvWidths) - 1},
-	)
+	addCard := func(name string, snapshot meeting.Snapshot, input meetingCardInput) {
+		scenarios = append(scenarios, meetingFixtureScenario{name: name, kind: "overlay", snapshot: snapshot, card: input})
+	}
+	captions := meetingFixtureSnapshot()
+	captions.Mode, captions.Presenting, captions.Translate = meeting.ModeCaptions, true, "zh-Hans"
+	addCard("captions-top", captions, meetingCardInput{CaptionsTop: true})
+	addCard("captions-collapsed", captions, meetingCardInput{Collapsed: true})
+	captions.Captions = []meeting.Caption{{ID: "c1", Text: "Thank you all for coming today.", Translation: "感谢各位今天到场。"}}
+	addCard("captions-pair", captions, meetingCardInput{})
+	addCard("captions-translation", captions, meetingCardInput{OnlyTranslation: true})
+	memo := meetingFixtureSnapshot()
+	memo.Mode, memo.Levels = meeting.ModeRecording, map[meeting.Source][]float64{meeting.SourceMic: {.1, .3, .6, .9, .5, .2, .4, .8, .7, .3, .2, .5}}
+	addCard("memo-sound", memo, meetingCardInput{})
+	memo.State = meeting.StatePaused
+	addCard("memo-paused", memo, meetingCardInput{})
+	addCard("state-collapsed", meetingFixtureSnapshot(), meetingCardInput{Collapsed: true})
+	silent := meetingFixtureSnapshot()
+	silent.Problem = &meeting.Problem{Key: meeting.ProblemKeySystemSilent}
+	addCard("meeting-card-silent-app", silent, meetingCardInput{App: "Zoom"})
+	addCard("meeting-card-silent-collapsed", silent, meetingCardInput{App: "Zoom", Collapsed: true})
+	for _, question := range []string{meetingAskQuiet, meetingAskDiscard} {
+		addCard("meeting-card-ask-"+question, meetingFixtureSnapshot(), meetingCardInput{Question: question})
+	}
+	translated := meetingFixtureSnapshot()
+	translated.Translate = "zh-Hans"
+	addCard("meeting-card-translated", translated, meetingCardInput{})
+	addCard("meeting-card-stopped", meetingFixtureSnapshot(), meetingCardInput{Stopped: true})
+	addCard("meeting-card-saved", meeting.Snapshot{ID: "meeting", State: meeting.StateDone}, meetingCardInput{After: true, Saved: true})
 
 	scenarios = append(scenarios,
-		meetingFixtureScenario{name: "ask-normal", kind: "meeting-ask", ask: meetingAskInput{App: meetdetect.Zoom}},
-		meetingFixtureScenario{name: "ask-menu", kind: "meeting-ask", ask: meetingAskInput{App: meetdetect.Meet, MenuOpen: true}},
-		meetingFixtureScenario{name: "ask-chat-menu", kind: "meeting-ask", ask: meetingAskInput{App: meetdetect.Slack, MenuOpen: true}},
-		meetingFixtureScenario{name: "ask-compact", kind: "meeting-ask", ask: meetingAskInput{App: meetdetect.Tencent, Compact: true}},
-		meetingFixtureScenario{name: "ask-ended", kind: "meeting-ask", ask: meetingAskInput{End: true}},
+		meetingFixtureScenario{name: "ask-normal", kind: "meeting-ask", ask: meetdetect.Zoom},
+		meetingFixtureScenario{name: "ask-menu", kind: "meeting-ask", ask: meetdetect.Meet, askMenu: true},
+		meetingFixtureScenario{name: "ask-captions", kind: "meeting-ask", askCaptions: "You’re presenting in %s"},
+		meetingFixtureScenario{name: "ask-captions-menu", kind: "meeting-ask", askCaptions: "A video is playing in %s", askMenu: true},
+		meetingFixtureScenario{name: "ask-chat-menu", kind: "meeting-ask", ask: meetdetect.Slack, askMenu: true},
 	)
 
 	for _, scenario := range []struct {
@@ -136,6 +158,8 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 	} {
 		scenarios = append(scenarios, meetingFixtureScenario{name: "start-" + scenario.name, kind: "start", err: scenario.error})
 	}
+	// The voice surfaces' building blocks (voice_primitives_demo.go).
+	scenarios = append(scenarios, meetingFixtureScenario{name: "voice-primitives", kind: "voice-primitives"})
 
 	for _, scenario := range []struct {
 		name   string
@@ -227,6 +251,7 @@ func meetingFixtureScenarios() []meetingFixtureScenario {
 
 	scenarios = append(scenarios, dictionaryFixtureScenarios()...)
 	scenarios = append(scenarios, snippetsFixtureScenarios()...)
+	scenarios = append(scenarios, sglivePageFixtureScenarios()...)
 	scenarios = append(scenarios, remoteFixtureScenarios()...)
 	scenarios = append(scenarios, modelsFixtureScenarios()...)
 	scenarios = append(scenarios, featureFixtureScenarios()...)

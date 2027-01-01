@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Help Centre</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  header .right { display: flex; gap: 24px; }
+  .hero { padding: 40px 0 36px; background: #e8effe; text-align: center; }
+  .hero h1 { margin: 0 0 18px; font-size: 30px; }
+  .hero form { display: flex; gap: 10px; width: 620px; margin: 0 auto; }
+  main { width: 860px; margin: 28px auto 80px; }
+  .topics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .topics button { display: flex; flex-direction: column; align-items: flex-start; padding: 26px 28px; text-align: left; white-space: normal; font-size: 18px; font-weight: 600; background: #fff; color: #1f2430; border-color: #e2e5ea; border-radius: 12px; }
+  .topics span { display: block; margin-top: 4px; font-size: 14px; font-weight: 400; color: #667085; }
+  .list .card { padding: 16px 24px; margin-bottom: 12px; }
+  .list button { font-size: 18px; }
+  .list p { margin: 4px 0 0; color: #475067; }
+  .text { padding: 28px 36px; }
+  .text h1 { margin: 6px 0 16px; font-size: 26px; }
+  .text .helpful { display: flex; align-items: center; gap: 12px; margin-top: 28px; padding-top: 18px; border-top: 1px solid #e2e5ea; }
+  .radio { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+  .radio input { width: 18px; height: 18px; margin: 0; }
+</style>
+</head>
+<body>
+<header><b>Foldwise</b><span class="right"><button type="button" class="link" id="home"></button><button type="button" class="link" id="contact"></button></span></header>
+<div class="hero" id="hero"><h1 id="ask"></h1><form id="search"><input type="text" id="query" autocomplete="off"><button id="go"></button></form></div>
+<main id="main"></main>
+<script src="kit.js"></script>
+<script src="help-data.js"></script>
+<script>
+const LANGUAGE = new URLSearchParams(location.search).get("lang") === "zh" ? "zh" : "en";
+const T = WORDS[LANGUAGE];
+const LIBRARY = ARTICLES[LANGUAGE].map(([id, topic, title, ...body]) => ({id, topic, title, body}));
+const COMMON = new Set("a an and are at be by can do does for from how i if in is it long me my of on or the to what when where who with you your".split(" "));
+const EMPTY = {step: 1, topic: "", message: "", reply: T.ways[0]};
+const state = {opened: [], rated: {}, contact: {...EMPTY}, sent: []};
+
+function appState() {
+  return {...state, query: find("query").value};
+}
+
+function searchTerms(query) {
+  const plain = query.toLowerCase();
+  if (LANGUAGE === "en") {
+    return (plain.match(/[a-z0-9]+/g) || []).filter(word => !COMMON.has(word)).map(word => word.length > 4 ? word.replace(/(ing|ed|es|s|e)$/, "") : word);
+  }
+  const signs = [...plain.replace(/[\s，。？！、,.?!]/g, "")];
+  return signs.length < 2 ? signs : signs.slice(1).map((sign, i) => signs[i] + sign);
+}
+
+function matches(query) {
+  const score = article => searchTerms(query).reduce((points, term) =>
+    points + 3 * article.title.toLowerCase().includes(term) + article.body.join(" ").toLowerCase().includes(term), 0);
+  return LIBRARY.map(article => [score(article), article]).filter(([points]) => points > 0)
+    .sort((a, b) => b[0] - a[0]).slice(0, 6).map(([, article]) => article);
+}
+
+function show(hero, ...content) {
+  find("hero").hidden = !hero;
+  find("main").replaceChildren(...content);
+  scrollTo(0, 0);
+}
+
+function showHome() {
+  find("query").value = "";
+  show(true, make("div", {className: "topics"}, ...T.topics.map((name, i) => make("button", {type: "button", onclick: () => showList(name, LIBRARY.filter(one => one.topic === i))},
+    name, make("span", {textContent: LIBRARY.filter(one => one.topic === i).map(one => one.title).slice(0, 2).join(" · ")})))));
+}
+
+function showList(heading, articles) {
+  show(true, make("h2", {textContent: heading}), make("div", {className: "list"}, ...articles.map(article =>
+    make("div", {className: "card"}, make("button", {type: "button", className: "link", textContent: article.title, onclick: () => showArticle(article)}),
+      make("p", {textContent: `${article.body[0].slice(0, LANGUAGE === "en" ? 60 : 24)}…`})))));
+}
+
+function showArticle(article) {
+  state.opened.push(article.id);
+  const answer = make("div", {className: "helpful"}, T.helpful, ...[T.yes, T.no].map(label => make("button", {type: "button", className: "quiet", textContent: label, onclick: () => {
+    state.rated[article.id] = label;
+    answer.replaceChildren(T.thanks);
+  }})));
+  show(false, make("div", {className: "card text"}, make("span", {className: "hint", textContent: T.topics[article.topic]}), make("h1", {textContent: article.title}),
+    ...article.body.map(text => make("p", {textContent: text})), answer));
+}
+
+function showContact() {
+  const draft = state.contact;
+  const card = make("div", {className: "card text"}, make("h1", {textContent: T.contact}));
+  if (draft.step === 1) {
+    const topic = make("select", {id: "topic", onchange: () => { draft.topic = topic.value; }}, new Option(T.choose, ""), ...[...T.topics, T.other].map(name => new Option(name, name)));
+    topic.value = draft.topic;
+    card.append(make("label", {className: "field"}, make("span", {textContent: T.about}), topic),
+      make("div", {className: "actions"}, make("button", {type: "button", id: "next", textContent: T.next, onclick: () => {
+        if (!draft.topic) return topic.focus();
+        draft.step = 2;
+        showContact();
+      }})));
+  } else {
+    const message = make("textarea", {id: "message", rows: 5, value: draft.message, oninput: () => { draft.message = message.value; }});
+    card.append(make("p", {className: "hint", textContent: draft.topic}), make("label", {className: "field"}, make("span", {textContent: T.message}), message),
+      make("div", {className: "field"}, make("span", {textContent: T.reply}), ...T.ways.map((way, i) => make("label", {className: "radio"},
+        make("input", {type: "radio", name: "reply", id: `reply${i}`, checked: draft.reply === way, onchange: () => { draft.reply = way; }}), i ? `${way} (${T.address})` : way))),
+      make("div", {className: "actions"}, make("button", {type: "button", className: "quiet", textContent: T.back, onclick: () => { draft.step = 1; showContact(); }}),
+        make("button", {type: "button", id: "send", textContent: T.submit, onclick: () => {
+          if (!draft.message.trim()) return message.focus();
+          state.sent.push({topic: draft.topic, message: draft.message.trim(), reply: draft.reply});
+          state.contact = {...EMPTY};
+          show(false, make("div", {className: "card text"}, make("h1", {textContent: T.done}), make("button", {type: "button", className: "quiet", id: "again", textContent: T.again, onclick: showContact})));
+        }})));
+  }
+  show(false, card);
+}
+
+document.documentElement.lang = LANGUAGE === "zh" ? "zh-CN" : "en";
+document.title = T.title;
+find("home").textContent = T.home;
+find("contact").textContent = T.contact;
+find("ask").textContent = T.ask;
+find("go").textContent = T.search;
+find("query").placeholder = T.placeholder;
+find("home").onclick = showHome;
+find("contact").onclick = showContact;
+find("search").onsubmit = event => {
+  event.preventDefault();
+  const query = find("query").value.trim();
+  if (!query) return;
+  const found = matches(query);
+  showList(found.length ? T.results(query, found.length) : T.none(query), found);
+};
+showHome();
+</script>
+</body>
+</html>

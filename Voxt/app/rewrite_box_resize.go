@@ -1,16 +1,17 @@
 package main
 
 // The Rewrite card as a card (card.go). It is Rewrite's card, so it keeps
-// Rewrite's size.
+// Rewrite's size. It is as high as its content (boxFitHeight) until the user
+// drags its height.
 
 import (
+	"math"
+
 	"github.com/egoist/mygo"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/overlay/layout"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/store"
 )
-
-// boxResizeMinH keeps the text box and its buttons on the card.
-const boxResizeMinH = 320
 
 type rewriteCardWindow struct{ *app }
 
@@ -19,14 +20,15 @@ func (c rewriteCardWindow) face() (mygo.Rectangle, int, int) {
 	w, h := c.boxFace()
 	return c.boxFrame(), w, h
 }
-func (rewriteCardWindow) minFace() (int, int) { return layout.AnswerW, boxResizeMinH }
-func (rewriteCardWindow) sizeKey() string     { return string(store.KindRewrite) }
+func (c rewriteCardWindow) minFace() (int, int) {
+	if c.sharedSessionFace() {
+		return layout.AnswerW, max(c.sessionLeastHeight(), c.boxLeastHeight())
+	}
+	return layout.AnswerW, c.boxLeastHeight()
+}
+func (rewriteCardWindow) sizeKey() string { return string(store.KindRewrite) }
 func (c rewriteCardWindow) placed(window mygo.Rectangle) {
-	w, h := c.boxFace()
-	anchor := layout.Frame(c.box.area, c.prefs.Overlay, w, h)
-	c.box.dragged.x, c.box.dragged.y = window.X-anchor.X, window.Y-anchor.Y
-	c.ov.dragged = c.box.dragged
-	c.saveCardDrag()
+	c.keepVoicePlace(window, c.box.area, !c.voiceOpensDown(c.box.area), false)
 }
 func (c rewriteCardWindow) sync() { c.boxSync() }
 
@@ -34,4 +36,26 @@ func (a *app) resizeBox(edges uint8, dx, dy float32) {
 	a.resizeCardBy(rewriteCardWindow{a}, edges, dx, dy)
 }
 
-func (a *app) endBoxResize() { a.endCardResizeOf(rewriteCardWindow{a}) }
+func (a *app) endBoxResize() {
+	if r := a.box.resize; r.high && a.sharedSessionFace() {
+		// The cards joined by the session row have the task card's height.
+		_, h := a.boxFace()
+		a.saveCardFrame("task", settings.CardFrame{W: a.prefs.Features.CardFrames["task"].W, H: h}, false)
+	}
+	a.endCardResizeOf(rewriteCardWindow{a})
+}
+
+// boxResizeRoom is the most the card's height can be dragged to: what the
+// card opens with again, and what the screen has from the edge that stays
+// put. Let go, the card is as it was held.
+func (a *app) boxResizeRoom() int {
+	r, area := a.box.resize, a.box.area
+	if area.Height <= 0 {
+		return math.MaxInt
+	}
+	_, most := layout.FitFace(0, math.MaxInt, 0, 0, area, a.prefs.Overlay.Margin)
+	if r.edges&cardEdgeTop != 0 {
+		return min(most, r.from.Y+r.from.Height-area.Y-layout.Pad)
+	}
+	return min(most, cardUnits(area.Y+area.Height+layout.Pad-r.from.Y, a.prefs.Appearance.Scale)-2*layout.Pad)
+}

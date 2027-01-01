@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -45,23 +46,26 @@ func SpeechHints(s settings.Settings, terms []store.Term) []string {
 // speech context on the Speech models page, then the active remote
 // service's recognition prompt template when the session uses one.
 func (r *run) speechContext() string {
-	global := strings.TrimSpace(r.settings.Dictionary.SpeechContext)
-	tpl := r.remoteRecognitionPrompt()
-	main := MainLanguage(r.settings, r.m.cfg.Locale())
-	return asr.BuildSpeechPrompt(global, tpl, main, r.settings.General.OtherLanguages, r.hints())
+	return SpeechContext(r.settings, r.m.cfg.Locale(), r.svc.ASRInfo.ID, r.hints())
 }
 
-func (r *run) remoteRecognitionPrompt() string {
-	id := strings.TrimSpace(r.svc.ASRInfo.ID)
-	if id == "" {
-		return ""
-	}
-	for _, p := range r.settings.Providers.ASR {
-		if p.ID == id {
-			return p.RecognitionPrompt
+// SpeechContext applies the same global context and provider template to
+// ordinary dictation, meeting tracks and subtitles.
+func SpeechContext(s settings.Settings, locale, id string, hints []string) string {
+	id = strings.TrimSpace(id)
+	var tpl string
+	for _, p := range s.Providers.ASR {
+		if id != "" && p.ID == id {
+			tpl = p.RecognitionPrompt
+			break
 		}
 	}
-	return ""
+	return asr.BuildSpeechPrompt(strings.TrimSpace(s.Dictionary.SpeechContext), tpl, MainLanguage(s, locale), s.General.OtherLanguages, hints)
+}
+
+// fileRequest asks the speech model for the text of prepared audio (prepare).
+func (r *run) fileRequest(upload []byte) asr.FileRequest {
+	return asr.FileRequest{Audio: upload, Format: "pcm", SampleRate: asr.SampleRate, Lang: r.speechLang(), Hints: r.hints(), Prompt: r.speechContext(), MaxBytes: r.settings.Audio.UploadMB << 20, KeepSilence: r.settings.Audio.VAD.Off}
 }
 
 func (r *run) speechLang() string {
@@ -74,12 +78,10 @@ func (r *run) onAudio(ev AudioEvent) {
 	switch {
 	case ev.PCM != nil:
 		r.pcm.append(ev.PCM.Data)
+		r.noteStart(ev.PCM.Data)
 	case ev.Started != nil:
-		st, at := ev.Started, r.now()
-		r.m.update(r, func(s *Snapshot) {
-			s.HeardAt, s.Device, s.FellBack = at, st.DeviceName, st.FellBack
-			s.Waiting = r.waitOf(s)
-		})
+		st := ev.Started
+		r.noteStarted(st)
 		if st.FellBack {
 			r.logf("warning", "recording from %s: %s", st.DeviceName, st.FallbackReason)
 		}
@@ -227,7 +229,7 @@ func (r *run) feed(st asr.Stream) chan streamEnd {
 			if len(pendingPieces) == 0 && !piecesBroken {
 				return
 			}
-			if r.req.Kind == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
+			if r.kindNow() == store.KindTranscribe && !r.settings.Features.Transcribe.CleanAfterStop && r.transcribeCleanup() {
 				if piecesBroken {
 					r.earlyCleanup().stop()
 				} else {
@@ -433,11 +435,16 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	p, vadOn := r.vadParams()
 	dp, dspOn := r.dspParams()
 	upload := pcm
+	vadAudio := pcm
 	var an vad.Analysis
 	switch {
 	case dspOn:
 		f := dsp.ProcessFile(pcm, asr.SampleRate, dp, p)
 		upload, an = f.PCM, f.Analysis
+		vadAudio = f.VADPCM
+		if len(vadAudio) == 0 {
+			vadAudio = upload
+		}
 		r.noteDSP(f.Report)
 	case vadOn:
 		an = vad.Analyze(pcm, asr.SampleRate, p)
@@ -445,7 +452,11 @@ func (r *run) prepare(pcm []byte) ([]byte, bool) {
 	if !vadOn {
 		return upload, true
 	}
-	if m, ok := r.modelAnalysis(pcm, an); ok {
+	// Run neural VAD on the Split-Bus VAD audio (full-denoise sidechain in
+	// noisy environments, or high-pass + leveled audio in quiet/whisper rooms)
+	// so heavy cabin/cafe noise does not fool Silero while ASR keeps the
+	// conservative Observation Addition wet/dry blend.
+	if m, ok := r.modelAnalysis(vadAudio, an); ok {
 		an = m
 	}
 	if !an.Speech {
@@ -465,6 +476,9 @@ func (r *run) noteDSP(rep dsp.Report) {
 	var stages []string
 	if rep.HighPass {
 		stages = append(stages, "highpass")
+	}
+	if rep.Denoise {
+		stages = append(stages, "denoise")
 	}
 	if rep.Level {
 		stages = append(stages, "level")
@@ -503,6 +517,52 @@ func (r *run) streamDSP() (*dsp.HighPass, *dsp.Leveler) {
 		lev = dsp.NewLeveler(asr.SampleRate, dp, vp)
 	}
 	return hp, lev
+}
+
+// The loudest sample of a recording from a muted input, and from one that
+// was silent all the way through.
+const (
+	mutedPeak  = 2   // -84 dBFS: digital silence, but for a rounding
+	silentPeak = 100 // -50 dBFS
+)
+
+// silence is why the recording has nothing in it: a muted input, or near
+// silence throughout; nil when it has sound.
+func (r *run) silence() *Problem {
+	pcm, err := r.pcm.bytes()
+	if err != nil || len(pcm) < 2 {
+		return nil
+	}
+	peak := 0
+	for i := 0; i+1 < len(pcm); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		peak = max(peak, v, -v)
+	}
+	switch {
+	case peak <= mutedPeak:
+		return &Problem{Code: ProblemMicMuted}
+	case peak <= silentPeak:
+		return &Problem{Code: ProblemNoSpeech}
+	}
+	return nil
+}
+
+// endWordless ends a recording without words. Silence leaves no trace. A
+// recording with sound in it is kept in the history, for Retry: the voice
+// activity detection or the model may be wrong.
+func (r *run) endWordless() {
+	problem := r.silence()
+	if problem == nil && pcmDuration(r.pcm.size()) >= r.m.cfg.MinRecording {
+		r.recognitionFailed = true
+		r.finish(Done, &Problem{Code: ProblemNoWords}, "", finishOpts{})
+		return
+	}
+	if problem == nil {
+		problem = &Problem{Code: ProblemNoSpeech}
+	}
+	r.logf("info", "nothing heard: %s", problem.Code)
+	total := r.now().Sub(r.m.snapshot(r).StartedAt)
+	r.m.end(r, Done, func(s *Snapshot) { s.Problem, s.Timings.Total = problem, total }, nil)
 }
 
 // pcmDuration is how long n bytes of the recording's PCM play.
