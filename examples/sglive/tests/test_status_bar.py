@@ -15,11 +15,13 @@ from array import array
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
 from gateway import server
+from gateway.bar import image as bar_image
+from gateway.bar.colors import MIN_CONTRAST, BarTheme, bar_colors, contrast
 from gateway.bar.image import (
     BarFonts,
     draw_base,
@@ -169,7 +171,11 @@ def test_the_voice_line_follows_what_is_heard(events: list[dict], voice: str) ->
             "✓ Mail sent.",
         ),
         (
-            [LOOK, {"type": "done", "answer": ""}, {"type": "ignored", "text": "嗯"}],
+            [
+                LOOK,
+                {"type": "done", "answer": ""},
+                {"type": "ignored", "text": "嗯", "from_text": True},
+            ],
             Phase.IDLE,
             "Ignored: not a request",
         ),
@@ -267,6 +273,19 @@ def test_current_action_starts_then_reports_an_actual_outcome() -> None:
     )
     assert result.status == "Task stuck · No visible change"
     assert result.phase is Phase.FAILED
+
+
+def test_the_chinese_bar_leaves_out_the_english_reason() -> None:
+    bar = Bar(chinese=True)
+    bar.apply({"type": "task", "text": "点发送", "route": "look"})
+    no_effect = bar.apply(
+        {
+            "type": "action_feedback",
+            "status": "no_effect",
+            "message": "The screen did not visibly change.",
+        }
+    )
+    assert no_effect.status == "屏幕未发生变化"
 
 
 @pytest.mark.parametrize(
@@ -493,6 +512,28 @@ FONTS = BarFonts(label=ImageFont.load_default(11), body=ImageFont.load_default(1
 HEARD = BarView(
     voice="open the mail", status="Step 3 · click Send", phase=Phase.WORKING
 )
+
+
+@pytest.mark.parametrize(
+    "theme, accent", [("light", None), ("dark", "#3f94ec"), ("black", None)]
+)
+def test_working_label_contrasts_with_its_tinted_background(
+    monkeypatch: pytest.MonkeyPatch, theme: BarTheme, accent: str | None
+) -> None:
+    """The working label could be readable on the bar but too faint on its pill."""
+    colors = bar_colors(theme, accent)
+    monkeypatch.setattr(bar_image, "COLORS", colors)
+    monkeypatch.setitem(bar_image.PHASE_COLORS, Phase.WORKING, colors.accent)
+    with patch.object(ImageDraw.ImageDraw, "text", autospec=True) as text:
+        picture = draw_base(HEARD, 1.0, FONTS, controls=True)
+    label = next(call for call in text.call_args_list if call.args[2] == "WORKING")
+    background = "#" + bytes(picture.getpixel(label.args[1])[:3]).hex()
+    foreground = label.kwargs["fill"]
+    assert contrast(foreground, background) >= MIN_CONTRAST
+    if contrast(colors.accent, background) >= MIN_CONTRAST:
+        assert foreground == colors.accent
+    else:
+        pass
 
 
 def test_the_picture_has_soft_edges_and_nothing_around_its_shapes() -> None:
@@ -1247,7 +1288,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
         "Understanding your request…",
     )
     ignored = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert (ignored.phase, ignored.status) == (Phase.IDLE, "Ignored: not a request")
+    assert (ignored.phase, ignored.status) == (failed.phase, failed.status)
 
     bar.apply(LOOK)
     bar.apply({"type": "confirm_request", "action": CLICK["action"]})
@@ -1255,7 +1296,7 @@ def test_terminal_error_clears_screen_task_so_follow_up_voice_updates_bar() -> N
     assert aborted.phase is Phase.FAILED and not aborted.confirming
     assert not bar.is_looking
     after_abort = bar.apply({"type": "ignored", "text": "", "reason": "no_speech"})
-    assert after_abort.phase is Phase.IDLE
+    assert (after_abort.phase, after_abort.status) == (aborted.phase, aborted.status)
 
 
 @pytest.mark.parametrize(

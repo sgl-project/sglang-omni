@@ -1,6 +1,8 @@
 package meeting
 
 import (
+	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -105,9 +107,86 @@ func TestPlanChunksMergesShort(t *testing.T) {
 	}
 }
 
+// TestPlanChunksKeepsAShortReplyAfterALongSilence: a word said long after the
+// last sentence is a request of its own: joined to it, the request would hold
+// the silence between them and be longer than the model takes.
+func TestPlanChunksKeepsAShortReplyAfterALongSilence(t *testing.T) {
+	second := asr.SampleRate
+	p := DefaultChunkParams()
+	p.CapMaxDur = 30 * time.Second
+	limit := p.maxSamples() + 2*p.padSamples()
+	for _, tc := range []struct {
+		name   string
+		speech []vad.Segment
+		want   int
+	}{
+		{"at the end", []vad.Segment{{Start: 0, End: 5 * second}, {Start: 600 * second, End: 600*second + second/5}}, 2},
+		{"between sentences", []vad.Segment{{Start: 0, End: 5 * second}, {Start: 600 * second, End: 600*second + second/5}, {Start: 900 * second, End: 905 * second}}, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := PlanChunks(tc.speech, tc.speech[len(tc.speech)-1].End, p)
+			if len(ch) != tc.want {
+				t.Errorf("%d requests, want %d", len(ch), tc.want)
+			}
+			for _, c := range ch {
+				if c.End-c.Start > limit {
+					t.Errorf("a request of %d s, more than the model takes", (c.End-c.Start)/second)
+				}
+			}
+		})
+	}
+}
+
 func TestDedupeOverlapText(t *testing.T) {
 	got := DedupeOverlapText("we discussed the plan", "the plan for next week")
 	if got != "for next week" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// linesASR answers each request with its next text.
+type linesASR struct{ texts []string }
+
+func (f *linesASR) Caps() asr.Caps { return asr.Caps{File: true} }
+
+func (f *linesASR) Transcribe(context.Context, asr.FileRequest) (asr.Result, error) {
+	text := f.texts[0]
+	f.texts = f.texts[1:]
+	return asr.Result{Text: text}, nil
+}
+
+// TestFinalPassKeepsARepeatedReply: the same reply said again after a pause
+// is a line of its own; only chunks that share audio (a hard cut) can have
+// recognised the same words twice.
+func TestFinalPassKeepsARepeatedReply(t *testing.T) {
+	second := asr.SampleRate
+	p := DefaultChunkParams()
+	p.MaxDur = 4 * time.Second
+	for _, tc := range []struct {
+		name        string
+		speech      []vad.Segment
+		texts, want []string
+	}{
+		{"said twice", []vad.Segment{{Start: 0, End: second}, {Start: 10 * second, End: 11 * second}},
+			[]string{"好的。", "好的。"}, []string{"好的。", "好的。"}},
+		{"next line starts with the last word", []vad.Segment{{Start: 0, End: second}, {Start: 3 * second, End: 5 * second}},
+			[]string{"we have a plan", "plan B is cheaper"}, []string{"we have a plan", "plan B is cheaper"}},
+		{"cut inside speech", []vad.Segment{{Start: 0, End: 6 * second}},
+			[]string{"we discussed the plan", "the plan for next week"}, []string{"we discussed the plan", "for next week"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			total := tc.speech[len(tc.speech)-1].End
+			segs, err := transcribeChunks(context.Background(), SourceMic, &linesASR{texts: tc.texts}, asr.FileRequest{}, second, make([]byte, total*2), PlanChunks(tc.speech, total, p), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, s := range segs {
+				got = append(got, s.Text)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("lines %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

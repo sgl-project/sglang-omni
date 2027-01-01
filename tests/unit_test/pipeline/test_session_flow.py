@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import weakref
 from queue import Queue
 from typing import Literal
 
@@ -15,7 +16,12 @@ from sglang_omni.proto.session import (
     find_session_operation,
 )
 from tests.unit_test.fixtures.session_outputs import control_chunk
-from tests.unit_test.fixtures.session_pipeline import chunk, event_log, pipeline
+from tests.unit_test.fixtures.session_pipeline import (
+    PipelineResources,
+    chunk,
+    event_log,
+    pipeline,
+)
 
 IN_FLIGHT_ACCEPT_TIMEOUT_S = 1
 STAGE_REPLY_TIMEOUT_S = 5
@@ -155,6 +161,28 @@ async def test_accepted_input_snapshots_mutable_payload(linear_pair, monkeypatch
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_idle_session_releases_acknowledged_input(
+    linear_pair: PipelineResources,
+) -> None:
+    """An idle session held its last audio input after acknowledging it."""
+    coordinator, _, _ = linear_pair
+    session_identity = await coordinator.open_session(
+        OmniRequest(None, {"emit_every": 2}), stages=["source", "sink"]
+    )
+    outputs = coordinator.session_outputs(session_identity)
+    try:
+        audio = chunk(0)
+        reference = weakref.ref(audio)
+        await coordinator.append_session(session_identity, audio)
+        del audio
+        receipt = await asyncio.wait_for(anext(outputs), STAGE_REPLY_TIMEOUT_S)
+        assert receipt.kind == "input_done" and receipt.input_seq == 0
+        assert reference() is None
+    finally:
+        await outputs.aclose()
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_next_input_is_accepted_while_one_unit_is_in_flight(
     linear_pair, monkeypatch
 ) -> None:
@@ -173,6 +201,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
     ) -> str:
         if operation == "append" and chunk is not None:
@@ -186,6 +215,7 @@ async def test_next_input_is_accepted_while_one_unit_is_in_flight(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
         )
 
@@ -331,6 +361,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
         owner: str | None = None,
         chunk: TimedChunk | None = None,
         request_id: str | None = None,
+        is_returned_turn_end: bool = False,
         should_preempt: bool = False,
         preempted_request_ids: tuple[str, ...] = (),
     ) -> None:
@@ -340,6 +371,7 @@ async def test_a_control_stops_at_the_owners_a_close_overtakes(
             owner=owner,
             chunk=chunk,
             request_id=request_id,
+            is_returned_turn_end=is_returned_turn_end,
             should_preempt=should_preempt,
             preempted_request_ids=preempted_request_ids,
         )

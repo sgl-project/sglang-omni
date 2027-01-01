@@ -188,6 +188,11 @@ func snapshotsMain(t *testing.T, out string) {
 				save("settings-overlay-preview")
 			}
 		}
+		// SGLive names the selected preset's model, not its provider.
+		a.updateSettings(func(s *settings.Settings) { s.Features.SGLive.Model = fixtureClaude })
+		a.navigate("/settings/how-it-works")
+		save("settings-how-it-works-sglive-preset")
+
 		a.settingsOpen = false
 
 		// The shell's overlays.
@@ -322,6 +327,10 @@ func scrollSettingsToText(tt *ui.Tester, s string) {
 	frames(tt)
 	r, ok := tt.Find(s)
 	anchor, anchored := tt.Find(i18n.T("Find in settings"))
+	if !anchored {
+		scrollToText(tt, s) // a top-level feature page has no Settings search field
+		return
+	}
 	if ok && anchored {
 		y := anchor.Y + anchor.H + 100
 		tt.Scroll(anchor.X+anchor.W/2, y, 0, r.Y-y)

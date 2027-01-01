@@ -61,10 +61,10 @@ func TestTopBarWayBack(t *testing.T) {
 	}
 	a.navigate("/settings/models")
 	none("settings from Home")
-	clickControl(t, tt, "Back")
+	clickControl(t, tt, "Home")
 	frames(tt)
 	if got := a.shownPath(); got != "/home" {
-		t.Fatalf("sidebar Back went to %s, want /home", got)
+		t.Fatalf("Home in the sidebar went to %s", got)
 	}
 	if homeY() != at {
 		t.Errorf("Home came back at %v from Settings, was at %v", homeY(), at)
@@ -78,12 +78,10 @@ func TestTopBarWayBack(t *testing.T) {
 		t.Error("the meeting is still open")
 	}
 
-	// Opened by itself, Settings only closes.
 	tt.Key(ui.Cmd, ui.KeyComma)
 	none("settings")
-	clickControl(t, tt, "Close")
-	if a.settingsOpen {
-		t.Error("Close left Settings open")
+	if a.shownPath() != "/settings/models" {
+		t.Fatalf("Settings opened %q, want the section shown last", a.shownPath())
 	}
 
 	a.navigate("/meetings")

@@ -33,6 +33,7 @@ from test_server_api import (
     long_wav,
     pcm16,
     sse_events,
+    wav_bytes,
 )
 from websockets.exceptions import InvalidHandshake
 from websockets.sync.client import connect
@@ -502,6 +503,34 @@ def test_moss_streamed_request_ends_with_segments(moss_server: ModelServer) -> N
     assert end == "[DONE]"
     assert done["type"] == "transcript.text.done"
     assert done["segments"] and done["generation_metadata"]["language"] is None
+
+
+@pytest.mark.parametrize("moss_server", MOSS_SERVER_MODES, indirect=True)
+@pytest.mark.parametrize(
+    ("hotwords", "word_count", "is_empty"),
+    [("OpenAI", 1, False), ("1.1.1.1.1.1.1.1", 0, True)],
+    ids=["word", "digits"],
+)
+def test_moss_token_loop_keeps_one_copy_of_a_word_and_no_digits(
+    moss_server: ModelServer, hotwords: str, word_count: int, is_empty: bool
+) -> None:
+    """The dictionary's word came back 8 times and its digits as 1.1.1.1.1.1.1.1.1.1.1.1. from a second without clear speech."""
+    status, body = moss_server.post_form(
+        {
+            "stream": "true",
+            "prompt": f"Transcribe the audio as plain text without timestamps or speaker labels. Hotwords: {hotwords}",
+            "stop_at_end_of_text": "true",
+            "stop_on_token_loop": "true",
+            "include_generation_metadata": "true",
+        },
+        wav_bytes(pcm16("0366_zh_long")[int(30.0 * 32000) : int(31.1 * 32000)]),
+    )
+    assert status == 200
+    done = sse_events(body)[0]
+    assert done["generation_metadata"]["finish_reason"] == "stop"
+    assert done["generation_metadata"]["generated_token_count"] >= 24
+    assert (done["text"].count("OpenAI"), done["text"] == "") == (word_count, is_empty)
+    assert ("segments" in done) == (not is_empty)
 
 
 def minutes_wav() -> bytes:
@@ -1158,18 +1187,21 @@ def test_funasr_uses_the_published_dflash_draft() -> None:
     )
     try:
         fields = {"stream": "true", "include_generation_metadata": "true"}
-        status, body = server.post_form(fields, clip("0064_en_mid"))
-        assert status == 200
-        result, end = sse_events(body)
-        assert end == "[DONE]"
-        assert result["text"]
-        assert result["generation_metadata"]["accepted_draft_token_count"] > 0
-        # A penalized request decodes without the draft.
-        status, body = server.post_form(
-            {**fields, "repetition_penalty": "1.1"}, clip("0064_en_mid")
-        )
-        assert status == 200
-        assert "verify_round_count" not in sse_events(body)[0]["generation_metadata"]
+        for penalty_fields in ({}, {"repetition_penalty": "1.1"}):
+            status, body = server.post_form(
+                fields | penalty_fields, clip("0064_en_mid")
+            )
+            assert status == 200
+            result, end = sse_events(body)
+            assert end == "[DONE]"
+            assert result["text"]
+            metadata = result["generation_metadata"]
+            assert metadata["verify_round_count"] > 0
+            assert (
+                0
+                < metadata["accepted_draft_token_count"]
+                <= metadata["proposed_draft_token_count"]
+            )
     finally:
         server.stop()
 

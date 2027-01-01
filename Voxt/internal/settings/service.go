@@ -22,8 +22,8 @@ type Documents interface {
 	Put(ctx context.Context, key string, doc []byte) error
 }
 
-// Scales are the UI scales Appearance offers (90, 100, 110 and 125 %).
-var Scales = []float64{0.9, 1, 1.1, 1.25}
+// Scales are the interface sizes in order, shared by Appearance and the window shortcuts.
+var Scales = []float64{0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25}
 
 // OpeningLengths are the opening's lengths Appearance offers, in
 // milliseconds, from slow to fast: the speed slider runs from the turtle
@@ -258,10 +258,6 @@ func normalize(s Settings) Settings {
 	}
 	if !slices.Contains(SGLiveSteps, f.SGLive.MaxSteps) {
 		f.SGLive.MaxSteps = 0
-	}
-	if f.SGLive.StopShortcut.Keys != "" {
-		f.SGLive.StopShortcut = normalizeHotkey(f.SGLive.StopShortcut)
-		f.SGLive.StopShortcut.Trigger = TriggerTap
 	}
 	for i := range f.Sessions {
 		if f.Sessions[i].Keys != "" {

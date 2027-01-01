@@ -176,7 +176,7 @@ func checkOn(goos string, f settings.Features) []Problem {
 	var out []Problem
 	var seen []entry
 	all := append(append([]string{}, Features...), PasteLast, Note, Task, Meeting)
-	all = append(append(all, Sessions...), CancelID, SGLive, SGLiveStop)
+	all = append(append(all, Sessions...), CancelID, SGLive)
 	for _, feat := range all {
 		for i, h := range HotkeysOf(f, feat) {
 			c, err := Parse(h.Keys)
@@ -186,12 +186,12 @@ func checkOn(goos string, f settings.Features) []Problem {
 			}
 			trigger := h.Trigger
 			_, isSession := SessionSlot(feat)
-			if trigger == "" || feat == PasteLast || feat == Note || feat == SGLive || feat == SGLiveStop || feat == CancelID || isSession {
+			if trigger == "" || feat == PasteLast || feat == Note || feat == SGLive || feat == CancelID || isSession {
 				trigger = settings.TriggerTap
 			}
 			clash := false
 			for _, s := range seen {
-				if !s.chord.Overlaps(c) || mayShare(s.feature, feat, s.chord, c) {
+				if !s.chord.Overlaps(c) {
 					continue
 				}
 				switch {

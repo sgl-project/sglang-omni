@@ -205,6 +205,16 @@ func (keychain) Set(account, label, value string) error {
 	return secrets.Key(account, label).Set(value)
 }
 
+// libraryHasKey reports whether an account has a saved key, without exposing it.
+func libraryHasKey(account string) bool {
+	if err := checkRealKeychain(); err != nil {
+		return false
+	}
+	// Vacant returns true only on a definite absence, so an uncertain lookup
+	// keeps the service's address protected.
+	return !secrets.Key(account, "").Vacant()
+}
+
 // newKeyring is the keyring a new app uses; tests swap in a memory one.
 var newKeyring = func() keyring { return keychain{} }
 

@@ -18,10 +18,11 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 // newFirstRunApp is the app as a newcomer opens Tasks: no DeepSeek
-// Harness, no key, not told, no shortcut. What tasks post waits in a
+// Harness, no API key, default shortcut. What tasks post waits in a
 // queue the test runs (drain).
 func newFirstRunApp(t *testing.T) (*app, *firstRunRig) {
 	t.Helper()
@@ -82,7 +83,8 @@ func TestTasksFirstRun(t *testing.T) {
 	if want := []string{"Install the DeepSeek Harness app for tasks (376 MB). [Install]"}; !slices.Equal(blockTexts(view), want) {
 		t.Fatalf("blocks %q", blockTexts(view))
 	}
-	if len(view.Examples) != 4 || !view.NoKeys || view.Hint != "" || view.Settings != "Task folder: ~/Voxt Tasks" {
+	wantHint := "Press " + uitext.HotkeyText(settings.DefaultTask) + " in any app and speak, or type here."
+	if len(view.Examples) != 4 || view.NoKeys || view.Hint != wantHint || view.Settings != "Task folder: ~/Voxt Tasks" {
 		t.Errorf("examples %q, no keys %v, hint %q, settings %q", view.Examples, view.NoKeys, view.Hint, view.Settings)
 	}
 

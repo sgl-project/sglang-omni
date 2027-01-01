@@ -19,7 +19,7 @@ inline constexpr int kMelBinCount = 128;
 inline constexpr float kLogMelFloor = 1e-10f;
 inline constexpr float kLogMelDynamicRange = 8.0f;
 // Mono PCM16 or float32 WAV at sample_rate to float32 samples; throws
-// std::invalid_argument for anything else.
+// std::invalid_argument for anything else, NaN and infinite samples included.
 std::vector<float> DecodeWav(std::string_view wav_bytes,
                              int sample_rate = kSampleRate);
 // Samples as 16-bit little-endian PCM, clipped to [-1, 1] and scaled by

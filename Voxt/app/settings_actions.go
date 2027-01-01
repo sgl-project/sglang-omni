@@ -81,6 +81,7 @@ type shortcutPresetActions interface {
 type settingsShortcutsActions interface {
 	shortcutPresetActions
 	keyActions
+	restoreScaleKeys()
 	setShortcutTrigger(id string, trigger int)
 	removeShortcut(id string)
 	openShortcutPermissions()
@@ -88,6 +89,7 @@ type settingsShortcutsActions interface {
 
 type settingsTasksActions interface {
 	keyActions
+	setTasksFeatureOn(on bool)
 	setTaskModel(id string)
 	chooseTasksFolder()
 	setTaskAccount(chrome bool)

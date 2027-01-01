@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from queue import Queue
 
 import torch
-from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN, ScheduleBatch
+from sglang.srt.managers.req_types import FINISH_MATCHED_TOKEN
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 

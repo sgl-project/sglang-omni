@@ -471,7 +471,6 @@ def test_fork_pull_request_with_authorized_ci_approved_and_stage_label_reports_a
         (["run-lint-only"], [DOCS_ONLY_PATH], False),
         (["run-mac-ci"], [VOXT_DOCS_PATH], True),
         (["run-mac-ci"], [MLX_DOCS_PATH], True),
-        (["run-mac-metal-ci"], [MLX_DOCS_PATH], True),
     ],
 )
 def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
@@ -503,14 +502,11 @@ def test_non_approval_gated_labels_do_not_prompt_for_ci_approved(
         assert recording_github.writes == [], (labels, changed_paths)
 
 
-@pytest.mark.parametrize(
-    ("mac_path", "mac_label"),
-    [("Voxt/app/main.go", "run-mac-ci"), (MLX_PATH, "run-mac-metal-ci")],
-)
+@pytest.mark.parametrize("mac_path", ["Voxt/app/main.go", MLX_PATH])
 def test_mac_selection_does_not_cover_omni_unit_tests(
-    suggester: ModuleType, mac_path: str, mac_label: str
+    suggester: ModuleType, mac_path: str
 ) -> None:
-    labels = frozenset({mac_label})
+    labels = frozenset({"run-mac-ci"})
     paths = [mac_path, TEST_ONLY_PATH]
     body = suggester.build_comment_body(
         [TEST_ONLY_PATH], labels, PULL_REQUEST_NUMBER, False
@@ -565,7 +561,6 @@ def test_invalid_fork_approval_is_visible_before_target_selection(
         (["run-mac-ci"], [MLX_PATH]),
         (["run-mac-ci"], ["Voxt/main.go"]),
         (["run-mac-ci"], [".github/workflows/mac-ci.yaml"]),
-        (["run-mac-metal-ci"], [MLX_PATH]),
     ],
 )
 def test_fork_pull_request_with_mac_label_on_matching_path_prompts_for_approve_ci(
@@ -816,15 +811,14 @@ def test_conflicting_model_labels_on_fork_report_conflict_instead_of_all_set(
         (["sglang_omni/platforms/cpu.py"], {"run-intel-cpu-ci"}),
         ([INTEL_CPU_TEST_PATH], {"run-intel-cpu-ci"}),
         ([TEST_ONLY_PATH], {"run-unit-test-ci-only"}),
-        ([MLX_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
-        ([".github/workflows/mac-metal-ci.yaml"], {"run-mac-metal-ci"}),
+        ([MLX_PATH], {"run-mac-ci"}),
         (["Voxt/main.go"], {"run-mac-ci"}),
         (["Voxt/app/main.go", TEST_ONLY_PATH], {"run-mac-ci", "run-unit-test-ci-only"}),
         (
             [MLX_PATH, TEST_ONLY_PATH],
-            {"run-mac-ci", "run-mac-metal-ci", "run-unit-test-ci-only"},
+            {"run-mac-ci", "run-unit-test-ci-only"},
         ),
-        ([MLX_PATH, DOCS_ONLY_PATH], {"run-mac-ci", "run-mac-metal-ci"}),
+        ([MLX_PATH, DOCS_ONLY_PATH], {"run-mac-ci"}),
         (["Voxt/main.go", WHISPER_PATH], {"run-mac-ci", "run-whisper-large-v3"}),
         (["tests/unit_test/xpu/test_device.py"], {"run-intel-xpu-ci"}),
         (["tests/unit_test/models/test_ellsa2_xpu.py"], {"run-intel-xpu-ci"}),
@@ -859,9 +853,7 @@ def test_unapproved_fork_gets_only_a_comment_with_manual_label_choices(
     } == expected_labels
     assert "/tag-" not in body and "/approve-ci" not in body
     assert ("approved-to-run-ci" in body) == ("run-lint-only" not in expected_labels)
-    assert ("H100" in body) == bool(
-        expected_labels - {"run-lint-only", "run-mac-ci", "run-mac-metal-ci"}
-    )
+    assert ("H100" in body) == bool(expected_labels - {"run-lint-only", "run-mac-ci"})
 
 
 @pytest.mark.parametrize("platform", ["cpu", "xpu"])

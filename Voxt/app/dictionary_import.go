@@ -5,6 +5,7 @@ package main
 // and the merge, so a file gives the same terms either way.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -93,7 +94,7 @@ func importMessage(res dictapi.Result) string {
 // .json a Voxt 1.x export (legacy_import.go), .txt text, else CSV.
 func parseImport(name string, data []byte) (terms []store.Term, skipped int, err error) {
 	if strings.EqualFold(filepath.Ext(name), ".json") {
-		terms, skipped, err = parseLegacyExport(data)
+		terms, skipped, err = parseLegacyExport(bytes.TrimPrefix(data, []byte("\ufeff")))
 	} else {
 		terms, skipped, err = dict.Import(data, dict.FormatOf(name))
 	}

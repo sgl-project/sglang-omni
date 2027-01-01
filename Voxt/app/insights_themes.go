@@ -214,14 +214,19 @@ func insightsLockup(c *ui.Context, h float32, move int, elapsed time.Duration, i
 		}
 		insightsMascotMark(c, h, pose, inks)
 		if inks.App {
-			// Home: one color for both names, their capitals equally tall.
-			ui.Image(c, insightsInkedPicture(shareWordmarkPNG, inks.Bright)).Size(h*.8*443/173.0, h*.8)
-			ui.Image(c, insightsInkedPicture(shareAttributionPNG, inks.Bright)).Size(h*.8*777/118.0, h*.8)
+			brandNames(c, h*.8, inks.Bright)
 			return
 		}
 		ui.Image(c, shareWordmark()).Size(h*.8*443/173.0, h*.8)
 		ui.Image(c, shareAttribution()).Size(h*.5*777/118.0, h*.5).Margin(0, 0, 0, h*.07)
 	})
+}
+
+// brandNames are "Voxt" and "by SGLang Omni", h DIPs tall, in one color and
+// with their capitals equally tall.
+func brandNames(c *ui.Context, h float32, ink ui.Color) {
+	ui.Image(c, insightsInkedPicture(shareWordmarkPNG, ink)).Size(h*443/173.0, h)
+	ui.Image(c, insightsInkedPicture(shareAttributionPNG, ink)).Size(h*777/118.0, h)
 }
 
 // insightsInked keys a picture drawn in one color.

@@ -4,7 +4,7 @@
 #   docker build -f docker/cpu.Dockerfile -t sglang-omni:cpu .
 #   docker run -it --shm-size 32g --ipc host --network host sglang-omni:cpu
 
-ARG SGLANG_IMAGE=lmsysorg/sglang:v1.0.0-xeon@sha256:6ff47a1a68073ab1c999099519e80d63ad776fe1b0ed4a08745152501ed33722
+ARG SGLANG_IMAGE=lmsysorg/sglang-cpu:v1.0.1-xeon@sha256:a1f0aa4a4641afe3ffaf8dbc110e25f200fe024d471bf534d37af63ac325ad35
 
 FROM ${SGLANG_IMAGE} AS runtime
 SHELL ["/bin/bash", "-c"]
@@ -19,13 +19,11 @@ RUN apt-get update && \
 
 ENV VIRTUAL_ENV=/opt/.venv
 ENV PATH="/opt/.venv/bin:$PATH"
+ENV SGLANG_USE_CPU_ENGINE=1
 
 COPY pyproject_cpu.toml /tmp/pyproject.toml
-# The inherited uv config prioritizes the PyTorch CPU index, whose packaging
-# versions lag PyPI. Prefer PyPI only for build tooling; project dependencies
-# below continue to use the inherited CPU index configuration.
+# note (ratish): the base image sets UV_TORCH_BACKEND=cpu, so uv takes the PyTorch packages from the CPU wheel index and every other package from PyPI.
 RUN uv pip install --upgrade \
-        --index https://pypi.org/simple \
         "packaging>=24.2" \
         "setuptools>=77.0.0" && \
     uv pip install --no-build-isolation -r /tmp/pyproject.toml

@@ -81,6 +81,15 @@ class Settings(BaseModel):
     executor_reasoning: str | None = option(
         None, "models", "reasoning_effort of the router, for example none"
     )
+    decision_base_url: str = option(
+        "", "models", "semantic decision endpoint; defaults to the router endpoint"
+    )
+    decision_model: str = option(
+        "", "models", "semantic decision model; defaults to the router model"
+    )
+    decision_reasoning: str | None = option(
+        None, "models", "reasoning effort for semantic decisions"
+    )
     vision_base_url: str = option(
         "", "models", "screenshot executor endpoint (default: --executor-base-url)"
     )
@@ -131,6 +140,11 @@ class Settings(BaseModel):
         description="answer progress questions during native macOS and browser screen tasks",
         json_schema_extra={"group": "voice"},
     )
+    speech_in_steps: bool = Field(
+        default=True,
+        description="include microphone transcripts in the next vision request during local screen tasks with the line executor",
+        json_schema_extra={"group": "voice"},
+    )
     polish_requests: bool = option(
         False,
         "voice",
@@ -160,7 +174,7 @@ class Settings(BaseModel):
         "executor",
         "action lines, streamed function calls, or a policy that decides every 0.2 s",
     )
-    max_steps: int = option(25, "executor", "most steps in one request", ge=1, le=100)
+    max_steps: int = option(50, "executor", "most steps in one request", ge=1, le=300)
     approve_all: bool = option(
         False,
         "executor",
@@ -179,8 +193,14 @@ class Settings(BaseModel):
         "executor",
         "compare the request with the page before a task counts as done, in line style",
     )
+    executor_screens: int | None = option(
+        None,
+        "executor",
+        "earlier screenshots a desktop request keeps, in line style; 0 for none (default: by model)",
+        ge=0,
+    )
     executor_notes: bool = option(
-        False, "executor", "keep notes across pages or windows, in line style"
+        True, "executor", "keep notes across pages or windows, in line style"
     )
 
     desktop: bool = option(False, "screen", "operate the real macOS or Windows desktop")
@@ -258,6 +278,7 @@ class Settings(BaseModel):
 
     @field_validator(
         "executor_base_url",
+        "decision_base_url",
         "vision_base_url",
         "tick_base_url",
         "asr_base_url",
@@ -301,6 +322,7 @@ class Settings(BaseModel):
         "port",
         "cdp_port",
         "max_steps",
+        "executor_screens",
         "vad_rms",
         "reply_seconds",
         "tts_barge_in_min_seconds",
@@ -493,3 +515,4 @@ def read_file(path: str) -> dict[str, object]:
 settings = Settings()
 # None leaves the requests as they are, with the fields of an SGLang server.
 request_shape: RequestShape | None = None
+decision_request_shape: RequestShape | None = None

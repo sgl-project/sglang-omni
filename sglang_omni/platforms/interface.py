@@ -308,6 +308,10 @@ class OmniPlatform(DeviceMixin):
         """Check if current platform captures PersonaPlex's Mimi decode graphs."""
         return self.enable_codec_decode_graph()
 
+    def enable_mimi_encode_graph(self) -> bool:
+        """Check if current platform captures PersonaPlex's Mimi session encode graphs."""
+        return False
+
     def enable_talker_graph(self) -> bool:
         return True
 

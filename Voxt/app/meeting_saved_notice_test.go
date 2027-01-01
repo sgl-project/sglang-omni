@@ -7,17 +7,21 @@ import (
 	"github.com/sgl-project/sglang-omni/Voxt/internal/meeting"
 )
 
-// Once a meeting ends its card says the summary is being written, then
-// where the meeting is, with Open; it goes by itself. A pass that failed
-// closes it.
+// Once a meeting ends its card says how far its final pass is, then that the
+// summary is being written, then where the meeting is, with Open; it goes by
+// itself. A pass that failed keeps it, with Continue processing.
 func TestMeetingCardAfterTheEnd(t *testing.T) {
 	a, _, _ := newTestApp(t)
 	timers := detectClock(t, a)
 	giveAIService(t, a)
 	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateRecording})
 	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing, Progress: 0.4})
-	if v := a.meetOvView; !v.Visible || v.Note != "Writing the summary" || v.Controls || v.Dot != meetingDotOff {
-		t.Fatalf("while it is written: %+v", v)
+	if v := a.meetOvView; !v.Visible || v.Saved || v.Note != "Finishing the meeting… 40%" || v.Controls || v.Dot != meetingDotOff {
+		t.Fatalf("while it is transcribed again: %+v", v)
+	}
+	a.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing, Progress: 0.95})
+	if v := a.meetOvView; v.Note != "Finishing the meeting… 95%" {
+		t.Fatalf("the card keeps up with the pass: %q", v.Note)
 	}
 	a.meetingChanged(meeting.Snapshot{State: meeting.StateIdle})
 	if v := a.meetOvView; !v.Visible || !v.Saved || v.Note != "" {
@@ -37,8 +41,12 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 
 	b, _, _ := newTestApp(t)
 	b.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing})
-	if v := b.meetOvView; !v.Saved { // no LLM service: nothing is written
-		t.Fatalf("without a summary: %+v", v)
+	if v := b.meetOvView; v.Saved || v.Note != "Finishing the meeting…" { // no LLM service, but the recording is still transcribed again
+		t.Fatalf("without a summary, while it finishes: %+v", v)
+	}
+	b.meetingChanged(meeting.Snapshot{State: meeting.StateIdle})
+	if v := b.meetOvView; !v.Visible || !v.Saved {
+		t.Fatalf("without a summary, filed: %+v", v)
 	}
 	b.openSavedMeeting()
 	if b.router.Path() != "/meetings/m1" || b.mv.detail == nil || b.mv.detail.id != "m1" || b.meetOvView.Visible {
@@ -48,8 +56,17 @@ func TestMeetingCardAfterTheEnd(t *testing.T) {
 	c, _, _ := newTestApp(t)
 	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing})
 	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateInterrupted})
-	if c.meetOvView.Visible {
-		t.Fatalf("interrupted: %+v", c.meetOvView)
+	if v := c.meetOvView; !v.Visible || !v.Unfinished || v.Saved || v.Note != "" {
+		t.Fatalf("interrupted: the card says it did not finish: %+v", v)
+	}
+	c.continueUnfinishedMeeting()
+	if c.meetOvView.Visible || c.savedNotice != "" {
+		t.Fatalf("Continue processing: card %+v, notice %q", c.meetOvView, c.savedNotice)
+	}
+	// Its pass runs again: the card follows it from the start.
+	c.meetingChanged(meeting.Snapshot{ID: "m1", State: meeting.StateFinishing, Stage: meeting.StageTranscribing, Progress: 0.2})
+	if v := c.meetOvView; !v.Visible || v.Unfinished || v.Note != "Finishing the meeting… 20%" {
+		t.Fatalf("processing again: %+v", v)
 	}
 	// The next meeting takes the card over.
 	b.meetingChanged(meeting.Snapshot{ID: "m2", State: meeting.StateRecording})

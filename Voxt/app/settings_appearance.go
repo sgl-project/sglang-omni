@@ -54,7 +54,7 @@ func textAndWindowSettings(c *ui.Context, state settingsAppearanceViewState, fon
 	}
 	settingGroup(c, "", func() {
 		fontRow(c, state, actions, local)
-		settingRow(c, "scale", i18n.T("Interface size"), "", func() {
+		settingRow(c, "scale", i18n.T("Interface size"), i18n.T("Font size for the main window and cards"), func() {
 			if segmented(c.Key("scale-seg"), &local.scale, state.ScaleOptions...).Label(i18n.T("Interface size")).Changed() {
 				actions.setInterfaceScale(state.ScaleValues[local.scale])
 			}
@@ -146,7 +146,7 @@ func fontRow(c *ui.Context, state settingsAppearanceViewState, actions settingsA
 
 // The two pickers share the same preview and open one at a time.
 func paletteSettings(c *ui.Context, state settingsAppearanceViewState, alpha float32, open, other *bool, title, hint, current, original string, choose func(string)) {
-	if !settingsSearchShows(title, hint) {
+	if !settingsSearchShowsWith([]string{hint}, title) {
 		return
 	}
 	t := c.Theme()
