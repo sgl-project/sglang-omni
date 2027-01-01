@@ -10,12 +10,13 @@ import (
 )
 
 const (
-	inputKeyboard     = 1
-	keyEventKeyUp     = 0x0002
-	helperInputMarker = 0x564F5854
-	virtualKeyControl = 0x11
-	virtualKeyC       = 0x43
-	virtualKeyV       = 0x56
+	inputKeyboard      = 1
+	keyEventKeyUp      = 0x0002
+	helperInputMarker  = 0x564F5854
+	virtualKeyControl  = 0x11
+	virtualKeyC        = 0x43
+	virtualKeyV        = 0x56
+	virtualKeyMenuMask = 0xe8
 )
 
 var procSendInput = user32.NewProc("SendInput")
@@ -99,6 +100,20 @@ func sendKeyboardEvents(events []keyboardEvent) error {
 		return fmt.Errorf("SendInput sent %d of %d events: %w", sent, len(events), callErr)
 	}
 	return nil
+}
+
+// menuMaskEvents returns an unassigned virtual key (0xE8) tap tagged with
+// helperInputMarker (following AutoHotkey's menu-mask approach) so Windows
+// and apps cancel bare-Alt menu activation without re-entering the recognizer.
+func menuMaskEvents() []keyboardEvent {
+	return []keyboardEvent{
+		keyEvent(virtualKeyMenuMask, 0),
+		keyEvent(virtualKeyMenuMask, keyEventKeyUp),
+	}
+}
+
+func sendMenuMaskKey() error {
+	return sendKeyboardEvents(menuMaskEvents())
 }
 
 func sendKeyCombo(virtualKey uint16, modifiers []string) error {
