@@ -158,6 +158,7 @@ A model on your Mac and an external API are two paths for your data. You choose 
 
 Voxt is a Go app on [MyGo](https://github.com/egoist/mygo), with a small Swift helper and the SGLang-Omni native runtime inside. Everything is in this folder:
 
+- [Voice Search on macOS](docs/voice-search.md)
 - [Build from source, sign and test](docs/development.md)
 - [How to send a change](CONTRIBUTING.md), and [the architecture](docs/architecture.md)
 

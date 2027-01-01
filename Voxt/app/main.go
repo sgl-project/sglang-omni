@@ -171,11 +171,12 @@ func main() {
 			a.importLibraryKeys(libraryKeys)
 			libraryKeys = nil
 		}
-		a.probeOmniRuntime()     // models_omni.go: the models page warns without one
-		a.systemThemeChanged()   // settings_overlay_controller.go: overlays that follow the system
-		a.applyBeta()            // updates.go: betas or not, before the first check
-		a.loadUpdates()          // updates.go: restore persisted update state for sidebar and tray
-		a.startHelper()          // helperlink.go
+		a.probeOmniRuntime()   // models_omni.go: the models page warns without one
+		a.systemThemeChanged() // settings_overlay_controller.go: overlays that follow the system
+		a.applyBeta()          // updates.go: betas or not, before the first check
+		a.loadUpdates()        // updates.go: restore persisted update state for sidebar and tray
+		a.startHelper()        // helperlink.go
+		a.startSearchPanel()
 		a.openTray()             // tray.go: the menu bar icon, close to the menu bar
 		a.loadAskDraft()         // rewrite_box_draft.go: what was typed in Ask and not sent
 		a.loadSessions()         // session_keep.go: the sessions of the last run

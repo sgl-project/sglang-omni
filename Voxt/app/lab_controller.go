@@ -28,6 +28,9 @@ func (a *app) labModel() *labViewState {
 	}
 	names[settings.HideMeetings] = names[hotkey.Meeting]
 	names[labNotes] = names[hotkey.Transcribe]
+	if searchPanelPath != "" {
+		names[labSearch] = labModels{ASR: names[hotkey.Transcribe].ASR}
+	}
 	names[labSGLive] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.sgliveLabModel()}
 	names[labTasks] = labModels{ASR: names[hotkey.Transcribe].ASR, LLM: a.taskModelDisplayLabel(a.prefs.Features.TaskModel)}
 	folder := homeShort(a.tasksDir(), a.homeDir)

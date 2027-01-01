@@ -45,13 +45,43 @@ func TestMovedPages(t *testing.T) {
 // TestSidebarItems: the sidebar has the feature pages, what every feature
 // uses, and Settings.
 func TestSidebarItems(t *testing.T) {
+	original := searchPanelPath
+	t.Cleanup(func() { searchPanelPath = original })
+	searchPanelPath = ""
+	unavailable, _, view := newTestApp(t)
+	frames(view)
+	if hasExact(view, "Voice Search") || sidebarOptional(voiceSearchPath) {
+		t.Fatal("missing companion exposed in sidebar")
+	}
+	for _, cmd := range unavailable.commands() {
+		if cmd.id == "go"+voiceSearchPath {
+			t.Fatal("missing companion exposed in palette")
+		}
+	}
+	searchPanelPath = "mock-panel"
 	a, _, tt := newTestApp(t)
 	frames(tt)
-	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Translate", "Rewrite", "Meetings", "Vocode", "Across features", "Dictionary", "Snippets", "Settings"} {
+	for _, name := range []string{"Home", "History", "Features", "Notes", "Transcribe", "Voice Search", "Translate", "Rewrite", "Meetings", "Vocode", "Across features", "Dictionary", "Snippets", "Settings"} {
 		if !hasExact(tt, name) {
 			t.Errorf("no %s: %q", name, tt.Texts())
 		}
 	}
+	a.web = &searchBridge{out: make(chan any, 8)}
+	before := a.shownPath()
+	for range 2 {
+		if err := tt.Click("Voice Search"); err != nil {
+			t.Fatal(err)
+		}
+		frames(tt)
+		if a.shownPath() != before || a.nav == voiceSearchPath || len(a.web.out) != 2 {
+			t.Fatal("panel did not open over the current page")
+		}
+		<-a.web.out
+		if (<-a.web.out).(searchReply).Op != "open" {
+			t.Fatal("expected open")
+		}
+	}
+	a.web = nil
 	a.navigate("/history")
 	for _, name := range []string{"App rules", "Lab", "Logs"} {
 		if r, ok := tt.Find(name); ok && r.X < 100 {

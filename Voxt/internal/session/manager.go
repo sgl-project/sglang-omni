@@ -211,8 +211,13 @@ func (m *Manager) Start(req StartRequest) (string, error) {
 		at = m.cfg.Now()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	prefs := m.cfg.Settings()
+	if req.WebSearch {
+		req.Try = true
+		prefs.Features.Transcribe.Enhance = false
+	}
 	r := &run{
-		m: m, id: m.cfg.NewID(), req: req, settings: m.cfg.Settings(), ctx: ctx, cancel: cancel,
+		m: m, id: m.cfg.NewID(), req: req, settings: prefs, ctx: ctx, cancel: cancel,
 		stop: make(chan struct{}), recorded: make(chan struct{}), pcm: newPCMBuffer(),
 		svcResolved: make(chan struct{}), cleanupWake: make(chan struct{}, 1), cleanupGeneration: 1,
 	}

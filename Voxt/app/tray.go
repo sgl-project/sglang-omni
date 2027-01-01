@@ -225,6 +225,9 @@ func (a *app) trayItems() []*mygo.MenuItem {
 		&mygo.MenuItem{Label: i18n.T("Paste the last result") + "    " + uitext.HotkeyGlyphs(f.PasteLast.Keys), Click: act(func() { a.pasteLast(a.front) })},
 		&mygo.MenuItem{Label: i18n.T("Microphone"), Submenu: a.trayMicrophones(act)},
 	)
+	if searchPanelPath != "" {
+		items = append(items, &mygo.MenuItem{Label: i18n.T("Voice Search"), Click: act(a.openSearch)})
+	}
 	if sessions := a.sessionsMenu(act); len(sessions) > 0 {
 		items = append(items, mygo.Separator())
 		items = append(items, sessions...)
@@ -327,7 +330,7 @@ func (a *app) connectWindowLife() {
 	a.life.OnClosed(func() { mygo.App.Quit() })
 	a.life.OnBlur(func() { a.post(a.stopKeys) }) // hidden and closed too
 	mygo.App.OnActivate(func(bool) { a.reopenWindow() })
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true; a.stopSearchPanel() })
 	mygo.App.OnDidBecomeActive(func() {
 		a.post(a.recheckPermissions)
 		a.post(a.backFromSystemSettings)

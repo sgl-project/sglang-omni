@@ -86,6 +86,9 @@ func (a *app) commands() []command {
 			add("go"+p.path, nav, pageTitle(p.path), p.title, pageKeys(p.path), true, func() { a.navigate(p.path) })
 		}
 	}
+	if !a.pageHidden(voiceSearchPath) {
+		add("go"+voiceSearchPath, nav, pageTitle(voiceSearchPath), "Voice Search", "", true, func() { a.navigate(voiceSearchPath) })
+	}
 	add("go/settings", nav, i18n.T("Settings"), "Settings", "⌘,", true, func() { a.navigate("/settings") })
 	for _, s := range settingsSections(a.prefs.Features) {
 		if _, moved := movedPaths[settingsPath+"/"+s.id]; moved {

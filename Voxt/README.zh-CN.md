@@ -157,6 +157,7 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 
 Voxt 是基于 [MyGo](https://github.com/egoist/mygo) 的 Go 应用，带一个小的 Swift 辅助进程，内置 SGLang-Omni 的原生运行时。相关内容都在这个目录里：
 
+- [macOS 语音搜索](docs/voice-search.zh-CN.md)
 - [从源码构建、签名和测试](docs/development.zh-CN.md)
 - [怎么提交改动](CONTRIBUTING.md#参与贡献)和[架构](docs/architecture.md)
 

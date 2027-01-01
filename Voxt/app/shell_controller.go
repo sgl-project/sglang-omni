@@ -179,6 +179,11 @@ func (a *app) closeShell() {
 // page shows already. "/settings/general" opens that section in the content
 // area, "/settings" the section shown last, and any other path closes Settings.
 func (a *app) navigate(path string) {
+	if path == voiceSearchPath {
+		a.nav = section(a.router.Path())
+		a.openSearch()
+		return
+	}
 	if to, ok := movedPaths[path]; ok {
 		path = to
 	}
