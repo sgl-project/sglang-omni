@@ -78,9 +78,9 @@ def restored_torch_settings() -> Iterator[None]:
     values = [getattr(backend, name) for backend, name in flags]
     matmul_precision = torch.get_float32_matmul_precision()
     yield
-    torch.set_float32_matmul_precision(matmul_precision)
     for (backend, name), value in zip(flags, values, strict=True):
         setattr(backend, name, value)
+    torch.set_float32_matmul_precision(matmul_precision)
 
 
 @pytest.mark.usefixtures("restored_torch_settings")
@@ -121,6 +121,20 @@ def test_cpu_host_without_the_cpu_engine_is_told_how_to_enable_it(
     monkeypatch.setattr(stages, "current_platform", CUDAOmniPlatform())
 
     with pytest.raises(ValueError, match="SGLANG_USE_CPU_ENGINE=1"):
+        engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
+
+
+def test_cpu_ar_stage_requires_sglang_to_select_cpu(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stages, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(
+        engine_builder,
+        "srt_platforms",
+        SimpleNamespace(current_platform=CUDAOmniPlatform()),
+    )
+
+    with pytest.raises(ValueError, match="requires SGLang to select CPU"):
         engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
 
 
@@ -205,6 +219,9 @@ def test_cpu_engine_refuses_a_float32_backbone(
         builder.validate_before_infrastructure(server_args)
 
 
+@pytest.mark.skipif(
+    not current_platform.is_cpu(), reason="needs SGLANG_USE_CPU_ENGINE=1"
+)
 def test_batched_rows_sample_like_single_rows_on_cpu() -> None:
     logits = torch.randn(
         (4, 184704), generator=torch.Generator().manual_seed(0), dtype=torch.float32

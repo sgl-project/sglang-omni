@@ -4,6 +4,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from sglang.srt import platforms as srt_platforms
 from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
@@ -202,7 +203,17 @@ def create_ar_executor(
     shared_weights_dir: str | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Yue2ARRequestData]:
-    serving_device(device, gpu_id)
+    if (
+        serving_device(device, gpu_id).type == "cpu"
+        and not srt_platforms.current_platform.is_cpu()
+    ):
+        raise ValueError(
+            "YuE2 on CPU requires SGLang to select CPU too. Set "
+            "SGLANG_USE_CPU_ENGINE=1 and unset SGLANG_PLATFORM if it selects "
+            "another platform."
+        )
+    else:
+        pass
     builder = Yue2EngineBuilder(
         max_running_requests=max_concurrency, shared_weights_dir=shared_weights_dir
     )
