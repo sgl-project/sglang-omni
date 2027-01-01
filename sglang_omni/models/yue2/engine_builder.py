@@ -4,6 +4,7 @@
 from collections.abc import Mapping
 from pathlib import Path
 
+from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import BasePrefixCache
@@ -24,6 +25,8 @@ from sglang_omni.models.yue2.sglang_request_builder import (
     Yue2ResultAdapter,
 )
 from sglang_omni.models.yue2.shared_weights import export_ar_weights
+from sglang_omni.models.yue2.stages import serving_device
+from sglang_omni.platforms import current_platform
 from sglang_omni.scheduling.engine_factory import (
     GenerationDefaults,
     SchedulerExtras,
@@ -34,7 +37,6 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
-from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_KV_CACHE_TOKENS = 65536
 
@@ -64,7 +66,7 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
         register_yue2_config()
 
     def generation_defaults(self, *, dtype: str) -> GenerationDefaults:
-        return {
+        defaults: GenerationDefaults = {
             "disable_cuda_graph": False,
             "disable_overlap_schedule": True,
             "disable_radix_cache": True,
@@ -76,6 +78,12 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             "dtype": dtype,
             "trust_remote_code": False,
         }
+        if current_platform.is_cpu():
+            # The token cap already sizes the pool, and the GPU colocation fraction refuses to start on a half-used NUMA node.
+            defaults.pop("mem_fraction_static")
+        else:
+            pass
+        return defaults
 
     def adjust_overrides(self, overrides: dict[str, object]) -> None:
         if int(overrides.get("tp_size", 1)) != 1:
@@ -106,6 +114,18 @@ class Yue2EngineBuilder(TtsEngineBuilder[Yue2ARRequestData]):
             )
         else:
             pass
+
+    def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
+        if current_platform.is_cpu() and resolved_view(server_args).dtype in (
+            "float",
+            "float32",
+        ):
+            raise ValueError(
+                "YuE2 on CPU requires a bfloat16 backbone because SGLang's CPU "
+                "RMSNorm kernel has no float32 path. Set dtype=bfloat16."
+            )
+        else:
+            super().validate_before_infrastructure(server_args)
 
     def setup_model(
         self,
@@ -182,10 +202,7 @@ def create_ar_executor(
     shared_weights_dir: str | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Yue2ARRequestData]:
-    if resolve_concrete_device(device, gpu_id).type == "cpu":
-        raise ValueError("YuE2 serving requires an accelerator")
-    else:
-        pass
+    serving_device(device, gpu_id)
     builder = Yue2EngineBuilder(
         max_running_requests=max_concurrency, shared_weights_dir=shared_weights_dir
     )
