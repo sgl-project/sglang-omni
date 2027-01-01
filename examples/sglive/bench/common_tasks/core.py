@@ -388,6 +388,7 @@ def mentions(answer: str, *forms: str) -> bool:
     def plain(text: str) -> str:
         text = unicodedata.normalize("NFKC", text).casefold()
         text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+        text = re.sub(r"(?<![\d.])(?<!\d:)(\d+)\.0+(?!\d|[.:]\d)", r"\1", text)
         text = re.sub(r"(?<![\d.])(\d+\.\d*?[1-9])0+(?!\d|[.:]\d)", r"\1", text)
         text = re.sub(
             rf"((?:周|星期|礼拜)[一二三四五六])(?=[{numerals}]+[点时])", r"\1 ", text
