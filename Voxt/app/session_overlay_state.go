@@ -527,7 +527,7 @@ func (a *app) refreshSessionOverlay(now time.Time) {
 		projection.pillReady = false
 	}
 	next.Card = nil
-	if input.Mode == ovAnswer {
+	if input.Mode == ovAnswer || a.boxConversing() {
 		a.refreshSessionCardProjection(projection, next)
 		if a.notice != nil {
 			// The notice expires independently of the saved answer's message.

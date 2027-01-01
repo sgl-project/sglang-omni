@@ -19,7 +19,6 @@
   "%s could not be loaded, so SGLive cannot hear you. Check it in Settings › Models.": "%s 无法加载，SGLive 无法识别语音。请在“设置 › 模型”中检查。",
   "%s has not answered yet. You can use SGLive, but the first answer may take long.": "%s 尚未响应。SGLive 可以继续使用，但首次回答可能较慢。",
   "Say what you want done, and SGLive does it in your apps": "说出需要完成的任务，SGLive 会在你的 App 中执行",
-  "%s is the safest way to stop what SGLive is doing.": "如需停止 SGLive，按 %s 最为可靠",
   "What you can say": "可以这样说",
   "“Open Safari and look up the weather in Paris.”": "“打开 Safari，查一下杭州的天气”",
   "“Create a note with three ideas for dinner.”": "“新建一条备忘录，写三个晚饭的主意”",

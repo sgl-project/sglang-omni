@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: Apache-2.0
+"""fdx: closed-loop evaluation of full-duplex spoken dialogue systems over /v1/realtime.
+
+Run from the repository root as python -m benchmarks.duplex.fdx COMMAND; the README walks through a run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pydantic import JsonValue
+
+from benchmarks.duplex.fdx.items import load_items, write_items
+from benchmarks.duplex.fdx.realtime_endpoint import PROFILES, EndpointSettings
+from benchmarks.duplex.fdx.runner import (
+    prepare_output,
+    resume_run,
+    run_items,
+    run_loopback,
+    run_manifest,
+    summarize,
+    synthetic_items,
+    write_manifest,
+)
+from benchmarks.duplex.fdx.scoring import markdown, score_run
+from benchmarks.duplex.fdx.session import SessionSettings
+
+
+def recorded_argv(args: argparse.Namespace) -> dict[str, JsonValue]:
+    # note (luojiaxuan): the handler is not JSON, so run.json records func as null.
+    return vars(args) | {"func": None}
+
+
+def session_settings_from(args: argparse.Namespace) -> SessionSettings:
+    return SessionSettings(
+        chunk_ms=args.chunk_ms,
+        armed_chunk_ms=args.armed_chunk_ms,
+        gap_tolerance_s=args.gap_tolerance_ms / 1000,
+        voice_dbfs=args.voice_dbfs,
+    )
+
+
+def run_command(args: argparse.Namespace) -> None:
+    # note (luojiaxuan): audio paths are relative to the items file, and the Hub cache links that file into a directory without the audio.
+    args.items = str(Path(args.items).absolute())
+    items = load_items(Path(args.items))
+    if args.include:
+        items = [
+            item for item in items if any(part in item.id for part in args.include)
+        ]
+    else:
+        pass
+    endpoint_settings = EndpointSettings(
+        endpoint_url=args.endpoint,
+        profile_name=args.profile,
+        timeout_s=args.timeout_s,
+        turn_detection=args.turn_detection,
+    )
+    output_dir = Path(args.output)
+    if (output_dir / "run.json").exists():
+        manifest, recorded = resume_run(output_dir, recorded_argv(args))
+    else:
+        prepare_output(output_dir)
+        manifest = run_manifest(
+            recorded_argv(args),
+            items=len(items),
+            system=dict(
+                endpoint=args.endpoint, profile=args.profile, served=args.served_config
+            ),
+        )
+        recorded = []
+    write_manifest(output_dir / "run.json", manifest)
+    session_settings = session_settings_from(args)
+    if args.warmup and len(recorded) < len(items) * args.repeat:
+        # note (luojiaxuan): first sessions can be slow while kernels compile; they run unscored.
+        warmup_dir = output_dir / "warmup"
+        warmup_dir.mkdir()
+        warmup_results = asyncio.run(
+            run_items(
+                items[:1],
+                endpoint_settings,
+                session_settings,
+                args.warmup,
+                args.concurrency,
+                warmup_dir,
+            )
+        )
+        manifest["warmup"] = [
+            dict(status=result["status"], error=result.get("error"))
+            for result in warmup_results
+        ]
+        write_manifest(output_dir / "run.json", manifest)
+    else:
+        pass
+    results = recorded + asyncio.run(
+        run_items(
+            items,
+            endpoint_settings,
+            session_settings,
+            args.repeat,
+            args.concurrency,
+            output_dir,
+            frozenset((result["id"], result["repeat"]) for result in recorded),
+        )
+    )
+    summary = summarize(results)
+    manifest.update(finished=datetime.now(timezone.utc).isoformat(), summary=summary)
+    write_manifest(output_dir / "run.json", manifest)
+    print(json.dumps(summary, indent=2))
+
+
+def loopback_command(args: argparse.Namespace) -> None:
+    output_dir = prepare_output(Path(args.output))
+    items = synthetic_items(output_dir / "items", args.n, args.seed)
+    write_items(output_dir / "items" / "items.jsonl", items)
+    report = asyncio.run(
+        run_loopback(
+            items,
+            session_settings_from(args),
+            args.repeat,
+            args.concurrency,
+            output_dir,
+        )
+    )
+    write_manifest(
+        output_dir / "loopback.json", run_manifest(recorded_argv(args), report=report)
+    )
+    print(json.dumps(report, indent=2))
+
+
+def score_command(args: argparse.Namespace) -> None:
+    report = score_run(
+        Path(args.run),
+        taus=args.tau,
+        stop_gap_s=args.stop_gap_ms / 1000,
+        draws=args.draws,
+        seed=args.seed,
+        items_path=Path(args.items) if args.items else None,
+    )
+    score_path = Path(args.output) if args.output else Path(args.run) / "score.json"
+    score_path.write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    summary_text = markdown(report)
+    score_path.with_suffix(".md").write_text(summary_text)
+    print(summary_text)
+
+
+def add_session_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument(
+        "--concurrency", type=int, default=1, help="sessions open at the same time"
+    )
+    parser.add_argument("--chunk-ms", type=float, default=80)
+    parser.add_argument("--armed-chunk-ms", type=float, default=10)
+    parser.add_argument("--gap-tolerance-ms", type=float, default=500)
+    parser.add_argument("--voice-dbfs", type=float, default=-45)
+    parser.add_argument("-o", "--output", required=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m benchmarks.duplex.fdx",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    # note (luojiaxuan): without a dest, the command name stays out of the recorded argv.
+    commands = parser.add_subparsers(required=True)
+    run_parser = commands.add_parser("run", help="run items against an endpoint")
+    run_parser.add_argument("--items", required=True)
+    run_parser.add_argument("-e", "--endpoint", required=True)
+    run_parser.add_argument("-p", "--profile", choices=sorted(PROFILES), required=True)
+    run_parser.add_argument(
+        "--served-config",
+        help="free text or path recorded in run.json: launch command, GPU, SHA",
+    )
+    run_parser.add_argument("--timeout-s", type=float, default=30)
+    run_parser.add_argument(
+        "--turn-detection",
+        type=json.loads,
+        default={"type": "server_vad"},
+        help="JSON for the turn-based profile",
+    )
+    run_parser.add_argument(
+        "-i", "--include", action="append", help="substring filter on item ids"
+    )
+    run_parser.add_argument(
+        "--warmup",
+        type=int,
+        default=0,
+        help="unscored sessions of the first item before the run",
+    )
+    add_session_options(run_parser)
+    run_parser.set_defaults(func=run_command)
+    loopback_parser = commands.add_parser(
+        "loopback", help="closed-loop injection accuracy against a mock endpoint"
+    )
+    loopback_parser.add_argument("-n", type=int, default=100)
+    loopback_parser.add_argument("--seed", type=int, default=0)
+    add_session_options(loopback_parser)
+    loopback_parser.set_defaults(func=loopback_command)
+    score_parser = commands.add_parser("score", help="score a run")
+    score_parser.add_argument("--run", required=True)
+    score_parser.add_argument(
+        "--items", help="items file; default: the one recorded in run.json"
+    )
+    score_parser.add_argument(
+        "--tau",
+        type=float,
+        nargs="+",
+        default=[0.5, 1, 2, 3.5, 5],
+        help="stop windows, seconds",
+    )
+    score_parser.add_argument(
+        "--stop-gap-ms",
+        type=float,
+        default=800,
+        help="a stop is the first output silence this long",
+    )
+    score_parser.add_argument("--draws", type=int, default=10000)
+    score_parser.add_argument("--seed", type=int, default=20261121)
+    score_parser.add_argument("-o", "--output", help="default: <run>/score.json")
+    score_parser.set_defaults(func=score_command)
+    return parser
+
+
+def main() -> None:
+    args = build_parser().parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
+else:
+    pass

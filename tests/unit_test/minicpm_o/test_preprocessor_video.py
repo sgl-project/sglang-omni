@@ -692,6 +692,26 @@ def test_video_frame_sizes_match_converted_images(layout: str) -> None:
     assert video_frame_sizes(video) == [frame.size for frame in video_to_images(video)]
 
 
+def test_pil_gets_the_values_of_a_planar_video_in_byte_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PIL copied each frame of a planar video value by value under the GIL, 0.5 s a clip, which slowed every stage of the process."""
+    frames_in_byte_order: list[bool] = []
+    build_image = Image.fromarray
+
+    def record_frame(frame: npt.NDArray[np.uint8]) -> Image.Image:
+        frames_in_byte_order.append(frame.flags.c_contiguous)
+        return build_image(frame)
+
+    monkeypatch.setattr(Image, "fromarray", record_frame)
+    video = torch.arange(2 * 3 * 5 * 7, dtype=torch.float32).reshape(2, 3, 5, 7)
+
+    images = video_to_images(video)
+
+    assert frames_in_byte_order == [True, True]
+    np.testing.assert_array_equal(np.stack(images), video.permute(0, 2, 3, 1).numpy())
+
+
 def test_malformed_video_error_is_classified_as_bad_request() -> None:
     """The OpenAI error mapper only sees the text this path raises."""
     with pytest.raises(ValueError) as raised:

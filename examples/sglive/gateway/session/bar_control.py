@@ -64,6 +64,10 @@ class BarControl:
             reply=self.submit_bar_reply,
             closed=lambda: self.schedule_bar_exit(process),
         )
+        if settings.supervised:
+            self.bar.send({"type": "stop_keys", "keys": ""})
+        else:
+            pass
 
     def connect_browser_bar(self) -> None:
         """Shows the bar with the first page. Only the bar is told: a page keeps its own buttons, as it can be on another computer."""
@@ -162,9 +166,9 @@ class BarControl:
             self.set_composing(False)
 
     def set_stop_keys(self, keys: str) -> None:
-        """What the user presses to stop, as the bar writes it; empty: Esc. The supervisor watches for any other shortcut."""
+        """What the user presses to stop, as the bar writes it; empty: nothing. The supervisor watches for all but Esc."""
         if self.tabs and hasattr(self.tabs.page, "monitor"):
-            self.tabs.page.monitor.escape_stops = not keys
+            self.tabs.page.monitor.escape_stops = keys == "Esc"
         else:
             pass
         if self.bar:
@@ -189,6 +193,13 @@ class BarControl:
             pass
         if is_bar_input and not is_escape:
             return
+        # Note (Jiaxin Deng): on a Mac the user can click, type and scroll beside a task. Only a stop that they mean ends it;
+        # an action that meets their input is refused and the model looks again.
+        if MACOS and not is_escape:
+            self.typed_target = None
+            return
+        else:
+            pass
         # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
         if (
             DESKTOP

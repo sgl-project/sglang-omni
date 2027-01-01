@@ -6,9 +6,9 @@ from __future__ import annotations
 def test_dots_model_and_runner_registered() -> None:
     from sglang.srt.models.registry import ModelRegistry
 
-    from sglang_omni.model_runner.sglang_model_runner import SGLModelRunner
+    from sglang_omni.model_runner.sglang_model_runner import register_omni_model
     from sglang_omni.models.dots_tts.sglang_model import DotsTTSSGLangModel
 
-    SGLModelRunner.register_omni_model(SGLModelRunner)
+    register_omni_model()
 
     assert ModelRegistry.models["DotsTTSForConditionalGeneration"] is DotsTTSSGLangModel

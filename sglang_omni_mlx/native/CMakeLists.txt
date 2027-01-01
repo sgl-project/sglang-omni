@@ -386,6 +386,12 @@ target_compile_options(dflash_draft_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(dflash_draft_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
+add_executable(qwen3_decoder_test EXCLUDE_FROM_ALL tests/qwen3_decoder_test.cpp)
+target_link_libraries(qwen3_decoder_test PRIVATE common)
+target_compile_options(qwen3_decoder_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(qwen3_decoder_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)
 target_link_libraries(tokenizer_preference_test PRIVATE common)
 target_compile_options(tokenizer_preference_test PRIVATE ${OMNI_WARNINGS})

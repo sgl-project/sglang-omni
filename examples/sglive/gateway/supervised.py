@@ -46,6 +46,8 @@ class StartLine(BaseModel):
     token: str = Field(min_length=32, pattern=SECRET)
     key: str = Field("", pattern=SECRET)
     request: config.RequestShape | None = None
+    decision_key: str = Field("", pattern=SECRET)
+    decision_request: config.RequestShape | None = None
     # Here and not an argument, because its path can hold a secret.
     asr_base_url: str | None = Field(None, pattern=r"^https?://[\x21-\x7e]+$")
 
@@ -110,7 +112,7 @@ def read_start_line(standard_input: FileIO) -> StartLine:
         raise ValueError(f"--supervised: bad line on standard input: {names}") from None
 
 
-def set_credentials(key: str) -> None:
+def set_credentials(key: str, decision_key: str = "") -> None:
     """Puts the key where the model clients look for it, in place of any the supervisor had in its environment."""
     for name in list(os.environ):
         if is_credential(name):
@@ -119,6 +121,7 @@ def set_credentials(key: str) -> None:
             pass
     settings = config.settings
     os.environ["EXECUTOR_API_KEY"] = key
+    os.environ["DECISION_API_KEY"] = decision_key
     if model_profile(settings.vision_model).anthropic_api:
         os.environ["ANTHROPIC_API_KEY"] = key
         os.environ["ANTHROPIC_BASE_URL"] = settings.vision_base_url.removesuffix("/v1")
@@ -385,8 +388,9 @@ def run() -> int:
     except ValueError as error:
         print(error, file=sys.stderr)
         return BAD_INPUT
-    set_credentials(start.key)
+    set_credentials(start.key, start.decision_key)
     config.request_shape = start.request
+    config.decision_request_shape = start.decision_request
     if start.asr_base_url is not None:
         config.settings = config.settings.model_copy(
             update={"asr_base_url": start.asr_base_url.rstrip("/")}

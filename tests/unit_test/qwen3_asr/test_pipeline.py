@@ -647,7 +647,7 @@ def patch_engine_dependencies(
         lambda device, gpu_id: f"cuda:{gpu_id or 0}",
     )
     # The scheduler SGLang would build reserves two verify widths of the block-8 test draft.
-    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_ahead", lambda: 16)
 
     monkeypatch.setattr(
         qwen3_asr_builder.AutoTokenizer,
@@ -1080,16 +1080,15 @@ def test_a_request_that_fits_the_context_without_a_draft_fits_with_its_reserve(
     builder.adjust_overrides(overrides)
 
     reserve_tokens = 16 if with_draft else 0
-    monkeypatch.setattr(omni_scheduler, "get_decode_reserve", lambda: reserve_tokens)
-    # The scheduler sets max_req_len to one token below the model context.
+    monkeypatch.setattr(omni_scheduler, "get_decode_ahead", lambda: reserve_tokens)
+    # The scheduler sets max_req_len to the model context.
     scheduler = SimpleNamespace(
         draft_worker=object() if with_draft else None,
         enable_plain_fallback=False,
         max_req_len=min(
             builder.context_length,
             overrides.get("max_total_tokens", builder.context_length),
-        )
-        - 1,
+        ),
     )
     # The request builder admits a prompt plus max_new_tokens up to one token below its context.
     full_context_request = SimpleNamespace(
@@ -1132,9 +1131,9 @@ def test_the_qwen3_asr_context_reserve_must_match_the_scheduler(
     )
     builder.draft_checkpoint.cleanup()
 
-    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 16)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_ahead", lambda: 16)
     builder.validate_after_model_setup(object(), object())
-    monkeypatch.setattr(qwen3_asr_builder, "get_decode_reserve", lambda: 24)
+    monkeypatch.setattr(qwen3_asr_builder, "get_decode_ahead", lambda: 24)
     with pytest.raises(RuntimeError, match="16-token speculative reserve"):
         builder.validate_after_model_setup(object(), object())
 

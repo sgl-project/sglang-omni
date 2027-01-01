@@ -6,7 +6,8 @@ from __future__ import annotations
 from itertools import islice
 
 import torch
-from sglang.srt.managers.schedule_batch import NextBatchPlan, Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import NextBatchPlan, ScheduleBatch
 from sglang.srt.managers.scheduler import GenerationBatchResult
 from sglang.srt.mem_cache.allocation import alloc_token_slots
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
@@ -26,6 +27,7 @@ from sglang_omni.models.gpt_sovits.payload_types import (
     GPTSoVITSState,
     HandoffEvents,
     SentenceStream,
+    VocoderBacklog,
 )
 from sglang_omni.pipeline.stage.stream_queue import StreamItem
 from sglang_omni.platforms import current_platform
@@ -36,11 +38,13 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler, OmniSchedulerAr
 # note (XXXXRT666): refilling eight document rows together reduced 177 prefills to 31 at a 32-row limit on H200.
 DOCUMENT_REFILL_ROWS = 8
 MIN_REFILL_BATCH_SIZE = 32
-# note (XXXXRT666): Coalesce queued V2 requests into the six-row prefill graph without holding streaming or sparse traffic.
+# note (XXXXRT666): Coalesce queued WAV requests into the six-row prefill graph without holding streaming or sparse traffic.
 WAV_REFILL_ROWS = 6
 # note (XXXXRT666): Six steps amortize scheduling for a busy decoder, while three keep the short and single-row tails responsive.
 LARGE_BURST_MIN_ROWS = 12
 SMALL_BATCH_BURST_STEPS = 3
+# note (XXXXRT666): without streaming rows the engine rests while this many full vocoder batches wait. A faster decoder otherwise takes GPU time from the vocoder to finish sentences that would only queue.
+BACKLOG_BATCHES = 3
 
 
 def engine_stream_targets(request_id: str, output: StagePayload) -> list[str]:
@@ -54,6 +58,16 @@ def vocoder_stream_targets(request_id: str, output: StagePayload) -> list[str]:
     return ["vocoder"] if stream is not None and stream.notified_sentences else []
 
 
+def is_streaming(row: Req) -> bool:
+    # note (XXXXRT666): a lookahead step can still hold rows that the previous step detached.
+    if row.omni_data is None:
+        return False
+    else:
+        payload = row.omni_data.stage_payload
+        assert payload is not None
+        return bool(payload.request.params.get("stream"))
+
+
 class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
     """Admit each group of sentences together and publish a single final result."""
 
@@ -63,7 +77,32 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         super().__init__(**kwargs)
         self.sentence_rows: dict[str, tuple[str, ...]] = {}
         self.prefix_rows = 0
+        self.vocoder_backlog: VocoderBacklog | None = None
         self.handoff_events = HandoffEvents()
+
+    def share_process_with_vocoder(self, sentence_batch_size: int) -> None:
+        self.prefix_rows = sentence_batch_size
+        if sentence_batch_size:
+            self.vocoder_backlog = VocoderBacklog(
+                BACKLOG_BATCHES * sentence_batch_size, self.inbox
+            )
+        else:
+            pass
+
+    def get_next_batch_to_run(self) -> ScheduleBatch | None:
+        if (
+            self.vocoder_backlog is not None
+            and self.vocoder_backlog.is_full()
+            and len(self.running_batch.reqs) + len(self.waiting_queue)
+            < self.max_running_requests
+            # note (XXXXRT666): the rows of a prefill join the running batch in the next round only.
+            and (self.last_batch is None or self.last_batch.forward_mode.is_decode())
+            and not any(map(is_streaming, self.running_batch.reqs))
+            and not any(map(is_streaming, self.waiting_queue))
+        ):
+            return None
+        else:
+            return super().get_next_batch_to_run()
 
     def on_stream_chunk(self, request_id: str, chunk: StreamItem) -> None:
         assert isinstance(chunk.data, StagePayload)
@@ -114,7 +153,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         return self.sentence_rows.get(row_id, (row_id,))[0]
 
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
-        """Group refills for one long document or a backlog of independent V2 WAV requests."""
+        """Group refills for one long document or a backlog of independent WAV requests."""
         waiting = self.waiting_queue
         free_rows = self.max_running_requests - len(running_batch.reqs)
         if (
@@ -125,12 +164,7 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             and not self.sentence_rows
         ):
             for request in islice(waiting, WAV_REFILL_ROWS):
-                payload = request.omni_data.stage_payload
-                assert payload is not None and isinstance(payload.data, GPTSoVITSState)
-                if (
-                    payload.data.speaker_embedding is None
-                    or payload.request.params.get("stream")
-                ):
+                if is_streaming(request):
                     break
                 else:
                     pass
@@ -403,6 +437,11 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
             else:
                 pass
             if complete:
+                if self.vocoder_backlog is not None:
+                    state.vocoder_backlog = self.vocoder_backlog
+                    self.vocoder_backlog.add(result.request_id)
+                else:
+                    pass
                 for row_id in self.sentence_rows.get(request_id, ()):
                     self.sentence_rows.pop(row_id)
                 super().emit_request_result(result.request_id, result)
@@ -455,6 +494,8 @@ class GPTSoVITSScheduler(OmniScheduler[GPTSoVITSRequestData]):
         # note (XXXXRT666): sibling KV rows may still be retiring on the decode thread.
         if self.handle_abort_before_row_cleanup(request_id):
             return
+        elif self.vocoder_backlog is not None:
+            self.vocoder_backlog.discard(request_id)
         else:
             pass
         with self.request_admission_lock:

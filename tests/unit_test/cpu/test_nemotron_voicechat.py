@@ -46,10 +46,7 @@ if os.environ.get("SGLANG_USE_CPU_ENGINE") != "1":
         allow_module_level=True,
     )
 else:
-    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
-        SCAN_CHUNK_TOKENS,
-        VoiceChatCPUMamba2Backend,
-    )
+    from sglang_omni.kernels.cpu_mamba2 import SCAN_CHUNK_TOKENS, CPUMamba2Backend
 
 HEADS = 4
 HEAD_DIM = 16
@@ -159,7 +156,7 @@ def test_mamba_steps_follow_the_recurrence() -> None:
     )[0]
     scan_state = torch.randn(STATE_SLOTS, HEADS, HEAD_DIM, STATE_DIM)
     unused_slot = scan_state[1].clone()
-    backend = VoiceChatCPUMamba2Backend.__new__(VoiceChatCPUMamba2Backend)
+    backend = CPUMamba2Backend.__new__(CPUMamba2Backend)
     backend.state_layer_cache = lambda layer_id: SimpleNamespace(
         conv=conv_state, temporal=scan_state
     )

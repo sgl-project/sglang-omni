@@ -17,6 +17,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/datadir"
@@ -64,8 +65,9 @@ func CheckTarget(from, to string) error {
 
 // Move moves every recording an entry names to the folder to. It copies
 // each one there and checks the copy, then calls commit, which makes to
-// the folder in use (hs.AudioDir() must be to after it), copies what was
-// kept in the old folder meanwhile, and only then deletes the originals.
+// the folder in use (hs.AudioDir() must be to after it), deletes the copies
+// of recordings deleted meanwhile, copies what was kept in the old folder
+// meanwhile, and only then deletes the originals.
 // A failure or a cancel before commit deletes the copies it made and
 // leaves everything as it was; after commit, an original that could not
 // be deleted stays (a file left over, never an entry without its
@@ -154,8 +156,24 @@ func Move(ctx context.Context, hs store.History, to string, commit func() error,
 		// Not switched after all: keep both copies.
 		return res, fmt.Errorf("the recordings folder is %s, not %s", got, to)
 	}
-	// A recording kept while the copies were made went to the old folder.
 	if later, err := hs.List(context.WithoutCancel(ctx), store.HistoryQuery{WithAudio: true}); err == nil {
+		named := map[string]bool{}
+		for _, e := range later {
+			named[e.Audio] = true
+		}
+		// One deleted meanwhile went from the old folder only: its copy goes too.
+		for name := range done {
+			if named[name] {
+				continue
+			}
+			res.Moved--
+			if dst := filepath.Join(to, name); slices.Contains(made, dst) {
+				if err := os.Remove(dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					log.Printf("recordings: the copy %s of a deleted recording stays: %v", dst, err)
+				}
+			}
+		}
+		// A recording kept while the copies were made went to the old folder.
 		for _, e := range later {
 			if done[e.Audio] || filepath.Base(e.Audio) != e.Audio {
 				continue

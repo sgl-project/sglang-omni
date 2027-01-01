@@ -252,8 +252,8 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
             await gateway.http.aclose()
 
     async def test_wait_still_reuses_decoded_frames(self) -> None:
-        """Compare every capture, decoding each distinct consecutive frame once."""
-        for levels, expected_decodes in (((0, 2, 4, 5), 4), ((42, 42), 1)):
+        """Decode the step's screen and each distinct consecutive capture once."""
+        for levels, expected_decodes in (((0, 2, 4, 5), 5), ((42, 42), 2)):
             with self.subTest(levels=levels):
                 frames = []
                 for gray in levels:
@@ -267,6 +267,7 @@ class ToolCallTest(unittest.IsolatedAsyncioTestCase):
                     AsyncMock(),
                     AsyncMock(),
                 )
+                agent.seen = screen.ScreenSample(frames[0])
                 with (
                     patched("executor", "DESKTOP", True),
                     patch.object(agent, "screenshot", side_effect=frames) as capture,

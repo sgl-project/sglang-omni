@@ -10,7 +10,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from types import EllipsisType
@@ -29,7 +29,10 @@ from gateway.desktop.macos_app_lookup import (
     find_app_by_display_name,
 )
 from gateway.desktop.macos_input import (
+    FAST_HOLD_S,
+    FAST_HOVER_S,
     NATIVE_DISPATCH,
+    PAGE_HOLD_S,
     InputMonitor,
     click,
     drag,
@@ -40,6 +43,8 @@ from gateway.desktop.macos_input import (
     modifier_flags,
     scroll,
     type_characters,
+    type_keys,
+    user_holds_button,
     window_frames,
 )
 from gateway.desktop.macos_volume import set_muted, set_volume
@@ -56,18 +61,25 @@ from gateway.desktop.window_list import describe_windows
 from gateway.executor.actions import (
     DELETE,
     LEAVES,
+    LOSSES,
     PLAN,
     contextual_risk,
     is_checkout,
+    is_generic,
     is_harmless_button,
     one_word,
+    opens_only,
     presses_enter,
     presses_focused,
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import NativeObservationInvalidated, check_hold_time
-from gateway.executor.checks import Unanswered, is_bar_field
+from gateway.executor.browser import (
+    NativeObservationInvalidated,
+    UserActed,
+    check_hold_time,
+)
+from gateway.executor.checks import Unanswered, is_bar_field, listed_at
 from gateway.executor.requests import TURN
 from gateway.executor.screen import ScreenSample
 from gateway.executor.settings_risk import SECURITY, SETTINGS_APP, changes_security
@@ -85,8 +97,12 @@ APP_IDS = {
     "preview": "com.apple.Preview",
     "chrome": "com.google.Chrome",
 }
+IPHONE_MIRRORING = "com.apple.ScreenContinuity"
 IMAGE_WIDTH = 1280
 CAPTURE_TRIES = 3
+# After an action met the user's own input: how long they must pause, and the longest wait for that.
+USER_PAUSE_S = 0.5
+USER_WAIT_S = 10
 APP_OPEN_TIMEOUT_S = 8
 APP_FRONT_TIMEOUT_S = 4
 # The same waits as the Windows backend: a screenshot or a click right after an action would meet the old screen.
@@ -119,6 +135,11 @@ UNSEEN_PASTE_GRACE_S = 2
 TYPING_TARGET_S = 10
 # Letters stay out: outside a text field an app takes them as shortcuts. A space would press the focused button.
 ARITHMETIC = re.compile(r"[0-9+\-*/.=()]+")
+COMMIT_BUTTON = re.compile(
+    r"approve|allow|accept|authorize|confirm|apply|grant|merge|overwrite|discard|clear|unsubscribe|reset|install|save|share|upload|deploy|commit|destroy|"
+    r"批准|同意|接受|授[权權]|允[许許]|保存|覆[盖蓋]|合并|合併|取消|安装|安裝|上[传傳]|分享|部署|[销銷][毁毀]",
+    re.IGNORECASE,
+)
 CHROMIUM_PREFIXES = (
     "com.google.chrome",
     "com.microsoft.edgemac",
@@ -610,6 +631,14 @@ def bundle_id(pid: int) -> str | None:
     return app.bundleIdentifier() if app else None
 
 
+def takes_keys_only(pid: int) -> bool:
+    """Whether text must be typed key by key.
+
+    iPhone Mirroring sends the phone the place of each key. A Unicode key event has the place of A, whatever its text, and the Command+V of a paste arrives as a V.
+    """
+    return bundle_id(pid) == IPHONE_MIRRORING
+
+
 def is_chromium(pid: int) -> bool:
     return (bundle_id(pid) or "").lower().startswith(CHROMIUM_PREFIXES)
 
@@ -725,6 +754,8 @@ class DesktopPage:
     # The target of the last click, while nothing but typing has followed it.
     typing_target: Target | None = None
     typing_deadline: float = 0
+    # The last web page that was seen to replace a control with an equal one.
+    rebuilt_page: ax.WebPage | None = None
 
     def __init__(self, monitor: InputMonitor, hidden_process_id: int | None) -> None:
         self.monitor = monitor
@@ -780,6 +811,23 @@ class DesktopPage:
                     }
                 )
             )
+
+    def has_user_acted(self, target: Target) -> bool:
+        return target.generation != self.monitor.generation
+
+    def is_same_window(self, target: Target) -> bool:
+        """Whether nothing but the user's input tells this target from the window in front."""
+        current = self.foreground()
+        return replace(target, generation=current.generation) == current
+
+    async def wait_for_user(self) -> None:
+        """Wait until the user pauses, so that the next look is not out of date at once."""
+        deadline = time.monotonic() + USER_WAIT_S
+        while time.monotonic() < deadline and (
+            user_holds_button()
+            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
+        ):
+            await asyncio.sleep(0.05)
 
     def foreground(self) -> Target:
         generation = self.monitor.generation
@@ -1061,7 +1109,31 @@ class DesktopPage:
         return controls
 
     def in_place(self, target: Target, control: ax.Control, action: dict) -> bool:
-        return ax.in_place(control, *target.point(action["x"], action["y"]))
+        """Whether a listed control is at a point. For a click also an equal one that its page rebuilt, which act() accepts
+        only if the page still has the same text."""
+        return ax.in_place(control, *target.point(action["x"], action["y"])) or (
+            action["action"] == "click"
+            and "pages" in control
+            and (hit := self.hit(target, action)) is not None
+            and ax.rebuilt_control(control, hit[0], target.display) is not None
+        )
+
+    async def page_text(self, page: ax.WebPage) -> str | None:
+        return await asyncio.to_thread(ax.page_text, page)
+
+    async def keep_text(
+        self, controls: list[ax.Control], page: ax.WebPage, text: str | None
+    ) -> None:
+        """Keep the text from before a screenshot with the controls of its page, if it is still the same after it."""
+        in_page = [entry for entry in controls if page in entry.get("pages", ())]
+        if not in_page:
+            self.rebuilt_page = None
+        elif text is not None and await self.page_text(page) == text:
+            for entry in in_page:
+                leads_to = str(ax.attribute(entry["element"], "AXURL"))
+                entry["page_text"] = page, text, leads_to
+        else:
+            pass
 
     def focus(self, target: Target) -> AX.AXUIElementRef | None:
         element = ax.focus(target.pid)
@@ -1182,6 +1254,29 @@ class DesktopPage:
             pass
         is_caret = not activates and ax.attribute(element, "AXRole") in ax.TEXT_ROLES
         return not is_caret and ax.is_in_dialog(element)
+
+    @staticmethod
+    def is_named_choice(element: AX.AXUIElementRef, name: str) -> bool:
+        """A plain native choice with no conflicting label, dialog or web form."""
+        if (
+            not re.fullmatch(r"\w+", name)
+            or is_generic(name)
+            or LOSSES.search(name)
+            or not opens_only(name, name)
+            or COMMIT_BUTTON.search(name)
+            or ax.role_of(element) != "AXButton"
+            or ax.is_in_dialog(element)
+            or any(True for _ in ax.web_pages(element))
+        ):
+            return False
+        else:
+            title, description, help_text = ax.attributes(
+                element, ("AXTitle", "AXDescription", "AXHelp")
+            )
+            return bool(
+                title == name
+                and all(not text or text == name for text in (description, help_text))
+            )
 
     @staticmethod
     def presses_checkout(
@@ -1430,6 +1525,11 @@ class DesktopPage:
                     )
                 await asyncio.sleep(0.01)
 
+        def check_keys() -> None:
+            check_input()
+            self.check(target)
+            check_typing_target()
+
         _, role = ax.optional_attribute(element, "AXRole", for_typing=True)
         if role in (
             *ax.PRESSED_ROLES,
@@ -1446,6 +1546,9 @@ class DesktopPage:
             raise PlaywrightError(
                 "No editable field has focus. Check the app and click the intended field before typing."
             )
+        elif takes_keys_only(target.pid):
+            await type_keys(text, check_keys)
+            return element != approved_focus
         elif not chromium and not ax.is_in_page(element):
             # Note (Jiaxin Deng): a field of a page in Safari answers that it inserted the text and drops it.
             state = ax.text_state(element)
@@ -1550,6 +1653,14 @@ class DesktopPage:
             self.check(target)
             ax.check_input(None, for_typing=True)
 
+        if takes_keys_only(target.pid):
+            if not self.accepts_unseen_paste(target):
+                raise PlaywrightError("Text focus changed before typing")
+            else:
+                await type_keys(text, check_typing)
+            raise Unanswered("The app does not say whether the text was entered")
+        else:
+            pass
         with ax.Paste(text) as paste:
             check_typing()
             if not self.accepts_unseen_paste(target):
@@ -1684,15 +1795,25 @@ class DesktopPage:
             bar.unlock_pointer(pointer_id)
 
     async def settled_hits(
-        self, target: Target, entries: tuple[dict, ...]
+        self,
+        target: Target,
+        entries: tuple[dict, ...],
+        expected: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
-        """Chromium first guesses what is at a point of a page, often the button around a text or the whole page, and
-        answers with the text itself 5-35 ms later. The whole page says nothing about the target, so wait for more.
+        """Chromium first guesses what is at a point of a page, often the button around a text, one behind it or the
+        whole page, and answers with the text itself 5-35 ms later. So wait until the answer changes or is the expected
+        one, and longer while it is the whole page, which says nothing about the target.
         """
-        hits = tuple(self.hit(target, entry) for entry in entries)
+        first = hits = tuple(self.hit(target, entry) for entry in entries)
         if has_chromium_pages(target.pid):
-            for _ in range(5):
-                if not any(hit and self.is_page(hit) for hit in hits):
+            for asked in range(5):
+                # Note (Jiaxin Deng): Chrome's own answer came after 8-20 ms, so the same one after 20 ms is not a guess.
+                if not any(hit and self.is_page(hit) for hit in hits) and (
+                    "x" not in entries[0]
+                    or asked == 2
+                    or hits != first
+                    or (expected is not None and self.same_hits(target, expected, hits))
+                ):
                     break
                 await asyncio.sleep(0.01)
                 hits = tuple(self.hit(target, entry) for entry in entries)
@@ -1735,7 +1856,10 @@ class DesktopPage:
         )
 
     async def settled_action_hits(
-        self, target: Target, action: dict
+        self,
+        target: Target,
+        action: dict,
+        expected: tuple[tuple[AX.AXUIElementRef, str] | None, ...] | None = None,
     ) -> tuple[tuple[AX.AXUIElementRef, str] | None, ...]:
         if action["action"] == "scroll":
             # Note (Jiaxin Deng): it presses nothing, and a point off the grid fails in act, where the model sees the error.
@@ -1749,7 +1873,13 @@ class DesktopPage:
             if action["action"] == "drag"
             else (action,)
         )
-        return await self.settled_hits(target, hit_actions)
+        # Note (Jiaxin Deng): each end waits by itself, as Chromium can still be guessing at one when the other has settled.
+        hits = []
+        for i, entry in enumerate(hit_actions):
+            hits += await self.settled_hits(
+                target, (entry,), expected and expected[i : i + 1]
+            )
+        return tuple(hits)
 
     async def action_hits(
         self, target: Target, action: dict
@@ -1812,28 +1942,61 @@ class DesktopPage:
             pass
 
         def check_target() -> None:
-            if target.generation != self.monitor.generation:
-                raise PlaywrightError(
-                    "User took control before click"
-                    if kind in ("click", "double_click")
-                    else "Action interrupted by user input"
-                )
+            if kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
             # An app opens over any window.
             self.check(self.foreground() if kind == "open_app" else target)
 
         def check_input() -> None:
-            if (
-                target.generation != self.monitor.generation
-                or (stopped is not None and stopped.is_set())
-                or (may_act is not None and not may_act.is_set())
+            if (stopped is not None and stopped.is_set()) or (
+                may_act is not None and not may_act.is_set()
             ):
                 raise PlaywrightError("Action interrupted by user input")
+            elif kind != "open_app" and target.generation != self.monitor.generation:
+                raise UserActed()
+            else:
+                pass
+
+        listed = control
+        if kind == "click" and listed is None and listed_controls:
+            listed = listed_at(listed_controls, action, target.size)
+        can_follow = kind == "click" and listed is not None and "pages" in listed
+
+        async def follow_rebuilt() -> None:
+            """Go on with the control that replaced the listed one, if its page has the text that the model saw."""
+            nonlocal expected_hits
+            hits = await self.settled_action_hits(target, action)
+            rebuilt = hits[0] and ax.rebuilt_control(listed, hits[0][0], target.display)
+            if rebuilt is not None:
+                element, page = rebuilt
+                # From the next look on, its text is kept.
+                self.rebuilt_page = page
+                # Note (Jiaxin Deng): the element is there before and after the text is read, so they belong together.
+                if listed.get("page_text") == (
+                    page,
+                    await self.page_text(page),
+                    str(ax.attribute(element, "AXURL")),
+                ) and not ax.is_gone(element):
+                    listed["element"], expected_hits = element, hits
+                    check_target()
+                    return
+            raise PlaywrightError("Action target changed before dispatch")
 
         async def still_ours() -> None:
             check_target()
+            if kind != "open_app" and user_holds_button():
+                raise UserActed()
+            else:
+                pass
             if expected_hits is not None:
-                hits = await self.settled_action_hits(target, action)
-                if not self.same_hits(target, expected_hits, hits):
+                hits = await self.settled_action_hits(target, action, expected_hits)
+                if (
+                    can_follow
+                    and not (hits[0] and hits[0][0] == listed["element"])
+                    and ax.is_gone(listed["element"])
+                ):
+                    await follow_rebuilt()
+                elif not self.same_hits(target, expected_hits, hits):
                     raise PlaywrightError("Action target changed before dispatch")
             if expected_text_focus is not None and not is_typing:
                 current_focus = ax.focus(target.pid)
@@ -2261,7 +2424,7 @@ class DesktopPage:
                     target, action, control, double, bool(held), page_is_ours
                 ):
                     if target.generation != self.monitor.generation:
-                        raise PlaywrightError("User took control before click")
+                        raise UserActed()
                     if (
                         control is not None
                         and control.get("in_page")
@@ -2280,11 +2443,40 @@ class DesktopPage:
                         # press_listed checked the old place and found the same control here.
                         expected_hits = await self.settled_action_hits(target, action)
                     await still_ours()
+                    fast = (
+                        kind == "click"
+                        and not held
+                        and control is not None
+                        and expected_hits is not None
+                        and bool(expected_hits)
+                        and expected_hits[0] is not None
+                        and control["role"] in ax.SAME_ANYWHERE
+                        and bool(control["name"])
+                        and control["element"]
+                        in (
+                            expected_hits[0][0],
+                            # A browser answers with the text in a button.
+                            control.get("in_page")
+                            and ax.control_around(expected_hits[0][0])[1],
+                        )
+                    )
                     await click(
                         *target.point(action["x"], action["y"]),
                         double,
                         page_is_ours,
                         modifier_flags(held),
+                        **(
+                            {
+                                "hover_s": FAST_HOVER_S,
+                                "hold_s": (
+                                    PAGE_HOLD_S
+                                    if control.get("in_page")
+                                    else FAST_HOLD_S
+                                ),
+                            }
+                            if fast
+                            else {}
+                        ),
                     )
                     execution_method = "pointer"
                     # A click on a listed control or one that adds to a selection does not choose a place to type.

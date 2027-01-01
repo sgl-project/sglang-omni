@@ -21,6 +21,7 @@ const (
 	ModeSilent = "silent" // it is never ready
 	ModeStuck  = "stuck"  // only a kill ends it
 	ModeDeaf   = "deaf"   // its microphone does not open
+	ModeBusy   = "busy"   // a task always runs, so a press of the shortcut leaves the microphone as it is
 	ModeFails  = "fails"  // its first request fails, and it writes its input on stderr with that
 )
 
@@ -282,7 +283,7 @@ func gateway(dir string) int {
 			note("said", line)
 			var command struct {
 				Mic, Hold *bool
-				StopOrMic *bool `json:"stop_or_mic"` // a task always runs, so the microphone stays as it is
+				StopOrMic *bool `json:"stop_or_mic"`
 			}
 			if err := json.Unmarshal([]byte(line), &command); err != nil {
 				panic(err)
@@ -291,8 +292,10 @@ func gateway(dir string) int {
 				set(*command.Mic)
 			} else if command.Hold != nil {
 				held = *command.Hold
-			} else if command.StopOrMic != nil {
+			} else if command.StopOrMic != nil && mode == ModeBusy {
 				set(mic)
+			} else if command.StopOrMic != nil {
+				set(*command.StopOrMic)
 			}
 		}
 	}

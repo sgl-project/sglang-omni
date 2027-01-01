@@ -19,10 +19,11 @@ import requests
 from jiwer import cer
 
 from benchmarks.benchmarker.options import RunOptions
+from benchmarks.benchmarker.registry import BENCHMARKS
 from benchmarks.benchmarker.run import run
 from benchmarks.tasks.asr import DEFAULT_ASR_TRANSCRIBE_CONCURRENCY
 from tests.test_model.asr_ci_config import select_asr_ci_preset
-from tests.utils.npu_ci import NpuServer, managed_npu_server
+from tests.utils.npu_ci import NpuServer, managed_npu_server, seedtts_snapshot
 
 AUDIO_DOWNLOAD_TIMEOUT_SECONDS = 60
 AsrTestContext = tuple[str, str, dict[str, dict[str, str | float]], Path]
@@ -216,11 +217,13 @@ def test_transcription_after_rejection(asr_server: AsrTestContext) -> None:
 def test_full_seedtts(
     asr_service: NpuServer, asr_output: Path, language: Literal["en", "zh"]
 ) -> None:
+    benchmark_id = f"asr/seedtts-{language}"
     results = run(
-        f"asr/seedtts-{language}",
+        benchmark_id,
         RunOptions(
             base_url=asr_service.base_url,
             model=asr_service.model_path,
+            dataset_source=seedtts_snapshot(),
             concurrency=[DEFAULT_ASR_TRANSCRIBE_CONCURRENCY],
             repeats=1,
             warmup=1,
@@ -229,7 +232,8 @@ def test_full_seedtts(
         ),
     )
     repeat = results.loads[0].repeats[0]
-    assert repeat.requests == repeat.scored > 0
+    expected = BENCHMARKS[benchmark_id].dataset.expected_sample_count
+    assert repeat.requests == repeat.scored == expected
     thresholds = select_asr_ci_preset("qwen3")[1].thresholds
     if language == "en":
         assert repeat.accuracy["wer"] <= thresholds.en_corpus_wer_max

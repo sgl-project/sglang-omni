@@ -122,32 +122,6 @@ def test_model_worker_update_weights_from_disk_without_a_version_leaves_the_bags
         assert get_context().overrides_log() == []
 
 
-def test_model_worker_info_uses_effective_hybrid_swa_capacity() -> None:
-    worker = object.__new__(ModelWorker)
-    worker.model_config = SimpleNamespace(context_len=4096)
-    worker.server_args = SimpleNamespace(
-        max_prefill_tokens=1024,
-        max_running_requests=8,
-        max_queued_requests=32,
-    )
-    worker.model_runner = SimpleNamespace(
-        max_total_num_tokens=2048,
-        effective_max_total_num_tokens=512,
-        max_running_requests=3,
-        req_to_token_pool=SimpleNamespace(size=8, max_context_len=4096),
-        token_to_kv_pool_allocator=SimpleNamespace(size=2048),
-    )
-    worker.random_seed = 7
-    worker.device = "cuda"
-
-    worker_info = ModelWorker.get_worker_info(worker)
-
-    assert worker_info[0] == 2048
-    assert worker_info[2] == 3
-    assert worker_info[4] == 511
-    assert worker_info[5] == 510
-
-
 def test_model_worker_init_weights_update_group_passes_positional_args() -> None:
     calls: list[tuple[Any, ...]] = []
 

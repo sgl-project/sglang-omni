@@ -132,9 +132,9 @@ func TestSpeechReady(t *testing.T) {
 	if strings.Join(got, " ") != "doubao=volc.bigasr.sauc.duration/b stepfun=step-asr/ gemini=gemini-3.5-transcribe-live/" || len(s.Providers.ASR) != 4 {
 		t.Fatalf("ready %q, setups %+v", got, s.Providers.ASR)
 	}
-	s.Features.Transcribe.ASR, s.Features.Rewrite.ASR, s.Features.Translate.LLM = "openai", "asr.local", "openai"
+	s.Features.Transcribe.ASR, s.Features.Rewrite.ASR, s.Features.Translate.LLM, s.Features.Meeting.ASR = "openai", "asr.local", "openai", "openai"
 	RemoveSpeech(&s, "openai")
-	if _, ok := SpeechSetup(s, "openai"); ok || s.Features.Transcribe.ASR != "" || s.Features.Rewrite.ASR != "asr.local" ||
+	if _, ok := SpeechSetup(s, "openai"); ok || s.Features.Transcribe.ASR != "" || s.Features.Rewrite.ASR != "asr.local" || s.Features.Meeting.ASR != "" ||
 		s.Features.Translate.LLM != "openai" || len(s.Providers.LLM) != 1 {
 		t.Fatalf("after RemoveSpeech: %+v %+v", s.Providers, s.Features)
 	}

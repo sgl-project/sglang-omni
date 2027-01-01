@@ -54,9 +54,7 @@ from sglang_omni.utils.gpu_compat import get_visible_gpu_sm_version
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
 if current_platform.is_cpu():
-    from sglang_omni.models.nemotron_voicechat.cpu_mamba import (
-        VoiceChatCPUMamba2Backend,
-    )
+    from sglang_omni.kernels.cpu_mamba2 import CPUMamba2Backend
 else:
     pass
 
@@ -253,7 +251,7 @@ class NemotronVoiceChatEngineBuilder(VoiceChatEngineBuilder):
     ) -> None:
         if current_platform.is_cpu():
             model_runner = model_worker.model_runner
-            mamba_backend = VoiceChatCPUMamba2Backend(model_runner)
+            mamba_backend = CPUMamba2Backend(model_runner)
             model_runner.attn_backend.linear_attn_backend = mamba_backend
             model_runner.attn_backend.attn_backend_list[1] = mamba_backend
         else:

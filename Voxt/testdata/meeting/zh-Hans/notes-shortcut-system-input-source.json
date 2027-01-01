@@ -68,7 +68,7 @@
           },
           "second": {
             "id": "note/0/second",
-            "label": "快捷键 1: 保存笔记",
+            "label": "快捷键 1: 笔记",
             "text": "⌃空格"
           },
           "has_shortcut": true,

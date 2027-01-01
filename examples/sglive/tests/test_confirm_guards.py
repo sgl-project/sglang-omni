@@ -2,8 +2,11 @@
 
 import asyncio
 import html
+import sys
 import time
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -22,9 +25,12 @@ from gateway.executor.actions import (
     presses_focused,
     risky_control,
 )
-from gateway.executor.executor import Executor
+from gateway.executor.executor import ActionPermission, Executor
 from gateway.executor.tabs import Tabs
+from gateway.executor.task_speech import TaskSpeech
+from gateway.session.first_words import record_transcript
 from patching import patch_all
+from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import JSHandle, Page, async_playwright
 
@@ -645,6 +651,274 @@ def test_a_risky_key_that_presses_no_button_still_asks() -> None:
     run_on_page("<input value=me@x.org autofocus>", check)
 
 
+def test_a_press_armed_during_speech_stays_blocked_when_the_task_resumes() -> None:
+    permission = ActionPermission()
+    permission.speech = TaskSpeech()
+    permission.set()
+    permission.user_speaks()
+    press = permission.press_guard()
+    assert press is not None and not press.is_set()
+    permission.set()
+    assert permission.is_set() and not press.is_set()
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        {"action": "drag", "x": 500, "y": 500, "to_x": 600, "to_y": 600},
+        {"action": "long_press", "x": 500, "y": 500, "ms": 30},
+        {"action": "scroll", "x": 500, "y": 500, "dy": 300},
+        {"action": "select", "x": 500, "y": 500, "option": "Second"},
+        {"action": "key", "key": "Escape"},
+        {"action": "key", "key": "Control+f"},
+    ],
+)
+def test_speech_during_dispatch_cancels_the_old_action(
+    monkeypatch: pytest.MonkeyPatch, action: dict[str, int | str]
+) -> None:
+    async def check(page: Page) -> None:
+        runner = Executor("", "local", Tabs([page]), no_events, decline)
+        runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        runner.dispatch_permission = runner.may_act.press_guard()
+
+        def speak() -> None:
+            runner.may_act.user_speaks()
+            runner.may_act.set()
+
+        if action["action"] == "select":
+            innermost = runner.innermost
+
+            async def find_select(x: int, y: int) -> ElementHandle | None:
+                speak()
+                return await innermost(x, y)
+
+            monkeypatch.setattr(runner, "innermost", find_select)
+        elif action.get("key") == "Control+f":
+            watch = page.main_frame.evaluate_handle
+
+            async def watch_keys(script: str) -> JSHandle:
+                speak()
+                return await watch(script)
+
+            monkeypatch.setattr(page.main_frame, "evaluate_handle", watch_keys)
+        elif action["action"] == "key":
+            monkeypatch.setattr(
+                executor_browser,
+                "find_open_select",
+                AsyncMock(side_effect=lambda page: speak()),
+            )
+        else:
+            monkeypatch.setattr(
+                page.mouse,
+                "move",
+                AsyncMock(side_effect=lambda *args, **kwargs: speak()),
+            )
+        with pytest.raises(PlaywrightError, match="interrupted"):
+            await runner.execute(action)
+        assert await page.title() == "Draft"
+        assert await page.locator("select").input_value() == "First"
+
+    run_on_page(
+        '<title>Draft</title><select style="position:fixed;inset:0"><option>First</option><option>Second</option></select>'
+        "<script>onmousedown=onkeydown=()=>document.title='Dispatched'</script>",
+        check,
+    )
+
+
+@pytest.mark.parametrize("proposal", ["click 500 800 Like", "done All liked"])
+@pytest.mark.parametrize("after", ["1", "123"])
+def test_dismissed_speech_does_not_skip_a_post_in_the_browser(
+    monkeypatch: pytest.MonkeyPatch, proposal: str, after: str
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+    monkeypatch.setattr(executor_browser, "SETTLE_S", 0)
+    patch_all(monkeypatch, "executor", "MAX_STEPS", 3)
+
+    async def check(page: Page) -> None:
+        words = "Lunch is ready."
+
+        async def emit(event: dict[str, object]) -> None:
+            if event["type"] == "action" and await page.title() == after:
+                record_transcript(speech, words)
+            else:
+                pass
+
+        runner = Executor("", "local", Tabs([page]), emit, decline)
+        speech = runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        replies = [
+            ("", "click 500 200 Like"),
+            ("1", "click 500 500 Like"),
+            ("12", "click 500 800 Like"),
+            ("123", "done Checked"),
+        ]
+        replies.insert(len(after), (after, f"retain none\n{proposal}"))
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str, system: str = ""
+        ) -> AsyncIterator[str]:
+            assert not system, "The extra look exhausted the action limit"
+            clicked, answer = replies.pop(0)
+            assert await page.title() == clicked
+            assert (words in text) == answer.startswith("retain")
+            yield answer + "\n"
+
+        monkeypatch.setattr(runner, "deltas", reply)
+        assert await runner.run("Like the three posts in order.") == "Checked"
+        assert not replies and await page.title() == "123"
+
+    run_on_page(
+        "<style>button{display:block;width:100%;height:33vh}</style>"
+        + "".join(
+            f'<button onclick="document.title+={i}">Like</button>' for i in (1, 2, 3)
+        ),
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "when"),
+    [
+        ("click 500 500 Pay", "before"),
+        ("click 500 500 Open", "retry"),
+        ("key Enter", "retry"),
+        ("click 500 500 Pay", "after"),
+        ("click 500 500 Pay", "dispatch"),
+        ("click 500 500 Open", "recheck"),
+        ("key Enter", "recheck"),
+    ],
+)
+def test_speech_while_checking_a_press(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    when: Literal["before", "retry", "after", "dispatch", "recheck"],
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def check(page: Page) -> None:
+        await page.locator("button").focus()
+        confirm = AsyncMock(return_value=True)
+        runner = Executor("", "local", Tabs([page]), no_events, confirm)
+        speech = runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        prompts: list[str] = []
+        retry_click = when == "retry" and command.startswith("click ")
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1 or (retry_click and len(prompts) == 3):
+                assert "Do not submit" not in text
+                yield f"{command}\n"
+            elif when == "retry":
+                assert len(prompts) == 2 and "Do not submit" in text
+                yield f"retain none\n{command}\n"
+            else:
+                assert len(prompts) == 2 and "The order is wrong" in text
+                yield 'retain ["The order is wrong"]\ndone Left the order unchanged.\n'
+
+        def speak() -> None:
+            runner.may_act.user_speaks()
+            words = "Do not submit" if when == "retry" else "The order is wrong"
+            record_transcript(speech, words)
+            runner.may_act.set()
+
+        if when in ("before", "retry"):
+            addresses = runner.addresses
+
+            async def during_check(action: dict[str, str | int]) -> list[str]:
+                speak()
+                return await addresses(action)
+
+            monkeypatch.setattr(runner, "addresses", during_check)
+        elif when == "after":
+
+            async def approve(action: dict[str, str | int]) -> bool:
+                speak()
+                return True
+
+            confirm.side_effect = approve
+        elif when == "dispatch":
+            monkeypatch.setattr(executor_browser, "CLICK_MARK", True)
+            monkeypatch.setattr(
+                runner, "mark", AsyncMock(side_effect=lambda point: speak())
+            )
+        else:
+            monkeypatch.setattr(
+                runner,
+                "moved_on",
+                AsyncMock(side_effect=lambda *args, **kwargs: speak()),
+            )
+
+        monkeypatch.setattr(runner, "deltas", reply)
+        await runner.run("Place the order")
+        assert await page.title() == "Draft"
+        assert not runner.irreversible and len(prompts) == (3 if retry_click else 2)
+        assert confirm.await_count == int(when not in ("before", "retry"))
+
+    run_on_page(
+        '<title>Draft</title><form method="post" onsubmit="event.preventDefault();document.title=\'Submitted\'">'
+        '<button style="position:fixed;inset:0">Pay</button></form>',
+        check,
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("<input>", "draft"),
+        ("<textarea></textarea>", "draft"),
+        ("<input value=original>", "original"),
+        (
+            """<input onkeydown="if(event.key=='a'&&(event.metaKey||event.ctrlKey)) this.value='new text'">""",
+            "new text",
+        ),
+        ("<input type=password>", ""),
+        ("<input autocomplete=one-time-code>", ""),
+        ("<input maxlength=6>", ""),
+        ("<input inputmode=numeric>", ""),
+        ("<input pattern='[0-9]+'>", ""),
+    ],
+)
+def test_only_an_empty_draft_can_be_typed_during_speech(
+    monkeypatch: pytest.MonkeyPatch, field: str, expected: str
+) -> None:
+    monkeypatch.setattr(executor_browser, "DRAFT_STEPS", False)
+
+    async def check(page: Page) -> None:
+        editor = page.locator("input,textarea")
+        await editor.focus()
+        runner = Executor(
+            "", "local", Tabs([page]), no_events, AsyncMock(return_value=False)
+        )
+        speech = runner.may_act.speech = TaskSpeech()
+        runner.may_act.set()
+        prompts: list[str] = []
+
+        async def reply(
+            client: httpx.AsyncClient, image: str, text: str
+        ) -> AsyncIterator[str]:
+            prompts.append(text)
+            if len(prompts) == 1:
+                speech.pending.append("Lunch is ready")
+                yield "type draft\n"
+            elif len(prompts) == 2:
+                assert "Lunch is ready" in text
+                assert await editor.input_value() == expected
+                yield "retain none\ndone Checked\n"
+            else:
+                assert len(prompts) == 3 and "Lunch is ready" not in text
+                yield "done Checked\n"
+
+        monkeypatch.setattr(runner, "deltas", reply)
+        assert await runner.run("Write a draft") == "Checked"
+        assert await editor.input_value() == expected
+
+    run_on_page(field, check)
+
+
 def test_send_then_bare_done_keeps_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     replies = ["click 500 500 Send\ndone the mail is sent\n", "done"]
 
@@ -1228,6 +1502,156 @@ def test_enter_in_a_field_is_judged_by_its_submit_button_not_by_what_is_around_i
     )
 
 
+ORDER_FORM = (
+    "<title>Draft</title><form onsubmit=\"event.preventDefault();document.title='by '+event.submitter.value\">"
+    "{}</form>"
+)
+ORDER = ORDER_FORM.format("{}<input type=submit value='{}'>")
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<label><input id=at type=checkbox>I agree to the terms</label>",
+        "<label><input id=at type=radio>Express</label>",
+        "<select id=at><option>US<option>DE</select>",
+        "<select id=at multiple><option>US<option>DE</select>",
+        "<input id=at type=range>",
+        "<input id=at type=date>",
+    ],
+)
+@pytest.mark.parametrize(
+    "label,marked,asks",
+    [
+        ("Pay", False, True),
+        # A send is asked about when the model marks it, and the question names the button.
+        ("Send", True, True),
+        ("Delete forever", False, True),
+        ("Search", False, False),
+        ("Next", False, False),
+    ],
+)
+def test_enter_on_a_box_or_a_dropdown_is_judged_by_the_submit_button_of_its_form(
+    control: str, label: str, marked: bool, asks: bool
+) -> None:
+    """Enter after ticking the terms placed the order with no question: the box is no text field, but submits too."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return False
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        action = {"action": "enter", "ask": marked}
+        assert await runner.allowed(action, None) != asks
+        assert [q["target"] for q in questions] == [label] * asks
+        assert action["target"] == label
+        # A select that shows one line submits on macOS only; elsewhere Enter opens its list.
+        if sys.platform == "darwin" or "<select id=at>" not in control:
+            await page.keyboard.press("Enter")
+            assert await page.title() == f"by {label}"
+
+    run_on_page(ORDER.format(control, label), check)
+
+
+COUPON = "<input type=submit disabled value='Apply coupon'>"
+PAY = "<input type=submit value=Pay>"
+BOX = "<input id=at type=checkbox>"
+
+
+@pytest.mark.parametrize(
+    "content,pressed,asked",
+    [
+        # Only a field that takes text stops at a first submit button that is disabled.
+        *(
+            (f"{box}{COUPON}{PAY}", "Pay", "Pay")
+            for box in (
+                BOX,
+                "<input id=at type=radio>",
+                "<select id=at multiple><option>US<option>DE</select>",
+                "<input id=at type=date>",
+            )
+        ),
+        *(
+            (f"<input id=at {kind}>{COUPON}{PAY}", "", "")
+            for kind in (
+                "",
+                "type=search",
+                "type=email",
+                "type=url",
+                "type=tel",
+                "type=password",
+                "type=number",
+            )
+        ),
+        (
+            f"{BOX}<fieldset disabled><input type=submit value=Search></fieldset>{PAY}",
+            "Pay",
+            "Pay",
+        ),
+        (
+            f"{BOX}<input type=submit disabled value=Pay><input type=submit value=Search>",
+            "Search",
+            "",
+        ),
+        # A submit button of another form is passed over too.
+        (f"<input type=submit form=other value=Search>{BOX}{PAY}", "Pay", "Pay"),
+        # With no submit button to press, the box is judged as outside a form: by the button it is in.
+        (f"<div role=button>Delete account {BOX}</div>", "", "Delete account"),
+    ],
+)
+def test_enter_on_a_box_presses_the_first_submit_button_that_is_not_disabled(
+    content: str, pressed: str, asked: str
+) -> None:
+    """The question named the disabled first button, and the order went out through the second one."""
+
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        questions: list[dict] = []
+
+        async def confirm(question: dict) -> bool:
+            questions.append(question)
+            return False
+
+        runner = Executor("", "", Tabs([page]), no_events, confirm)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None) != bool(asked)
+        assert [q["target"] for q in questions] == [asked] * bool(asked)
+        await page.keyboard.press("Enter")
+        assert await page.title() == (f"by {pressed}" if pressed else "Draft")
+
+    run_on_page(ORDER_FORM.format(content), check)
+
+
+@pytest.mark.parametrize(
+    "control",
+    [
+        "<input id=at type=color>",
+        "<input id=at type=file>",
+        "<input id=at type=button value=Open>",
+        "<input id=at type=reset value=Open>",
+        "<textarea id=at></textarea>",
+        "<a id=at href='#top'>Terms</a>",
+    ],
+)
+def test_enter_on_a_control_that_does_not_submit_is_not_judged_by_the_submit_button(
+    control: str,
+) -> None:
+    async def check(page: Page) -> None:
+        await page.focus("#at")
+        runner = Executor("", "", Tabs([page]), no_events, decline)
+        runner.may_act.set()
+        assert await runner.allowed({"action": "enter"}, None)
+        await page.keyboard.press("Enter")
+        assert await page.title() == "Draft"
+
+    run_on_page(ORDER.format(control, "Pay"), check)
+
+
 @pytest.mark.parametrize("sandbox", ["", "sandbox=allow-scripts"])
 def test_reload_asks_before_losing_an_embedded_draft(sandbox: str) -> None:
     """A reload discarded a draft even though its editor asked before unloading."""
@@ -1775,6 +2199,28 @@ def test_only_a_button_that_goes_on_asks_on_a_checkout_page(
         ("<input>", "Tab", False),
         ("<textarea></textarea>", "Enter", False),
         ("<input type=radio>", "Enter", False),
+        ("<form><input type=radio></form>", "Enter", False),
+        ('<form><a href="#">Terms</a><button>Continue</button></form>', "Enter", False),
+        *(
+            (f"<form>{box}<button>Continue</button></form>", "Enter", True)
+            for box in (
+                "<input type=checkbox>",
+                "<input type=radio>",
+                "<select><option>US</select>",
+            )
+        ),
+        ("<form><input type=checkbox><button>Continue</button></form>", "Space", False),
+        (
+            "<form><input type=checkbox><button disabled>Continue</button></form>",
+            "Enter",
+            False,
+        ),
+        # A button that opens a tab is one for Enter as little as for Space.
+        (
+            "<form><button role=tab>Card</button><button>Continue</button></form>",
+            "Enter",
+            False,
+        ),
     ],
 )
 @pytest.mark.parametrize("url", [SHOP, TICKETS])

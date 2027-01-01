@@ -156,6 +156,9 @@ class ScriptedMac:
             "",
         )
 
+    def has_user_acted(self, target: Target) -> bool:
+        return False
+
     def foreground(self) -> Target:
         return Target(self.application)
 
@@ -324,13 +327,17 @@ async def run_replies(
     interrupt: Callable[[], None] | None = None,
 ) -> None:
     class ScriptedExecutor(Executor):
-        turns = 0
+        scripted_steps = 0
 
         async def deltas(self, client, image: str, text: str):
-            self.turns += 1
-            if self.turns == 2 and interrupt is not None:
+            self.scripted_steps += 1
+            if self.scripted_steps == 2 and interrupt is not None:
                 interrupt()
-            yield replies[self.turns - 1] if self.turns <= len(replies) else "done"
+            yield (
+                replies[self.scripted_steps - 1]
+                if self.scripted_steps <= len(replies)
+                else "done"
+            )
 
     runner = ScriptedExecutor(
         "", "local", Tabs(pages), AsyncMock(), AsyncMock(return_value=confirmed)

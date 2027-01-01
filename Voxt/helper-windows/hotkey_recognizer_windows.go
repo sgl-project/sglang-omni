@@ -78,26 +78,30 @@ type doubleKeyArm struct {
 }
 
 type hotkeyRecognizer struct {
-	config        recognizerConfig
-	pressed       modifierMask
-	chordStartMS  float64
-	chordActive   bool
-	chordMax      modifierMask
-	spoiled       bool
-	longFired     *recognizedBinding
-	longDeadline  *firedDeadline
-	doubleArm     *doubleChordArm
-	pendingTap    *pendingChordTap
-	swallowedKeys map[hotkeyPress]bool
-	keyDownAt     map[hotkeyPress]float64
-	keyLongFired  map[hotkeyPress]*recognizedBinding
-	keyDoubleArm  *doubleKeyArm
-	missedEvents  int
+	config            recognizerConfig
+	pressed           modifierMask
+	chordStartMS      float64
+	chordActive       bool
+	chordMax          modifierMask
+	spoiled           bool
+	longFired         *recognizedBinding
+	longDeadline      *firedDeadline
+	doubleArm         *doubleChordArm
+	pendingTap        *pendingChordTap
+	swallowedWithAlt  bool
+	altUnswallowedKey bool
+	longAltPending    bool
+	swallowedKeys     map[hotkeyPress]bool
+	keyDownAt         map[hotkeyPress]float64
+	keyLongFired      map[hotkeyPress]*recognizedBinding
+	keyDoubleArm      *doubleKeyArm
+	missedEvents      int
 }
 
 type recognizerResult struct {
-	events  []hotkeyFired
-	swallow bool
+	events   []hotkeyFired
+	swallow  bool
+	maskMenu bool
 }
 
 func newHotkeyRecognizer() *hotkeyRecognizer {
@@ -315,10 +319,14 @@ func (recognizer *hotkeyRecognizer) configure(config recognizerConfig) {
 		})
 	}
 	longFired, keyLongFired, keyDownAt := recognizer.longFired, recognizer.keyLongFired, recognizer.keyDownAt
+	savedAltMask := recognizer.snapshotAltMask()
 	recognizer.reset()
+	recognizer.restoreAltMask(savedAltMask)
 	if kept(longFired) {
 		recognizer.longFired = longFired
 		recognizer.chordActive = true
+	} else {
+		recognizer.longAltPending = false
 	}
 	for press, fired := range keyLongFired {
 		if kept(fired) {
@@ -343,6 +351,7 @@ func (recognizer *hotkeyRecognizer) resetChord() {
 	recognizer.spoiled = false
 	recognizer.longFired = nil
 	recognizer.longDeadline = nil
+	recognizer.clearAltMaskState()
 }
 
 func (recognizer *hotkeyRecognizer) nextDeadline() (float64, bool) {
@@ -370,6 +379,7 @@ func (recognizer *hotkeyRecognizer) tick(nowMS float64) []hotkeyFired {
 		recognizer.longDeadline = nil
 		if !recognizer.spoiled && recognizer.pressed == recognizer.chordMax && bindingMatchesChord(deadline.binding, recognizer.pressed) {
 			recognizer.longFired = deadline.binding
+			recognizer.longAltPending = bindingUsesOption(deadline.binding)
 			events = append(events, fireWithBehavior(deadline.binding, proto.PhaseDown, deadline.timeMS-recognizer.chordStartMS, deadline.timeMS))
 		}
 	}
@@ -404,9 +414,15 @@ func (recognizer *hotkeyRecognizer) modifier(virtualKey uint16, now modifierMask
 	} else {
 		recognizer.chordMax |= now
 	}
+	altReleased := was&modifierOptionMask != 0 && now&modifierOptionMask == 0
+	swallowedWithAlt := recognizer.swallowedWithAlt
+	maskMenu := false
 	if now == 0 && was != 0 {
-		events = append(events, recognizer.releaseChord(timeMS)...)
+		released, matchedAlt := recognizer.releaseChord(timeMS)
+		events = append(events, released...)
+		maskMenu = altReleased && matchedAlt
 	} else if now != 0 {
+		maskMenu = recognizer.handlePartialAltRelease(altReleased, now, timeMS)
 		recognizer.longDeadline = nil
 		if !recognizer.spoiled && now == recognizer.chordMax && recognizer.longFired == nil {
 			for _, index := range recognizer.config.chordOrder {
@@ -418,26 +434,30 @@ func (recognizer *hotkeyRecognizer) modifier(virtualKey uint16, now modifierMask
 			}
 		}
 	}
-	return recognizerResult{events: events}
+	if altReleased && swallowedWithAlt {
+		maskMenu = true
+	}
+	return recognizerResult{events: events, maskMenu: maskMenu}
 }
 
-func (recognizer *hotkeyRecognizer) releaseChord(timeMS float64) []hotkeyFired {
+func (recognizer *hotkeyRecognizer) releaseChord(timeMS float64) ([]hotkeyFired, bool) {
 	defer recognizer.resetChord()
 	heldMS := timeMS - recognizer.chordStartMS
 	if recognizer.longFired != nil {
 		recognizer.doubleArm = nil
-		return []hotkeyFired{fireWithBehavior(recognizer.longFired, proto.PhaseUp, heldMS, timeMS)}
+		maskAlt := recognizer.longAltPending && !recognizer.altUnswallowedKey
+		return []hotkeyFired{fireWithBehavior(recognizer.longFired, proto.PhaseUp, heldMS, timeMS)}, maskAlt
 	}
 	if recognizer.spoiled || heldMS > recognizer.config.tapMaxMS {
 		recognizer.doubleArm = nil
-		return nil
+		return nil, false
 	}
 	chord := recognizer.chordMax
 	if recognizer.config.active && recognizer.config.cancel != nil {
 		if _, isPress := recognizer.config.cancel.press(); !isPress && bindingMatchesChord(recognizer.config.cancel, chord) {
 			recognizer.pendingTap = nil
 			recognizer.doubleArm = nil
-			return []hotkeyFired{fire(recognizer.config.cancel, proto.PhaseTrigger, heldMS, timeMS)}
+			return []hotkeyFired{fire(recognizer.config.cancel, proto.PhaseTrigger, heldMS, timeMS)}, bindingUsesOption(recognizer.config.cancel) && !recognizer.altUnswallowedKey
 		}
 	}
 	var tapBinding, doubleBinding *recognizedBinding
@@ -453,6 +473,7 @@ func (recognizer *hotkeyRecognizer) releaseChord(timeMS float64) []hotkeyFired {
 			doubleBinding = binding
 		}
 	}
+	maskAlt := (bindingUsesOption(tapBinding) || bindingUsesOption(doubleBinding)) && !recognizer.altUnswallowedKey
 	if recognizer.config.active && (tapBinding != nil || doubleBinding != nil) {
 		binding := tapBinding
 		if binding == nil {
@@ -460,12 +481,12 @@ func (recognizer *hotkeyRecognizer) releaseChord(timeMS float64) []hotkeyFired {
 		}
 		recognizer.pendingTap = nil
 		recognizer.doubleArm = nil
-		return []hotkeyFired{fire(binding, proto.PhaseTrigger, heldMS, timeMS)}
+		return []hotkeyFired{fire(binding, proto.PhaseTrigger, heldMS, timeMS)}, maskAlt
 	}
 	if recognizer.doubleArm != nil && recognizer.doubleArm.chord == chord && recognizer.chordStartMS <= recognizer.doubleArm.untilMS && doubleBinding != nil {
 		recognizer.doubleArm = nil
 		recognizer.pendingTap = nil
-		return []hotkeyFired{fire(doubleBinding, proto.PhaseTrigger, heldMS, timeMS)}
+		return []hotkeyFired{fire(doubleBinding, proto.PhaseTrigger, heldMS, timeMS)}, maskAlt
 	}
 	var events []hotkeyFired
 	if recognizer.pendingTap != nil {
@@ -478,10 +499,13 @@ func (recognizer *hotkeyRecognizer) releaseChord(timeMS float64) []hotkeyFired {
 		if tapBinding != nil {
 			recognizer.pendingTap = &pendingChordTap{binding: tapBinding, timeMS: timeMS + recognizer.config.doubleTapMS, heldMS: heldMS}
 		}
-	} else if tapBinding != nil {
-		events = append(events, fire(tapBinding, proto.PhaseTrigger, heldMS, timeMS))
+		return events, maskAlt
 	}
-	return events
+	if tapBinding != nil {
+		events = append(events, fire(tapBinding, proto.PhaseTrigger, heldMS, timeMS))
+		return events, maskAlt
+	}
+	return events, false
 }
 
 func (recognizer *hotkeyRecognizer) keyDown(press hotkeyPress, repeat bool, timeMS float64) recognizerResult {
@@ -495,6 +519,7 @@ func (recognizer *hotkeyRecognizer) keyDown(press hotkeyPress, repeat bool, time
 			events = append(events, fire(recognizer.config.cancel, proto.PhaseTrigger, 0, timeMS))
 		}
 		recognizer.swallowedKeys[press] = true
+		recognizer.recordAltKeyDown(true)
 		return recognizerResult{events: events, swallow: true}
 	}
 	var matched *recognizedBinding
@@ -506,12 +531,17 @@ func (recognizer *hotkeyRecognizer) keyDown(press hotkeyPress, repeat bool, time
 		}
 	}
 	if matched == nil {
-		return recognizerResult{events: events, swallow: recognizer.swallowedKeys[press]}
+		swallow := recognizer.swallowedKeys[press]
+		if !swallow {
+			recognizer.recordAltKeyDown(false)
+		}
+		return recognizerResult{events: events, swallow: swallow}
 	}
 	swallow := matched.Swallow == nil || *matched.Swallow
 	if swallow {
 		recognizer.swallowedKeys[press] = true
 	}
+	recognizer.recordAltKeyDown(swallow)
 	if repeat {
 		return recognizerResult{events: events, swallow: swallow}
 	}

@@ -8,6 +8,7 @@ from sglang.srt.model_executor.forward_context import (
     get_forward_context,
     has_forward_context,
 )
+from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
 
 from sglang_omni.model_runner import sglang_execution
 from sglang_omni.model_runner.base import ModelRunner
@@ -22,7 +23,11 @@ from sglang_omni.models.qwen3_omni.thinker_model_runner import (
     Qwen3OmniThinkerModelRunner,
 )
 from sglang_omni.proto import OmniRequest, StagePayload
+from sglang_omni.scheduling.message import OutgoingMessage
 from sglang_omni.scheduling.omni_scheduler import OmniScheduler
+from sglang_omni.scheduling.sglang_backend.batch_result_processor import (
+    OmniBatchResultProcessor,
+)
 from sglang_omni.scheduling.sglang_backend.prompt_hidden import PromptHiddenRequest
 from tests.unit_test.fixtures.prompt_hidden import cuda_prompt_hidden_store
 
@@ -353,7 +358,6 @@ def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_row
     runner.prompt_hidden_store = HostPromptHiddenStore(req_to_token)
     request = multimodal_request([1, 3])
     request.origin_input_ids = list(range(6))
-    request.inflight_middle_chunks = 0
     request.kv = SimpleNamespace(req_pool_idx=0)
     prefix_length = 0
     for chunk_length in chunk_lengths:
@@ -382,8 +386,6 @@ def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_row
             [],
         )
         prefix_length += chunk_length
-    req_to_token[0] = 0
-    request.kv.req_pool_idx = None
     stage_payload = StagePayload(
         request_id="request-a",
         request=OmniRequest(
@@ -397,12 +399,26 @@ def test_a_request_finishing_on_its_speculative_prefill_hands_the_talker_its_row
     builder = make_thinker_stream_output_builder(
         speech_enabled=True, prompt_hidden_store=runner.prompt_hidden_store
     )
-    (talker_message,) = builder(
-        "request-a",
-        SimpleNamespace(req=request, stage_payload=stage_payload),
-        SimpleNamespace(data=11),
+    request_data = SimpleNamespace(req=request, stage_payload=stage_payload)
+    messages: list[OutgoingMessage] = []
+
+    def release() -> None:
+        req_to_token[0] = 0
+        request.kv.req_pool_idx = None
+
+    processor = SimpleNamespace(
+        token_to_kv_pool_allocator=SimpleNamespace(free_group_end=lambda: None),
+        output_streamer=SimpleNamespace(
+            stream_output=lambda reqs, return_logprob, skip_req: messages.extend(
+                builder("request-a", request_data, SimpleNamespace(data=11))
+            )
+        ),
+    )
+    OmniBatchResultProcessor._flush_prefill(  # noqa: leading-underscore  # upstream spelling
+        processor, SimpleNamespace(return_logprob=False), [request], [release], None
     )
 
+    (talker_message,) = messages
     assert torch.equal(talker_message.data, layer_tagged_hidden_states([3], 6)[[1, 3]])
 
 
@@ -511,6 +527,7 @@ def test_a_speech_thinker_without_prefill_graphs_binds_to_an_overlapped_schedule
     scheduler.plain_future_map = None
     scheduler.beam_coordinator = None
     scheduler.draft_worker = object()
+    scheduler.draft_algorithm = SpeculativeAlgorithm.DFLASH
     scheduler.tp_worker = SimpleNamespace(
         speculative_target_worker=SimpleNamespace(attach_runner=attached.append)
     )

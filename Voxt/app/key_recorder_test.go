@@ -37,8 +37,8 @@ func noteKeys(a *app) string { return a.lib.settings.Get().Features.Note.Keys }
 // A click records in place; free keys are saved and leave the recorder.
 func TestKeyRecorder(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
-	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Save a note Type shortcut…") {
+	clickControl(t, tt, "Notes Right ⌘")
+	if a.keyRec.ID != "note/0" || !hasExact(tt, "Type shortcut…") || !tt.Focused("Notes Type shortcut…") {
 		t.Fatalf("not recording: %+v, %q", a.keyRec, tt.Texts())
 	}
 	tt.Key(ui.Ctrl|ui.Shift|ui.Super, ui.KeyK)
@@ -55,7 +55,7 @@ func TestKeyRecorderRefuses(t *testing.T) {
 	a.updateSettings(func(s *settings.Settings) {
 		s.Features.Translate.Hotkeys = []settings.Hotkey{{Keys: "Control+Option+T", Trigger: settings.TriggerDouble}}
 	})
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	for _, press := range []struct {
 		mods ui.Modifiers
 		key  ui.Key
@@ -89,7 +89,7 @@ func TestKeyRecorderNamesTheOtherApp(t *testing.T) {
 	conflictPeers(t, a)
 	a.scPrompt = nil
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	frames(tt)
 	if noteKeys(a) != settings.DefaultNote || a.keyRec.ID != "note/0" || !hasExact(tt, "Used by Auralink") {
@@ -106,7 +106,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		"another key": func(_ *app, tt *ui.Tester, _ func(time.Duration)) { _ = tt.Click("Second keys and press style") },
 	} {
 		a, tt, later := shortcutsTester(t)
-		clickControl(t, tt, "Save a note Right ⌘")
+		clickControl(t, tt, "Notes Right ⌘")
 		leave(a, tt, later)
 		frames(tt)
 		if a.keyRec.ID != "" || noteKeys(a) != settings.DefaultNote {
@@ -114,7 +114,7 @@ func TestKeyRecorderLeaves(t *testing.T) {
 		}
 	}
 	a, tt, _ := shortcutsTester(t)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(0, ui.KeyBackspace)
 	frames(tt)
 	if noteKeys(a) != "" || a.keyRec.ID != "" || !hasExact(tt, "Not set") {
@@ -127,7 +127,7 @@ func TestKeyRecorderCancelTakesEscape(t *testing.T) {
 	a, tt, _ := shortcutsTester(t)
 	a.updateSettings(func(s *settings.Settings) { s.Features.Cancel = settings.Hotkey{} })
 	frames(tt)
-	clickControl(t, tt, "Cancel Not set")
+	clickControl(t, tt, "Cancel recording Not set")
 	tt.Key(0, ui.KeyEscape)
 	frames(tt)
 	if keys := a.lib.settings.Get().Features.Cancel.Keys; keys != "Escape" {
@@ -170,7 +170,7 @@ func TestKeyRecorderHelper(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	frames(tt)
 	if got := strings.Join(calls, " "); got != "pause record record resume" || noteKeys(a) != "RightOption+Space" {
 		t.Errorf("calls %q, saved %q", got, noteKeys(a))
@@ -223,7 +223,7 @@ func TestKeyRecorderNoAccessibility(t *testing.T) {
 	tt.SetSize(windowWidth, 2800)
 	a.navigate("/settings/shortcuts")
 	frames(tt)
-	clickControl(t, tt, "Save a note Right ⌘")
+	clickControl(t, tt, "Notes Right ⌘")
 	tt.Key(ui.Alt, ui.KeySpace)
 	frames(tt)
 	if noteKeys(a) != "Option+Space" {

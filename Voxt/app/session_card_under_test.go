@@ -3,20 +3,19 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/helpertest"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/session"
+	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 )
 
-// A new session closes the answer card it does not follow up (#5577): one card at a time. It used to wait under the new session and
-// come back (#4013), and stay for a Transcribe (wall 116). An answer
-// still streaming keeps its card, and the session's pill shows in its own
-// window beside it. The card is from Slack (rewriteSelecting); the user
-// goes on in TextEdit.
-
+// An external dictation beside an open Rewrite card keeps the card, its
+// turns and its saved conversation reference; the dictation goes to the
+// app in front. Cards from different apps, sessions and backgrounds.
 var textEditApp = helpertest.Apps["com.apple.TextEdit"]
 
 // tap presses binding once, app in front.
@@ -41,7 +40,7 @@ func startSaying(a *sessionApp, tr *fakeTranscriptions, binding string, app prot
 func rewriteSaid(t *testing.T, a *sessionApp, tr *fakeTranscriptions, app proto.App, said, answer string) {
 	t.Helper()
 	startSaying(a, tr, "rewrite/0", app, said)
-	tap(a, "rewrite/0", app)
+	a.boxSend()
 	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == answer })
 }
 
@@ -53,23 +52,37 @@ func slackCardBack(t *testing.T, a *sessionApp, when string) {
 	}
 }
 
-// A transcription in another app closes the card (it used to stay, wall
-// 116); it does not come back after.
-func TestTranscribeClosesTheCard(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two"}}
-	a, tr, _ := rewriteSelecting(t, chat, chatA, "summarize")
-	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
-	if a.answer.open || a.box.open || a.under.open {
-		t.Fatalf("recording: card open=%v box=%v under=%v", a.answer.open, a.box.open, a.under.open)
+func TestTranscribeKeepsRewriteSessions(t *testing.T) {
+	chat := &fakeChat{texts: []string{"one", "Docs", "two", "Plan", "three"}}
+	a, tr := keptApp(t, t.TempDir(), "switch=com.apple.TextEdit,"+boxScript(t), chat, "summarize", true)
+	a.pump("first title", func() bool { return a.slots[0].title == "Docs" })
+	a.newSession()
+	rewriteSaid(t, a, tr, textEditApp, "plan", "two")
+	a.pump("second title", func() bool { return a.slots[1].title == "Plan" })
+	rewriteSaid(t, a, tr, textEditApp, "shorter", "three")
+	a.updateSettings(func(s *settings.Settings) { s.Features.Transcribe.Enhance = false })
+	conversation := a.answer.conv
+	a.pump("saved conversation", func() bool { return strings.Contains(savedDoc(t, a), conversation) })
+	saved := a.sessionsSaved
+	check := func(when string) {
+		t.Helper()
+		view := a.boxViewState()
+		if !a.box.shown || view.Card == nil || cardTextForTest(*view.Card) != "three" || len(a.answer.turns) != 2 || a.answer.turns[0].Answer.Content != "two" || a.answer.conv != conversation || a.sessionsSaved != saved {
+			t.Fatalf("%s: shown=%v turns=%d saved=%s, want %s", when, a.box.shown, len(a.answer.turns), a.sessionsSaved, saved)
+		}
 	}
+	startSaying(a, tr, "transcribe/0", textEditApp, "dictated")
+	check("recording")
 	tap(a, "transcribe/0", textEditApp)
 	a.pump("the end", func() bool { return a.sess.State.Ended() })
-	if a.answer.open || a.under.open {
-		t.Fatalf("after the transcription: card open=%v under=%v", a.answer.open, a.under.open)
-	}
-	if p := a.pasted(); len(p) != 1 {
+	if p := a.pasted(); len(p) != 1 || p[0].Text != "dictated" || p[0].TargetPID != textEditApp.PID {
 		t.Fatalf("pasted %+v", p)
 	}
+	check("after dictation")
+	tap(a, "session-1", textEditApp)
+	slackCardBack(t, a, "first tab")
+	tap(a, "session-2", textEditApp)
+	check("back in the second tab")
 }
 
 // The notice of a transcription beside a streaming card (nothing heard)
@@ -88,24 +101,64 @@ func TestCardStaysAfterTranscribeNotice(t *testing.T) {
 	}
 }
 
-// The Rewrite shortcut in another app is a new conversation; Slack's card
-// closes and does not come back when the new card is closed.
+// The Rewrite shortcut in another app is a new conversation, in a new
+// tab of the open Rewrite window: the window stays open, and with
+// sessions on the old tab keeps its card to switch back to.
 func TestRewriteElsewhereIsNewConversation(t *testing.T) {
-	chat := &fakeChat{texts: []string{"one", "two"}}
-	a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
-	selectNow(t, path, chatB)
-	startSaying(a, tr, "rewrite/0", textEditApp, "translate this")
-	if a.answer.open || a.under.open {
-		t.Fatalf("recording: card open=%v under=%v", a.answer.open, a.under.open)
-	}
-	tap(a, "rewrite/0", textEditApp)
-	a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
-	if msgs := chatMessages(chat.requests()[1]); len(msgs) != 2 || a.answer.target.Name != "TextEdit" || len(a.answer.turns) != 1 {
-		t.Fatalf("%d messages (want 2: no Slack turns), card target=%s turns=%d", len(msgs), a.answer.target.Name, len(a.answer.turns))
-	}
-	a.closeAnswer() // Esc
-	if a.answer.open || a.under.open {
-		t.Fatalf("after Esc: card %q open=%v under=%v", a.answer.text, a.answer.open, a.under.open)
+	for _, sessions := range []bool{false, true} {
+		t.Run("sessions="+strconv.FormatBool(sessions), func(t *testing.T) {
+			chat := &fakeChat{texts: []string{"one", "two"}}
+			a, tr, path := rewriteSelecting(t, chat, chatA, "summarize")
+			if sessions {
+				sessionsOn(a)
+			}
+			n := newNativeBoxWindows(t, a)
+			boxNativeSync(a)
+			boxWin := a.box.win
+			w := boxWin.(*fakeBoxDropWindow)
+			madeBefore := len(n.made)
+			first, conv := a.slot, a.answer.conv
+
+			selectNow(t, path, chatB)
+			startSaying(a, tr, "rewrite/0", textEditApp, "translate this")
+			boxNativeSync(a)
+			if a.answer.open || a.under.open {
+				t.Fatalf("recording: card open=%v under=%v", a.answer.open, a.under.open)
+			}
+			if !a.box.open || a.box.win != boxWin || w.destroyed || len(n.made) != madeBefore {
+				t.Fatalf("recording closed the box window: open %v sameWin %v destroyed %v made %d (was %d)",
+					a.box.open, a.box.win == boxWin, w.destroyed, len(n.made), madeBefore)
+			}
+			a.boxSend()
+			a.pump("the end", func() bool { return a.sess.State.Ended() && a.answer.text == "two" })
+			boxNativeSync(a)
+			if msgs := chatMessages(chat.requests()[1]); len(msgs) != 2 || a.answer.target.Name != "TextEdit" || len(a.answer.turns) != 1 || a.answer.turns[0].Selection != chatB {
+				t.Fatalf("%d messages (want 2: no Slack turns), card target=%s turns=%d, selection %q", len(msgs), a.answer.target.Name, len(a.answer.turns), a.answer.turns[0].Selection)
+			}
+			if !a.box.open || a.box.win != boxWin || w.destroyed || len(n.made) != madeBefore {
+				t.Fatalf("answer closed the box window: open %v sameWin %v destroyed %v made %d (was %d)",
+					a.box.open, a.box.win == boxWin, w.destroyed, len(n.made), madeBefore)
+			}
+			if sessions {
+				oldIdx := a.slotIndex(first)
+				if len(a.slots) != 2 || a.slot == first || oldIdx < 0 || a.slots[oldIdx].answer.text != "one" {
+					t.Fatalf("old tab lost: slots %d, current %d (was %d), old answer %+v", len(a.slots), a.slot, first, a.slots[oldIdx])
+				}
+				second := a.slot
+				a.switchSession(first)
+				if !a.answer.open || a.answer.text != "one" || a.answer.conv != conv || !a.boxAnswered() {
+					t.Fatalf("back on old tab: card %+v, boxAnswered %v", a.answer, a.boxAnswered())
+				}
+				a.switchSession(second)
+				if a.slot != second || !a.answer.open || a.answer.text != "two" || !a.box.open {
+					t.Fatalf("back on new tab: slot %d card %+v box %v", a.slot, a.answer, a.box.open)
+				}
+			}
+			a.closeAnswer() // Esc
+			if a.answer.open || a.under.open {
+				t.Fatalf("after Esc: card %q open=%v under=%v", a.answer.text, a.answer.open, a.under.open)
+			}
+		})
 	}
 }
 

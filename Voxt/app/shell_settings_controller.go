@@ -25,6 +25,7 @@ type settingsState struct {
 	settingsForm // shell_settings.go: the controls that edit a setting
 
 	settingsRevision uint64
+	settingsSaved    <-chan struct{} // closed when the last edit has been written (saveInOrder)
 	generalCache     struct {
 		key   generalSettingsCacheKey
 		state settingsGeneralViewState
@@ -53,7 +54,22 @@ type settingsDialogCacheKey struct {
 // fn must only set fields, as it runs on both. No two shortcuts keep the
 // same keys (hotkey.Settle).
 func (a *app) updateSettings(change func(*settings.Settings)) {
-	a.async(a.savingSettings(change))
+	a.saveInOrder(a.savingSettings(change))
+}
+
+// saveInOrder runs save in the background after the saves before it. Two
+// edits of one setting must not be written the other way round: the older
+// value would stay saved, and its Changed would put it back on screen.
+func (a *app) saveInOrder(save func()) {
+	before, done := a.settingsSaved, make(chan struct{})
+	a.settingsSaved = done
+	a.async(func() {
+		if before != nil {
+			<-before
+		}
+		save()
+		close(done)
+	})
 }
 
 // savingSettings applies the edit now and returns the work to do off the UI thread.

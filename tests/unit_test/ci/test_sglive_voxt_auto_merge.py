@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -989,6 +990,42 @@ def test_playground_test_workflow_runs_chromium_browser_guards_for_sglive_change
     assert "tests/test_release_on_stop.py" in guard_run_blocks
     assert "no Chromium for Playwright" in guard_run_blocks
     assert "exit 1" in guard_run_blocks
+
+
+@pytest.mark.parametrize("sglive_changed", [False, True])
+def test_playground_discovers_cpu_executor_tests(
+    tmp_path: Path, sglive_changed: bool
+) -> None:
+    """Playground skipped executor tests even when SGLive changed."""
+    workflow = load_yaml_mapping(PLAYGROUND_WORKFLOW_PATH)
+    jobs = workflow["jobs"]
+    assert isinstance(jobs, Mapping)
+    step = next(
+        step
+        for step in jobs["playback-test"]["steps"]
+        if step.get("working-directory") == "examples/sglive"
+    )
+    script = step["run"].replace(
+        "${{ steps.browser_scope.outputs.run_browser_guards }}",
+        str(sglive_changed).lower(),
+    )
+    (tmp_path / "tests").mkdir()
+    for suite in ("check", "lines", "new"):
+        (tmp_path / f"tests/test_executor_{suite}.py").touch()
+
+    # Capture the paths after Bash expands the workflow's globs.
+    capture = 'pip() { :; }\npython() { printf "%s\\n" "$@"; }\n'
+    selected = subprocess.run(
+        ["bash", "-ec", capture + script],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    executor_tests = [
+        path for path in selected if path.startswith("tests/test_executor_")
+    ]
+    assert executor_tests == (["tests/test_executor_new.py"] if sglive_changed else [])
 
 
 def test_process_pull_request_blocks_when_latest_sglive_browser_guards_run_is_skipped() -> (

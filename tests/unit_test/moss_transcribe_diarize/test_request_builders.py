@@ -237,7 +237,7 @@ def test_streamlined_request_builder_preserves_exact_input_ids() -> None:
     ]
     assert data.input_ids.tolist() == expected_input_ids
     assert data.prompt_token_ids == expected_input_ids
-    assert data.req.origin_input_ids == expected_input_ids
+    assert list(data.req.origin_input_ids) == expected_input_ids
     assert audio_item.offsets == [(2, 63), (65, 67)]
     assert audio_item.model_specific_data["audio_feature_lengths"].tolist() == [
         13,
@@ -754,3 +754,36 @@ def test_request_builder_uses_string_prompt_when_audio_is_supplied_separately() 
 
     assert processor.messages is not None
     assert processor.messages[0]["content"][1]["text"] == "custom diarization prompt"
+
+
+def test_request_builder_propagates_and_validates_sampling_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request_builder = make_request_builder()
+
+    seeded = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": 42})
+    )
+    aliased = request_builder(
+        payload_with_inputs({"audios": [wav_bytes()]}, params={"sampling_seed": 29})
+    )
+    unseeded = request_builder(payload_with_inputs({"audios": [wav_bytes()]}))
+
+    assert seeded.req.sampling_params.sampling_seed == 42
+    assert aliased.req.sampling_params.sampling_seed == 29
+    assert unseeded.req.sampling_params.sampling_seed is None
+
+    with pytest.raises(ValueError, match="seed"):
+        request_builder(
+            payload_with_inputs({"audios": [wav_bytes()]}, params={"seed": "bad"})
+        )
+    monkeypatch.setattr(
+        "sglang_omni.models.moss_transcribe_diarize.request_builders.prepare_audio",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("must reject bad seed before prepare_audio")
+        ),
+    )
+    with pytest.raises(
+        ValueError, match=r"sampling_seed must be in \[-2\*\*63, 2\*\*63 - 1\]"
+    ):
+        request_builder(payload_with_inputs({"audios": []}, params={"seed": 2**63}))
