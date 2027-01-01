@@ -87,7 +87,7 @@ Voice selection, reference-audio conditioning, speed changes and streaming outpu
 
 ## Optional acceleration
 
-AR decoding always uses SGLang's continuous batching and one-step lookahead, plus its CUDA graphs on accelerators that support them; the CPU engine runs without graphs. With lookahead, the next decode step launches before the host reads the current step's tokens. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
+AR decoding uses continuous batching and one-step lookahead. With lookahead, the next decode step launches before the host reads the current step's tokens. Decode graphs are enabled by default on accelerators that support them; the CPU recipe runs without graphs. Requests with classifier-free guidance decode as a pair of rows (conditioned and unconditioned) that stay together in each batch. Each request keeps its own seed, sampling parameters, token budgets and cancellation state.
 
 On NVIDIA CUDA devices, enable the acoustic stage's fused kernels with:
 
