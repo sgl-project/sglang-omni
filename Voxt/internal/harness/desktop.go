@@ -16,7 +16,7 @@ import (
 
 // The installer pins a release. An existing signed app may be newer.
 const (
-	DesktopVersion        = "0.4.0-rc.1"
+	DesktopVersion        = "0.4.0-rc.2"
 	minimumDesktopVersion = "0.3.0-rc.5"
 	desktopName           = "DeepSeek Harness.app"
 	desktopCLI            = "/Contents/Resources/runtime/cli/bin/dsh"
