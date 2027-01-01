@@ -118,6 +118,9 @@ def test_continue_goes_on(
             await hear(gateway, text, from_text=from_text)
             assert gateway.executor.may_act.is_set()
             assert events(gateway)[-1] == "resumed"
+            bar = shown(*(call.args[0] for call in gateway.broadcast.await_args_list))
+            assert bar.view().brief == "正在思考"
+            assert bar.apply({"type": "paused"}).brief == "任务已暂停，等待恢复"
             routing.judge_for_task.assert_not_called()
 
     asyncio.run(run())
@@ -137,6 +140,8 @@ def test_a_new_request_goes_on_with_the_same_task(
             await hear(gateway, "继续，但是跳过第三条", from_text=from_text)
             assert speech.pending == ["继续，但是跳过第三条"]
             assert executor.may_act.is_set()
+            bar = shown(*(call.args[0] for call in gateway.broadcast.await_args_list))
+            assert bar.view().brief == "正在理解指令…"
             assert (gateway.task, gateway.executor) == (task, executor)
 
     asyncio.run(run())

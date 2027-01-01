@@ -1206,6 +1206,10 @@ class Bar:
             self.can_pause = True
         elif kind in ("paused", "resumed"):
             self.is_paused = kind == "paused"
+            if kind == "resumed" and event.get("text") == unjudged:
+                self.pending_command = ""
+            else:
+                pass
         elif kind == "annotate":
             items = event.get("items")
             if isinstance(items, list):

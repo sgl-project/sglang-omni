@@ -1606,7 +1606,7 @@ class Routing:
             await final.wait()
             if self.pending is asyncio.current_task():
                 await self.commit_transcript(text, partial)
-                await self.resume_task()
+                await self.resume_task(text=text)
             else:
                 pass
             return
