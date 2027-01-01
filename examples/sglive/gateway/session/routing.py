@@ -129,6 +129,8 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
+# The reasons of a stop by the user: a word, a Stop button, Escape, or a click or key of their own.
+USER_STOPS = ("voice", "button", "bar", "key", "user input")
 
 
 @dataclass(frozen=True)
@@ -2654,7 +2656,7 @@ class Routing:
             not alone
             and memory.events
             and memory.events[-1].kind == EventKind.INTERRUPTION
-            and memory.events[-1].text in ("client", "voice")
+            and memory.events[-1].text in USER_STOPS
         ):
             note = (
                 "The user stopped the previous task. You can still use its facts and the actions already taken. "

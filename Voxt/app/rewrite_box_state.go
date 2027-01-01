@@ -352,6 +352,7 @@ func (boxCardActions) overlayTranscriptResult(*uiContext, sessionOverlayPreviewR
 const (
 	boxFaceH         = 460
 	boxFaceMinH      = 120
+	boxRestH         = 400 // before there is much in it: a low composer under empty room
 	boxFaceMaxH      = 640
 	boxWinW, boxWinH = 480 + 2*layout.Pad, boxFaceH + 2*layout.Pad
 )
@@ -412,15 +413,11 @@ func (a *app) boxFace() (int, int) {
 	return fitSessionFace(w, h, area)
 }
 
-// boxFitHeight is the face's height (as high as its content, no
-// empty room): what its content asks for (boxFit), from boxFaceMinH up to
-// what the screen leaves, boxFaceMaxH at most; boxFaceH until it is drawn.
+// boxFitHeight is the face's height: what its content asks for (boxFit),
+// from boxRestH up to what the screen leaves, boxFaceMaxH at most.
 func (a *app) boxFitHeight() int {
-	if a.box.fitH == 0 {
-		return boxFaceH
-	}
 	most := min(boxFaceMaxH, cardUnits(a.voiceRoom(a.box.area), a.prefs.Appearance.Scale)-layout.Pad)
-	return min(max(a.box.fitH, boxFaceMinH), max(most, boxFaceMinH))
+	return min(max(a.box.fitH, boxRestH), max(most, boxFaceMinH))
 }
 
 // boxLeastHeight is the lowest the user can make the face: with what is in

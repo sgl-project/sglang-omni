@@ -448,8 +448,9 @@ func TestBoxUnsupportedFile(t *testing.T) {
 	}
 }
 
-// H1 to H4: a height the user set goes to the field, or to more of the
-// pictures; under an answer, Copy stays. It holds when the card opens again.
+// H1 to H4: a height the user set is empty room over the composer, or shows
+// more of the pictures; under an answer, Copy stays. It holds when the card
+// opens again.
 func TestBoxUserHeight(t *testing.T) {
 	size := func(a *app, h int) {
 		a.setCardFrame(string(store.KindRewrite), settings.CardFrame{W: 720, H: h})
@@ -463,7 +464,7 @@ func TestBoxUserHeight(t *testing.T) {
 			size(a, own+200)
 			fitBox(a, tt)
 			field, now := boxFind(t, tt, boxField), boxFind(t, tt, "Add")
-			if abs32(field.H-before.H-200) > 1 || now.Y != foot.Y+200 {
+			if field.H != before.H || field.Y != before.Y+200 || now.Y != foot.Y+200 {
 				t.Errorf("200 higher: the field %+v, was %+v; Add at %v, was %v", field, before, now.Y, foot.Y)
 			}
 			frame := a.prefs.Features.CardFrames

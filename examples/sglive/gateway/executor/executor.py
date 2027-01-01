@@ -36,6 +36,7 @@ from gateway.executor.browser import (
     BrowserActions,
     NativeObservationInvalidated,
     TextTooLong,
+    UserActed,
     WaitCapture,
     changed_line,
     page_change,
@@ -412,6 +413,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
     quiet_waits: int = 0
     # The screen of the newest step.
     seen: ScreenSample | None = field(default=None, init=False)
+    user_waits: int = field(default=0, init=False)
     focus_read: asyncio.Task | None = None
     messages: list[dict] = field(default_factory=list)
     image_size: tuple[int, int] = field(
@@ -500,6 +502,27 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 "\ndone ANSWER", f"\n{WAIT_INSTRUCTION}\ndone ANSWER", 1
             )
         return prompt
+
+    async def waited_for_user(self) -> bool:
+        """Waits until the user pauses. False once they were in the way as often as a task has steps."""
+        self.user_waits += 1
+        if self.user_waits > MAX_STEPS:
+            return False
+        else:
+            await self.page.wait_for_user()
+            return True
+
+    async def unchanged_target(self, fence: object, seen: ScreenSample) -> object:
+        """The window in front, if the user's input changed nothing that the model saw; else the old one, which is refused."""
+        current = self.page.foreground()
+        if (
+            self.page.is_same_window(fence)
+            and classify_wait_change(seen, ScreenSample(await self.screenshot()))
+            is VisualChange.UNCHANGED
+        ):
+            return current
+        else:
+            return fence
 
     async def look_at_client(self) -> ClientLook | None:
         """The client's screen once the user neither speaks nor writes; None if the user ended the task."""
@@ -739,6 +762,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
         if not resumed:
             self.task, self.history = task, []
             self.step = self.action_id = self.successful_actions = 0
+            self.user_waits = 0
         else:
             pass
         history = self.history
@@ -2427,7 +2451,27 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             f"changed before {planned}, so it was not done; aim again on this screenshot, "
                             "or write done and say so if it is not there any more"
                         )
+                        is_user = False
+                        if (
+                            MACOS
+                            and self.page.foreground() != fence
+                            and self.page.has_user_acted(fence)
+                        ):
+                            is_user = await self.waited_for_user()
+                            await self.may_act.wait()
+                            if self.stopped.is_set():
+                                return None
+                            elif len(results) == communication_results:
+                                fence = await self.unchanged_target(fence, sample)
+                            else:
+                                pass
+                        else:
+                            pass
                         if DESKTOP and not CLIENT and self.page.foreground() != fence:
+                            if is_user:
+                                steps_left.append(step)
+                            else:
+                                pass
                             # Small text is hard to read in the screenshot, and without this the model typed it again.
                             retype = (
                                 f". {typed_text!r} was typed before that; if it is there, do not type it again"
@@ -2622,9 +2666,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             break
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
-                            if skipped_step == step - 1:
+                            if (
+                                MACOS
+                                and self.page.has_user_acted(fence)
+                                and await self.waited_for_user()
+                            ):
+                                steps_left.append(step)
+                            elif skipped_step == step - 1:
                                 raise
-                            skipped_step = step
+                            else:
+                                skipped_step = step
                             history.append(
                                 f"SKIPPED: the window or the keyboard focus {changed}"
                             )
@@ -2808,7 +2859,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         if not CLIENT:
                             started = time.perf_counter()
                         clicked_at = None
-                        status = "succeeded"
+                        status, user_acted = "succeeded", False
                         message = ""
                         execution_method = None
                         typed_in_rebuilt_field = False
@@ -3023,6 +3074,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                             last_failure = message
                             history.append(f"{line}   FAILED: {message}")
                             results.append(history[-1])
+                            user_acted = (
+                                isinstance(exc, UserActed)
+                                and await self.waited_for_user()
+                            )
+                            if user_acted:
+                                steps_left.append(step)
+                            else:
+                                pass
                         if (
                             status == "succeeded"
                             and sends
@@ -3115,9 +3174,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         else:
                             pass
                         screen_action_history_indices.append(last_screen_history_index)
-                        failures_since_change = (
-                            failures_since_change + 1 if status == "failed" else 0
-                        )
+                        if status != "failed":
+                            failures_since_change = 0
+                        elif not user_acted:
+                            failures_since_change += 1
+                        else:
+                            pass
                         last_screen_tool_id = (
                             call["id"] if isinstance(call, dict) else None
                         )

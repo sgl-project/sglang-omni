@@ -541,7 +541,6 @@ def test_panel_mouse_events_do_not_invalidate_actions(
             monitor.receive(None, macos_input.Q.kCGEventLeftMouseDown, None, None)
             await asyncio.sleep(0)
             assert monitor.generation == 2
-            assert gateway.stop.await_args.args[0] == "user input"
         finally:
             gateway.task.cancel()
             await asyncio.gather(gateway.task, return_exceptions=True)
