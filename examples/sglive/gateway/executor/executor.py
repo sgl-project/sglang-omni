@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import time
-from contextlib import AsyncExitStack, aclosing, nullcontext
+from contextlib import AbstractContextManager, AsyncExitStack, aclosing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic, monotonic_ns
@@ -79,6 +79,7 @@ from gateway.executor.options import (
     MACOS,
     STYLE,
     VIEWPORT,
+    WINDOWS,
     dump,
 )
 from gateway.executor.prefill import FramePrefill
@@ -502,6 +503,16 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                 "\ndone ANSWER", f"\n{WAIT_INSTRUCTION}\ndone ANSWER", 1
             )
         return prompt
+
+    def beside_user(self, target: object, action: dict) -> AbstractContextManager:
+        """Cuts a Windows action short once the user clicks, types or scrolls. The page of a Mac does it in act()."""
+        if not WINDOWS or action["action"] == "wait":
+            return nullcontext()
+        elif action["action"] == "open_app":
+            # An app opens over any window, also while the user drags.
+            return self.page.acting_on(self.page.foreground(), beside_drag=True)
+        else:
+            return self.page.acting_on(target)
 
     async def waited_for_user(self) -> bool:
         """Waits until the user pauses. False once they were in the way as often as a task has steps."""
@@ -2468,10 +2479,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         is_user = False
                         if (
-                            MACOS
-                            and self.page.foreground() != fence
-                            and self.page.has_user_acted(fence)
-                        ):
+                            WINDOWS or MACOS and self.page.foreground() != fence
+                        ) and self.page.has_user_acted(fence):
                             is_user = await self.waited_for_user()
                             await self.may_act.wait()
                             if self.stopped.is_set():
@@ -2482,7 +2491,15 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                 pass
                         else:
                             pass
-                        if DESKTOP and not CLIENT and self.page.foreground() != fence:
+                        if (
+                            DESKTOP
+                            and not CLIENT
+                            and (
+                                self.page.foreground() != fence
+                                or WINDOWS
+                                and self.page.has_user_acted(fence)
+                            )
+                        ):
                             if is_user:
                                 steps_left.append(step)
                             else:
@@ -2682,7 +2699,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if (
-                                MACOS
+                                (MACOS or WINDOWS)
                                 and self.page.has_user_acted(fence)
                                 and await self.waited_for_user()
                             ):
@@ -3036,7 +3053,8 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             self.may_act.press_guard()
                                         )
                                         try:
-                                            observation = await self.execute(action)
+                                            with self.beside_user(fence, action):
+                                                observation = await self.execute(action)
                                             if isinstance(observation, dict):
                                                 execution_method = observation.get(
                                                     "execution_method"
