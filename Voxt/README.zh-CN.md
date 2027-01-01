@@ -78,7 +78,7 @@ https://github.com/user-attachments/assets/ab31c202-9415-47a1-b1d3-bc91a7285e8b
 
 分步说明：[Install Voxt][install-guide]。
 
-安装最新 Beta 时，打开 [GitHub Releases][beta-download]，找到最新的 macOS 预发布（`voxt-v*-beta.*`），展开 **Assets** 并下载 `Voxt-…-beta.…-arm64.dmg`（无需登录 GitHub，也无需解压 ZIP）。安装后的 Beta 会在 Voxt 菜单的**检查更新…**里自动更新。也可以在 [Actions → Voxt Beta][beta-workflow] 中打开 `main` 分支最新一次成功的运行下载构建产物（需登录 GitHub，产物仅保留 14 天）。
+安装最新 Beta 时，点击上方**下载 Voxt Beta**直接下载 `Voxt-beta-arm64.dmg`，打开后把 **Voxt** 拖进“应用程序”（无需登录 GitHub，也无需解压 ZIP）。安装后的 Beta 会在 Voxt 菜单的**检查更新…**里自动更新。如需查看更新说明或选择近期其他 Beta 版本，请打开 [GitHub Releases][beta-releases]（`voxt-v*-beta.*`）；也可以在 [Actions → Voxt Beta][beta-workflow] 中打开 `main` 分支最新一次成功的运行下载构建产物（需登录 GitHub，产物仅保留 14 天）。
 
 ### 从 Voxt 1.x 升级
 
@@ -171,7 +171,8 @@ Apache License 2.0（[LICENSE](LICENSE)），与本仓其余部分一致。版�
 [![回到顶部][back-to-top]](#readme-top)
 
 [download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.2.0/Voxt-2.2.0-arm64.dmg
-[beta-download]: https://github.com/sgl-project/sglang-omni/releases
+[beta-download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-beta-latest/Voxt-beta-arm64.dmg
+[beta-releases]: https://github.com/sgl-project/sglang-omni/releases
 [beta-workflow]: https://github.com/sgl-project/sglang-omni/actions/workflows/voxt-beta.yaml
 [install-guide]: https://sgl-project.github.io/sglang-omni/get_started/voxt.html
 [issues]: https://github.com/sgl-project/sglang-omni/issues/new/choose

@@ -78,7 +78,7 @@ Every shortcut can be changed on its feature's page, and Settings → Shortcuts 
 
 Step by step: [Install Voxt][install-guide].
 
-To install the latest Beta, open [GitHub Releases][beta-download], select the newest macOS pre-release (`voxt-v*-beta.*`), expand **Assets**, and download `Voxt-…-beta.…-arm64.dmg`. No GitHub sign-in or ZIP unzipping is needed, and installed Betas update themselves via **Check for Updates…** in the Voxt menu. Alternatively, open the latest successful `main` run in [Actions → Voxt Beta][beta-workflow] (requires GitHub sign-in; artifacts are kept for 14 days).
+To install the latest Beta, click **Download Voxt Beta** above to download `Voxt-beta-arm64.dmg`, open it, and drag **Voxt** to **Applications**. No GitHub sign-in or ZIP unzipping is needed, and installed Betas update themselves via **Check for Updates…** in the Voxt menu. To inspect release notes or pick a recent build, open [GitHub Releases][beta-releases] (`voxt-v*-beta.*`). Alternatively, open the latest successful `main` run in [Actions → Voxt Beta][beta-workflow] (requires GitHub sign-in; artifacts are kept for 14 days).
 
 ### Coming from Voxt 1.x
 
@@ -172,7 +172,8 @@ Apache License 2.0 ([LICENSE](LICENSE)), as the rest of this repository. Copyrig
 [![Back to top][back-to-top]](#readme-top)
 
 [download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.2.0/Voxt-2.2.0-arm64.dmg
-[beta-download]: https://github.com/sgl-project/sglang-omni/releases
+[beta-download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-beta-latest/Voxt-beta-arm64.dmg
+[beta-releases]: https://github.com/sgl-project/sglang-omni/releases
 [beta-workflow]: https://github.com/sgl-project/sglang-omni/actions/workflows/voxt-beta.yaml
 [install-guide]: https://sgl-project.github.io/sglang-omni/get_started/voxt.html
 [issues]: https://github.com/sgl-project/sglang-omni/issues/new/choose

@@ -13,7 +13,7 @@ Apple silicon · macOS 15+
 2. Follow the setup guide to grant microphone and Accessibility permissions and download the recommended speech model.
 3. Tap **Right Option** in any app, speak, and tap it again to finish.
 
-To install the latest Beta, open [GitHub Releases][beta-download], select the newest macOS pre-release (`voxt-v*-beta.*`), expand **Assets**, and download `Voxt-…-beta.…-arm64.dmg`. No GitHub sign-in or ZIP unzipping is needed, and installed Betas update themselves via **Check for Updates…** in the Voxt menu. Alternatively, open the latest successful `main` run in [Actions → Voxt Beta][beta-workflow] (requires GitHub sign-in; artifacts are kept for 14 days).
+To install the latest Beta, click **Download Voxt Beta** above to download `Voxt-beta-arm64.dmg`, open it, and drag **Voxt** to **Applications**. No GitHub sign-in or ZIP unzipping is needed, and installed Betas update themselves via **Check for Updates…** in the Voxt menu. To inspect release notes or pick a recent build, open [GitHub Releases][beta-releases] (`voxt-v*-beta.*`). Alternatively, open the latest successful `main` run in [Actions → Voxt Beta][beta-workflow] (requires GitHub sign-in; artifacts are kept for 14 days).
 
 ## Features
 
@@ -39,7 +39,8 @@ voxt-tutorials/index
 ```
 
 [download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-v2.2.0/Voxt-2.2.0-arm64.dmg
-[beta-download]: https://github.com/sgl-project/sglang-omni/releases
+[beta-download]: https://github.com/sgl-project/sglang-omni/releases/download/voxt-beta-latest/Voxt-beta-arm64.dmg
+[beta-releases]: https://github.com/sgl-project/sglang-omni/releases
 [beta-workflow]: https://github.com/sgl-project/sglang-omni/actions/workflows/voxt-beta.yaml
 [download-shield]: https://img.shields.io/badge/Download-Voxt%20for%20Mac-000000?style=for-the-badge&logo=apple&logoColor=white
 [beta-download-shield]: https://img.shields.io/badge/Download-Voxt%20Beta-1f6feb?style=for-the-badge&logo=github&logoColor=white
