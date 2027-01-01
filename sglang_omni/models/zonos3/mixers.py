@@ -194,8 +194,8 @@ class Zonos3GatedDeltaNet(nn.Module):
 
     def prepare_for_inference(self) -> None:
         """SGLang's AMX convolution kernels read the weight in their packed layout; other devices keep the view."""
-        self.attn.conv_weights = amx_process_weight_after_loading(
-            self.attn.conv_weights, is_conv=True
+        self.attn.refresh_conv_weights(
+            amx_process_weight_after_loading(self.conv.weight.data, is_conv=True)
         )
 
     def forward(

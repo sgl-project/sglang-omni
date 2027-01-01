@@ -10,6 +10,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 import torch.nn.functional as F
+from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 
 from sglang_omni.models.zonos3 import config as zonos3_config
 from sglang_omni.models.zonos3 import mixers
@@ -220,19 +221,32 @@ def test_cpu_block_mix_joins_the_running_block_by_its_share() -> None:
         )
 
 
-def test_gated_delta_net_packs_its_convolution_weight(
+def test_gated_delta_net_packs_the_loaded_weight_on_each_load(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    weight = torch.randn(8, 4)
-    packed = torch.randn(8, 4)
-    pack = Mock(return_value=packed)
+    def pack(weight: torch.Tensor, is_conv: bool) -> torch.Tensor:
+        assert is_conv and weight.shape == (8, 1, 4)
+        return weight.flatten(1) * 2
+
     monkeypatch.setattr(mixers, "amx_process_weight_after_loading", pack)
-    mixer = SimpleNamespace(attn=SimpleNamespace(conv_weights=weight))
+    mixer = SimpleNamespace(
+        conv=torch.nn.Conv1d(8, 8, 4, groups=8, bias=False),
+        attn=RadixLinearAttention(
+            layer_id=0,
+            num_q_heads=1,
+            num_k_heads=1,
+            num_v_heads=1,
+            head_q_dim=1,
+            head_k_dim=1,
+            head_v_dim=1,
+        ),
+    )
 
-    Zonos3GatedDeltaNet.prepare_for_inference(mixer)
-
-    pack.assert_called_once_with(weight, is_conv=True)
-    assert mixer.attn.conv_weights is packed
+    for seed in range(2):
+        loaded = torch.randn(8, 1, 4, generator=torch.Generator().manual_seed(seed))
+        mixer.conv.weight.data.copy_(loaded)
+        Zonos3GatedDeltaNet.prepare_for_inference(mixer)
+        assert torch.equal(mixer.attn.conv_weights, loaded.flatten(1) * 2)
 
 
 def test_every_mixer_prepares_for_inference() -> None:
