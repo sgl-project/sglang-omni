@@ -173,6 +173,8 @@ def preprocess_request(
         rows = chat_rows(
             conversation, tokenizer, audio_encoder, output_modalities[0], config
         )
+    except RequestValidationError:
+        raise
     except ValueError as error:
         raise RequestValidationError(str(error)) from error
     seed = parameters.seed if parameters.seed is not None else voice_options.seed

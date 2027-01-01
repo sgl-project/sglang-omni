@@ -22,6 +22,7 @@ from safetensors.torch import load_file
 from transformers import DynamicCache, EncoderDecoderCache, WhisperFeatureExtractor
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
+from sglang_omni.models.moss_speech.hf_config import MAX_CONTEXT_TOKENS
 from sglang_omni.models.moss_speech.request_builders import (
     MossSpeechState,
     RequestValidationError,
@@ -35,6 +36,7 @@ from sglang_omni.utils.audio import (
     audio_request_timeout,
     decode_audio,
     decode_audio_data_uri,
+    resample_kernel_elements,
 )
 from sglang_omni.utils.audio_payload import audio_waveform_payload
 
@@ -45,7 +47,24 @@ HUB_CODEC_PATTERN = re.compile(
     r"(?P<repo_id>[\w.-]+/[\w.-]+)@(?P<revision>[0-9a-f]{40})"
 )
 SAMPLE_RATE_HZ = 24000
+TOKEN_SAMPLE_RATE_HZ = 16000
 MAX_REFERENCE_SECONDS = 30
+# note (BraveBeter): Even short clips can require a large sinc filter. Cap each float32 kernel at 4 MiB.
+MAX_RESAMPLE_KERNEL_ELEMENTS = 1 << 20
+
+
+def validate_resample_kernel(sample_rate: int, target_sample_rate: int) -> None:
+    if sample_rate <= 0:
+        raise RequestValidationError("Audio sample rate must be positive")
+    elif (
+        resample_kernel_elements(sample_rate, target_sample_rate)
+        > MAX_RESAMPLE_KERNEL_ELEMENTS
+    ):
+        raise RequestValidationError(
+            f"Resampling from {sample_rate} Hz to {target_sample_rate} Hz exceeds the filter size limit"
+        )
+    else:
+        pass
 
 
 def resolve_codec_directory(codec_path: str) -> str:
@@ -204,26 +223,36 @@ class MossSpeechCodec:
     @torch.inference_mode()
     def encode_tokens(self, waveform: torch.Tensor, sample_rate: int) -> torch.Tensor:
         assert self.encoder is not None
-        if waveform.numel() == 0 or not torch.isfinite(waveform).all():
+        validate_resample_kernel(sample_rate, TOKEN_SAMPLE_RATE_HZ)
+        samples_per_token = (
+            self.feature_frames_per_token * self.feature_extractor.hop_length
+        )
+        max_samples = MAX_CONTEXT_TOKENS * samples_per_token
+        if waveform.shape[-1] * TOKEN_SAMPLE_RATE_HZ > max_samples * sample_rate:
+            raise RequestValidationError(
+                "Speech input exceeds the model context length"
+            )
+        elif waveform.numel() == 0 or not torch.isfinite(waveform).all():
             raise RequestValidationError(
                 "Speech input must contain finite, nonempty audio"
             )
         else:
             pass
-        token_waveform = torchaudio.transforms.Resample(sample_rate, 16000).to(
-            self.device
-        )(waveform.to(self.device))
+        token_waveform = torchaudio.transforms.Resample(
+            sample_rate, TOKEN_SAMPLE_RATE_HZ
+        ).to(self.device)(waveform.to(self.device))
         tokens: list[torch.Tensor] = []
-        for segment in token_waveform[0].split(MAX_REFERENCE_SECONDS * 16000):
+        for segment in token_waveform[0].split(
+            MAX_REFERENCE_SECONDS * TOKEN_SAMPLE_RATE_HZ
+        ):
             features = self.feature_extractor(
                 [segment.cpu().numpy()],
-                sampling_rate=16000,
+                sampling_rate=TOKEN_SAMPLE_RATE_HZ,
                 return_attention_mask=True,
                 return_tensors="pt",
                 device=self.device,
                 padding="longest",
-                pad_to_multiple_of=self.feature_frames_per_token
-                * self.feature_extractor.hop_length,
+                pad_to_multiple_of=samples_per_token,
             ).to(self.device)
             encoded = self.encoder(
                 input_features=features.input_features,
@@ -276,6 +305,13 @@ class MossSpeechCodec:
         reference_waveform, reference_sample_rate = self.load_speech_audio(
             reference_audio
         )
+        validate_resample_kernel(reference_sample_rate, SAMPLE_RATE_HZ)
+        if reference_waveform.shape[-1] > MAX_REFERENCE_SECONDS * reference_sample_rate:
+            raise RequestValidationError(
+                f"Reference audio must be at most {MAX_REFERENCE_SECONDS} seconds"
+            )
+        else:
+            pass
         waveform = torchaudio.transforms.Resample(
             reference_sample_rate, SAMPLE_RATE_HZ
         )(reference_waveform)
@@ -289,13 +325,8 @@ class MossSpeechCodec:
             raise RequestValidationError(
                 "Reference audio is too short for codec conditioning"
             )
-        elif (
-            waveform.shape[-1] > MAX_REFERENCE_SECONDS * SAMPLE_RATE_HZ
-            or not torch.isfinite(waveform).all()
-        ):
-            raise RequestValidationError(
-                f"Reference audio must contain finite audio of at most {MAX_REFERENCE_SECONDS} seconds"
-            )
+        elif not torch.isfinite(waveform).all():
+            raise RequestValidationError("Reference audio must contain finite samples")
         else:
             pass
         prompt_tokens = self.encode_tokens(reference_waveform, reference_sample_rate)
