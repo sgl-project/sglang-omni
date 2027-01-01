@@ -32,7 +32,7 @@ func modelsSettingsSection(c *ui.Context, state *settingsModelsViewState, action
 				}
 				value = strings.Join(names, i18n.T(", "))
 			}
-			navRow(c, "models-order", i18n.T("Backup models"), "", value,
+			navRowTip(c, "models-order", i18n.T("Backup models"), i18n.T("If a feature’s language model fails or cannot be opened, Voxt asks the next one here, in this order, and finishes what you were doing. For Transcribe, Translate and Rewrite, not for meetings or SGLive. A backup model gets the same content. Voxt does not switch when your ChatGPT plan is used up."), value,
 				func() { local.orderOpen = !local.orderOpen })
 			if local.orderOpen {
 				groupBlock(c, func() { llmOrderList(c, state.Fallback, actions, &local.order) })
