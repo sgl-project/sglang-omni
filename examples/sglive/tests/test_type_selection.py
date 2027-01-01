@@ -148,6 +148,28 @@ def test_a_triple_click_selects_the_last_paragraph_of_an_editor() -> None:
     assert found == (["Meet Monday at 10", "Bring the plan", "New"], None)
 
 
+def test_typing_across_paragraphs_keeps_unselected_indentation() -> None:
+    """Selecting the words of an indented note also erased its leading spaces."""
+    content = (
+        STYLE
+        + '<div class=note contenteditable style="white-space:pre-wrap">'
+        + "<p>    <b>Meet</b></p><p><i>Monday</i></p></div>"
+    )
+
+    async def select_words(page: Page) -> None:
+        await page.focus(".note")
+        await page.evaluate(
+            """() => {
+                const start = document.querySelector("b").firstChild;
+                const end = document.querySelector("i").firstChild;
+                getSelection().setBaseAndExtent(start, 0, end, end.length);
+            }"""
+        )
+
+    found = execute_on(content, select_words, {"action": "type", "text": "Tuesday"})
+    assert found == (["    Tuesday"], None)
+
+
 async def select_all(page: Page) -> None:
     await page.mouse.click(30, 20)
     await page.keyboard.press("ControlOrMeta+a")
@@ -190,6 +212,7 @@ async def clear_selection(page: Page) -> None:
         (TEXTAREA, only_click),
         (TEXTAREA, select_line_break),
         (EDITOR, select_all),
+        (EDITOR.replace("Thanks</p>", "Thanks<br></p>"), select_all),
         (EDITOR, select_all_paragraphs),
         (EDITOR, only_click),
         (EDITOR, clear_selection),
@@ -201,6 +224,7 @@ async def clear_selection(page: Page) -> None:
         "textarea-none",
         "textarea-line-break",
         "editor-all",
+        "editor-all-trailing-break",
         "editor-all-paragraphs",
         "editor-none",
         "editor-no-caret",

@@ -804,14 +804,17 @@ EMPTY_DRAFT = (
 # around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
 # only its line break. Pictures and the like are no text, so they are counted.
 PART_SELECTED_JS = (
-    "(e=>{let part='',all='',chosen=0,held=0;"
+    "(e=>{let part='',all='',chosen=0,held=0,s;"
     "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
-    "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "else if(e?.isContentEditable){s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
     "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
     "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`];"
     "const things=[...e.querySelectorAll('img,svg,video,audio,canvas,iframe,object,embed,hr,input')];"
     "held=things.length;chosen=things.filter(n=>s.getRangeAt(0).intersectsNode(n)).length}}"
-    "return !!(part.trim()||chosen)&&(part.trim()!==all.trim()||chosen!==held)})"
+    "if(!part.trim()&&!chosen)return false;"
+    "if(part.trim()!==all.trim()||chosen!==held)return true;"
+    # A full selection can omit a trailing line break in innerText, but includes visible indentation.
+    "return !!s&&part!==all&&s.toString().replaceAll('\\n','')!==e.innerText.replaceAll('\\n','')})"
 )
 
 
