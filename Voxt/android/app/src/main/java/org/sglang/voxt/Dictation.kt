@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 internal enum class Phase { READY, LISTENING, PAUSED, FINISHING, DEMO, WRITING }
+internal enum class RetryStage { SPEECH, CLEANUP, WRITING }
 private const val DISCARD_TIMEOUT_MILLISECONDS = 3500L
 private const val MINIMUM_TAKE_SAMPLES = SAMPLE_RATE_HZ * 3 / 10
 private class CancelledTake : CancellationException()
@@ -41,7 +42,7 @@ internal data class VoiceState(
     val completed: Entry? = null,
     val retry: Entry? = null,
     val can_use_raw: Boolean = false,
-    val failed_cleanup: String? = null,
+    val retry_stage: RetryStage? = null,
     val notes: String = "",
     val bookmarks: Int = 0,
     val confirming_discard: Boolean = false,
@@ -73,6 +74,7 @@ internal class Dictation(
     private var recording: Job? = null
     private var routes: MicrophoneRoutes? = null
     private var use_raw: CompletableDeferred<Unit>? = null
+    private var recovery: CompletableDeferred<Boolean>? = null
     private var discard_timer: Job? = null
     private var action = AtomicReference(Phase.READY)
     private var stopped_at_milliseconds = 0L
@@ -101,6 +103,7 @@ internal class Dictation(
         previous: Entry? = null,
     ) {
         check(state.phase == Phase.READY)
+        if (recovery != null) cancel()
         discard_timer?.cancel()
         val keyboard = keyboard_mode != null
         val settings = app.preferences.value.for_session(request.feature, keyboard)
@@ -134,6 +137,26 @@ internal class Dictation(
             var unfinished: TakeStatus? = null
             var outcome = ProcessingOutcome.FAILED
             var characters = 0
+            var recognized_text = ""
+            var saved_take = previous?.takeIf { it.unfinished }
+
+            fun unfinished_entry(status: TakeStatus): Entry? {
+                val file = temporary ?: return null
+                val current = app.preferences.value
+                if (!current.save_history || !current.save_audio || keyboard && !current.keyboard_history ||
+                    file.length() < 44 + MINIMUM_TAKE_SAMPLES * 2) return null
+                return Entry(feature = keyboard_mode?.invoke() ?: request.feature, original = request.source, text = "", status = status,
+                    target = request.target, duration_seconds = samples / SAMPLE_RATE_HZ, notes = take_notes.toString(), spoken_input = true)
+            }
+
+            suspend fun preserve_failed_take() {
+                val entry = unfinished_entry(TakeStatus.FAILED) ?: return
+                val file = temporary
+                temporary = null
+                save(entry, file, capture).join()
+                saved_take = app.history.entries.value.firstOrNull { it.id == entry.id }
+            }
+
             try {
                 val speech = if (typed) "" else {
                     val source = when {
@@ -148,7 +171,7 @@ internal class Dictation(
                         samples += block.size
                         val peak = block.maxOf { abs(it.toInt()) }
                         if (!demo && replay == null) withContext(Dispatchers.Main.immediate) {
-                            if (state.phase == Phase.LISTENING) {
+                            if (action === capture && state.phase == Phase.LISTENING) {
                                 state = state.copy(elapsed_seconds = samples / SAMPLE_RATE_HZ, peak = peak,
                                     levels = state.levels.takeLast(23) + (peak / 32768f))
                             }
@@ -167,8 +190,16 @@ internal class Dictation(
                         meeting = result
                         if (action === capture && state.recording && settings.live_preview) state = state.copy(speaker_preview = result.takeIf { it.multiple })
                     }
-                    transcribe_audio(blocks, recognition, meeting_result) { prefix ->
-                        if (keyboard || settings.live_preview || !state.recording) state = state.copy(transcript = prefix.takeLast(if (keyboard) 600 else 240))
+                    val live = !demo && replay == null && settings.live_preview
+                    val stop = if (demo || replay != null) null else ({ if (state.recording) finish() })
+                    transcribe_audio(blocks, recognition, meeting_result, live, stop_capture = stop, retry = { failure ->
+                        preserve_failed_take()
+                        val retry = await_retry(RetryStage.SPEECH, failure.service_notice(), recognized_text, settings, request.feature, keyboard, saved_take)
+                        state = VoiceState(Phase.FINISHING, R.string.finishing, recognized_text.takeLast(600))
+                        requireNotNull(retry).service(ServiceKind.SPEECH)
+                    }) { prefix ->
+                        recognized_text = prefix
+                        if (action === capture && (live || !state.recording)) state = state.copy(transcript = prefix.takeLast(if (keyboard) 600 else 240))
                     }
                 }
                 ensureActive()
@@ -192,7 +223,7 @@ internal class Dictation(
                 if (settings.cleanup || input.feature != Feature.TRANSCRIBE) {
                     state = state.copy(phase = Phase.WRITING, status = status, transcript = speech.takeLast(if (keyboard) 600 else 240))
                 }
-                val result = when {
+                var result = when {
                     meeting.multiple -> Written(input.source)
                     input.feature == Feature.TRANSCRIBE && settings.cleaning -> interruptible_cleanup(input, settings)
                     else -> compose_text(input, settings) { draft ->
@@ -200,15 +231,29 @@ internal class Dictation(
                     }
                 }
                 ensureActive()
-                if (result.warning != null && result.warning != R.string.kept_original && input.feature != Feature.TRANSCRIBE) {
+                while (!typed && result.warning != null && (keyboard || result.warning != R.string.kept_original)) {
+                    val stage = if (input.feature == Feature.TRANSCRIBE) RetryStage.CLEANUP else RetryStage.WRITING
+                    preserve_failed_take()
+                    val next = await_retry(stage, requireNotNull(result.warning), speech, settings, input.feature, keyboard, saved_take)
+                    if (next == null) {
+                        result = Written(speech)
+                        outcome = ProcessingOutcome.FALLBACK
+                        break
+                    }
+                    state = VoiceState(Phase.WRITING, status, speech.takeLast(if (keyboard) 600 else 240))
+                    result = if (stage == RetryStage.CLEANUP) interruptible_cleanup(input, next) else compose_text(input, next)
+                    ensureActive()
+                }
+                val warning = result.warning
+                if (warning != null && warning != R.string.kept_original && input.feature != Feature.TRANSCRIBE) {
                     unfinished = TakeStatus.FAILED
-                    state = VoiceState(status = result.warning, transcript = speech)
+                    state = VoiceState(status = warning, transcript = speech)
                     return@launch
                 }
                 val elapsed = SystemClock.elapsedRealtime() - stopped_at_milliseconds
                 val used_language = !meeting.multiple && (settings.cleanup || input.feature != Feature.TRANSCRIBE)
                 val model = listOfNotNull(settings.speech_name().takeUnless { typed }, settings.language_name().takeIf { used_language }).joinToString(" → ")
-                val retry = previous?.takeIf { it.unfinished }
+                val retry = saved_take
                 val recognized = Entry(feature = input.feature, original = input.summary_transcript ?: input.source, text = result.text, notes = take_notes.toString(),
                     instruction = input.instruction, target = input.target, model = model, title = result.title, spoken_input = input.spoken_input,
                     duration_seconds = if (input.feature == Feature.SUMMARY) input.recording_seconds else samples / SAMPLE_RATE_HZ,
@@ -219,12 +264,10 @@ internal class Dictation(
                     state = VoiceState(status = R.string.editor_changed)
                     return@launch
                 }
-                val completed = result.warning ?: if (demo) R.string.demo_done else R.string.finished
-                outcome = if (result.warning == null) ProcessingOutcome.COMPLETED else ProcessingOutcome.FALLBACK
+                val completed = warning ?: if (demo) R.string.demo_done else R.string.finished
+                if (outcome != ProcessingOutcome.FALLBACK) outcome = if (warning == null) ProcessingOutcome.COMPLETED else ProcessingOutcome.FALLBACK
                 characters = entry.text.codePointCount(0, entry.text.length)
-                val failed = keyboard && input.feature == Feature.TRANSCRIBE && result.warning == R.string.service_error
-                state = VoiceState(status = if (failed) R.string.raw_inserted else completed, completed = if (keyboard) null else entry,
-                    wait_milliseconds = elapsed, failed_cleanup = input.source.takeIf { failed })
+                state = VoiceState(status = completed, completed = if (keyboard) null else entry, wait_milliseconds = elapsed)
                 val current = app.preferences.value
                 if (keep_history && current.save_history && (!keyboard || current.keyboard_history)) {
                     if (!current.save_audio) {
@@ -242,25 +285,20 @@ internal class Dictation(
                 ensureActive()
                 unfinished = TakeStatus.FAILED
                 Log.e("Voxt", "Dictation failed (${failure.javaClass.simpleName})")
-                state = VoiceState(status = when {
+                state = VoiceState(transcript = recognized_text, status = when {
                     failure is SecurityException -> R.string.need_permission
                     failure is IllegalStateException -> R.string.audio_error
                     failure is java.io.FileNotFoundException -> R.string.sample_error
-                    else -> R.string.service_error
+                    else -> failure.service_notice()
                 })
             } finally {
                 if (action === capture) routes = null
-                val file = temporary
                 val current = app.preferences.value
                 if (diagnostics != null && current.diagnostics && action === capture) {
                     diagnostics.record(request.feature, outcome, SystemClock.elapsedRealtime() - stopped_at_milliseconds, characters)
                 }
-                if (unfinished != null && file != null && samples >= MINIMUM_TAKE_SAMPLES && file.length() >= 44 + MINIMUM_TAKE_SAMPLES * 2 &&
-                    current.save_history && current.save_audio && (!keyboard || current.keyboard_history)) {
-                    val entry = Entry(feature = keyboard_mode?.invoke() ?: request.feature, original = request.source, text = "", status = unfinished,
-                        target = request.target, duration_seconds = samples / SAMPLE_RATE_HZ, notes = take_notes.toString(), spoken_input = true)
-                    save(entry, file, capture)
-                } else file?.delete()
+                val entry = unfinished?.let(::unfinished_entry)
+                if (entry == null) temporary?.delete() else save(entry, temporary, capture)
             }
         }
     }
@@ -283,27 +321,40 @@ internal class Dictation(
         }
     }
 
-    fun use_raw_now() {
-        use_raw?.complete(Unit)
-    }
-
-    // Reuse only this field's failed transcript. The editor receives nothing until the user taps Restore.
-    fun retry_cleanup(offer: (String) -> Unit) {
-        val raw = state.failed_cleanup ?: return
-        val settings = app.preferences.value.for_session(Feature.TRANSCRIBE, keyboard = true)
-        if (!settings.cleaning || state.phase != Phase.READY) return
-        state = VoiceState(Phase.WRITING, R.string.cleaning)
-        recording = scope.launch {
-            val result = compose_text(WritingRequest(Feature.TRANSCRIBE, raw, spoken_input = true), settings)
-            ensureActive()
-            if (result.warning == null) {
-                offer(result.text)
-                state = VoiceState()
-            } else state = VoiceState(status = R.string.raw_inserted, failed_cleanup = raw)
+    // Keep the failed request in this session. Retry can pick up a corrected key, never a new destination.
+    private suspend fun await_retry(stage: RetryStage, notice: Int, text: String, original: Preferences, feature: Feature,
+        keyboard: Boolean, saved_take: Entry?): Preferences? {
+        val speech = stage == RetryStage.SPEECH
+        val kind = if (speech) ServiceKind.SPEECH else ServiceKind.LANGUAGE
+        val choice = if (speech) original.speech_choice else original.language_choice
+        var status = notice
+        while (true) {
+            val decision = CompletableDeferred<Boolean>()
+            recovery = decision
+            state = VoiceState(status = status, transcript = text, retry_stage = stage, retry = saved_take)
+            try {
+                if (!decision.await()) return null
+            } finally {
+                if (recovery === decision) recovery = null
+            }
+            stopped_at_milliseconds = SystemClock.elapsedRealtime()
+            val current = app.preferences.value.for_session(feature, keyboard)
+            val selected = if (speech) current.speech_choice else current.language_choice
+            if (selected != null && selected == choice && current.service(kind).endpoint == original.service(kind).endpoint &&
+                (stage != RetryStage.CLEANUP || current.cleaning)) return current
+            status = if (speech) R.string.recording_model_required else R.string.writing_required
         }
     }
 
-    private fun save(entry: Entry, file: File?, capture: AtomicReference<Phase>, approved: List<Connector> = emptyList()) {
+    fun retry_request() {
+        recovery?.complete(true)
+    }
+
+    fun use_raw_now() {
+        if (state.retry_stage == RetryStage.CLEANUP) recovery?.complete(false) else use_raw?.complete(Unit)
+    }
+
+    private fun save(entry: Entry, file: File?, capture: AtomicReference<Phase>, approved: List<Connector> = emptyList()): Job =
         app.scope.launch {
             try {
                 app.history.insert(entry, file)
@@ -324,7 +375,6 @@ internal class Dictation(
                 file?.delete()
             }
         }
-    }
 
     fun add_note(text: String, bookmark: Boolean = false) {
         if (!state.recording || text.isBlank()) return
@@ -374,6 +424,7 @@ internal class Dictation(
     fun cancel(keep: Boolean = false) {
         routes = null
         use_raw = null
+        recovery = null
         discard_timer?.cancel()
         action.set(Phase.FINISHING)
         if (!keep) action = AtomicReference(Phase.READY)

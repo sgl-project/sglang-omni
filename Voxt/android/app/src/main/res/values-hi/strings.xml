@@ -269,7 +269,7 @@
     <string name="recovered_take">रेकॉर्डिंग संचिन्हित केला गेला. इतिहासात फेरावा आहे</string>
     <string name="recording_now">रिकॉर्डिंग</string>
     <string name="transcribe_after_stop">अंत केल्यावर ट्रान्सक्रिप्शन संपते</string>
-    <string name="live_preview">आवाज़ सेवा से नतीजे मिलते ही पूरे हुए हिस्से दिखते हैं। छोटी रिकॉर्डिंग के नतीजे रुकने के बाद दिखते हैं।</string>
+    <string name="live_preview">बोलते समय ऐप और कीबोर्ड में टेक्स्ट दिखाएँ। छोटे हिस्सों से एपीआई अनुरोधों की संख्या और खर्च बढ़ सकते हैं।</string>
     <string name="bookmark">अंकित</string>
     <string name="bookmark_saved">चिह्नित करा</string>
     <string name="add_note">नोट जोड़ें</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">माइक्रोफ़ोन नहीं बदल सका। मौजूदा इनपुट जाँचें।</string>
     <string name="keyboard_repolish">फिर से सुधारें</string>
     <string name="use_raw_now">मूल टेक्स्ट लें</string>
-    <string name="raw_inserted">सुधार नहीं हो सका। मूल टेक्स्ट डाला गया।</string>
+    <string name="service_key">अपनी API कुंजी जाँचें।</string>
+    <string name="service_access">इस खाते को मॉडल का ऐक्सेस नहीं है।</string>
+    <string name="service_quota">अपना बैलेंस या API कोटा जाँचें।</string>
+    <string name="service_rate">बहुत ज़्यादा अनुरोध हैं। थोड़ी देर बाद फिर कोशिश करें।</string>
+    <string name="service_network">कनेक्शन विफल रहा। नेटवर्क जाँचकर फिर कोशिश करें।</string>
+    <string name="service_unavailable">सेवा उपलब्ध नहीं है। बाद में फिर कोशिश करें।</string>
+    <string name="insert_raw">मूल पाठ डालें</string>
+    <string name="insert_partial">पहचाना गया भाग डालें</string>
+    <string name="partial_transcript">आंशिक ट्रांसक्रिप्ट</string>
+    <string name="preview_pending">हर भाग की पहचान होते ही टेक्स्ट यहाँ दिखेगा।</string>
 </resources>

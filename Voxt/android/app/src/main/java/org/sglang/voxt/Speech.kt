@@ -1,32 +1,20 @@
 package org.sglang.voxt
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.AudioRecordingConfiguration
-import android.media.MediaRecorder
-import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.produceIn
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicReference
-
-private const val CHANNEL = AudioFormat.CHANNEL_IN_MONO
-private const val ENCODING = AudioFormat.ENCODING_PCM_16BIT
 
 internal fun demo_audio(context: Context): Flow<ShortArray> = flow {
     val bytes = context.resources.openRawResource(R.raw.demo).use { it.readBytes() }
@@ -38,70 +26,25 @@ internal fun demo_audio(context: Context): Flow<ShortArray> = flow {
     }
 }
 
-internal fun microphone(context: Context, action: AtomicReference<Phase>, routes: MicrophoneRoutes, interrupt: () -> Unit): Flow<ShortArray> = flow {
-    when (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)) {
-        PackageManager.PERMISSION_GRANTED -> Unit
-        else -> throw SecurityException("Microphone permission required")
-    }
-    val minimum_bytes = AudioRecord.getMinBufferSize(SAMPLE_RATE_HZ, CHANNEL, ENCODING)
-    check(minimum_bytes > 0) { "Recording format unavailable" }
-    val recorder = AudioRecord(
-        MediaRecorder.AudioSource.VOICE_RECOGNITION, SAMPLE_RATE_HZ, CHANNEL, ENCODING,
-        maxOf(minimum_bytes, 4 * BLOCK_SAMPLES * Short.SIZE_BYTES),
-    )
-    val audio = context.getSystemService(AudioManager::class.java)
-    val listener = object : AudioManager.AudioRecordingCallback() {
-        override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
-            if (Build.VERSION.SDK_INT >= 29 && configs.any { it.clientAudioSessionId == recorder.audioSessionId && it.isClientSilenced }) {
-                interrupt()
-            }
-        }
-    }
-    try {
-        check(recorder.state == AudioRecord.STATE_INITIALIZED) { "Microphone unavailable" }
-        if (Build.VERSION.SDK_INT >= 29) recorder.registerAudioRecordingCallback(context.mainExecutor, listener)
-        withContext(Dispatchers.Main.immediate) { routes.attach(recorder) }
-        suspend fun start_input() {
-            recorder.startRecording()
-            check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Recording failed" }
-            withContext(Dispatchers.Main.immediate) { routes.publish() }
-        }
-        start_input()
-        while (currentCoroutineContext().isActive && action.get() != Phase.FINISHING) {
-            if (audio.isMicrophoneMute) withContext(Dispatchers.Main.immediate) { interrupt() }
-            if (action.get() == Phase.PAUSED) {
-                recorder.stop()
-                while (action.get() == Phase.PAUSED) delay(40)
-                if (action.get() == Phase.FINISHING) break
-                start_input()
-                continue
-            }
-            val block = ShortArray(BLOCK_SAMPLES)
-            val count = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
-            check(count > 0) { "Audio read failed ($count)" }
-            if (action.get() != Phase.PAUSED) emit(if (count == block.size) block else block.copyOf(count))
-        }
-    } finally {
-        withContext(NonCancellable + Dispatchers.Main.immediate) { routes.detach() }
-        if (Build.VERSION.SDK_INT >= 29) recorder.unregisterAudioRecordingCallback(listener)
-        recorder.release()
-    }
-}
-
 internal suspend fun transcribe_audio(
     blocks: Flow<ShortArray>,
     settings: Preferences,
     on_meeting: ((Meeting) -> Unit)? = null,
+    live: Boolean = false,
+    stop_capture: (() -> Unit)? = null,
+    retry: (suspend (Exception) -> Provider)? = null,
     on_segment: (String) -> Unit,
-): String {
-    val service = settings.service(ServiceKind.SPEECH)
+): String = coroutineScope {
+    var service = settings.service(ServiceKind.SPEECH)
     val diarize = on_meeting != null && service.model.contains("diarize", true)
     val segments = flow {
-        val pending = AudioSegments(diarize)
+        val pending = AudioSegments(diarize, live)
         blocks.collect { block -> pending.append(block)?.let { emit(it) } }
         val tail = pending.finish()
         if (tail.isNotEmpty()) emit(tail)
-    }.buffer(1).flowOn(Dispatchers.IO)
+    }.buffer(if (live && !diarize) 8 else 1).flowOn(Dispatchers.IO).produceIn(this)
+    val remaining = ArrayDeque<FloatArray>()
+    var segments_drained = false
     var transcript = ""
     val language = if (settings.other_languages.isEmpty()) settings.main_language.substringBefore('-') else ""
     val hints = if (settings.vocabulary) settings.words.map { it.written } else emptyList()
@@ -109,8 +52,27 @@ internal suspend fun transcribe_audio(
     var offset_samples = 0L
     var window = 0
     var complete = true
-    segments.collect { samples ->
-        val result = Services.transcribe(service, samples, settings.speech_prompt(), language, diarize, hints)
+    suspend fun recognize(samples: FloatArray): Recognition {
+        while (true) {
+            try {
+                return Services.transcribe(service, samples, settings.speech_prompt(), language, diarize, hints)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (retry == null) throw failure
+                if (stop_capture != null && !segments_drained) {
+                    // Free the microphone and close the WAV before waiting, even if the upload queue is full.
+                    stop_capture()
+                    for (section in segments) remaining.addLast(section)
+                    segments_drained = true
+                }
+                service = retry(failure)
+            }
+        }
+    }
+    suspend fun accept(samples: FloatArray) {
+        val result = recognize(samples)
         if (diarize && result.text.isNotBlank()) {
             val offset_ms = offset_samples * 1000 / SAMPLE_RATE_HZ
             window++
@@ -126,8 +88,10 @@ internal suspend fun transcribe_audio(
         transcript = join_transcript(transcript, result.text)
         on_segment(transcript)
     }
+    for (section in segments) accept(section)
+    while (remaining.isNotEmpty()) accept(remaining.removeFirst())
     if (!complete) on_meeting?.invoke(Meeting())
-    return transcript
+    transcript
 }
 
 internal fun wave_header(bytes: Int): ByteArray = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)

@@ -269,7 +269,7 @@
     <string name="recovered_take">録音が保存されました。履歴で再試行してください。</string>
     <string name="recording_now">録音</string>
     <string name="transcribe_after_stop">録音を停止するまで処理が完了します</string>
-    <string name="live_preview">音声サービスから結果が届いた部分を順次表示します。短い録音の結果は停止後に表示されます。</string>
+    <string name="live_preview">話している間にアプリとキーボードに文字を表示します。短く区切ると API リクエスト数や料金が増える場合があります。</string>
     <string name="bookmark">ブックマーク</string>
     <string name="bookmark_saved">ハイライト</string>
     <string name="add_note">メモ追加</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">マイクを切り替えられませんでした。現在の入力を確認してください。</string>
     <string name="keyboard_repolish">再度整える</string>
     <string name="use_raw_now">原文を使う</string>
-    <string name="raw_inserted">整文に失敗したため原文を挿入しました</string>
+    <string name="service_key">API キーを確認してください。</string>
+    <string name="service_access">このアカウントではモデルを利用できません。</string>
+    <string name="service_quota">残高または API の割り当てを確認してください。</string>
+    <string name="service_rate">リクエストが多すぎます。少し待ってから再試行してください。</string>
+    <string name="service_network">接続できません。ネットワークを確認して再試行してください。</string>
+    <string name="service_unavailable">サービスを利用できません。後で再試行してください。</string>
+    <string name="insert_raw">原文を挿入</string>
+    <string name="insert_partial">認識済みの部分を挿入</string>
+    <string name="partial_transcript">認識済みの部分</string>
+    <string name="preview_pending">認識が終わった部分から順にここに表示されます。</string>
 </resources>

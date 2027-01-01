@@ -41,7 +41,7 @@ internal enum class Section(val tag: String, val title: Int, val group: Int, var
     KEYBOARD("settings.keyboard", R.string.keyboard, R.string.general, R.string.microphone, R.string.permission),
     SHORTCUTS("settings.systemShortcuts", R.string.shortcuts, R.string.general, R.string.summarize_today, R.string.ask_recent, R.string.add_tile, R.string.feature_guide),
     WRITING("settings.writingStyle", R.string.writing, R.string.general, R.string.cleanup, R.string.paragraphs, R.string.omit_period, R.string.spacing,
-        R.string.transcribe, R.string.translate, R.string.rewrite, R.string.auto_summary),
+        R.string.transcribe, R.string.translate, R.string.rewrite, R.string.recording_preview, R.string.auto_summary),
     TRANSCRIBE("writing.transcribe", R.string.transcribe, R.string.writing, parent = WRITING),
     TRANSLATE("writing.translate", R.string.translate, R.string.writing, parent = WRITING),
     REWRITE("writing.rewrite", R.string.rewrite, R.string.writing, parent = WRITING),
@@ -56,7 +56,7 @@ internal enum class Section(val tag: String, val title: Int, val group: Int, var
     PRIVACY("settings.privacy", R.string.privacy_title, R.string.data, R.string.save_audio, R.string.background_recording, R.string.delete_all, R.string.diagnostics),
     SYNC("settings.syncBackup", R.string.sync, R.string.data, R.string.export_settings, R.string.import_settings, R.string.reset_counts),
     ABOUT("settings.about", R.string.about, R.string.about, R.string.version, R.string.licenses),
-    DEVELOPER("settings.developer", R.string.developer_options, R.string.about, R.string.recording_preview, R.string.system_prompts, R.string.predicted_outputs),
+    DEVELOPER("settings.developer", R.string.developer_options, R.string.about, R.string.system_prompts, R.string.predicted_outputs),
     DIAGNOSTICS("settings.diagnostics", R.string.diagnostic_log, R.string.about, R.string.debug_logging),
 }
 
@@ -166,6 +166,10 @@ internal fun SettingsPage(workspace: Workspace, settings: Preferences, entries: 
                             }
                         }
                         if (section == Section.WRITING) Group {
+                            Toggle("writing.preview", R.string.recording_preview, settings.live_preview, R.string.live_preview) {
+                                app.save(settings.copy(live_preview = it))
+                            }
+                            Divider()
                             Toggle("writing.autoSummary", R.string.auto_summary, settings.auto_summary, R.string.auto_summary_hint,
                                 enabled = settings.for_session(Feature.SUMMARY).language_choice != null) {
                                 app.save(settings.copy(auto_summary = it))

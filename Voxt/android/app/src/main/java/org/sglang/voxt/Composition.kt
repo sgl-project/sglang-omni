@@ -181,6 +181,6 @@ private suspend fun generate_text(request: WritingRequest, settings: Preferences
             ensureActive()
             Log.w("Voxt", "Writing failed (${failure.javaClass.simpleName})")
             val fallback = if (request.feature == Feature.TRANSCRIBE) write_text(request, settings.copy(cleanup = false)) { throw failure }.text else request.source
-            Written(fallback, R.string.service_error)
+            Written(fallback, failure.service_notice())
         }
     }

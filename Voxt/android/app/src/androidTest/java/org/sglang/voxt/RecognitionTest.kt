@@ -152,6 +152,120 @@ class RecognitionTest {
     }
 
     @Test
+    fun live_text_arrives_before_stop_and_the_final_block_is_delivered_once() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse().setBody("""{"text":"First"}"""))
+            server.enqueue(MockResponse().setBody("""{"text":"second"}"""))
+            val preview = CompletableDeferred<Unit>()
+            val source = flow {
+                repeat(80) { emit(ShortArray(BLOCK_SAMPLES) { 1 }) }
+                withTimeout(5000) { preview.await() }
+                emit(ShortArray(237) { 2 })
+            }
+            val updates = mutableListOf<String>()
+            val result = transcribe_audio(source, server.speech_settings(), live = true) {
+                updates.add(it)
+                if (it == "First") preview.complete(Unit)
+            }
+            assertEquals(listOf("First", "First second"), updates)
+            assertEquals("First second", result)
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun a_failed_live_request_closes_capture_before_retry_and_preserves_the_unsubmitted_tail() = runBlocking {
+        val recording = File.createTempFile("live-", ".wav", context.cacheDir)
+        try {
+            MockWebServer().use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                server.enqueue(MockResponse().setResponseCode(503))
+                server.enqueue(MockResponse().setBody("""{"text":"First"}"""))
+                server.enqueue(MockResponse().setBody("""{"text":"last"}"""))
+                val settings = server.speech_settings()
+                val stop = CompletableDeferred<Unit>()
+                val samples = ShortArray(8 * SAMPLE_RATE_HZ) { (it * 3).toShort() }
+                val source = flow {
+                    for (start in samples.indices step BLOCK_SAMPLES) emit(samples.copyOfRange(start, start + BLOCK_SAMPLES))
+                    stop.await()
+                }
+                val result = withTimeout(10_000) {
+                    transcribe_audio(source.save_wave(recording), settings, live = true, stop_capture = { assertTrue(stop.complete(Unit)) }, retry = { failure ->
+                        assertEquals(R.string.service_unavailable, failure.service_notice())
+                        assertTrue(stop.isCompleted)
+                        assertTrue(recording.readBytes().contentEquals(wave_header(samples.size * 2) + pcm_bytes(samples)))
+                        settings.service(ServiceKind.SPEECH)
+                    }) {}
+                }
+                assertEquals("First last", result)
+                assertEquals(3, server.requestCount)
+                val first = server.sent_audio()
+                assertTrue(first.contentEquals(server.sent_audio()))
+                assertTrue((first + server.sent_audio()).contentEquals(pcm_bytes(samples)))
+            }
+        } finally {
+            recording.delete()
+        }
+    }
+
+    private fun MockWebServer.sent_audio(): ByteArray {
+        val body = requireNotNull(takeRequest(5, TimeUnit.SECONDS)).body
+        body.skip(body.indexOf("RIFF".encodeUtf8()) + 40)
+        return body.readByteArray(body.readIntLe().toLong())
+    }
+
+    @Test
+    fun retry_resumes_at_failed_audio_and_keeps_the_entire_prefix_even_with_preview_disabled() = runBlocking {
+        val file = File.createTempFile("retry-", ".wav", context.cacheDir)
+        val app = context.voxt
+        val previous = app.preferences.value
+        val delivered = mutableListOf<String>()
+        val states = MutableStateFlow(VoiceState())
+        val dictation = Dictation(context, { states.value = it }) { delivered.add(it) }
+        try {
+            val samples = ShortArray(21 * SAMPLE_RATE_HZ) { (it * 3).toShort() }
+            file.writeBytes(wave_header(samples.size * 2) + pcm_bytes(samples))
+            MockWebServer().use { server ->
+                server.start(InetAddress.getByName("127.0.0.1"), 0)
+                val prefix = "A long and important first section. ".repeat(23).trimEnd()
+                server.enqueue(MockResponse().setBody(JSONObject().put("text", prefix).toString()))
+                server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"code":"insufficient_quota"}}"""))
+                server.enqueue(MockResponse().setBody("""{"text":"Done"}"""))
+                val settings = server.speech_settings().copy(live_preview = false)
+                app.preferences.value = settings
+                withContext(Dispatchers.Main) { dictation.start(replay = file) }
+                val failed = withTimeout(5000) { states.first { it.retry_stage == RetryStage.SPEECH } }
+                assertEquals(R.string.service_quota, failed.status)
+                assertEquals(prefix, failed.transcript)
+                assertTrue(delivered.isEmpty())
+                app.preferences.value = settings.copy(speech_choice = null)
+                withContext(Dispatchers.Main) { dictation.retry_request() }
+                withTimeout(5000) { states.first { it.status == R.string.recording_model_required } }
+                assertEquals(2, server.requestCount)
+                val account = settings.accounts.single()
+                app.preferences.value = settings.copy(accounts = listOf(account.copy(endpoint = "${account.endpoint}/other")))
+                withContext(Dispatchers.Main) { dictation.retry_request() }
+                assertEquals(2, server.requestCount)
+                assertEquals(RetryStage.SPEECH, states.value.retry_stage)
+                app.preferences.value = settings
+                withContext(Dispatchers.Main) { dictation.retry_request(); dictation.retry_request() }
+                withTimeout(5000) { states.first { it.completed != null } }
+                assertEquals(listOf("$prefix Done"), delivered)
+                assertEquals(3, server.requestCount)
+                val first = server.sent_audio()
+                val failed_audio = server.sent_audio()
+                assertTrue(failed_audio.contentEquals(server.sent_audio()))
+                assertTrue((first + failed_audio).contentEquals(pcm_bytes(samples)))
+            }
+        } finally {
+            withContext(Dispatchers.Main) { dictation.cancel() }
+            file.delete()
+            app.preferences.value = previous
+        }
+    }
+
+    @Test
     fun counts_survive_deletion_without_retaining_transcripts_and_can_be_reset() = runBlocking {
         val source = Entry(feature = Feature.TRANSCRIBE, text = "Hello Voxt 你好", original = "source", duration_seconds = 23)
         val second = Entry(feature = Feature.TRANSCRIBE, text = "Keep this", original = "draft", duration_seconds = 4)
@@ -327,18 +441,35 @@ class RecognitionTest {
                         withContext(Dispatchers.Main) { dictation.use_raw_now() }
                     }
                     val state = withTimeout(5000) { states.first { it.phase == Phase.READY } }
-                    assertEquals(if (skip) null else raw, state.failed_cleanup)
-                    assertEquals(if (skip) R.string.demo_done else R.string.raw_inserted, state.status)
-                    assertEquals(raw, delivered.last())
+                    assertEquals(if (skip) null else RetryStage.CLEANUP, state.retry_stage)
+                    assertEquals(if (skip) R.string.demo_done else R.string.service_unavailable, state.status)
+                    assertEquals(listOf(raw), delivered)
                 }
+                server.enqueue(MockResponse().setResponseCode(401))
+                withContext(Dispatchers.Main) { dictation.retry_request() }
+                val failed = withTimeout(5000) { states.first { it.status == R.string.service_key } }
+                assertEquals(raw, failed.transcript)
+                assertEquals(listOf(raw), delivered)
                 server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"$polished"}}]}"""))
-                val offer = CompletableDeferred<String>()
-                withContext(Dispatchers.Main) { dictation.retry_cleanup { offer.complete(it) } }
-                assertEquals(polished, withTimeout(5000) { offer.await() })
-                assertEquals("/v1/chat/completions", server.takeRequest(5, TimeUnit.SECONDS)?.path)
-                assertEquals(5, server.requestCount)
-                assertEquals(listOf(raw, raw), delivered)
-                assertEquals(null, states.value.failed_cleanup)
+                withContext(Dispatchers.Main) { dictation.retry_request() }
+                withTimeout(5000) { states.first { it.status == R.string.demo_done } }
+                repeat(2) { assertEquals("/v1/chat/completions", server.takeRequest(5, TimeUnit.SECONDS)?.path) }
+                assertEquals(listOf(raw, polished), delivered)
+                assertEquals(null, states.value.retry_stage)
+                for (discard in listOf(false, true)) {
+                    server.enqueue(MockResponse().setBody("""{"text":"$raw"}"""))
+                    server.enqueue(MockResponse().setResponseCode(503))
+                    withContext(Dispatchers.Main) { dictation.start(demo = true, keyboard_mode = { Feature.TRANSCRIBE }) }
+                    withTimeout(5000) { states.first { it.retry_stage == RetryStage.CLEANUP } }
+                    withContext(Dispatchers.Main) {
+                        if (discard) dictation.cancel()
+                        dictation.use_raw_now()
+                        dictation.use_raw_now()
+                    }
+                    withTimeout(5000) { states.first { it.retry_stage == null } }
+                    assertEquals(listOf(raw, polished, raw), delivered)
+                }
+                assertEquals(10, server.requestCount)
             } finally {
                 withContext(Dispatchers.Main) { dictation.cancel() }
                 app.preferences.value = previous

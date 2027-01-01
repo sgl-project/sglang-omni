@@ -6,13 +6,14 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioSegmentsTest {
     @Test
-    fun waits_for_twenty_seconds_then_splits_at_the_quiet_pause() {
-        val recording = AudioSegments()
+    fun file_replay_waits_for_twenty_seconds_then_splits_at_the_quiet_pause() {
+        val recording = AudioSegments(live = false)
         val loud = ShortArray(BLOCK_SAMPLES) { Short.MIN_VALUE }
         val pause = ShortArray(BLOCK_SAMPLES)
         repeat(200) { index ->
@@ -23,6 +24,50 @@ class AudioSegmentsTest {
         assertEquals(-1f, first.last(), 0f)
         assertEquals(48 * BLOCK_SAMPLES, recording.finish().size)
         assertEquals(0f, recording.finish().first(), 0f)
+    }
+
+    @Test
+    fun live_speech_waits_for_the_next_word_before_splitting_a_pause_and_keeps_a_soft_tail() {
+        val speech = ShortArray(BLOCK_SAMPLES) { 8 }
+        val pause = ShortArray(BLOCK_SAMPLES)
+        val recording = AudioSegments()
+        repeat(30) { assertNull(recording.append(speech)) }
+        repeat(6) { assertNull(recording.append(pause)) }
+        assertEquals(34 * BLOCK_SAMPLES, requireNotNull(recording.append(speech)).size)
+        assertNull(recording.append(shortArrayOf(1, -1)))
+        assertEquals(3 * BLOCK_SAMPLES + 2, recording.finish().size)
+        assertArrayEquals(floatArrayOf(1f / 32768, -1f / 32768), recording.finish().takeLast(2).toFloatArray(), 0f)
+    }
+
+    @Test
+    fun live_speech_uses_a_short_pause_at_six_seconds_and_limits_continuous_speech_to_eight_seconds() {
+        val recording = AudioSegments()
+        val speech = ShortArray(BLOCK_SAMPLES) { 500 }
+        repeat(59) { assertNull(recording.append(if (it in 51..53) ShortArray(BLOCK_SAMPLES) else speech)) }
+        val segment = requireNotNull(recording.append(speech))
+        assertEquals(0f, segment.last(), 0f)
+        assertEquals(6 * SAMPLE_RATE_HZ, segment.size + recording.finish().size)
+        assertEquals(500f / 32768, recording.finish().last(), 0f)
+        val continuous = AudioSegments()
+        repeat(79) { assertNull(continuous.append(speech)) }
+        val first = requireNotNull(continuous.append(speech))
+        assertTrue(first.size in 6 * SAMPLE_RATE_HZ..7 * SAMPLE_RATE_HZ)
+        assertEquals(8 * SAMPLE_RATE_HZ, first.size + continuous.finish().size)
+    }
+
+    @Test
+    fun disrupted_microphone_retries_are_bounded_and_do_not_resume_a_muted_or_stopped_session() {
+        val recovery = MicrophoneRecovery()
+        assertNull(recovery.restart_delay(Phase.LISTENING, silenced = true))
+        assertNull(recovery.restart_delay(Phase.PAUSED, silenced = false))
+        assertNull(recovery.restart_delay(Phase.FINISHING, silenced = false))
+        repeat(3) {
+            assertTrue(requireNotNull(recovery.restart_delay(Phase.LISTENING, false)) > 0)
+            recovery.received(BLOCK_SAMPLES)
+        }
+        assertThrows(IllegalStateException::class.java) { recovery.restart_delay(Phase.LISTENING, false) }
+        repeat(10) { recovery.received(BLOCK_SAMPLES) }
+        assertTrue(requireNotNull(recovery.restart_delay(Phase.LISTENING, false)) > 0)
     }
 
     @Test

@@ -108,9 +108,8 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
                     val turns = draft.request.conversation + Exchange(result.instruction, result.text)
                     Draft(request.copy(conversation = turns), result, draft.writer)
                 } else Draft(request, result)
-                cleared = null
             }
-            state.phase == Phase.READY && state.transcript.isNotBlank() -> {
+            state.phase == Phase.READY && state.retry_stage == null && state.transcript.isNotBlank() -> {
                 val request = draft.request
                 draft = draft.copy(request = if (request.feature == Feature.REWRITE) request.copy(instruction = state.transcript)
                     else request.copy(source = state.transcript), result = null)
@@ -198,6 +197,7 @@ internal class Workspace(application: Application) : AndroidViewModel(applicatio
     fun run(demo: Boolean = false, typed: Boolean = false, replay: Entry? = null) {
         if (voice.phase != Phase.READY) return
         recording_shortcut = false
+        cleared = null
         draft = draft.for_writer(app.preferences.value)
         val request = if (replay?.unfinished == true) WritingRequest(replay.feature, replay.original, target = replay.target)
             else draft.request.copy(target = app.preferences.value.target)

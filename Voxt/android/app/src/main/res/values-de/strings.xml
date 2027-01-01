@@ -269,7 +269,7 @@
     <string name="recovered_take">Aufnahme gespeichert. Wiederhole sie in der Geschichte.</string>
     <string name="recording_now">Aufnahme</string>
     <string name="transcribe_after_stop">Transkription beendet, sobald du stoppst</string>
-    <string name="live_preview">Fertige Abschnitte erscheinen, sobald der Sprachdienst sie liefert. Kurze Aufnahmen werden nach dem Stopp angezeigt.</string>
+    <string name="live_preview">Text beim Sprechen in der App und auf der Tastatur anzeigen. Kürzere Abschnitte können zu mehr API-Anfragen und höheren Kosten führen.</string>
     <string name="bookmark">Markierung</string>
     <string name="bookmark_saved">Hervorhebung</string>
     <string name="add_note">Notiz</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">Mikrofonwechsel fehlgeschlagen. Prüfe den aktiven Eingang.</string>
     <string name="keyboard_repolish">Erneut glätten</string>
     <string name="use_raw_now">Rohtext nutzen</string>
-    <string name="raw_inserted">Rohtext eingefügt. Korrektur fehlgeschlagen.</string>
+    <string name="service_key">API-Schlüssel prüfen.</string>
+    <string name="service_access">Dieses Konto hat keinen Zugriff auf das Modell.</string>
+    <string name="service_quota">Guthaben oder API-Kontingent prüfen.</string>
+    <string name="service_rate">Zu viele Anfragen. Gleich erneut versuchen.</string>
+    <string name="service_network">Verbindung fehlgeschlagen. Netzwerk prüfen und erneut versuchen.</string>
+    <string name="service_unavailable">Dienst nicht verfügbar. Später erneut versuchen.</string>
+    <string name="insert_raw">Rohtext einfügen</string>
+    <string name="insert_partial">Teil einfügen</string>
+    <string name="partial_transcript">Teiltranskript</string>
+    <string name="preview_pending">Erkannte Abschnitte erscheinen hier.</string>
 </resources>

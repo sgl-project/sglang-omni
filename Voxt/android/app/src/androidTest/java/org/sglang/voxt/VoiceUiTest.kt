@@ -195,6 +195,29 @@ class VoiceUiTest : VoxtUiFixture() {
     }
 
     @Test
+    fun a_failed_new_recording_cannot_restore_the_previous_cleared_result() {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            server.enqueue(MockResponse().setBody("""{"text":"Previous take"}"""))
+            server.enqueue(MockResponse().setResponseCode(503))
+            launch(server.speech_settings()) {
+                control("voice.more").click()
+                control("voice.feature.demo").click()
+                assertEquals("Previous take", control("voice.result").text)
+                control("voice.clear").click()
+                assertTrue(control("voice.undo").isEnabled)
+                control("voice.more").click()
+                control("voice.feature.demo").click()
+                assertTrue(control("voice.retry").isEnabled)
+                assertFalse(device.hasObject(By.res("voice.undo")))
+                control("voice.clear").click()
+                assertTrue(control("voice.more").isEnabled)
+                assertFalse(device.hasObject(By.res("voice.undo")))
+            }
+        }
+    }
+
+    @Test
     fun sample_can_be_transcribed_edited_and_restored_without_microphone_access() {
         MockWebServer().use { server ->
             server.start(InetAddress.getByName("127.0.0.1"), 0)

@@ -269,7 +269,7 @@
     <string name="recovered_take">Recording saved. Retry it in History.</string>
     <string name="recording_now">Recording</string>
     <string name="transcribe_after_stop">Transcription finishes when you stop</string>
-    <string name="live_preview">Show completed sections as your speech service returns them. Short recordings finish after you stop.</string>
+    <string name="live_preview">Show text in the app and keyboard as you speak. Shorter sections can mean more API requests and higher charges.</string>
     <string name="bookmark">Bookmark</string>
     <string name="bookmark_saved">Highlight</string>
     <string name="add_note">Add note</string>
@@ -437,7 +437,16 @@
     <string name="keyboard_recover">Restore</string>
     <string name="keyboard_repolish">Re-polish</string>
     <string name="use_raw_now">Use raw text</string>
-    <string name="raw_inserted">Cleanup failed. Original text inserted.</string>
+    <string name="service_key">Check your API key.</string>
+    <string name="service_access">This account cannot access the model.</string>
+    <string name="service_quota">Check your balance or API quota.</string>
+    <string name="service_rate">Too many requests. Try again shortly.</string>
+    <string name="service_network">Connection failed. Check your network and retry.</string>
+    <string name="service_unavailable">Service unavailable. Try again later.</string>
+    <string name="insert_raw">Insert raw text</string>
+    <string name="insert_partial">Insert partial text</string>
+    <string name="partial_transcript">Partial transcript</string>
+    <string name="preview_pending">Text will appear as each section is recognized.</string>
     <string name="keyboard_setup">Open Voxt to connect a service</string>
     <string name="mic_auto">Automatic</string>
     <string name="mic_unavailable">Could not switch microphones. Check the active input.</string>

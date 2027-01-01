@@ -214,10 +214,6 @@ internal fun DeveloperSettings(workspace: Workspace, settings: Preferences) {
     val app = workspace.app
     var editor by rememberSaveable { mutableStateOf<Feature?>(null) }
     Group {
-        Toggle("developer.preview", R.string.recording_preview, settings.live_preview, R.string.live_preview) {
-            app.save(settings.copy(live_preview = it))
-        }
-        Divider()
         Toggle("developer.predictions", R.string.predicted_outputs, settings.predicted_outputs, R.string.predicted_outputs_hint) {
             app.save(settings.copy(predicted_outputs = it))
         }
@@ -238,7 +234,7 @@ internal fun DeveloperSettings(workspace: Workspace, settings: Preferences) {
     }
     Group {
         Line(stringResource(R.string.reset_developer), Modifier.testTag("developer.reset")) {
-            app.save(settings.copy(developer = false, diagnostics = false, live_preview = true, show_timings = false,
+            app.save(settings.copy(developer = false, diagnostics = false, show_timings = false,
                 predicted_outputs = false, transcribe_system = "", translate_system = ""))
             workspace.section = null
         }

@@ -15,13 +15,21 @@ A speech service alone is enough for dictation. A writing service alone can tran
 
 ## Try it in five minutes
 
-1. In **Transcribe**, tap **Start recording**, allow microphone access, say a sentence and stop. You can pause, resume, add a bookmark or note, and select a microphone when Android exposes multiple inputs. While cleanup is pending, **Use raw text** finishes with the transcript. Edit or copy the result. **Clear** offers undo.
+1. In **Transcribe**, tap **Start recording**, allow microphone access and speak for a few sentences. Pause briefly between sentences to see the first section while you keep talking. Stop to finish shorter recordings. You can pause, resume, add a bookmark or note, and select a microphone when Android exposes multiple inputs. While cleanup is pending, **Use raw text** finishes with the transcript. Edit or copy the result. **Clear** offers undo.
 2. In **Translate**, choose a language and speak or paste text. In **Rewrite**, paste a paragraph and type or speak an instruction. To draft from scratch, leave the source empty. Switch between the three tabs to revisit each draft during the current session.
 3. In **History**, open a saved recording and choose **Summarize**. Select several recordings to combine them. Review the sources, ask a follow-up question, or choose an earlier version of the summary. Search, copy and export use the selected version.
 4. In **Settings → Voxt keyboard**, grant microphone access and tap **Enable keyboard**. Enable **Voxt Voice** in Android settings, return to Voxt, tap **Choose keyboard** and select it. Open a text field in another app. Tap anywhere on the pad to start and tap again to finish, or hold to talk and release. The top controls give way to a waveform. Tap the timer to switch between transcription and translation while recording. **ABC** opens the keyboard picker.
-5. After insertion, try **Undo** and **Restore**. If cleanup fails, the keyboard inserts the original transcript. **Re-polish** sends just the text. Confirm the preview to replace the unchanged transcript at the cursor. Moving to another field or hiding the keyboard cancels pending work. Password fields disable dictation.
+5. After insertion, try **Undo** and **Restore**. If cleanup fails, the keyboard leaves the field untouched. Choose **Re-polish** to retry with just the text or **Insert raw text** to use the transcript immediately. Moving to another field or hiding the keyboard clears both choices and cancels pending work. Password fields disable dictation.
+
+**Settings → Writing → Preview transcription during recording** controls the app and keyboard. It is on by default. Each section makes a separate API request. Turn it off to send longer sections if you prefer more context or your provider charges a minimum per request. Long recordings can still be sent in sections before you stop.
 
 Long-press the launcher icon for shortcuts or add **Voxt recording** to Quick Settings. The tile opens Voxt for confirmation. To work with text from another app, select it and choose **Edit in Voxt**, or share text to Voxt. Returning a replacement to an editable field requires confirmation.
+
+## Recover an interrupted recording
+
+- If the active microphone disconnects or stops delivering samples, Voxt tries to reopen it up to three times. If Android mutes the microphone, restore access and tap **Resume**. Voxt stays paused until then.
+- If a speech request fails, recording stops. Check the message for a key, account access, quota, rate limit, connection or service issue. **Retry** sends the failed section and any remaining audio to the same model and endpoint. Previously recognized sections stay in the transcript. You can copy them in the app or choose **Insert partial text** on the keyboard.
+- An in-session retry is available even with history off. With **Keep original recordings** enabled, failed recordings are also available in **History** after a restart. Retrying from history transcribes the saved recording again. Keyboard recordings additionally require keyboard history.
 
 ## Privacy and storage
 
@@ -36,7 +44,9 @@ The app uses the former Lite application ID, `org.sglang.voxt.compact`. Installi
 
 ## How it works
 
-The Kotlin app uses Jetpack Compose. The native Android keyboard uses `InputMethodService`. Both call [Dictation.kt](app/src/main/java/org/sglang/voxt/Dictation.kt) for recording, cancellation and delivery. [Speech.kt](app/src/main/java/org/sglang/voxt/Speech.kt) captures 16 kHz mono PCM16 and converts it to WAV for the selected service. [AudioSegments.kt](app/src/main/java/org/sglang/voxt/AudioSegments.kt) splits ordinary recordings at quiet boundaries between 12 and 20 seconds. Providers that support diarization can return timestamped speaker turns for longer windows. Labels are scoped to each window because different requests may reuse speaker numbers.
+The Kotlin app uses Jetpack Compose. The native Android keyboard uses `InputMethodService`. Both call [Dictation.kt](app/src/main/java/org/sglang/voxt/Dictation.kt) for recording, cancellation and delivery. [Microphones.kt](app/src/main/java/org/sglang/voxt/Microphones.kt) captures 16 kHz mono PCM16. [Speech.kt](app/src/main/java/org/sglang/voxt/Speech.kt) submits sections in order and combines their results.
+
+[AudioSegments.kt](app/src/main/java/org/sglang/voxt/AudioSegments.kt) looks for natural pauses near six seconds for live previews. A long pause can trigger an earlier request once speech resumes. Continuous speech gets up to eight seconds to find a quieter boundary. Quiet samples stay in the recording. Saved files and recordings with previews off use 12–20 second windows. Providers that support diarization can return timestamped speaker turns for longer windows. Labels are scoped to each window because different requests may reuse speaker numbers.
 
 [Services.kt](app/src/main/java/org/sglang/voxt/Services.kt) sends requests with OkHttp. [Google's OpenAI-compatible API](https://ai.google.dev/gemini-api/docs/openai) accepts WAV as `input_audio` in `/chat/completions`. Other speech services receive multipart WAV at `/audio/transcriptions`. Writing uses `/chat/completions`. There is no bundled inference runtime, model download, system speech fallback or automatic retry through another provider. Local code handles audio capture, formatting, editing, SQLite history and optional playback.
 
@@ -84,6 +94,8 @@ Compose exposes the exact IDs below. Use `By.res("voice.record")` without a pack
 | Configure another API | `voice.custom` → `provider.name` → `provider.endpoint` → `provider.speech` or `provider.language` → `provider.save` |
 | Record | `voice.record` → `voice.stage.listening` → `voice.stage.pause` → `voice.stage.resume` → `voice.record` → `voice.result` |
 | Skip pending cleanup | `voice.useRaw` → `voice.result` |
+| Recover after a speech error | `voice.retry` or `voice.copyPartial` when a section is available |
+| Recover after keyboard cleanup fails | `cleanup` to retry or `restore` to insert the raw text |
 | Edit a result | `voice.result.edit` → `voice.result.editor` → `voice.result.save` |
 | Translate or rewrite | `voice.feature.translate` → `voice.source` → `voice.translate`, or `voice.feature.rewrite` → `voice.instruction` → `voice.rewrite` |
 | Search history | `tab.history` → `history.search` → `history.row.<UUID>` → `history.detail` |

@@ -12,8 +12,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class ServicesTest {
+    @Test
+    fun provider_failures_distinguish_credentials_quota_rate_limits_and_connectivity_without_showing_private_details() {
+        MockWebServer().use { server ->
+            val url = server.url("/v1/test").toString()
+            for ((code, detail, expected) in listOf(
+                Triple(401, "secret-value", R.string.service_key),
+                Triple(400, "API_KEY_INVALID", R.string.service_key),
+                Triple(403, "permission_denied", R.string.service_access),
+                Triple(402, "payment required", R.string.service_quota),
+                Triple(429, "insufficient_quota", R.string.service_quota),
+                Triple(429, "RESOURCE_EXHAUSTED quota per minute", R.string.service_rate),
+                Triple(429, "busy", R.string.service_rate),
+                Triple(503, "temporary error", R.string.service_unavailable),
+                Triple(200, "insufficient_balance", R.string.service_quota),
+            )) {
+                server.enqueue(MockResponse().setResponseCode(code).setBody("""{"error":{"code":"$detail","message":"secret-value"}}"""))
+                val failure = assertThrows(IOException::class.java) { runBlocking { Services.send(url, "input".toRequestBody(), "") } }
+                assertEquals(expected, failure.service_notice())
+                assertFalse(failure.toString().contains("secret-value"))
+            }
+        }
+        assertEquals(R.string.service_network, UnknownHostException().service_notice())
+        assertEquals(R.string.service_network, SocketTimeoutException().service_notice())
+    }
+
     @Test
     fun google_speech_and_writing_share_chat_completions_without_rerouting_other_accounts() {
         val address = "https://generativelanguage.googleapis.com/v1beta/openai"

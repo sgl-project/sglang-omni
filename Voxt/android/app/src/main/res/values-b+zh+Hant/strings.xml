@@ -269,7 +269,7 @@
     <string name="recovered_take">錄音已保留，可在歷史中重試。</string>
     <string name="recording_now">正在錄音</string>
     <string name="transcribe_after_stop">停止後自動轉錄</string>
-    <string name="live_preview">語音服務傳回結果後就會顯示已完成的片段。短錄音會在停止後顯示結果。</string>
+    <string name="live_preview">在 App 和鍵盤中邊說邊顯示文字。分段較短，可能增加 API 請求次數和費用。</string>
     <string name="bookmark">標記重點</string>
     <string name="bookmark_saved">重點標記</string>
     <string name="add_note">記筆記</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">無法切換麥克風。請檢查目前的輸入裝置。</string>
     <string name="keyboard_repolish">重新潤飾</string>
     <string name="use_raw_now">使用原文</string>
-    <string name="raw_inserted">已插入原文，潤飾失敗</string>
+    <string name="service_key">請檢查 API 金鑰是否正確。</string>
+    <string name="service_access">此帳號無權使用該模型。</string>
+    <string name="service_quota">請檢查帳戶餘額或 API 額度。</string>
+    <string name="service_rate">請求過於頻繁，請稍後再試。</string>
+    <string name="service_network">連線失敗，請檢查網路後重試。</string>
+    <string name="service_unavailable">服務暫時無法使用，請稍後再試。</string>
+    <string name="insert_raw">插入原文</string>
+    <string name="insert_partial">插入已辨識部分</string>
+    <string name="partial_transcript">已辨識部分</string>
+    <string name="preview_pending">每辨識完一段，文字就會顯示在這裡。</string>
 </resources>

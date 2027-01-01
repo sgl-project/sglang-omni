@@ -166,7 +166,7 @@ private fun EditProvider(app: Voxt, account: ServiceAccount, existing: Boolean, 
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                status = context.getString(R.string.service_error)
+                status = context.getString(failure.service_notice())
             } finally {
                 busy = false
             }

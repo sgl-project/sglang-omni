@@ -65,6 +65,7 @@ class VoxtUiTest : VoxtUiFixture() {
                 else assertTrue(control("shortcuts.tileHelp").isEnabled)
                 control("navigation.back").click()
                 control("settings.writingStyle").click()
+                assertTrue(control("writing.preview").isChecked)
                 control("writing.transcribe").click()
                 assertTrue(control("writing.cleanup").isChecked)
                 assertTrue(control("writing.transcribe.prompt").isEnabled)

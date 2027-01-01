@@ -269,7 +269,7 @@
     <string name="recovered_take">녹음이 저장되었습니다. History에서 다시 시도해보세요.</string>
     <string name="recording_now">녹음</string>
     <string name="transcribe_after_stop">말을 멈추면 텍스트가 완료됩니다</string>
-    <string name="live_preview">음성 서비스가 결과를 보내면 완료된 부분부터 표시합니다. 짧은 녹음은 중지한 후에 표시합니다.</string>
+    <string name="live_preview">말하는 동안 앱과 키보드에 텍스트를 표시합니다. 짧게 나누면 API 요청 수와 비용이 늘어날 수 있습니다.</string>
     <string name="bookmark">마크</string>
     <string name="bookmark_saved">강조</string>
     <string name="add_note">메모 추가</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">마이크를 전환하지 못했습니다. 현재 입력 장치를 확인하세요.</string>
     <string name="keyboard_repolish">다시 다듬기</string>
     <string name="use_raw_now">원문 사용</string>
-    <string name="raw_inserted">교정에 실패하여 원문을 삽입했습니다</string>
+    <string name="service_key">API 키를 확인하세요.</string>
+    <string name="service_access">이 계정에는 모델 사용 권한이 없습니다.</string>
+    <string name="service_quota">잔액이나 API 할당량을 확인하세요.</string>
+    <string name="service_rate">요청이 너무 많습니다. 잠시 후 다시 시도하세요.</string>
+    <string name="service_network">연결하지 못했습니다. 네트워크를 확인하고 다시 시도하세요.</string>
+    <string name="service_unavailable">서비스를 사용할 수 없습니다. 나중에 다시 시도하세요.</string>
+    <string name="insert_raw">원문 삽입</string>
+    <string name="insert_partial">인식한 부분 삽입</string>
+    <string name="partial_transcript">인식한 부분</string>
+    <string name="preview_pending">각 구간이 인식되는 대로 여기에 표시됩니다.</string>
 </resources>

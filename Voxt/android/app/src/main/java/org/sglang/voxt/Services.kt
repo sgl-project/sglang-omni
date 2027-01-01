@@ -17,18 +17,48 @@ import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketException
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 
 private const val KEY_ALIAS = "voxt.providers"
 private const val KEYSTORE = "AndroidKeyStore"
 internal const val MAX_RESPONSE_BYTES = 1_048_576L
+private const val MAX_ERROR_BYTES = 8192L
 private val prediction_models = setOf("gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o", "gpt-4o-mini")
+
+internal class ServiceFailure(val notice: Int) : IOException("Service request failed")
+
+internal fun Exception.service_notice(): Int = when (this) {
+    is ServiceFailure -> notice
+    is UnknownHostException, is SocketException, is InterruptedIOException, is SSLException -> R.string.service_network
+    else -> R.string.service_error
+}
+
+// Never retain or display a provider error body. It can echo API keys or private input.
+private fun service_failure(status: Int, body: String): ServiceFailure {
+    val detail = body.lowercase()
+    fun mentions(vararg markers: String) = markers.any { it in detail }
+    return ServiceFailure(when {
+        status == 401 || mentions("invalid_api_key", "api_key_invalid", "api key not valid", "incorrect api key", "unauthenticated") -> R.string.service_key
+        status == 402 || mentions("insufficient_quota", "insufficient_balance", "insufficient balance", "billing_hard_limit", "credit balance", "out of credits", "余额不足") -> R.string.service_quota
+        mentions("rate_limit", "rate limit", "per minute", "perminute", "per second", "persecond") -> R.string.service_rate
+        mentions("quota", "resource_exhausted", "resource exhausted", "配额不足") -> R.string.service_quota
+        status == 429 -> R.string.service_rate
+        status == 403 -> R.string.service_access
+        status == 408 || status == 504 -> R.string.service_network
+        status in 500..599 -> R.string.service_unavailable
+        else -> R.string.service_error
+    })
+}
 
 @Synchronized
 private fun device_key(): SecretKey {
@@ -81,7 +111,9 @@ internal fun BufferedSource.read_events(consume: (String) -> Boolean) {
 
 private fun BufferedSource.read_document(): JSONObject {
     if (request(MAX_RESPONSE_BYTES + 1)) throw IOException("Response is too large")
-    return JSONObject(readUtf8())
+    val document = JSONObject(readUtf8())
+    if (!document.isNull("error")) throw service_failure(200, document.optString("error"))
+    return document
 }
 
 private fun JSONObject.chat_text(): String {
@@ -97,7 +129,7 @@ private fun BufferedSource.read_writing(preview: (String) -> Unit): String {
     read_events { event ->
         if (event == "[DONE]") return@read_events true
         val response = JSONObject(event)
-        if (response.has("error")) throw IOException("Writing stream failed")
+        if (!response.isNull("error")) throw service_failure(200, response.optString("error"))
         val choice = response.getJSONArray("choices").optJSONObject(0) ?: return@read_events false
         val content = choice.optJSONObject("delta")?.opt("content") as? String
         if (!content.isNullOrEmpty()) {
@@ -127,7 +159,7 @@ internal object Services {
         suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("Service returned ${response.code}")
+                if (!response.isSuccessful) throw service_failure(response.code, response.peekBody(MAX_ERROR_BYTES).string())
                 val source = response.body?.source() ?: throw IOException("Missing response")
                 continuation.resume(read(source, response.body?.contentType()?.subtype == "event-stream"))
             }

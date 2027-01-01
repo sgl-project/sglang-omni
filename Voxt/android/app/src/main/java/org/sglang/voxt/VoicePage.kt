@@ -115,11 +115,12 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                         color = colors.onSurfaceVariant, textAlign = TextAlign.Center, fontSize = 12.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (draft.result != null || draft.request.source.isNotEmpty() || draft.request.instruction.isNotEmpty()) {
+                val has_draft = draft.result != null || draft.request.source.isNotEmpty() || draft.request.instruction.isNotEmpty()
+                if (voice.retry_stage != null || has_draft) {
                     TextButton({
                         focus.clearFocus()
                         workspace.open(if (feature == Feature.SUMMARY) Feature.TRANSCRIBE else feature)
-                        workspace.cleared = draft
+                        if (has_draft) workspace.cleared = draft
                     }, Modifier.testTag("voice.clear")) { Text(stringResource(R.string.clear)) }
                 } else Options("voice.more", buildList {
                     add(R.string.summarize_today to "voice.feature.today")
@@ -199,7 +200,8 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                                     if (preview != null) {
                                         LiveSpeakers(preview)
                                     } else {
-                                        Text(voice.transcript.ifBlank { stringResource(R.string.transcribe_after_stop) }, Modifier.testTag("voice.partial").fillMaxWidth(),
+                                        val hint = if (settings.live_preview) R.string.preview_pending else R.string.transcribe_after_stop
+                                        Text(voice.transcript.ifBlank { stringResource(hint) }, Modifier.testTag("voice.partial").fillMaxWidth(),
                                             lineHeight = 24.sp, textAlign = TextAlign.Center)
                                     }
                                 }
@@ -214,6 +216,26 @@ internal fun VoicePage(workspace: Workspace, settings: Preferences, history: Lis
                             Spacer(Modifier.height(inset))
                             Text(voice.transcript.ifBlank { stringResource(feature.title) }, Modifier.testTag("voice.partial"), fontSize = 21.sp,
                                 lineHeight = 31.sp, textAlign = TextAlign.Center)
+                        }
+                        voice.retry_stage != null || feature == Feature.TRANSCRIBE && voice.transcript.isNotBlank() -> {
+                            val context = LocalContext.current
+                            val cleanup = voice.retry_stage == RetryStage.CLEANUP
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (voice.retry_stage != null) Button(workspace.dictation::retry_request, Modifier.testTag("voice.retry")) {
+                                    Text(stringResource(if (cleanup) R.string.keyboard_repolish else R.string.retry))
+                                }
+                                if (cleanup) TextButton(workspace.dictation::use_raw_now, Modifier.testTag("voice.useRaw")) {
+                                    Text(stringResource(R.string.use_raw_now))
+                                }
+                            }
+                            if (voice.transcript.isNotBlank()) {
+                                val label = if (voice.retry_stage == RetryStage.SPEECH) R.string.partial_transcript else R.string.raw_transcript
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Caption(stringResource(label), Modifier.weight(1f))
+                                    TextButton({ context.copy_text(voice.transcript) }, Modifier.testTag("voice.copyPartial")) { Text(stringResource(R.string.copy)) }
+                                }
+                                Text(voice.transcript, Modifier.testTag("voice.partial").fillMaxWidth(), lineHeight = 24.sp)
+                            }
                         }
                         draft.result != null -> EntryPanel(workspace, history.firstOrNull { it.id == draft.result.id } ?: draft.result,
                             settings, from_history = false)

@@ -269,7 +269,7 @@
     <string name="recovered_take">Запись сохранена. Повторите её в истории</string>
     <string name="recording_now">Запись</string>
     <string name="transcribe_after_stop">Транскрипция завершается, когда вы остановите запись</string>
-    <string name="live_preview">Готовые фрагменты отображаются по мере получения от сервиса. Короткие записи обрабатываются после остановки.</string>
+    <string name="live_preview">Показывать текст в приложении и на клавиатуре во время диктовки. Короткие фрагменты могут увеличить число запросов к API и расходы.</string>
     <string name="bookmark">Закладка</string>
     <string name="bookmark_saved">Выделение</string>
     <string name="add_note">Заметка</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">Не удалось сменить микрофон. Проверьте активный вход.</string>
     <string name="keyboard_repolish">Улучшить ещё раз</string>
     <string name="use_raw_now">Исходный текст</string>
-    <string name="raw_inserted">Правка не удалась. Вставлен исходный текст.</string>
+    <string name="service_key">Проверьте ключ API.</string>
+    <string name="service_access">У аккаунта нет доступа к модели.</string>
+    <string name="service_quota">Проверьте баланс или квоту API.</string>
+    <string name="service_rate">Слишком много запросов. Повторите чуть позже.</string>
+    <string name="service_network">Нет соединения. Проверьте сеть и повторите попытку.</string>
+    <string name="service_unavailable">Сервис недоступен. Повторите позже.</string>
+    <string name="insert_raw">Вставить оригинал</string>
+    <string name="insert_partial">Вставить часть</string>
+    <string name="partial_transcript">Часть расшифровки</string>
+    <string name="preview_pending">Здесь будут появляться распознанные фрагменты.</string>
 </resources>

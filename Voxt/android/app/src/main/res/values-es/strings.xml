@@ -269,7 +269,7 @@
     <string name="recovered_take">Grabación guardada. Vuelve a intentarlo en Historia.</string>
     <string name="recording_now">Grabación</string>
     <string name="transcribe_after_stop">La transcripción finaliza cuando detienes la grabación</string>
-    <string name="live_preview">Las secciones aparecen en cuanto responde el servicio de voz. Las grabaciones cortas se muestran al terminar.</string>
+    <string name="live_preview">Muestra el texto en la app y el teclado mientras hablas. Los fragmentos más cortos pueden aumentar las solicitudes a la API y el coste.</string>
     <string name="bookmark">Marcador</string>
     <string name="bookmark_saved">Destacar</string>
     <string name="add_note">Añadir nota</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">No se pudo cambiar de micrófono. Comprueba la entrada activa.</string>
     <string name="keyboard_repolish">Volver a pulir</string>
     <string name="use_raw_now">Usar original</string>
-    <string name="raw_inserted">Se insertó el original. Falló la corrección.</string>
+    <string name="service_key">Comprueba la clave de API.</string>
+    <string name="service_access">Esta cuenta no tiene acceso al modelo.</string>
+    <string name="service_quota">Comprueba el saldo o la cuota de API.</string>
+    <string name="service_rate">Demasiadas solicitudes. Vuelve a intentarlo en breve.</string>
+    <string name="service_network">No hay conexión. Comprueba la red y vuelve a intentarlo.</string>
+    <string name="service_unavailable">Servicio no disponible. Inténtalo más tarde.</string>
+    <string name="insert_raw">Insertar original</string>
+    <string name="insert_partial">Insertar parte</string>
+    <string name="partial_transcript">Transcripción parcial</string>
+    <string name="preview_pending">El texto aparecerá a medida que se reconozca cada parte.</string>
 </resources>

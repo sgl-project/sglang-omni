@@ -66,7 +66,6 @@ class VoiceKeyboard : InputMethodService() {
     private var destination: InputConnection? = null
     private var insertion: Insertion? = null
     private var recovery: String? = null
-    private var pending_replacement: Insertion? = null
     private var input_menu: PopupMenu? = null
     private var selection_start = -1
     private var selection_end = -1
@@ -115,25 +114,6 @@ class VoiceKeyboard : InputMethodService() {
             selection_end == change.end && change.editor.getSelectedText(0).isNullOrEmpty() &&
             change.editor.getTextBeforeCursor(change.text.length, 0)?.toString() == change.text
 
-    // A confirmed re-polish can replace the raw insertion only while it is still intact at the caret.
-    private fun restore(editor: InputConnection, answer: String): Boolean {
-        val change = pending_replacement ?: return insert(editor, answer)
-        if (change !== insertion || !at_insertion(change)) return false
-        val text = if (change.text.startsWith(' ')) " $answer" else answer
-        editor.beginBatchEdit()
-        try {
-            if (!editor.setSelection(change.start, change.end)) return false
-            if (!editor.commitText(text, 1)) {
-                editor.setSelection(change.end, change.end)
-                return false
-            }
-            insertion = change.copy(text = text)
-            return true
-        } finally {
-            editor.endBatchEdit()
-        }
-    }
-
     private fun undo() {
         val change = insertion ?: return
         forget_insertion()
@@ -153,10 +133,6 @@ class VoiceKeyboard : InputMethodService() {
     private fun forget_insertion() {
         if (insertion == null) return
         insertion = null
-        if (pending_replacement != null) {
-            pending_replacement = null
-            recovery = null
-        }
         if (dictation.state.phase == Phase.READY) render(dictation.state)
     }
 
@@ -200,6 +176,7 @@ class VoiceKeyboard : InputMethodService() {
         }
         fun choose(translation: Boolean) {
             if (translation == translate) return
+            if (dictation.state.retry_stage != null) reset()
             if (dictation.state.recording && translation && voxt.preferences.value.language_choice == null) return
             translate = translation
             screen.pad.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -276,6 +253,7 @@ class VoiceKeyboard : InputMethodService() {
             when {
                 dictation.state.phase != Phase.READY -> Unit
                 !available -> show_picker()
+                dictation.state.retry_stage != null && destination === currentInputConnection && isInputViewShown -> dictation.retry_request()
                 !configured || !permitted -> open_voxt()
                 insertion != null -> undo()
                 take != null && isInputViewShown -> {
@@ -287,28 +265,29 @@ class VoiceKeyboard : InputMethodService() {
             }
         }
         screen.restore.setOnClickListener {
-            val text = recovery ?: return@setOnClickListener
             val editor = currentInputConnection ?: return@setOnClickListener
-            if (available && isInputViewShown && dictation.state.phase == Phase.READY && restore(editor, text)) {
+            val state = dictation.state
+            if (!available || !isInputViewShown || state.phase != Phase.READY) return@setOnClickListener
+            if (state.retry_stage != null && editor === destination && state.transcript.isNotBlank()) {
+                if (state.retry_stage == RetryStage.CLEANUP) dictation.use_raw_now()
+                else if (insert(editor, state.transcript)) {
+                    destination = null
+                    dictation.cancel(keep = true)
+                }
+            } else if (recovery?.let { insert(editor, it) } == true) {
                 recovery = null
-                pending_replacement = null
                 render(dictation.state)
             }
         }
         screen.cleanup.setOnClickListener {
             if (!isInputViewShown || !available) return@setOnClickListener
             if (dictation.state.can_use_raw) dictation.use_raw_now()
-            else {
-                val change = insertion ?: return@setOnClickListener
-                dictation.retry_cleanup { text ->
-                    if (insertion === change && at_insertion(change)) {
-                        pending_replacement = change
-                        recovery = text
-                    }
-                }
-            }
+            else if (dictation.state.retry_stage == RetryStage.CLEANUP && destination === currentInputConnection) dictation.retry_request()
         }
-        screen.dismiss.setOnClickListener { recovery = null; pending_replacement = null; render(dictation.state) }
+        screen.dismiss.setOnClickListener {
+            if (dictation.state.retry_stage != null) reset()
+            else { recovery = null; render(dictation.state) }
+        }
         screen.input.setOnClickListener {
             val microphones = dictation.state.microphones
             if (!dictation.state.recording || microphones.inputs.size < 2) return@setOnClickListener
@@ -402,7 +381,7 @@ class VoiceKeyboard : InputMethodService() {
                 state.status == R.string.ready || state.status == R.string.finished -> context.getString(R.string.keyboard_tap)
                 else -> context.getString(state.status)
             }
-            screen.target.isVisible = translate && edit && configured && permitted
+            screen.target.isVisible = translate && edit && configured && permitted && state.retry_stage == null
             if (screen.target.isVisible) screen.target.text = context.getString(R.string.key_target, context.getString(R.string.translate),
                 Locale.forLanguageTag(settings.target).getDisplayName(context.resources.configuration.locales[0]))
             screen.hint.text = when {
@@ -441,8 +420,16 @@ class VoiceKeyboard : InputMethodService() {
                 else -> R.string.start
             })
             screen.microphone.contentDescription = if (edit && configured && permitted) "$description. ${context.getString(R.string.using_remote)}" else description
-            screen.recovery.isVisible = edit && recovery != null
-            screen.restore.text = recovery?.let { "${context.getString(R.string.keyboard_recover)}  ${it.lineSequence().first().take(80)}" }
+            val retry = state.retry_stage != null && edit && destination === currentInputConnection
+            val pending = if (retry) state.transcript else recovery
+            screen.recovery.isVisible = edit && (retry || recovery != null)
+            screen.restore.isVisible = !pending.isNullOrBlank()
+            val recovery_label = when {
+                !retry -> R.string.keyboard_recover
+                state.retry_stage == RetryStage.SPEECH -> R.string.insert_partial
+                else -> R.string.insert_raw
+            }
+            screen.restore.text = pending?.let { "${context.getString(recovery_label)}  ${it.lineSequence().first().take(80)}" }
             screen.cancel.isVisible = !ready
             if (screen.cancel.isSelected != state.confirming_discard) {
                 screen.cancel.isSelected = state.confirming_discard
@@ -455,8 +442,8 @@ class VoiceKeyboard : InputMethodService() {
             screen.cancel.textSize = if (state.confirming_discard) 13f else 22f
             screen.cancel.contentDescription = context.getString(if (state.confirming_discard) R.string.discard_question else R.string.cancel)
             screen.switchKeyboard.isVisible = ready
-            val retry_cleanup = edit && state.failed_cleanup != null && settings.cleaning && recovery == null && insertion != null
-            screen.secondary.isVisible = edit && !retry_cleanup && configured && permitted && (insertion != null || state.retry != null)
+            val retry_cleanup = retry && state.retry_stage == RetryStage.CLEANUP
+            screen.secondary.isVisible = edit && !retry_cleanup && (retry || configured && permitted && (insertion != null || state.retry != null))
             screen.secondary.setText(if (insertion != null) R.string.undo else R.string.retry)
             screen.secondary.setCompoundDrawablesRelativeWithIntrinsicBounds(if (insertion != null) R.drawable.key_undo else 0, 0, 0, 0)
             screen.cleanup.isVisible = state.can_use_raw || retry_cleanup
@@ -506,7 +493,6 @@ class VoiceKeyboard : InputMethodService() {
         keyboard?.root?.cancelPendingInputEvents()
         insertion = null
         recovery = null
-        pending_replacement = null
         destination = null
         dictation.cancel()
     }

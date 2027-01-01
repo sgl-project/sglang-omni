@@ -269,7 +269,7 @@
     <string name="recovered_take">Enregistrement sauvé. Réessayer dans l’Historique.</string>
     <string name="recording_now">Enregistrement</string>
     <string name="transcribe_after_stop">La transcription se termine lorsque vous arrêtez</string>
-    <string name="live_preview">Les sections s’affichent dès que le service vocal les renvoie. Les enregistrements courts s’affichent après l’arrêt.</string>
+    <string name="live_preview">Affiche le texte dans l’application et sur le clavier pendant la dictée. Des segments plus courts peuvent augmenter le nombre de requêtes API et les frais.</string>
     <string name="bookmark">Signet</string>
     <string name="bookmark_saved">Mettre en évidence</string>
     <string name="add_note">Ajouter une note</string>
@@ -433,5 +433,14 @@
     <string name="mic_unavailable">Impossible de changer de micro. Vérifiez l’entrée active.</string>
     <string name="keyboard_repolish">Retoucher</string>
     <string name="use_raw_now">Texte brut</string>
-    <string name="raw_inserted"> Texte brut inséré. La correction a échoué.</string>
+    <string name="service_key">Vérifiez votre clé API.</string>
+    <string name="service_access">Ce compte ne peut pas utiliser ce modèle.</string>
+    <string name="service_quota">Vérifiez votre solde ou votre quota API.</string>
+    <string name="service_rate">Trop de requêtes. Réessayez dans un instant.</string>
+    <string name="service_network">Échec de connexion. Vérifiez le réseau et réessayez.</string>
+    <string name="service_unavailable">Service indisponible. Réessayez plus tard.</string>
+    <string name="insert_raw">Insérer le texte brut</string>
+    <string name="insert_partial">Insérer cet extrait</string>
+    <string name="partial_transcript">Transcription partielle</string>
+    <string name="preview_pending">Le texte apparaît à mesure que chaque passage est reconnu.</string>
 </resources>
