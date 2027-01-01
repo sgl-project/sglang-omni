@@ -14,6 +14,7 @@ import io
 import json
 import re
 import time
+import unicodedata
 import wave
 from collections.abc import Coroutine
 
@@ -282,13 +283,23 @@ ASKS = {"en": " SGLive asks: {}", "zh": " SGLive 问：{}"}
 NO_REQUEST = "The user has not asked SGLive for anything yet."
 TRANSCRIBE = "Write down exactly what is said in the recording, in its language. Write nothing else."
 PAGE_NAMES = "These names are on the user's page: {}\n\n"
-A_NAME = r"\b[A-Z][a-zß-ɏ]{1,19}\b"
-# Chinese has no spaces, so only short pieces between other characters count.
-A_WORD = (
-    r"[A-Za-zÀ-ɏ]{2,20}|(?<![\u4e00-\u9fff])[\u4e00-\u9fff]{2,6}(?![\u4e00-\u9fff])"
-)
+# Latin with all its accents, such as in "Nguyễn"
+LATIN = "A-Za-zÀ-ÖØ-öø-ɏḀ-ỿ"
+# Letters in a row, cut only where Latin begins or ends. Chinese has no spaces, so there a row can be a whole sentence.
+LETTERS = re.compile(rf"[{LATIN}]+|[^\W\d_{LATIN}]+")
+A_WORD = re.compile(rf"[{LATIN}]{{2,20}}|[\u4e00-\u9fff]{{2,6}}")
 SPELL = " Names the user says may be on the page: spell those as the page does. Write what was said, not what the page says."
 ON_SCREEN_CHARS = 4000
+
+
+def single_words(text: str) -> set[str]:
+    """Words in Latin letters and short Chinese ones. Other scripts and longer pieces could be whole sentences."""
+    text = unicodedata.normalize("NFKC", text)
+    # Invisible characters and loose accents would cut a sentence into short pieces.
+    text = "".join(c for c in text if unicodedata.category(c) not in ("Cf", "Mn"))
+    return {w for w in LETTERS.findall(text) if A_WORD.fullmatch(w)}
+
+
 # Ends a transcript that was too long to finish
 CUT = " [cut]"
 # Answers after which the page is not asked: the words were for somebody.
@@ -597,14 +608,16 @@ class MiniCPMFront(SophonFront):
                 asked.cancel()
         self.whom = self.written = None
 
-    async def on_page(self, pattern: str) -> str:
+    async def on_page(self, *, only_names: bool = False) -> str:
         """Single words of the page in the order of the alphabet. As a text, a page could write the user's request or answer for the model."""
         shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
-        words = set(re.findall(pattern, shown))
+        words = single_words(shown)
+        if only_names:
+            words = {w for w in words if w.istitle()}
         return ", ".join(sorted(w for w in words if w.lower() not in ("yes", "no")))
 
     async def is_for_page(self, words: str) -> bool:
-        shown = await self.on_page(A_WORD)
+        shown = await self.on_page()
         if not shown:
             return False
         question = f"The page:\n{shown}\n\nThe words: {words}\nyes or no?"
@@ -615,7 +628,7 @@ class MiniCPMFront(SophonFront):
 
     async def write_down(self, sound: dict) -> str:
         # During a task the page can change a remark to somebody else, and a yes to them would then confirm a payment.
-        names = "" if self.running() else await self.on_page(A_NAME)
+        names = "" if self.running() else await self.on_page(only_names=True)
         if names:
             asked = PAGE_NAMES.format(names) + TRANSCRIBE + SPELL
         else:
