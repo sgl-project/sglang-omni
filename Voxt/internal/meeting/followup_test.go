@@ -149,6 +149,17 @@ func TestFollowUpReadsTheEndOfALongMeeting(t *testing.T) {
 	}
 }
 
+// TestFollowUpReadsBothEndsWhenNoWordMatches: a question with none of the
+// transcript's words, such as one in another language, does not pick the
+// start of the meeting alone.
+func TestFollowUpReadsBothEndsWhenNoWordMatches(t *testing.T) {
+	transcript := "Me: We start with the budget.\n" + strings.Repeat("Me: Then we went through the plan for the release once more.\n", 1500) + "Me: We ship on Friday."
+	ctx := meeting.RelevantFollowUpContext(transcript, "最后决定哪天发布？")
+	if !strings.Contains(ctx, "We start with the budget.") || !strings.Contains(ctx, "We ship on Friday.") {
+		t.Errorf("starts %q, ends %q", compose.Head(ctx, 10), ctx[max(0, len(ctx)-40):])
+	}
+}
+
 // One speaker's turn is one line, however long.
 func TestFollowUpReadsBothEndsOfOneLongLine(t *testing.T) {
 	line := "Me: We start with the budget. " + strings.Repeat("Then we went through the plan for the release once more. ", 1500) + "We ship on Friday."

@@ -116,6 +116,9 @@ func RelevantFollowUpContext(transcript, question string) string {
 			}
 		}
 	}
+	if ranked[0].score == 0 { // a question in another language, or in other words
+		return startAndEnd(transcript, FollowUpWindowWords)
+	}
 	limit := followUpMaxWindows
 	if limit < 1 {
 		limit = 1
