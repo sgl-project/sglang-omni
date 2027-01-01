@@ -13,9 +13,11 @@ import anthropic
 import httpx
 from gateway.bar.state import describe, one_line
 from gateway.child_process import is_credential
+from gateway.executor.browser import UserActed
 from gateway.executor.checks import Unanswered
 from gateway.executor.model import BrokenReply, FilteredReply
 from gateway.executor.requests import LOG_PREFIX
+from gateway.remote import TakenOver
 from gateway.session.options import ASR_URL
 from playwright.async_api import Error as PlaywrightError
 
@@ -54,6 +56,12 @@ ENDINGS = {
         "请查看屏幕，手动完成这一步，或换一种说法。",
         "Look at the screen, then do this step yourself or say it in another way.",
     ),
+    "same_download": (
+        "同一文件已连续下载三次。",
+        "The same download was started three times in a row.",
+        "请查看“下载”文件夹，再说明剩余的要求。",
+        "Look in the Downloads folder, then say what is left to do.",
+    ),
     "step_failed": (
         "同一操作连续三次失败。",
         "The same step failed three times in a row.",
@@ -85,6 +93,24 @@ def error_code(error: Exception) -> str:
         return "screen"
     else:
         return "internal"
+
+
+def may_pass(error: Exception) -> bool:
+    """Whether trying again may help: not when the user must act first or did, and a model that failed was asked again already."""
+    return not isinstance(
+        error,
+        (
+            httpx.HTTPError,
+            anthropic.APIError,
+            BrokenReply,
+            FilteredReply,
+            Unanswered,
+            TakenOver,
+        ),
+    ) and not any(
+        words.search(str(error))
+        for words in (UNKNOWN_KEY, LOST_PERMISSION, SYSTEM_DIALOG)
+    )
 
 
 def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> str:
@@ -137,6 +163,11 @@ def failure_sentence(error: Exception, is_recognizing: bool, chinese: bool) -> s
         sentences = (
             "应用响应超时，操作可能已完成，请先查看屏幕，再决定是否重试。",
             "The app did not answer, but it may be done. Look before you retry.",
+        )
+    elif isinstance(error, UserActed):
+        sentences = (
+            "您同时操作了鼠标或键盘，这一步没有做完，请再说一遍。",
+            "You used the mouse or keyboard at the same time. Say it again.",
         )
     elif UNKNOWN_KEY.search(str(error)):
         sentences = (
@@ -194,8 +225,11 @@ def stopped_at(steps: list[dict[str, object]], may_repeat: bool, chinese: bool) 
     return place + (warning if may_repeat else "")
 
 
-def ending_sentence(reason: str, chinese: bool) -> str:
+def ending_sentence(reason: str, chinese: bool, partial: str = "") -> str:
     why_chinese, why, advice_chinese, advice = ENDINGS[reason]
+    if partial:
+        advice_chinese = f"任务未完成，目前的结果：{partial}"
+        advice = f"It is not finished. {partial}"
     return why_chinese + advice_chinese if chinese else f"{why} {advice}"
 
 

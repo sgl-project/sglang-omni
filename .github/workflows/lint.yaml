@@ -27,6 +27,20 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Check commits for AI authorship
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          # Fetch commit history without historical trees or blobs, into its own
+          # repository: git 2.56.1 can crash when it unshallows the checkout with a filter.
+          history="$RUNNER_TEMP/history.git"
+          git init --quiet --bare "$history"
+          git -C "$history" fetch --no-tags --filter=tree:0 \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$BASE_SHA" "$HEAD_SHA"
+          GIT_DIR="$history" python3 .github/scripts/check_ai_authors.py "$BASE_SHA" "$HEAD_SHA"
+
       - name: Set up Python
         id: python
         uses: actions/setup-python@v5
@@ -74,6 +88,7 @@ jobs:
           "$RUNNER_TEMP/actionlint" -pyflakes=
 
       - name: Diff-scoped coding-style lint
+        id: diff
         if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -92,6 +107,7 @@ jobs:
           fi
           echo "Diff-scoped lint base=${BASE_SHA} head=$(git rev-parse HEAD)"
           python -m scripts.check_diff_style --base "$BASE_SHA"
+          echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
       # The accelerator launcher tests need a parent without PYTEST_XDIST_WORKER.
       - name: Test CI workflows
@@ -103,4 +119,18 @@ jobs:
 
       - name: Test scripts
         if: ${{ github.event_name != 'push' }}
-        run: python -m pytest -q -n 4 --maxschedchunk=1 --durations=10 tests/unit_test/scripts
+        env:
+          BASE_SHA: ${{ steps.diff.outputs.base }}
+        run: |
+          selection=()
+          # Keep full coverage on manual runs and diff errors. Check both sides of renames.
+          if [[ -n "$BASE_SHA" ]] && git diff --quiet --no-renames "$BASE_SHA" HEAD -- \
+            scripts/docs_review/ scripts/review_docs.py scripts/requirements-doc-lint.txt \
+            'tests/unit_test/scripts/test_docs_review*' 'tests/unit_test/scripts/test_review_docs*' \
+            'tests/unit_test/fixtures/docs_review*' .github/workflows/lint.yaml \
+            pyproject.toml pytest.toml .pytest.toml pytest.ini .pytest.ini setup.cfg tox.ini \
+            conftest.py scripts/__init__.py tests/{conftest.py,__init__.py} \
+            tests/unit_test/{conftest.py,__init__.py} tests/unit_test/{scripts,fixtures}/{conftest.py,__init__.py}; then
+            selection=(-m "not docs_review_exhaustive")
+          fi
+          python -m pytest -q -n 4 --maxschedchunk=1 --durations=10 "${selection[@]}" tests/unit_test/scripts

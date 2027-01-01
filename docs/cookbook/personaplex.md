@@ -186,7 +186,8 @@ These results cover offline requests, not full-duplex sessions. FP8 KV was teste
 
 ### Intel XPU
 
-- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA.
+- On Intel XPU the backbone's decode step and all 8 Depformer steps replay XPU graphs, with the same buckets and the same flags to disable them as on CUDA. Mimi decode replays the same graph ladder as on CUDA.
+- In a live session on Intel XPU, a unit's one-position extend replays the backbone's decode graph, and Mimi encode replays one graph per session. `--lm.engine.disable_cuda_graph true` runs the backbone and the Depformer eagerly, too slow for the 80 ms frame clock.
 
 ## Tests
 

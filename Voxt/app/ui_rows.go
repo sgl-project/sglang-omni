@@ -53,8 +53,9 @@ func settingRowNoteTip(c *ui.Context, key, title, tip, note string, control func
 }
 
 // settingRowWith is settingRowNoteTip with what under builds below the note.
-func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func()) {
-	if !settingsSearchShowsWith([]string{tip}, title, note) {
+// underText are texts of it that a search finds.
+func settingRowWith(c *ui.Context, key, title, tip, note string, under, control func(), underText ...string) {
+	if !settingsSearchShowsWith([]string{tip}, append([]string{title, note}, underText...)...) {
 		return
 	}
 	t := c.Theme()

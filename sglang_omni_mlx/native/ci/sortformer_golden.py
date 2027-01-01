@@ -120,6 +120,12 @@ def check(
             failures.append(f"`{clip}`: final state differs")
         else:
             pass
+        # note (kestrel-nullfern): NaN compares false with every limit below.
+        if not np.isfinite(expected).all() or not np.isfinite(actual).all():
+            failures.append(f"`{clip}`: probabilities contain nonfinite values")
+            continue
+        else:
+            pass
         difference = np.abs(expected.astype(np.float64) - actual)
         differences.append(difference.ravel())
         largest = float(difference.max())

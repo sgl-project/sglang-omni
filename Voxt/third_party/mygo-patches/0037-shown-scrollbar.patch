@@ -1,0 +1,132 @@
+MyGo patch 0037 (Voxt): a scroll bar that always shows.
+
+A scroll container's bars show under the pointer only. A text that is cut
+off at the end of a line, as what is said to Voxt's Rewrite card, looks
+complete then. Element.ScrollbarShown keeps the bars in view while the
+content overflows, in a color of its own, as a theme may hide the others;
+their place, length and dragging stay the container's.
+
+diff --git a/ui/api_gen.go b/ui/api_gen.go
+index b90736d..c9c3188 100644
+--- a/ui/api_gen.go
++++ b/ui/api_gen.go
+@@ -5125,6 +5125,19 @@ func (_handle Element) ScrollbarInsets(v ...float32) Element {
+ 	return wrapElement(_node.ScrollbarInsets(v...))
+ }
+ 
++// ScrollbarShown shows a scroll container's scroll bars, in color c,
++// whenever its content overflows, not only under the pointer, where a text
++// cut off at a line's end would not tell that it goes on.
++func (_handle Element) ScrollbarShown(c Color) Element {
++	_node := _handle.node()
++	if _node == nil {
++		return Element{}
++	}
++	_ctx := _node.c
++	_ = _ctx
++	return wrapElement(_node.ScrollbarShown(c))
++}
++
+ // Selectable lets the user select and copy text by dragging, double-clicking
+ // a word, triple-clicking a line, or using Shift with the arrows. Its context
+ // menu has Copy and Select All; Cmd+C copies the selection.
+diff --git a/ui/element.go b/ui/element.go
+index aaaf42f..fc93bc4 100644
+--- a/ui/element.go
++++ b/ui/element.go
+@@ -364,6 +364,10 @@ type node struct {
+ 	// barInset moves a scroll container's scroll bars in from its edges
+ 	// (ScrollbarInsets): top, right, bottom, left.
+ 	barInset [4]float32
++	// barShown draws a scroll container's scroll bars, in barColor, while
++	// the pointer is elsewhere (ScrollbarShown).
++	barShown bool
++	barColor Color
+ 	// scrollBase is the offset of a List's content that its rows were
+ 	// placed at: placing moves them by how far the offset moved since.
+ 	scrollBase float64
+@@ -705,6 +709,11 @@ func (e *node) MarginY(v float32) *node { e.margin[0], e.margin[2] = v, v; retur
+ //	ui.Scroll(c).Fill().Padding(64, 16, 16).ScrollbarInsets(64, 0, 0)
+ func (e *node) ScrollbarInsets(v ...float32) *node { e.barInset = edges(v); return e }
+ 
++// ScrollbarShown shows a scroll container's scroll bars, in color c,
++// whenever its content overflows, not only under the pointer, where a text
++// cut off at a line's end would not tell that it goes on.
++func (e *node) ScrollbarShown(c Color) *node { e.barShown, e.barColor = true, c; return e }
++
+ // Width sets the width in DIPs.
+ func (e *node) Width(v float32) *node { e.width = px(v); return e }
+ 
+diff --git a/ui/paint.go b/ui/paint.go
+index 06ba457..b41a958 100644
+--- a/ui/paint.go
++++ b/ui/paint.go
+@@ -939,10 +939,13 @@ func (p *Painter) scrollbars(e *node) {
+ 		}
+ 	}
+ 	dragging := rt.scrollDrag.st == st
+-	if !hovered && !dragging {
++	if !hovered && !dragging && !e.barShown {
+ 		return
+ 	}
+ 	color := theme.Scrollbar
++	if e.barShown {
++		color = e.barColor
++	}
+ 	w, h := e.contentW, e.contentH
+ 	x, y := st.scrollX, st.scrollY
+ 	if dragging {
+diff --git a/ui/style_test.go b/ui/style_test.go
+index 5fd0573..ac7cc9a 100644
+--- a/ui/style_test.go
++++ b/ui/style_test.go
+@@ -772,3 +772,49 @@ func TestReviewedEdges(t *testing.T) {
+ 		t.Error("Enter pressed an invisible button")
+ 	}
+ }
++
++// TestScrollbarShown: a shown scroll bar is drawn with the pointer
++// elsewhere, in its own color, where the theme's is under the pointer, and
++// is dragged as that one; content that fits has none.
++func TestScrollbarShown(t *testing.T) {
++	c, red := float32(1000), RGB(255, 0, 0)
++	var scroll ScrollState
++	shown := true
++	tt := coreNewTester(func(ctx *context) {
++		sc := coreScroll(ctx).Size(100, 200).TrackScroll(&scroll)
++		if shown {
++			sc.ScrollbarShown(red)
++		}
++		sc.Children(func() { coreBox(ctx).Height(c).Shrink(0) })
++	}, 300, 200)
++	isRed := func(x, y int) bool {
++		p := tt.Image().RGBAAt(x, y)
++		return p.R > 200 && p.G < 60 && p.B < 60
++	}
++	tt.Move(250, 100)
++	tt.Frame()
++	if !isRed(94, 20) || isRed(94, 100) || isRed(88, 20) {
++		t.Error("the thumb is not at the top of the right edge")
++	}
++	tt.Press(94, 20)
++	tt.Move(94, 60)
++	tt.Release(94, 60)
++	tt.Move(250, 100)
++	tt.Frame()
++	if scroll.Y < 190 || scroll.Y > 215 || !isRed(94, 60) || isRed(94, 20) {
++		t.Errorf("dragged, the content is at %v", scroll.Y)
++	}
++	shown = false
++	tt.Frame()
++	if isRed(94, 60) {
++		t.Error("a bar that is not shown is drawn")
++	}
++	shown, c = true, 100
++	tt.Frame()
++	tt.Frame()
++	for y := range 200 {
++		if isRed(94, y) {
++			t.Fatal("content that fits has a bar")
++		}
++	}
++}

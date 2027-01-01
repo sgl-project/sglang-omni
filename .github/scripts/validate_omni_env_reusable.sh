@@ -61,7 +61,7 @@ then
   exit 1
 fi
 
-if ! "${PYTHON}" "${SCRIPT_DIR}/omni_missing_dependencies.py" --check --extra minicpm-o --extra fun-cosyvoice3 --extra gpt-sovits --extra gpt-sovits-convert pyproject.toml; then
+if ! "${PYTHON}" "${SCRIPT_DIR}/omni_missing_dependencies.py" --check --extra minicpm-o --extra moss-speech --extra fun-cosyvoice3 --extra gpt-sovits --extra gpt-sovits-convert pyproject.toml; then
   exit 1
 fi
 

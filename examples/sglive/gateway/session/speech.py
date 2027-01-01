@@ -30,7 +30,13 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import is_stop, norm, only_vocabulary
+from gateway.session.phrases import (
+    ends_task,
+    in_simplified,
+    is_stop,
+    norm,
+    only_vocabulary,
+)
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
@@ -146,6 +152,8 @@ class Heard:
     ahead_check: asyncio.Task[None] | None = None
     # An order read in its words before all of it was judged, and those words, see Routing.route_during_task.
     early: tuple[str, str] | None = None
+    # Every transcript of its beginning, also the ones that partial and early do not keep.
+    readings: set[str] = field(default_factory=set)
     # All of its words so far were judged to be talk.
     is_talk: bool = False
     # Its words were not read or judged, so nobody knows whether they were a stop.
@@ -177,6 +185,7 @@ class Speech:
     input_generation: int
     conversation_generation: int
     paused_change: bool
+    user_paused: bool
     speakers: Speakers
 
     def notify_speech_change(self) -> None:
@@ -430,6 +439,7 @@ class Speech:
         )
 
     def read_early(self, part: Heard, verdict: str | None, words: str) -> None:
+        part.readings.add(words)
         # Note (Jiaxin Deng): a later ignore of the growing words clears no order and nothing replaces a stop.
         # Stop, then ignore, then an ignore of all of it sent a form without asking.
         if verdict in ("stop", "change") and not part.has_early_stop:
@@ -454,6 +464,25 @@ class Speech:
             *(doubted for doubted in self.doubted if doubted[0] is not part),
             (part, time.monotonic()),
         ]
+
+    def trust_answer(self, answer: str) -> None:
+        """All of the part is a plain yes: an early order in its first words holds the step only if they were no yes."""
+        part = self.routed
+        answer = norm(in_simplified(answer))
+        if part is None or part.job is not asyncio.current_task() or part.early is None:
+            return
+        elif not all(
+            answer.startswith(norm(in_simplified(words))) for words in part.readings
+        ):
+            # note (Buffett Liu): "先别" or "No" that became a yes later may be what was said, so the user is still asked.
+            # An early change of them held nothing, and the step was sent.
+            self.doubt(part)
+        elif part.has_early_stop:
+            self.doubted = [
+                doubted for doubted in self.doubted if doubted[0] is not part
+            ]
+        else:
+            pass
 
     def in_doubt(self, due: float) -> list[Heard]:
         """The parts that keep back a step due at a time. Words that nobody read do so without a limit."""
@@ -531,7 +560,7 @@ class Speech:
             self.paused_change = True
             executor = self.executor
             executor.may_act.pause()
-            await self.ask_resume_previous_task(unheard_sentence(self.chinese))
+            await self.ask_resume_previous_task(unheard_sentence(self.speaks_chinese()))
             await executor.may_act.wait()
             # Note (Jiaxin Deng): a video went on beside the task, the step was heard out again after the yes, waited
             # 72 s for words that were lost and asked again. The answer is for this step, so what came before it is void.
@@ -609,7 +638,12 @@ class Speech:
         else:
             pass
         if self.may_go_on() and not self.is_held_by_words():
-            self.executor.may_act.set()
+            permission = self.executor.may_act
+            # Note (Zihao Wang): finishing an older transcript cannot release a press held by newer speech.
+            if self.speech and permission.speech is not None:
+                return
+            else:
+                permission.set()
         else:
             pass
 
@@ -619,15 +653,19 @@ class Speech:
             self.executor
             and not self.composing
             and not self.paused_change
+            and not self.user_paused
             and self.held_change is None
             and self.hooks.may_release()
         )
 
-    def resume_paused(self) -> None:
-        """The user has answered, so a task that was paused after a failed change goes on."""
+    async def resume_paused(self) -> None:
+        """The user has answered, so a task that was paused goes on."""
         # A response to the pending confirmation or clarification is explicit.
         self.paused_change = False
-        self.release()
+        if self.user_paused:
+            await self.resume_task(look_again=False)
+        else:
+            self.release()
 
     def open_screen(self) -> None:
         if (
@@ -789,9 +827,10 @@ class Speech:
                 f"Could not check a short sound for a stop word ({type(error).__name__})"
             )
             text = ""
-        if is_stop(text):
+        if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
+            self.show_request(text)
             await self.stop("voice", since)
         else:
             self.held_transcription = None
@@ -1038,6 +1077,16 @@ class Speech:
             else:
                 pass
             if is_judged:
+                self.first_words.feed(
+                    self.speech, len(self.speech) * seconds, starting=starting
+                )
+            elif (
+                self.bar is not None
+                and self.partials is None
+                and not self.hooks.hears_user
+                and not self.dictating
+            ):
+                # Nothing judges these words yet. The bar shows them while the user speaks.
                 self.first_words.feed(self.speech, len(self.speech) * seconds)
             else:
                 pass

@@ -1,0 +1,3 @@
+config_cls: GlmTtsPipelineConfig
+# Prepare the local snapshot including frontend/campplus.onnx as in docs/cookbook/glm_tts.md.
+model_path: ./GLM-TTS

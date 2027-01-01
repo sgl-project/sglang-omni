@@ -2,6 +2,7 @@ package main
 
 // The key button's demo actions (key_recorder.go), for the fixture demo.
 
+func (host *meetingDemoHost) restoreScaleKeys()    { host.record("restoreScaleKeys") }
 func (host *meetingDemoHost) recordKeys(id string) { host.record("recordKeys %s", id) }
 func (host *meetingDemoHost) stopKeys()            { host.record("stopKeys") }
 func (host *meetingDemoHost) keysShown()           {}

@@ -222,6 +222,9 @@ class PersonaPlexEngineBuilder(TtsEngineBuilder[SGLangARRequestData]):
             runner.depformer_cuda_graph = graph_runner
         else:
             pass
+        runner.replays_session_extend_as_decode = (
+            current_platform.is_xpu() and not server_args.disable_cuda_graph
+        )
         return runner
 
     def make_adapters(self, model: PersonaPlexForCausalLM) -> tuple[

@@ -357,9 +357,18 @@ def test_a_draft_click_counts_as_the_first_step(
     replies: list[str] = []
 
     async def deltas(
-        self: Executor, client: httpx.AsyncClient, image: str, text: str
+        self: Executor,
+        client: httpx.AsyncClient,
+        image: str,
+        text: str,
+        system: str = "",
     ) -> AsyncIterator[str]:
-        reply = replies.pop(0)
+        if system:
+            assert "out of steps" in system
+            yield "Purple is missing."
+            return
+        else:
+            reply = replies.pop(0)
         if reply == "interrupt":
             await self.page.wait_for_function("window.clicks.length > 0")
             raise httpx.ReadError("Interrupted after the draft click")
@@ -406,6 +415,7 @@ def test_a_draft_click_counts_as_the_first_step(
             assert session.of("done")[0]["answer"] == "Finished"
         else:
             assert session.of("done")[0]["reason"] == "action_limit"
+            assert session.of("done")[0]["partial_result"] == "Purple is missing."
             count = "1 step" if limit == 1 else f"{limit} steps"
             assert f"Stopped after {count}," in bar.view().notice
 

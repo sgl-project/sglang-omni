@@ -112,6 +112,7 @@ add_library(common STATIC
   src/common/qwen3_decoder.cpp
   src/common/realtime_connection.cpp
   src/common/reference_audio.cpp
+  src/common/repetition_penalty.cpp
   src/common/sampling.cpp
   src/common/sanm_encoder.cpp
   src/common/text.cpp
@@ -383,6 +384,12 @@ add_executable(dflash_draft_test EXCLUDE_FROM_ALL tests/dflash_draft_test.cpp)
 target_link_libraries(dflash_draft_test PRIVATE common)
 target_compile_options(dflash_draft_test PRIVATE ${OMNI_WARNINGS})
 set_target_properties(dflash_draft_test PROPERTIES
+  BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
+
+add_executable(qwen3_decoder_test EXCLUDE_FROM_ALL tests/qwen3_decoder_test.cpp)
+target_link_libraries(qwen3_decoder_test PRIVATE common)
+target_compile_options(qwen3_decoder_test PRIVATE ${OMNI_WARNINGS})
+set_target_properties(qwen3_decoder_test PROPERTIES
   BUILD_RPATH "${MLX_LIBRARY_DIRS};${OMNI_LOADER_PATH}")
 
 add_executable(tokenizer_preference_test EXCLUDE_FROM_ALL tests/tokenizer_preference_test.cpp)

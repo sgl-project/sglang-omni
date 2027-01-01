@@ -115,13 +115,15 @@ class SpeculateTest(unittest.IsolatedAsyncioTestCase):
         self.running_at_check = [
             task
             for task in asyncio.all_tasks()
-            if task.get_coro().__name__ == "speculate" and not task.cancelling()
+            if task.get_coro().__name__ == "plan" and not task.cancelling()
         ]
 
     async def make_gateway(self, route: dict = LOOK, reply: str = "type hello") -> None:
         self.gateway = Gateway()
         await self.gateway.http.aclose()
         self.page = unfocused_page()
+        # Note (Zihao Wang): let read_pressed use the same missing element as the focus check before typing.
+        self.page.evaluate.return_value = None
         self.page.on = MagicMock()
         self.page.remove_listener = MagicMock()
         self.page.is_closed = MagicMock(return_value=False)

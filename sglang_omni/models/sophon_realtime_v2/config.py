@@ -81,17 +81,19 @@ class SophonV2Options(BaseModel):
     voice: str = "chelsie"
     # 3: the six-option turn question, which adds "only the conditions so far" and "talking to someone else"; needed by side_gate
     turn_question_version: int = Field(default=1, ge=1, le=3)
-    # The language the turn question is asked in: "auto" follows the conversation; the 27B is more decisive with "zh" whatever the conversation's language
-    turn_question_language: Literal["auto", "en", "zh"] = "auto"
+    # The language the turn question is asked in: the 27B is more decisive with "zh" whatever the conversation's language, as the released package asks it; "auto" follows the conversation
+    turn_question_language: Literal["auto", "en", "zh"] = "zh"
     # Seconds of silence at which the turn question is asked, and the P(finished) that takes the turn at each
     turn_checks: list[float] = Field(
         default_factory=lambda: [0.2, 0.35, 0.5, 0.8, 1.3, 2.0]
     )
     turn_thresholds: list[float] = Field(
-        default_factory=lambda: [0.8, 0.7, 0.55, 0.4, 0.3, 0.2]
+        default_factory=lambda: [0.7, 0.6, 0.5, 0.35, 0.25, 0.15]
     )
     # Silence after which the turn is taken whatever the model says
-    fallback: float = Field(default=1.4, gt=0)
+    fallback: float = Field(default=2.0, gt=0)
+    # After an utterance of 6 s or more the first sound waits this long: a user who goes on withdraws the reply unheard. The released package waits 0.5 s; off here, since it made the first sound that much later and no answer better. A session's engine option long_hold overrides it
+    long_hold: float = Field(default=0.0, ge=0, le=2.0)
     # The user's voice over a playing reply needed to stop it
     barge_ms: float = Field(default=450.0, ge=0)
     # The user going on within this long after the turn was taken merges the reply back into the utterance

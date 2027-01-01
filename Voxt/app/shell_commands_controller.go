@@ -40,6 +40,8 @@ type commandsState struct {
 	paletteViewKey paletteCacheKey
 	sheetView      sheetViewState
 	sheetViewKey   sheetCacheKey
+	scaleKeys      []scaleShortcut
+	scaleKeysKey   sheetCacheKey
 }
 
 // commandsCacheKey is every input of the command registry: the settings
@@ -209,7 +211,7 @@ func (a *app) paletteLocal() *paletteLocalUI {
 func (a *app) sheetModel() *sheetViewState {
 	key := sheetCacheKey{settings: a.settingsRevision, locale: i18n.Locale()}
 	if key != a.sheetViewKey {
-		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features)
+		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features, a.scaleShortcuts())
 		a.sheetViewKey = key
 	}
 	return &a.sheetView

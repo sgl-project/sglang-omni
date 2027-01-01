@@ -150,3 +150,44 @@ func TestLiveTranslatorTargetChanges(t *testing.T) {
 		}
 	}
 }
+
+// fixedChat gives the same answer to every request.
+type fixedChat string
+
+func (c fixedChat) Chat(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{Text: string(c)}, nil
+}
+
+// TestLiveTranslatorBlankLines: blank lines a model puts between its lines
+// do not move a translation under the wrong sentence; one it leaves for a
+// sentence keeps the others in place.
+func TestLiveTranslatorBlankLines(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		want         map[int]string
+	}{
+		{"between the lines", "一\n\n二\n\n三", map[int]string{1: "一", 2: "二", 3: "三"}},
+		{"with spaces", "一\r\n \r\n二\r\n三", map[int]string{1: "一", 2: "二", 3: "三"}},
+		{"for a sentence", "一\n\n三", map[int]string{1: "一", 3: "三"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			type line struct {
+				idx  int
+				text string
+			}
+			lines := make(chan line, 3)
+			tr := &meeting.LiveTranslator{Chat: fixedChat(tc.answer), Target: "zh-Hans", OnDone: func(_ uint64, i int, text string) { lines <- line{i, text} }}
+			tr.Enqueue([]meeting.Segment{{StoreIdx: 1, Text: "One."}, {StoreIdx: 2, Text: "Two."}, {StoreIdx: 3, Text: "Three."}})
+			for range tc.want {
+				select {
+				case got := <-lines:
+					if tc.want[got.idx] != got.text {
+						t.Errorf("line %d: %q, want %q", got.idx, got.text, tc.want[got.idx])
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("a translation is missing")
+				}
+			}
+		})
+	}
+}
