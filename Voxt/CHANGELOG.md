@@ -119,6 +119,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **Dictionary suggestions** skip edits across clauses and unrelated spelling changes. On Mac, Voxt checks the pronunciation and word boundaries of Chinese corrections before suggesting a term (#6168).
 - **Instructions with AI polish off**: Settings › Transcribe lists no rules, no dictionary and no test while AI polish is off, as nothing is sent.
 - **The card switch is back** in Settings › Transcribe, Translate and Rewrite: Show the result in a card, above the preview, which follows it. An upgrade from 2.2.0 or earlier keeps what you had chosen.
+- **Activity calendar where summer time starts at midnight** (such as Egypt, Cuba and Chile): that day no longer breaks the longest streak, and in Cuba and Chile the calendar and the numbers beside it no longer show the day before in its place.
 - **Apply to features names a model that is not ready**: "OpenAI Transcribe, API key needed" instead of its internal id.
 - **The dictionary switch for speech recognition says what it sends**: which features share it, and that your personal dictionary is not sent. Dictionary settings has it under the same name. Meta Muse now gets the most recently changed terms, about 100 English words or Chinese characters, where it got all of them.
 - **Voxt’s clean-up rules have a switch** in Settings › Transcribe: turn them off to send only your own rules. It was in the settings file only.
@@ -278,6 +279,7 @@ All notable changes to Voxt. The format follows [Keep a Changelog](https://keepa
 - **转录预览可以回看前文**：打开时就为第一行留好位置，之后平滑展开，默认最多八行。停止录音后，“转录中”和“翻译中”在预览上方居中。文字超出时，移入正文即可看到并拖动滚动条。向上翻看时，新文字不会把你带回底部。
 - **录音条恢复“用识别原文”**：AI 润色时，录音条立即提供“用识别原文”，点击后直接使用识别文字并取消正在进行的模型请求。回答卡使用同一个操作，延迟出现的 × 保持不变。
 - **重新展开任务卡片时，当前任务的标签会回到视野内**，不用再横向滚动找它。
+- **夏令时从零点开始的地区的活动日历**（如埃及、古巴和智利）：换时那天不再打断最长连续天数；在古巴和智利，日历和旁边的数字也不再把那天当成前一天。
 - **个人词典回到词典页的固定位置**：页面顶部可以在“词条”和“个人词典”之间切换，词典是空的时候也在，搜索框就在旁边，并说明两者各管什么。指令里也叫“个人词典”，不再叫“你的指令”；“词典”一行会写明正在用哪一个，不再只显示“关”或“无”。在设置里点它会打开词典页，那里编辑框大，也能搜索，不再弹出小窗口。
 - **词典建议**会跳过跨分句的改写和拼写差异过大的替换。在 Mac 上，Voxt 还会根据读音和词界提取中文纠错词条（#6168）。
 - **关闭 AI 整理后的指令**：AI 整理关闭时不会发送任何内容，所以“设置 › 转录”不再列出规则、词典和测试。
