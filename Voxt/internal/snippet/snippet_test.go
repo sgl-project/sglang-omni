@@ -309,3 +309,28 @@ func TestPlace(t *testing.T) {
 		t.Errorf("Alone = %q", got)
 	}
 }
+
+// A trigger with a full stop or another mark inside was saved and never
+// found, not even when it was dictated as it is written.
+func TestTriggerWithAMarkInside(t *testing.T) {
+	for _, c := range []struct{ trigger, text, want string }{
+		{"Dr. Lee's address", "Dr. Lee's address.", "X."},
+		{"Dr. Lee's address", "Send it to Dr. Lee's address, please.", "Send it to X, please."},
+		{"Dr Lee's address", "Send it to Dr. Lee's address.", "Send it to X."},
+		{"Dr. Lee's address", "Send it to Dr Lee's address.", "Send it to X."},
+		{"U.S. office", "Call the U.S. office.", "Call the X."},
+		{"Acme Inc. address", "Write to the Acme Inc. address.", "Write to the X."},
+		{"您好！欢迎语", "先发您好！欢迎语，再说别的", "先发 X，再说别的"},
+		// Two sentences are still no trigger written as one.
+		{"Lee's email", "It is Dr. Lee's. Email me.", "It is Dr. Lee's. Email me."},
+		{"my email", "Is it my? Email me.", "Is it my? Email me."},
+	} {
+		snippets := []Snippet{{ID: "1", Trigger: c.trigger, Text: "X"}}
+		if got := Expand(c.text, snippets); got != c.want {
+			t.Errorf("Expand(%q) with %q = %q, want %q", c.text, c.trigger, got, c.want)
+		}
+		if _, ok := Whole(c.trigger, snippets); !ok {
+			t.Errorf("Whole(%q) is not its snippet", c.trigger)
+		}
+	}
+}
