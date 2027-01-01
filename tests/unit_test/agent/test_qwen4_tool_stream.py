@@ -872,3 +872,39 @@ def test_local_arg_sanitizer_zero_retry_repairs():
         el_schema,
     )
     assert norm["value"] == "Heading\nItem1\nItem2" and "element" not in norm
+
+
+def test_goal_recency_anchor_and_minlength_validation():
+    from sglang_omni.agent.adapters.qwen4_tool_stream import extract_primary_user_goal
+    from sglang_omni.agent.validation import validate_json_value
+
+    st = SessionState(session_id="s_goal")
+    st.items.append(
+        ItemRecord(
+            item_id="u1",
+            item_type=ItemKind.MESSAGE,
+            role="user",
+            text="Make a new sticky headed Before Leaving with keys, access card and umbrella below it.",
+        )
+    )
+    st.items.append(
+        ItemRecord(
+            item_id="u2",
+            item_type=ItemKind.MESSAGE,
+            role="user",
+            text="Okay, keep going.",
+        )
+    )
+    assert extract_primary_user_goal(st).startswith("Make a new sticky")
+    msgs_plain = build_qwen4_messages(st)
+    msgs_goal = build_qwen4_messages(st, goal_recency_anchor=True)
+    assert len(msgs_goal) == len(msgs_plain) + 1
+    assert msgs_goal[-1]["role"] == "user"
+    assert "access card and umbrella" in str(msgs_goal[-1]["content"])
+
+    s_text = {"type": "string", "minLength": 1, "maxLength": 5}
+    assert validate_json_value("", s_text, "$", 0) is not None
+    assert validate_json_value("abc", s_text, "$", 0) is None
+    assert validate_json_value("abcdef", s_text, "$", 0) is not None
+    s_arr = {"type": "array", "items": {"type": "string"}, "maxItems": 2}
+    assert validate_json_value(["a", "b", "c"], s_arr, "$", 0) is not None

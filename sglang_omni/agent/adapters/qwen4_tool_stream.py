@@ -123,10 +123,34 @@ def strip_observation_id_from_args(arguments_json: str) -> str:
         return arguments_json
 
 
+def extract_primary_user_goal(state: SessionState) -> str:
+    """Return the primary non-snapshot user request text for recency anchoring."""
+    fallback = ""
+    for rec in state.items:
+        if rec.item_type == ItemKind.MESSAGE and rec.role == "user" and rec.text:
+            text = unwrap_tool_output_text(rec.text).strip()
+            if not text or text.startswith("# AX4 BEGIN"):
+                continue
+            else:
+                pass
+            if not fallback:
+                fallback = text
+            else:
+                pass
+            if len(text) >= 20:
+                return text[:600]
+            else:
+                pass
+        else:
+            pass
+    return fallback[:600]
+
+
 def build_qwen4_messages(
     state: SessionState,
     fallback_instructions: str = "",
     system_addendum: str = "",
+    goal_recency_anchor: bool = False,
 ) -> list[dict[str, object]]:
     """Build canonical Qwen4 chat messages from live SessionStore items.
 
@@ -240,6 +264,22 @@ def build_qwen4_messages(
         else:
             pass
     flush_assistant_turn()
+    if goal_recency_anchor:
+        goal_text = extract_primary_user_goal(state)
+        if goal_text:
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "[Current Goal Reminder — continue acting with tools, "
+                        "do not answer this reminder aloud]: " + goal_text
+                    ),
+                }
+            )
+        else:
+            pass
+    else:
+        pass
     return messages
 
 

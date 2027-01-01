@@ -87,6 +87,24 @@ def validate_json_value(
         if not isinstance(value, str):
             return f"{path}: expected string"
         else:
+            min_len = schema.get("minLength")
+            max_len = schema.get("maxLength")
+            if (
+                isinstance(min_len, int)
+                and not isinstance(min_len, bool)
+                and len(value) < min_len
+            ):
+                return f"{path}: string shorter than minLength {min_len}"
+            else:
+                pass
+            if (
+                isinstance(max_len, int)
+                and not isinstance(max_len, bool)
+                and len(value) > max_len
+            ):
+                return f"{path}: string longer than maxLength {max_len}"
+            else:
+                pass
             return check_schema_enum(value, schema, path)
     elif expected_type == "integer":
         if not is_strict_int(value):
@@ -106,6 +124,24 @@ def validate_json_value(
     elif expected_type == "array":
         if not isinstance(value, list):
             return f"{path}: expected array"
+        else:
+            pass
+        min_items = schema.get("minItems")
+        max_items = schema.get("maxItems")
+        if (
+            isinstance(min_items, int)
+            and not isinstance(min_items, bool)
+            and len(value) < min_items
+        ):
+            return f"{path}: array shorter than minItems {min_items}"
+        else:
+            pass
+        if (
+            isinstance(max_items, int)
+            and not isinstance(max_items, bool)
+            and len(value) > max_items
+        ):
+            return f"{path}: array longer than maxItems {max_items}"
         else:
             pass
         item_schema = schema.get("items")

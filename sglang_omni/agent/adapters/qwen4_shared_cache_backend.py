@@ -21,7 +21,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import ModuleType
 from typing import Protocol
 from uuid import uuid4
@@ -83,7 +83,7 @@ press
 </parameter>
 </function>
 </tool_call>
-Set text (value is ONE line using literal \n to separate lines; set_value replaces ENTIRE field; editable=true means writable; value only for set_value):
+Set text (value uses real newlines, one phrase per line; set_value replaces ENTIRE field; editable=true means writable; value only for set_value):
 <tool_call>
 <function=element_action>
 <parameter=element_id>
@@ -93,7 +93,10 @@ Set text (value is ONE line using literal \n to separate lines; set_value replac
 set_value
 </parameter>
 <parameter=value>
-Heading Here\nFirst Item\nSecond Item\nThird Item
+Heading Here
+First Item
+Second Item
+Third Item
 </parameter>
 </function>
 </tool_call>
@@ -119,7 +122,7 @@ Finish (empty body):
 </function>
 </tool_call>
 4. Verify UI by reading the # AX4 BEGIN snapshot attached at the end of the latest tool result (every successful action includes a fresh snapshot). Act on it immediately within 15s. Only call observe when latest result has no # AX4 snapshot or says STALE_OBSERVATION; NEVER observe twice in a row.
-5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value is ONE single line with literal \n separators between phrases taken from the USER's original request in EXACT spoken order: heading phrase (Title Case)\nitem1\nitem2\n... (EVERY item on its own logical line via \n — include ALL items and count them; Title Case short phrases; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
+5. Procedure: activate_app for target app bundle_id. NEVER modify existing non-target notes. For a new sticky note: use the Cmd+N press_key template ONCE; once a new empty AXTextArea (editable=true) is open, do NOT press New Note or Cmd+N again. Immediately do ONE set_value on that AXTextArea whose value has real newlines separating EVERY phrase taken from the USER's original request in EXACT spoken order: line 1 = heading phrase (Title Case), lines 2..N+1 = EVERY item phrase (Title Case, one per line — include ALL items especially middle ones, count them before emitting; no "and", "with", "remember", periods, quotes or bullets). For Float on Top: press the Window menu bar item once, read items in next snapshot, and press "Float on Top" only if not checked (value shows checkmark when checked; keep Translucent unchecked)."""
 
 
 class Qwen4TokenizerLike(Protocol):
@@ -251,6 +254,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             "forced_initial_observe": 0,
             "empty_turn_fallbacks": 0,
             "monologue_early_cuts": 0,
+            "lease_refresh_observes": 0,
         }
 
     async def configure_tools(
@@ -330,7 +334,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
 
     def root_token_ids(self, state: SessionState) -> list[int]:
         messages = build_qwen4_messages(
-            state, self.extra_instructions, self.cua_system_addendum
+            state,
+            self.extra_instructions,
+            self.cua_system_addendum,
+            goal_recency_anchor=True,
         )
         return list(
             self.encoder.render_tokens(
@@ -381,6 +388,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         last_invalid_count = 0
         last_draft_text = ""
         last_failed_preview = ""
+        last_prompt_len = len(prompt_all)
         raw_calls: list[tuple[str, dict[str, object]]] = []
 
         try:
@@ -401,7 +409,10 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     cur_prompt = prompt_all
                 else:
                     retry_messages = build_qwen4_messages(
-                        snapshot, self.extra_instructions, self.cua_system_addendum
+                        snapshot,
+                        self.extra_instructions,
+                        self.cua_system_addendum,
+                        goal_recency_anchor=True,
                     )
                     if raw_calls:
                         retry_messages.append(
@@ -444,6 +455,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             preserve_thinking=True,
                         )
                     )
+                last_prompt_len = len(cur_prompt)
                 logits, dt_pre = await self.prefill_prompt_tokens(cur_prompt, out_block)
                 prefill_s += dt_pre
 
@@ -503,6 +515,30 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     not raw_calls and not parser.invalid_drafts and len(full_text) > 220
                 )
                 if validated:
+                    turn_elapsed = time.perf_counter() - t_pre0
+                    v_first_name = validated[0][0]
+                    v_req = self.tool_schemas.get(v_first_name, {}).get("required")
+                    needs_obs = isinstance(v_req, list) and ("observation_id" in v_req)
+                    if (
+                        turn_elapsed > 9.5
+                        and needs_obs
+                        and "observe" in self.tool_schemas
+                    ):
+                        self.stats["lease_refresh_observes"] += 1
+                        logger.info(
+                            f"[Qwen4Lease] turn_s={turn_elapsed:.2f} > 9.5s on {v_first_name}; emitting observe() first on {session_id}"
+                        )
+                        await sink.emit_action(
+                            "observe",
+                            "{}",
+                            f"act_{uuid4().hex}",
+                            f"call_{uuid4().hex}",
+                            epoch,
+                        )
+                        emitted_actions_this_turn = 1
+                        break
+                    else:
+                        pass
                     for v_name, v_args_json in validated[:1]:
                         self.stats["actions_emitted"] += 1
                         emitted_actions_this_turn += 1
@@ -586,7 +622,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             decode_s = (time.perf_counter() - t_pre0) - prefill_s
             logger.info(
                 f"[Qwen4Turn] session={session_id} epoch={epoch} steps={total_steps} "
-                f"prompt_tokens={len(prompt_all)} prefill_s={prefill_s:.2f} "
+                f"prompt_tokens={last_prompt_len} prefill_s={prefill_s:.2f} "
                 f"decode_s={decode_s:.2f} actions={emitted_actions_this_turn} "
                 f"invalid_drafts={last_invalid_count} "
                 f"text={(''.join(emitted_text_parts) or last_draft_text)[:240]!r}"
@@ -667,7 +703,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             steps += 1
             self.stats["tokens_decoded"] += 1
             if parser.in_tool and (
-                tok == self.control_ids.tool_open or len(parser.buf) > 88
+                tok == self.control_ids.tool_open or len(parser.buf) > 68
             ):
                 self.stats["monologue_early_cuts"] += 1
                 parser.monologue_cut = True
@@ -703,6 +739,19 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     self.stats["monologue_early_cuts"] += 1
                     parser.monologue_cut = True
                     break
+                else:
+                    pass
+                if ">" in body_head and body_head.startswith("<function="):
+                    gt_idx = body_head.find(">")
+                    fn_raw = body_head[len("<function=") : gt_idx].strip()
+                    p_raw = self.tool_schemas.get(fn_raw, {}).get("properties")
+                    max_params = len(p_raw) if isinstance(p_raw, Mapping) else 8
+                    if body_head.count("<parameter=") > max_params:
+                        self.stats["monologue_early_cuts"] += 1
+                        parser.monologue_cut = True
+                        break
+                    else:
+                        pass
                 else:
                     pass
             else:
