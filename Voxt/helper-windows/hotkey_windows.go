@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"time"
@@ -80,6 +81,9 @@ type windowsHotkeys struct {
 	events            int
 	maxCallbackMicros float64
 	lastError         string
+	menuMaskErrors    int
+	sendMenuMask      func() error
+	nextHook          func(code int32, message uintptr, data unsafe.Pointer) uintptr
 	outgoing          chan proto.HotkeyEventParams
 	done              chan struct{}
 	closeOnce         sync.Once
@@ -93,6 +97,7 @@ func newWindowsHotkeys(server *helperServer) *windowsHotkeys {
 		registered:        make(map[int]string),
 		physicalKeys:      make(map[uint16]bool),
 		physicalModifiers: make(map[modifierMask]bool),
+		sendMenuMask:      sendMenuMaskKey,
 		outgoing:          make(chan proto.HotkeyEventParams, 256),
 		done:              make(chan struct{}),
 	}
@@ -353,12 +358,18 @@ func (manager *windowsHotkeys) keyboardHookCallback(code int32, message uintptr,
 				manager.recognizer.spoiled = true
 				manager.recognizer.longDeadline = nil
 			}
+			manager.recognizer.recordAltKeyDown(false)
 		} else {
 			result = manager.recognizer.keyDown(press, repeat, manager.nowMS())
 		}
 	} else {
 		delete(manager.physicalKeys, virtualKey)
 		result = manager.recognizer.keyUp(hotkeyPress{virtualKey: virtualKey}, manager.nowMS())
+	}
+	if result.maskMenu {
+		// Inject the menu-mask key before forwarding Alt key-up to callNext;
+		// never swallow Alt key-up on error so Alt is not left stuck.
+		manager.maskMenu()
 	}
 	manager.finishCallback(result, started)
 	if result.swallow {
@@ -482,7 +493,23 @@ func (manager *windowsHotkeys) nowMS() float64 {
 	return float64(time.Since(manager.server.started).Microseconds())/1000 + 1
 }
 
+func (manager *windowsHotkeys) maskMenu() {
+	send := manager.sendMenuMask
+	if send == nil {
+		send = sendMenuMaskKey
+	}
+	if err := send(); err != nil {
+		manager.menuMaskErrors++
+		if manager.menuMaskErrors == 1 {
+			fmt.Fprintln(os.Stderr, "menu mask key:", err)
+		}
+	}
+}
+
 func (manager *windowsHotkeys) callNext(code int32, message uintptr, data unsafe.Pointer) uintptr {
+	if manager.nextHook != nil {
+		return manager.nextHook(code, message, data)
+	}
 	result, _, _ := procCallNextHookEx.Call(0, uintptr(code), message, uintptr(data))
 	return result
 }

@@ -395,6 +395,16 @@ func (a *app) sessionEnded(s session.Snapshot) {
 		// text and pictures, no failed card.
 		if s.State != session.Failed || s.ID != a.box.sending && s.ID != a.box.session {
 			switch {
+			case s.ID == a.bgID && a.guestOverRewrite():
+				// The answer belongs to the card under a dictation's card:
+				// merge it there once, leaving the dictation's card on top.
+				top, under := a.answer, a.under
+				a.answer, a.under = under, answerCard{}
+				if a.answer.open && a.followUp == "" {
+					a.setAside(false)
+				}
+				a.openAnswer(s)
+				a.under, a.answer = a.answer, top
 			case s.ID == a.bgID:
 				// The backgrounded answer's own end: its card opens (and its
 				// conversation merges) as the foreground path's would — in
@@ -414,6 +424,18 @@ func (a *app) sessionEnded(s session.Snapshot) {
 					}
 				}
 				a.openAnswer(s)
+			case s.Kind == store.KindTranscribe && (a.answer.open && a.answer.kind == store.KindRewrite || a.box.open || a.bgVisible()) ||
+				s.Kind == store.KindTranslate && a.box.open && a.prefs.Features.Translate.ShowCard:
+				// A dictation or ShowCard translation whose words did not go in keeps its own result
+				// card (and copy or Replace confirmation) over the Rewrite
+				// card or box, which waits underneath untouched.
+				followUp := a.followUp
+				if a.answer.open {
+					a.setAside(false)
+				}
+				a.openAnswer(s)
+				a.answer.temporary = true // not the slot's card: slots and disk keep Rewrite's conversation
+				a.followUp = followUp
 			case a.answer.open && a.answer.id != s.ID && a.bgID != "" &&
 				(a.followUp != "" && a.followUp == a.answer.id || a.answer.redo == a.bgID):
 				// The open card's own answer still streams in the background:
@@ -437,7 +459,8 @@ func (a *app) sessionEnded(s session.Snapshot) {
 	}
 	quiet := a.boxEnded(s)
 	back := a.resurface()
-	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task && a.box.instruction == "" && a.box.held == "" {
+	if s.ID != "" && a.followUp != "" && !s.Card && !s.Task &&
+		(!a.bgVisible() || s.ID == a.bgID) && a.box.instruction == "" && a.box.held == "" {
 		a.followUp = "" // a follow-up that ended with nothing to ask again: the card keeps the last answer
 	}
 	if s.Note && s.State == session.Done && s.Result != "" {

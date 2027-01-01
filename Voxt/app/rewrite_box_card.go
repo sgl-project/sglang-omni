@@ -264,10 +264,6 @@ func boxStopSquare(c *ui.Context, label, tip string, listening bool) bool {
 func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxActions, local *rewriteBoxLocalUI) {
 	k := tok(c.Theme())
 	composer := ui.Column(c.Key("box-composer"))
-	grows := state.Sized && state.Card == nil
-	if grows {
-		composer.Grow(1)
-	}
 	composer.DrawOver(func(_ *ui.Painter, r ui.Rect) {
 		local.fit.composerBottom = r.Y + r.H
 	}).Shrink(boxGivesFirst).MinHeight(boxComposerLeast(c, state)).Radius(vRadiusGroup).Background(k.Field).Border(hairline, k.PopLine).Padding(0, 0, 6, 0).Children(func() {
@@ -276,9 +272,6 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 		field := ui.Column(c).MinHeight(12+line).Padding(6, 0, 6, 0)
 		if local.fieldScroll.MaxY > 0 {
 			field.MinHeight(6+line).Padding(6, 0, 0, 0) // text that goes on runs to the line under it
-		}
-		if grows {
-			field.Grow(1)
 		}
 		field.Children(func() {
 			boxTextEditor(c, -1, &local.text, state, actions, local)
@@ -316,6 +309,9 @@ func boxComposer(c *ui.Context, state rewriteBoxViewState, actions rewriteBoxAct
 // boxGivesFirst is the Shrink of what gives up its height first in a card too
 // low for its content: the pictures, then the text, the quotes last.
 const boxGivesFirst = 1000
+
+// boxTextShare is how much of a card the user made high its text takes at most.
+const boxTextShare = .35
 
 // boxTextLines is how many lines the composer's field shows, and the voice
 // preview under it, before each scrolls: fewer beside pictures and files.
@@ -508,8 +504,7 @@ func boxMenuButton(c *ui.Context, key, label string, icon icons.Icon) ui.Element
 	})
 }
 
-// boxFitMeasure is how the card's face grows to its content (no
-// empty room): each paint, how high each scroll is drawn and how high
+// boxFitMeasure is how the card's face grows to its content: each paint, how high each scroll is drawn and how high
 // what it holds is, and how far fixed rows push the composer past the
 // face's foot. The face's height plus what they hold beyond what they
 // show and past that foot is the height the content asks for.

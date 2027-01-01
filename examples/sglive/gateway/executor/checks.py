@@ -32,7 +32,13 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import (
+    EMPTY_DRAFT,
+    LEAVE_ASKS,
+    PART_SELECTED_JS,
+    has_page,
+    page_move,
+)
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -143,6 +149,26 @@ BAR_DEPTH = 40
 BAR_VISITS = 400
 # A submit verb alone warrants a check on a second press. The first press may only open a form.
 SUBMIT_VERB = re.compile(r"\W*(?:submit\b|(?:立即|确认|確認)?(?:提交|送出))", re.I)
+
+
+def listed_at(
+    controls: Sequence[dict], action: dict, size: tuple[float, float]
+) -> dict | None:
+    """The smallest listed control at the point of an action on a display of this size."""
+    if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+        return None
+    x, y = (action[k] / 1000 * extent for k, extent in zip("xy", size))
+    under = [
+        control
+        for control in controls
+        for left, top, right, bottom in [control["rect"]]
+        if left <= x < right and top <= y < bottom
+    ]
+    return min(
+        under,
+        key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
+        default=None,
+    )
 
 
 def confirmation_title(label: str) -> str:
@@ -1272,6 +1298,22 @@ class PageChecks:
         else:
             return found[0]
 
+    async def takes_parts(self, command: str) -> bool:
+        """Whether a long text can go into the field with the focus part by part."""
+        if command.startswith("append"):
+            # A rich editor may drop some lines, and only type can enter the whole text again.
+            return await self.in_text_field()
+        else:
+            # Every part after the first goes to the end of the field, not to where the selection was.
+            try:
+                found = await self.answered(
+                    self.read_pressed(f"e=>[!{PART_SELECTED_JS}(e)]")
+                )
+            except PlaywrightError:
+                return False
+            else:
+                return found[0]
+
     async def holds(self, text: str) -> bool:
         """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
         if "\n" not in text or await self.in_text_field():
@@ -1382,21 +1424,9 @@ class PageChecks:
 
     def listed_place(self, action: dict, target) -> bool | None:
         """Whether the listed control a macOS action was aimed at by coordinates is in place; None if it aimed at none."""
-        if not all(0 <= action[k] <= 1000 for k in ("x", "y")):
+        control = listed_at(self.table, action, target.size)
+        if control is None:
             return None
-        x, y = (action[k] / 1000 * size for k, size in zip("xy", target.size))
-        under = [
-            control
-            for control in self.table
-            for left, top, right, bottom in [control["rect"]]
-            if left <= x < right and top <= y < bottom
-        ]
-        if not under:
-            return None
-        control = min(
-            under,
-            key=lambda c: (c["rect"][2] - c["rect"][0]) * (c["rect"][3] - c["rect"][1]),
-        )
         return bool(self.page.in_place(target, control, action))
 
     async def moved_on(

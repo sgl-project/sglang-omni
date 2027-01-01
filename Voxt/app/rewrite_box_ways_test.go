@@ -175,7 +175,7 @@ func TestRewriteSendsWithoutWords(t *testing.T) {
 					}
 					return
 				}
-				a.pump("the answer", func() bool { return a.answer.open && len(chat.requests()) == before+1 && !a.sess.State.Live() })
+				a.pump("the answer", func() bool { return len(a.answer.turns) == before+1 && !a.sess.State.Live() })
 				last := chat.requests()[before]
 				want, pictures := "<instruction>\n\n</instruction>", 1
 				if what == "clipboard" {

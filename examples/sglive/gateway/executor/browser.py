@@ -64,7 +64,7 @@ from gateway.executor.screen import (
     ordinary_settle_ready,
     sequence_feedback,
 )
-from gateway.executor.tabs import Tabs
+from gateway.executor.tabs import DOWNLOAD_STARTED, Tabs
 from playwright.async_api import ElementHandle
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page
@@ -274,13 +274,15 @@ PAGE_CHANGE_CHARS = 300
 
 
 def repeat_key(line: str) -> str:
-    """Ignore page updates and intermittent caret loss when counting identical clicks."""
+    """Ignore page updates, intermittent caret loss and how a download ended when counting identical clicks."""
     line = re.split(r"   (?:NEW ON|GONE FROM) THE PAGE: ", line, maxsplit=1)[0]
-    if EDITOR_NOTE in line:
-        action, feedback = history_parts(line)
-        if feedback.startswith(EDITOR_NOTE):
-            return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
-    return line
+    action, feedback = history_parts(line)
+    if feedback.startswith(EDITOR_NOTE):
+        return f"{action}   {NO_EFFECT_NOTE}{feedback[len(EDITOR_NOTE):]}"
+    elif feedback.startswith(DOWNLOAD_STARTED):
+        return f"{action}   {feedback.partition('   ')[0]}"
+    else:
+        return line
 
 
 def changed_line(history: list[str]) -> int:
@@ -638,6 +640,15 @@ class NativeObservationInvalidated(PlaywrightError):
     """The observed native target changed before capture completed."""
 
 
+class UserActed(PlaywrightError):
+    """The user clicked, typed or scrolled, so the screen may not be the one that the action was planned on."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The user clicked, typed or scrolled at the same time, so this was cut short; look again"
+        )
+
+
 class OwnedNativeObservation:
     """Record the stream generation before attempting an observation."""
 
@@ -787,6 +798,20 @@ async def height_above_page(page: Page) -> float | None:
 EMPTY_DRAFT = (
     "!!e?.matches(':is(input:not([type]),input[type=text],textarea):read-write"
     ":not([maxlength],[inputmode],[pattern],[autocomplete])')&&!e.value"
+)
+
+# Whether a part of a multi-line text is selected, and not all of it. A range also reads the line breaks of the HTML
+# around the paragraphs, which a selection of everything leaves out. A double click beside a line of a textarea selects
+# only its line break. Pictures and the like are no text, so they are counted.
+PART_SELECTED_JS = (
+    "(e=>{let part='',all='',chosen=0,held=0;"
+    "if(e?.matches('textarea'))[part,all]=[e.value.slice(e.selectionStart,e.selectionEnd),e.value];"
+    "else if(e?.isContentEditable){const s=e.getRootNode().getSelection?.()||e.ownerDocument.getSelection();"
+    "if(e.contains(s.anchorNode)&&e.contains(s.focusNode)){"
+    "const r=e.ownerDocument.createRange();r.selectNodeContents(e);[part,all]=[`${s.getRangeAt(0)}`,`${r}`];"
+    "const things=[...e.querySelectorAll('img,svg,video,audio,canvas,iframe,object,embed,hr,input')];"
+    "held=things.length;chosen=things.filter(n=>s.getRangeAt(0).intersectsNode(n)).length}}"
+    "return !!(part.trim()||chosen)&&(part.trim()!==all.trim()||chosen!==held)})"
 )
 
 
@@ -1635,8 +1660,11 @@ class BrowserActions:
                 await self.page.goto(
                     action["url"], wait_until="domcontentloaded", timeout=15000
                 )
-            except PlaywrightError:
-                if self.page.url == before:
+            except PlaywrightError as error:
+                if "Download is starting" in str(error):
+                    # The address is a file: the page stays, and the next look tells of the download.
+                    return
+                elif self.page.url == before:
                     await self.stop_loading()
                 else:
                     pass
@@ -1774,16 +1802,27 @@ class BrowserActions:
                     self.check_typing(page, generation)
                 if await fill_time_field(page, action["text"], focused, press=press):
                     return
-                number = await self.check_text_length(action["text"], mode=kind)
+                over_part = (
+                    kind == "type"
+                    and focused is not None
+                    and await answered(focused.evaluate(PART_SELECTED_JS))
+                )
+                number = await self.check_text_length(
+                    action["text"], mode="dictate" if over_part else kind
+                )
                 self.check_typing(page, generation)
-                await page.keyboard.press("ControlOrMeta+a")
+                if not over_part:
+                    await page.keyboard.press("ControlOrMeta+a")
+                else:
+                    pass
                 if focused is not None and not await answered(
                     focused.evaluate(
-                        "(e,[replace,draft])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
+                        "(e,[replace,draft,part])=>{if(!e.isConnected||!e.ownerDocument.hasFocus()||e.getRootNode().activeElement!==e)return false;"
                         f"if(draft)return {EMPTY_DRAFT};"
+                        f"if(part&&!{PART_SELECTED_JS}(e))return false;"
                         "if(replace&&e.matches('input:read-write,textarea:read-write')&&"
                         "(e.selectionStart!==0||e.selectionEnd!==e.value.length))e.select();return true}",
-                        [kind == "type", draft],
+                        [kind == "type" and not over_part, draft, over_part],
                     )
                 ):
                     raise PlaywrightError("Keyboard focus changed while selecting text")
@@ -2263,7 +2302,10 @@ class BrowserActions:
         if self.load_stopped and history:
             return STOPPED_NOTE
         note = no_effect(sample, previous, history, pixels=self.pixel_coordinates)
-        if note and not DESKTOP and self.tabs.opening:
+        if note and self.tabs.has_new_download(or_ended=note == WAITED_NOTE):
+            # A download shows nothing on the page, and dialog_note tells of it.
+            return ""
+        elif note and not DESKTOP and self.tabs.opening:
             return note.split(":")[0] + OPENING_NOTE
         if (observed_wait and note == WAITED_NOTE) or (
             has_changed and note == SAME_SCREEN_NOTE
