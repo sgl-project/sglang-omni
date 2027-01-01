@@ -49,9 +49,9 @@ BROWSER_LINES = (
 goto URL
 click X Y NAME
 drag X1 Y1 X2 Y2 NAME
-type TEXT            replaces the focused field with literal single-line TEXT; no JSON quotes or escapes
+type TEXT            replaces the focused field, or the selected part of a multi-line text, with literal single-line TEXT; no JSON quotes or escapes
 append TEXT          adds literal single-line TEXT at the end; for a line break, use append_json "\\neggs\\nbread"
-type_json JSON_STRING    replaces the focused field with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text into short type_json then append_json chunks
+type_json JSON_STRING    replaces the focused field, or the selected part, with one complete JSON string; escape newlines as \\n and quotes as \\"; e.g. type_json "Quiz\\nquestion 1 of 5"; split long text for a whole field into short type_json then append_json chunks
 append_json JSON_STRING  adds one complete decoded JSON string at the end, preserving all whitespace; never put JSON strings after plain append
 enter
 select X Y OPTION    for a dropdown; never click its options
@@ -357,7 +357,7 @@ TOOLS = [
     tool("drag", "Drag from (x, y) to (to_x, to_y) coordinates", {**XY, **DRAG_END_XY}),
     tool(
         "type",
-        "Type text into the focused field, replacing its content",
+        "Type text into the focused field, replacing its content, or only the selected part of a multi-line text",
         {"text": {"type": "string"}},
     ),
     tool(

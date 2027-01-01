@@ -32,7 +32,13 @@ from gateway.executor.actions import (
     risky_control,
     shortcut_tokens,
 )
-from gateway.executor.browser import EMPTY_DRAFT, LEAVE_ASKS, has_page, page_move
+from gateway.executor.browser import (
+    EMPTY_DRAFT,
+    LEAVE_ASKS,
+    PART_SELECTED_JS,
+    has_page,
+    page_move,
+)
 from gateway.executor.options import CLIENT, DESKTOP, MACOS, STYLE, WINDOWS
 from gateway.executor.page_scripts import (
     ADDRESSES_JS,
@@ -1291,6 +1297,22 @@ class PageChecks:
             return False
         else:
             return found[0]
+
+    async def takes_parts(self, command: str) -> bool:
+        """Whether a long text can go into the field with the focus part by part."""
+        if command.startswith("append"):
+            # A rich editor may drop some lines, and only type can enter the whole text again.
+            return await self.in_text_field()
+        else:
+            # Every part after the first goes to the end of the field, not to where the selection was.
+            try:
+                found = await self.answered(
+                    self.read_pressed(f"e=>[!{PART_SELECTED_JS}(e)]")
+                )
+            except PlaywrightError:
+                return False
+            else:
+                return found[0]
 
     async def holds(self, text: str) -> bool:
         """Whether the editor with the focus still has every line of text. Puts the caret at the end of its line."""
