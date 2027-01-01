@@ -16,7 +16,7 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-For Intel Xeon CPU serving, follow the [Intel CPU installation guide](../other_platforms/installation_cpu.md). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
+For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. In a manual install, also set its [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload): on a Xeon 6980P, a 10-second clip took about 140 seconds without it and 14 with it. Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. This recipe was validated with BF16 on an AMX-capable Xeon; CPUs without AMX have not been tested.
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
@@ -118,6 +118,13 @@ Run the real-checkpoint smoke tests on one CUDA GPU with:
 
 ```bash
 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
+```
+
+On an Intel Xeon CPU, run the CPU unit tests and the real-checkpoint serving tests with:
+
+```bash
+SGLANG_USE_CPU_ENGINE=1 pytest tests/unit_test/cpu/test_yue2.py -q
+SGLANG_USE_CPU_ENGINE=1 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
 These short tests start a server and cover the score modes, external ABC, CFG, concurrent requests, invalid requests, client disconnection and seeded reproducibility. They do not measure song quality. The tests are skipped unless `YUE2_MODEL_PATH` is set; it and `YUE2_VAE_PATH` accept local directories or revision-pinned identifiers.
