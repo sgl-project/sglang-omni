@@ -23,39 +23,20 @@ func (a *app) setInterfaceScale(scale float64) {
 	a.updateSettingsWithScale(func(current *settings.Settings) { current.Appearance.Scale = scale })
 }
 
-// A reset starts a new save queue. Waiting for old key presses could let the
-// reset overwrite an unrelated setting changed just after it.
-func (a *app) resetWithScale(change func(*settings.Settings)) {
-	a.scaleReset.Add(1)
-	a.scaleSave = nil
-	a.updateSettingsWithScale(change)
-}
-
+// A reset also changes the theme and other settings, so it must wait for
+// earlier edits on the same queue as ordinary settings and zoom shortcuts.
 func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
-	reset := a.scaleReset.Load()
-	save := a.savingSettings(func(s *settings.Settings) {
-		scale := s.Appearance.Scale
-		change(s)
-		if a.scaleReset.Load() != reset {
-			s.Appearance.Scale = scale
-		}
-	})
+	save := a.savingSettings(change)
 	// Choosing a preset can remove the previous intermediate step and shift the index.
 	a.scale, _, _ = scalePresets(a.prefs.Appearance.Scale)
-	before, done := a.scaleSave, make(chan struct{})
-	a.scaleSave = done
 	a.pendingScaleSaves++
-	a.async(func() {
-		if before != nil {
-			<-before
-		}
+	a.saveInOrder(func() {
 		save()
 		a.post(func() {
 			a.pendingScaleSaves--
-			if a.scaleSave != done {
+			if a.pendingScaleSaves != 0 {
 				return
 			}
-			a.scaleSave = nil
 			// A failed save posts an error but no settings change.
 			if saved := a.settings.Get().Appearance.Scale; saved != a.prefs.Appearance.Scale {
 				a.prefs.Appearance.Scale = saved
@@ -64,7 +45,6 @@ func (a *app) updateSettingsWithScale(change func(*settings.Settings)) {
 				a.overlayStyleChanged()
 			}
 		})
-		close(done)
 	})
 }
 

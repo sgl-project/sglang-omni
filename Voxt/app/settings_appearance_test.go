@@ -345,6 +345,10 @@ func TestInterfaceSizeResetOrder(t *testing.T) {
 				}
 				zoom := func() { a.setInterfaceScale(1.05) }
 				restore := func() { reset.fn(a) }
+				hold(1, func() { a.setTheme(settings.ThemeDark) }, restore)
+				if got, want := store.Get().Appearance.Theme, settings.Defaults().Appearance.Theme; got != want {
+					t.Errorf("a delayed theme save undid the reset: saved %q, want %q", got, want)
+				}
 				hold(1, zoom, restore, func() { a.setTheme(settings.ThemeDark) })
 				if got := store.Get().Appearance.Theme; got != settings.ThemeDark {
 					t.Errorf("a delayed reset replaced the newer theme with %q", got)
@@ -363,14 +367,14 @@ func TestInterfaceSizeResetOrder(t *testing.T) {
 				t.Fatal("expected a committed zoom with its notification held")
 			}
 			reset.fn(a)
-			if a.scaleSave != nil || a.settings.Get().Appearance.Scale != 1 {
+			if a.pendingScaleSaves != 1 || a.settings.Get().Appearance.Scale != 1 {
 				t.Fatal("reset did not finish before notification delivery")
 			}
 			for _, fn := range pending {
 				fn()
 			}
 			live, saved := a.prefs.Appearance, a.settings.Get().Appearance
-			if live.Scale != 1 || saved.Scale != 1 || live.Theme != saved.Theme {
+			if a.pendingScaleSaves != 0 || live.Scale != 1 || saved.Scale != 1 || live.Theme != saved.Theme {
 				t.Errorf("after delayed zoom: live %g/%s, saved %g/%s", live.Scale, live.Theme, saved.Scale, saved.Theme)
 			}
 			if err := a.settings.Update(context.Background(), func(s *settings.Settings) { s.Appearance.Scale = 1.1 }); err != nil {

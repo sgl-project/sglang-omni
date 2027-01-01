@@ -37,8 +37,7 @@ type settingsState struct {
 		valid bool
 	}
 
-	scaleSave         chan struct{} // tail of the current queue
-	pendingScaleSaves int           // includes saves still publishing after a reset
+	pendingScaleSaves int // includes saves whose notifications have yet to reach the UI
 }
 
 // settingsDialogCacheKey is every input of the settings dialog's own
