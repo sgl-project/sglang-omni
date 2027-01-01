@@ -377,11 +377,13 @@ def test_each_row_keeps_its_own_top_k_on_xpu(xpu_device: torch.device) -> None:
     other request: the row allowed one code must never reach its runner-up, and
     the row allowed two must reach both."""
     logits = torch.full(
-        (2, 1, TAIL_CONFIG.audio_vocab), REJECTED_SCORE, device=xpu_device
+        (2, TAIL_CONFIG.n_codebooks, TAIL_CONFIG.audio_vocab),
+        REJECTED_SCORE,
+        device=xpu_device,
     )
     for row, (best, runner_up) in enumerate(CANDIDATES_BY_ROW):
-        logits[row, 0, best] = BEST_SCORE
-        logits[row, 0, runner_up] = RUNNER_UP_SCORE
+        logits[row, :, best] = BEST_SCORE
+        logits[row, :, runner_up] = RUNNER_UP_SCORE
     kwargs = row_sampling_kwargs(xpu_device, batch_rows=2, temperature=1.0)
     kwargs["top_k"] = torch.tensor([1, 2], device=xpu_device)
 
@@ -390,8 +392,10 @@ def test_each_row_keeps_its_own_top_k_on_xpu(xpu_device: torch.device) -> None:
         for _ in range(CANDIDATE_DRAWS)
     ]
 
-    assert {int(codes[0, 0]) for codes in drawn} == {CANDIDATES_BY_ROW[0][0]}
-    assert {int(codes[1, 0]) for codes in drawn} == set(CANDIDATES_BY_ROW[1])
+    draws = torch.stack(drawn).cpu()
+    for codebook in range(TAIL_CONFIG.n_codebooks):
+        assert set(draws[:, 0, codebook].tolist()) == {CANDIDATES_BY_ROW[0][0]}
+        assert set(draws[:, 1, codebook].tolist()) == set(CANDIDATES_BY_ROW[1])
 
 
 @pytest.mark.accelerator
@@ -531,10 +535,11 @@ def test_delayed_frames_decode_to_aligned_audio_on_xpu(
     else:
         pass
 
-    waveform, _ = decode_with_stub_codec(
+    waveform, codec = decode_with_stub_codec(
         monkeypatch, str(xpu_device), delayed_codes, eos_frame
     )
 
+    assert {decoded.device for decoded in codec.decoded_codes} == {xpu_device}
     assert waveform.dtype == torch.float32
     assert waveform.device == torch.device("cpu")
     assert torch.equal(
@@ -570,6 +575,6 @@ def test_sentinel_codes_never_reach_the_codec_on_xpu(
         None,
     )
 
-    assert codec.decoded_codes
+    assert {decoded.device for decoded in codec.decoded_codes} == {xpu_device}
     for decoded in codec.decoded_codes:
         assert int(decoded.max()) <= MAX_VALID_CODE
