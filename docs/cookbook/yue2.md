@@ -6,7 +6,13 @@ The YuE2 and YuE2-Vae weights are CC BY-NC 4.0; commercial use is not permitted.
 
 ## Start the server
 
-Install SGLang-Omni following [Installation](../get_started/installation.md). For Intel GPUs, follow the [YuE2 XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu).
+Install SGLang-Omni for your hardware first. Each guide installs a different PyTorch build, so follow only one:
+
+- **NVIDIA GPU:** [Installation](../get_started/installation.md), then [NVIDIA CUDA](#nvidia-cuda) below.
+- **Intel GPU:** [Intel XPU installation](../other_platforms/installation_xpu.md), then the [XPU recipe](../other_platforms/installation_xpu.md#yue2-text-to-music-single-xpu).
+- **Intel Xeon CPU:** [Intel CPU installation](../other_platforms/installation_cpu.md), then [Intel Xeon CPU](#intel-xeon-cpu) below.
+
+### NVIDIA CUDA
 
 Start one CUDA worker:
 
@@ -16,9 +22,17 @@ CUDA_VISIBLE_DEVICES=0 sgl-omni serve \
   --port 8000
 ```
 
-For Intel Xeon CPU serving, use the [Intel CPU installation guide](../other_platforms/installation_cpu.md) instead of the CUDA installation above. For a manual install, follow the guide's [tcmalloc and Intel OpenMP preload instructions](../other_platforms/installation_cpu.md#preload). Before launching, unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator. If accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them, or use a Python environment without them. Keep the default BF16 AR backbone: startup on AMX CPUs rejects `float32`. On CPUs without AMX, leave `prefill_attention_backend` and `decode_attention_backend` unset if you use `float32`; explicitly selecting `intel_amx` for either phase can fail on the first request.
+### Intel Xeon CPU
 
-Full-song validation used BF16 on an AMX-capable Xeon with 64 cores per stage. The default NUMA placement was not covered, and CPUs without AMX have not been tested.
+Check these settings before you launch:
+
+- **Preload:** a manual install needs the [tcmalloc and Intel OpenMP preload](../other_platforms/installation_cpu.md#preload).
+- **Platform:** unset `SGLANG_PLATFORM` and `SGLANG_OMNI_PLATFORM_SPEC` if they select an accelerator.
+- **Plugins:** if accelerator platform plugins are installed, set `SGLANG_PLUGINS` to a nonempty allowlist that excludes them. You can also use a Python environment without them.
+- **AR dtype:** keep the default BF16. On CPUs with AMX, startup rejects `float32`. On CPUs without AMX, `float32` also needs `prefill_attention_backend` and `decode_attention_backend` left unset. Selecting `intel_amx` for either one can fail on the first request.
+- **CUDA-only options:** leave `fused_kernels` off. Startup rejects it on CPU.
+
+Start the CPU server:
 
 ```bash
 SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
@@ -26,15 +40,30 @@ SGLANG_USE_CPU_ENGINE=1 sgl-omni serve \
   --port 8000
 ```
 
-Before generating a song, run `curl -fS http://localhost:8000/health` in another terminal. Retry until it returns HTTP 200.
+Full songs were validated with BF16 on an AMX-capable Xeon, using 64 cores per stage. Full songs at the default NUMA placement and CPUs without AMX have not been tested.
 
-The default pipeline runs two stages in separate processes. On GPU, both use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default. The same flag requests node 1. A matching `SGLANG_OMNI_CPU_NUMA_MAP` entry overrides the flag, and an explicit CPU list in `SGLANG_CPU_OMP_THREADS_BIND` overrides both. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
+### Check readiness
 
-The AR stage runs the BF16 transformer on the SGLang engine with continuous batching and paged KV cache. Decode graphs are enabled by default on accelerators that support them. The AR stage generates the ABC score and then the semantic tokens. The acoustic stage loads the BF16 transformer and FP32 decoder to run flow matching and VAE decoding.
+Run `curl -fS http://localhost:8000/health` in another terminal and wait until it returns HTTP 200.
+
+### Stages and placement
+
+The pipeline runs two stages in separate processes:
+
+- **AR stage:** runs the BF16 transformer on the SGLang engine with continuous batching and a paged KV cache. It generates the ABC score and then the semantic tokens. Decode graphs are enabled by default on accelerators that support them.
+- **Acoustic stage:** loads the BF16 transformer and the FP32 decoder to run flow matching and VAE decoding.
+
+On GPU, both stages use GPU 0 by default; `--yue2_acoustic.gpu 1` moves the acoustic stage to GPU 1. On CPU, Omni assigns a NUMA node to each stage by default, and the same flag requests node 1. A matching `SGLANG_OMNI_CPU_NUMA_MAP` entry overrides the flag. An explicit CPU list in `SGLANG_CPU_OMP_THREADS_BIND` overrides both. See [NUMA placement](../other_platforms/installation_cpu.md#numa) for details.
 
 When each stage has one replica and both use the same CUDA GPU, the acoustic stage shares the AR weights by default, saving about 3.3 GiB. Set `--yue2_acoustic.factory.share_ar_weights false` to load a separate copy. On CPU, the acoustic stage always loads its own copy.
 
-`--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16); a request with classifier-free guidance uses two rows. For the default checkpoint, the KV cache is capped at 65,536 tokens. Available memory can reduce the actual capacity; see [KV cache memory](../other_platforms/installation_cpu.md#kv-cache-memory) for CPU sizing. Requests wait for space, and a request too large for the pool is rejected. Change the token cap with `--yue2_ar.engine.max_total_tokens`, or size the pool in bytes with `--yue2_ar.engine.kv_cache_bytes`.
+### Concurrency and KV cache
+
+`--yue2_ar.factory.max_concurrency` sets how many rows decode together (default 16). A request with classifier-free guidance uses two rows.
+
+For the default checkpoint, the KV cache is capped at 65,536 tokens. Available memory can reduce the actual capacity; see [KV cache memory](../other_platforms/installation_cpu.md#kv-cache-memory) for CPU sizing. Requests wait for space, and a request too large for the pool is rejected. Change the token cap with `--yue2_ar.engine.max_total_tokens`, or size the pool in bytes with `--yue2_ar.engine.kv_cache_bytes`.
+
+### Checkpoints
 
 Both the transformer and decoder accept local checkpoint directories or Hugging Face model identifiers. The default decoder is `m-a-p/YuE2-Vae`. Select the benchmark decoder with `--yue2_acoustic.factory.vae_path m-a-p/YuE2-Vae-legacy`. Checkpoint identifiers can pin a revision with `repository@revision`.
 
@@ -85,7 +114,7 @@ Model-specific settings use the existing `stage_params` field:
 | `cfg_scale` | Semantic classifier-free guidance. Defaults to 1.0 for score modes and 1.01 for `off`, matching the model's generation protocol. |
 | `ode_steps` | Midpoint flow-matching steps, at most 200. Default: 32. |
 
-Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted GPU operation finishes before cancellation takes effect.
+Voice selection, reference-audio conditioning, speed changes and streaming output are unsupported. Cancellation is checked between AR tokens, acoustic solver evaluations and VAE tiles; an already submitted device operation finishes before cancellation takes effect.
 
 ## Optional acceleration
 
@@ -122,7 +151,7 @@ Run the real-checkpoint smoke tests on one CUDA GPU with:
 YUE2_MODEL_PATH=m-a-p/YuE2-3B pytest tests/test_model/test_yue2.py -q
 ```
 
-On an Intel Xeon CPU, install the test dependencies, which the CPU installation does not include, then run the CPU unit tests and the real-checkpoint serving tests:
+On an Intel Xeon CPU, first install the test dependencies, which the CPU installation does not include. Then run the CPU unit tests and the real-checkpoint serving tests:
 
 ```bash
 uv pip install "pytest>=7.0.0" "pytest-asyncio>=0.21.0" jiwer
