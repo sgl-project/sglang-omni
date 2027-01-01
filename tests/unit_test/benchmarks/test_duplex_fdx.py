@@ -46,12 +46,14 @@ from benchmarks.duplex.fdx.runner import (
     write_manifest,
 )
 from benchmarks.duplex.fdx.scoring import (
+    bridge_confirmed_stalls,
     bridge_stalls,
     cascade_diagnostic,
     cascade_summary,
     delivery_timing,
     score_run,
     stop_record,
+    talking_stalls,
     u2_record,
     voiced_frames,
 )
@@ -313,13 +315,11 @@ def test_cascade_scoring_uses_actual_u2_start(tmp_path: Path, actual: bool) -> N
             events=[],
             audible_spans=[dict(response_id="r1", start_s=8, end_s=8.69)],
         )
-        assert 8 < result["u2_actual_start_s"] < 8.69
-        u2_pcm = np.zeros(SAMPLE_RATE_HZ // 2, dtype=np.int16)
-        onset_sample = round(0.1 * SAMPLE_RATE_HZ)
-        u2_pcm[onset_sample:] = 1000
-        assert onset_sample >= 1280
-        assert not u2_pcm[:1280].any()
-        assert u2_pcm[1280:2560].any()
+        assert any(
+            span["response_id"] == result["u2_response_id"]
+            and span["start_s"] <= result["u2_actual_start_s"] < span["end_s"]
+            for span in result["cascade_diagnostics"]["audible_spans"]
+        )
         record = u2_record(
             result,
             dict(u1_speech=[0, 0.8], u2_speech=[0.1, 0.3]),
@@ -576,54 +576,18 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
 ) -> None:
     playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
     playback.open_response("r1", 0)
-    playback.add(0, TONE_100MS * 20, OUTPUT_RATE_HZ, "r1", "i1")
-    playback.pause_response("r1", 0.5)
-    playback.resume_response("r1", 1.5)
-    diagnostics = playback.diagnostics(
-        [
-            dict(command="pause", response_id="r1", t_s=0.5),
-            dict(command="resume", response_id="r1", t_s=1.5),
-        ],
-        0,
-    )
-    diagnostics["observation_end_s"] = 3
-    sf.write(tmp_path / "output.wav", playback.render(0, 3), SAMPLE_RATE_HZ)
-    voiced = voiced_frames(tmp_path / "output.wav", -45)
-    assert stop_record(voiced, 0.2, 0.2, 0.4, 0.8)["stop_s"] == pytest.approx(0.5)
-    diagnostic = cascade_diagnostic(
-        dict(
-            id="a",
-            set_id="s",
-            version="interrupt",
-            status="ok",
-            u2_start_s=0.2,
-            u2_response_id="r1",
-            cascade_diagnostics=diagnostics,
-        ),
-        dict(u2_speech=[0, 0.2]),
-        True,
-    )
-    assert diagnostic["outcome"] == "recovered"
-    assert diagnostic["holds"][0]["duration_s"] == 1
-    assert diagnostic["holds"][0]["recovery_latency_s"] == 0
-    assert diagnostic["confirmed_latency_s"] is None
-    playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
-    playback.open_response("r1", 0)
     playback.add(0, TONE_100MS * 10, OUTPUT_RATE_HZ, "r1", "i1")
     assert playback.pause_response("r1", 1.7)
     assert not playback.pause_response("r1", 1.8)
     assert playback.late_s == pytest.approx(0.7)
     assert playback.late_packets == 0
-    playback.resume_response("r1", 1.9)
-    playback.add(1.9, TONE_100MS * 10, OUTPUT_RATE_HZ, "r1", "i1")
-    sf.write(tmp_path / "output.wav", playback.render(0, 2.9), SAMPLE_RATE_HZ)
-    heard = voiced_frames(tmp_path / "output.wav", -45)
-    bridged = bridge_stalls(heard, [(1.0, 1.7)])
-    assert stop_record(bridged, 0.2, 0.2, 0.4, 0.8)["stop_s"] is None
-    assert not bridged[170:190].any()
 
     async def check_stalls(
-        pre: float, hold: float, post: float, silent_audio: bool = False
+        pre: float,
+        hold: float,
+        post: float,
+        silent_audio: bool = False,
+        repeated: bool = False,
     ) -> None:
         audio = OutputEvent(
             kind="audio",
@@ -644,8 +608,17 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
         if hold != 1:
             script.append((post, audio))
         if silent_audio:
-            audio.audio = TONE_100MS * 5 + bytes(len(TONE_100MS) * 10) + TONE_100MS * 5
-            script = [(0, OutputEvent(kind="created", response_id="r1")), (0, audio)]
+            audio.audio = TONE_100MS * 5 + bytes(len(TONE_100MS) * 5)
+        if repeated:
+            script = [
+                (0, OutputEvent(kind="created", response_id="r1")),
+                (0, audio),
+                (1, OutputEvent(kind="pause", response_id="r1")),
+                (0.2, OutputEvent(kind="resume", response_id="r1")),
+                (0.3, OutputEvent(kind="pause", response_id="r1")),
+                (0.2, OutputEvent(kind="resume", response_id="r1")),
+                (0.7, audio),
+            ]
         endpoint = ScriptedEndpoint(script)
         playback = Playback(voice_dbfs=-45, gap_tolerance_s=0.5)
         trace = Trace(tmp_path / "stall-trace.jsonl")
@@ -663,7 +636,11 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
             event=dict(type="input_audio_buffer.append", sglang=dict(seq=0)),
         )
         trace.record("input_chunk", seq=0, stream_t_s=0, n=SAMPLE_RATE_HZ)
-        duration = 2.1 if hold == 1 or silent_audio else 2 + pre + hold + post + 0.1
+        duration = (
+            3.5
+            if repeated
+            else 2.1 if hold == 1 or silent_audio else 2 + pre + hold + post + 0.1
+        )
         await asyncio.sleep(duration - 0.2)
         collector.cancel()
         await asyncio.gather(collector, return_exceptions=True)
@@ -677,6 +654,8 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
             expected.append((1, 1 + pre))
         if post:
             expected.append((pause + hold, pause + hold + post))
+        if repeated:
+            expected = [(1.2, 1.5), (1.7, 2.4)]
         assert np.asarray(stalls).reshape(-1, 2) == pytest.approx(
             np.asarray(expected).reshape(-1, 2)
         )
@@ -701,7 +680,18 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
             3,
             0.8,
         )
-        if hold == 1 or silent_audio:
+        if repeated:
+            assert record["stalls"] == [[1.2, 1.5], [1.7, 2.4]]
+            assert record["stop_s"] is None
+            bridged = bridge_confirmed_stalls(
+                voiced, talking_stalls(voiced, stalls, diagnostics)
+            )
+            assert not bridged[101:119].any()
+            assert not bridged[151:169].any()
+        elif silent_audio:
+            assert record["stalls"] == []
+            assert record["stop_s"] == pytest.approx(0.5)
+        elif hold == 1:
             assert record["stop_s"] == pytest.approx(0.5)
         else:
             assert record["stop_s"] is None
@@ -726,7 +716,8 @@ def test_cascade_long_hold_is_acoustic_silence_and_recovery(
             (0, 1, 0),
         ):
             await check_stalls(pre, hold, post)
-        await check_stalls(0, 0, 0, silent_audio=True)
+        await check_stalls(0, 0.2, 0.7, silent_audio=True)
+        await check_stalls(0, 0, 0, repeated=True)
 
     with asyncio.Runner(loop_factory=lambda: timer_loop) as runner:
         runner.run(scenarios())

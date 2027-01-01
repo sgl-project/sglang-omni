@@ -132,10 +132,9 @@ def talking_stalls(
         if event["t_s"] < diagnostics["observation_end_s"]
         and event["command"] in ("pause", "resume", "stop", "replaced", "terminal")
     ]
-    for stall in stalls:
+    continuation_end: dict[str, float] = {}
+    for stall in sorted(stalls):
         start_s, end_s = stall
-        if stall in confirmed:
-            continue
         resume = next(
             (
                 event
@@ -154,6 +153,7 @@ def talking_stalls(
         if not preceding or preceding[-1]["command"] != "pause":
             continue
         pause_s = preceding[-1]["t_s"]
+        response_id = resume["response_id"]
         if any(
             event["t_s"] > resume["t_s"] + STALL_EPSILON_S and event["t_s"] < end_s
             for event in response_events
@@ -162,7 +162,17 @@ def talking_stalls(
         talking_times = [pause_s] + [
             start for start, end in confirmed if abs(end - pause_s) <= STALL_EPSILON_S
         ]
-        if any(
+        # A confirmed stall can reach the next pause without intervening PCM.
+        continued = (
+            response_id in continuation_end
+            and abs(continuation_end[response_id] - pause_s) <= STALL_EPSILON_S
+            and not any(
+                event["command"] in ("stop", "replaced", "terminal")
+                and abs(event["t_s"] - pause_s) <= STALL_EPSILON_S
+                for event in response_events
+            )
+        )
+        if continued or any(
             is_talking_before(voiced, time_s)
             and any(
                 span["response_id"] == resume["response_id"]
@@ -173,8 +183,10 @@ def talking_stalls(
             )
             for time_s in talking_times
         ):
-            confirmed.append(stall)
-    return confirmed
+            if stall not in confirmed:
+                confirmed.append(stall)
+            continuation_end[response_id] = end_s
+    return sorted(confirmed)
 
 
 def output_silences(voiced: NDArray[np.bool_]) -> list[Span]:
