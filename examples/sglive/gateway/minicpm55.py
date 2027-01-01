@@ -14,6 +14,7 @@ import io
 import json
 import re
 import time
+import unicodedata
 import wave
 from collections.abc import Coroutine
 
@@ -600,7 +601,7 @@ class MiniCPMFront(SophonFront):
     async def on_page(self, pattern: str) -> str:
         """Single words of the page in the order of the alphabet. As a text, a page could write the user's request or answer for the model."""
         shown = (await self.gateway.tabs.words())[:ON_SCREEN_CHARS]
-        words = set(re.findall(pattern, shown))
+        words = set(re.findall(pattern, unicodedata.normalize("NFC", shown)))
         return ", ".join(sorted(w for w in words if w.lower() not in ("yes", "no")))
 
     async def is_for_page(self, words: str) -> bool:
