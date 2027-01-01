@@ -4,18 +4,20 @@ package macx
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image/color"
-	"image/png"
+	"image/jpeg"
 	"strings"
 	"testing"
 )
 
 func TestReadPDFWithMixedTextAndScanRendersOnlyScannedPage(t *testing.T) {
-	text, pages, pageCount, err := ReadPDF("../../testdata/rewrite-box/mixed-text-scan.pdf", 4)
+	text, pages, pageCount, err := ReadPDF(t.Context(), "../../testdata/rewrite-box/mixed-text-scan.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pageCount != 1 || !strings.Contains(text, "real text") {
+	if pageCount != 2 || !strings.Contains(text, "real text") {
 		t.Fatalf("mixed PDF text: pageCount %d, text %q", pageCount, text)
 	}
 	if len(pages) != 1 {
@@ -24,7 +26,7 @@ func TestReadPDFWithMixedTextAndScanRendersOnlyScannedPage(t *testing.T) {
 }
 
 func TestReadPDFWithThinTextLayerRendersPages(t *testing.T) {
-	text, pages, pageCount, err := ReadPDF("../../testdata/rewrite-box/thin-text.pdf", 4)
+	text, pages, pageCount, err := ReadPDF(t.Context(), "../../testdata/rewrite-box/thin-text.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,26 +39,26 @@ func TestReadPDFWithThinTextLayerRendersPages(t *testing.T) {
 }
 
 func TestReadPDF(t *testing.T) {
-	text, pages, pageCount, err := ReadPDF("../../testdata/rewrite-box/text.pdf", 4)
+	text, pages, pageCount, err := ReadPDF(t.Context(), "../../testdata/rewrite-box/text.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pageCount != 0 || len(pages) != 0 || !strings.Contains(text, "First line") || !strings.Contains(text, "Sixth line") {
+	if pageCount != 2 || len(pages) != 0 || !strings.Contains(text, "First line") || !strings.Contains(text, "Sixth line") {
 		t.Fatalf("text PDF: pageCount %d, %d rendered pages, text %q", pageCount, len(pages), text)
 	}
 
-	text, pages, pageCount, err = ReadPDF("../../testdata/rewrite-box/scanned.pdf", 4)
+	text, pages, pageCount, err = ReadPDF(t.Context(), "../../testdata/rewrite-box/scanned.pdf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text != "" || pageCount != 6 || len(pages) != 4 {
+	if text != "" || pageCount != 6 || len(pages) != 6 {
 		t.Fatalf("scanned PDF: text %q, pageCount %d, %d rendered pages", text, pageCount, len(pages))
 	}
 	var previous color.RGBA
 	for index, page := range pages {
-		image, err := png.Decode(bytes.NewReader(page))
+		image, err := jpeg.Decode(bytes.NewReader(page))
 		if err != nil {
-			t.Fatalf("page %d is not a PNG: %v", index+1, err)
+			t.Fatalf("page %d is not a JPEG: %v", index+1, err)
 		}
 		bounds := image.Bounds()
 		if bounds.Dx() == 0 || bounds.Dy() == 0 || bounds.Dx() > 1600 || bounds.Dy() > 1600 {
@@ -70,5 +72,18 @@ func TestReadPDF(t *testing.T) {
 			t.Fatalf("pages are out of order: page %d is %+v after %+v", index+1, center, previous)
 		}
 		previous = center
+	}
+}
+
+// A PDF that opens with a password only says so, and one whose reading was
+// cancelled gives nothing.
+func TestReadPDFLockedAndCancelled(t *testing.T) {
+	if _, pages, _, err := ReadPDF(t.Context(), "../../testdata/rewrite-box/locked.pdf"); !errors.Is(err, ErrPDFLocked) || pages != nil {
+		t.Errorf("locked: %d pages, %v", len(pages), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, pages, _, err := ReadPDF(ctx, "../../testdata/rewrite-box/scanned.pdf"); !errors.Is(err, context.Canceled) || pages != nil {
+		t.Errorf("cancelled: %d pages, %v", len(pages), err)
 	}
 }

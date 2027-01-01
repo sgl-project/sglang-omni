@@ -11,18 +11,17 @@ import (
 
 func modelFolderRows(c *ui.Context, state settingsStorageViewState, actions settingsStorageActions, local *settingsStorageLocalUI, open func(key, title, dir string)) {
 	title := i18n.T("Model library")
-	navRow(c, "st-models", title, state.ModelNote, state.ModelPath, func() { local.toggle("models") })
-	if local.shows("models", title) {
-		groupBlock(c, func() {
-			ui.Row(c).Gap(px(c.Theme(), sp2)).Children(func() {
-				open("st-open-models", title, state.ModelDirectory)
-				if state.CanChangeModelFolder &&
-					ui.Button(c.Key("st-models-change"), i18n.T("Change…")).Disabled(state.ModelMoving).Clicked() {
-					actions.chooseStorageModelFolder()
-				}
-			})
-		})
-	}
+	settingRowWith(c, "st-models", title, "", state.ModelPath, func() {
+		if state.ModelNote != "" {
+			settingsCaption(c, state.ModelNote)
+		}
+	}, func() {
+		open("st-open-models", title, state.ModelDirectory)
+		if state.CanChangeModelFolder &&
+			ui.Button(c.Key("st-models-change"), i18n.T("Change")).Disabled(state.ModelMoving).Clicked() {
+			actions.chooseStorageModelFolder()
+		}
+	}, state.ModelNote)
 	if on := state.ModelBackup; state.ShowModelBackup {
 		title := i18n.T("Back up models with Time Machine")
 		settingRowTip(c, "st-models-backup", title, state.ModelBackupHint, func() {

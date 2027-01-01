@@ -103,6 +103,29 @@
       }
     ],
     "shortcuts": {
+      "scale_keys": [
+        {
+          "key": {
+            "id": "scale-increase/0",
+            "label": "Increase interface size",
+            "text": "⌘+"
+          }
+        },
+        {
+          "key": {
+            "id": "scale-decrease/0",
+            "label": "Decrease interface size",
+            "text": "⌘-"
+          }
+        },
+        {
+          "key": {
+            "id": "scale-reset/0",
+            "label": "Reset interface size",
+            "text": "⌘0"
+          }
+        }
+      ],
       "accessibility_installed": false,
       "no_tap_notice": "Without Accessibility, only shortcuts like ⌃⌥Space work. fn, single modifiers, double taps and long presses need it.",
       "strict_shortcuts": true,
@@ -248,19 +271,19 @@
           "feature": "note",
           "index": 0,
           "while_recording": false,
-          "title": "Save a note",
+          "title": "Notes",
           "icon": "note",
           "key_text": "Right ⌘",
           "trigger_text": "Tap",
           "trigger": 0,
           "key": {
             "id": "note/0",
-            "label": "Save a note",
+            "label": "Notes",
             "text": "Right ⌘"
           },
           "second": {
             "id": "note/0/second",
-            "label": "Shortcut 1: Save a note",
+            "label": "Shortcut 1: Notes",
             "text": "Right ⌘"
           },
           "has_shortcut": true,
@@ -271,19 +294,19 @@
           "feature": "meeting",
           "index": 0,
           "while_recording": false,
-          "title": "Start or end a meeting",
+          "title": "Meetings",
           "icon": "transcribe",
           "key_text": "Not set",
           "trigger_text": "",
           "trigger": 0,
           "key": {
             "id": "meeting/0",
-            "label": "Start or end a meeting",
+            "label": "Meetings",
             "text": "Not set"
           },
           "second": {
             "id": "meeting/0/second",
-            "label": "Shortcut 1: Start or end a meeting",
+            "label": "Shortcut 1: Meetings",
             "text": "Not set"
           },
           "has_shortcut": false,
@@ -296,20 +319,21 @@
           "while_recording": false,
           "title": "Vocode",
           "icon": "transcribe",
-          "key_text": "Not set",
-          "trigger_text": "",
+          "key_text": "⌃⌥C",
+          "trigger_text": "Tap",
           "trigger": 0,
+          "triggers": true,
           "key": {
             "id": "task/0",
             "label": "Vocode",
-            "text": "Not set"
+            "text": "⌃⌥C"
           },
           "second": {
             "id": "task/0/second",
             "label": "Shortcut 1: Vocode",
-            "text": "Not set"
+            "text": "⌃⌥C"
           },
-          "has_shortcut": false,
+          "has_shortcut": true,
           "needs_accessibility": false,
           "problems": null
         },
@@ -342,19 +366,19 @@
           "feature": "cancel",
           "index": 0,
           "while_recording": true,
-          "title": "Cancel",
+          "title": "Cancel recording",
           "icon": "cancel",
           "key_text": "⌘C",
           "trigger_text": "Tap",
           "trigger": 0,
           "key": {
             "id": "cancel/0",
-            "label": "Cancel",
+            "label": "Cancel recording",
             "text": "⌘C"
           },
           "second": {
             "id": "cancel/0/second",
-            "label": "Shortcut 1: Cancel",
+            "label": "Shortcut 1: Cancel recording",
             "text": "⌘C"
           },
           "has_shortcut": true,
@@ -364,6 +388,7 @@
           ]
         }
       ],
+      "start_stop": true,
       "added": {
         "rewrite": {
           "id": "rewrite/1/new",

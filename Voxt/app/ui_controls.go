@@ -5,6 +5,7 @@ package main
 
 import (
 	"runtime"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -106,10 +107,10 @@ func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 			if mark != nil {
 				mark()
 			}
-			ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).SingleLine().Ellipsis("…").MinWidth(0)
+			barTitle(c, title)
 			if sub != "" {
-				// Down to the title's baseline.
-				truncText(c, sub).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
+				// Down to the title's baseline. It gives way before the title does.
+				truncText(c, sub).Grow(1).Basis(0).FontSize(px(t, fsCaption)).TextColor(k.Text2).Padding(px(t, 2), 0, 0, 0)
 			}
 		})
 		if trailing != nil {
@@ -117,6 +118,24 @@ func topBarWithMark(c *ui.Context, title, sub string, mark, trailing func()) {
 		}
 	})
 	ui.Box(c).Height(1).Shrink(0).BorderWidth(hairline, 0, 0, 0).BorderColor(k.Line)
+}
+
+// barTitle is a page's name in its title bar.
+// Note (Jiaxin Deng): Chinese fonts stop at a lighter bold than Latin ones, so a Chinese name is drawn twice, half a point apart.
+func barTitle(c *ui.Context, title string) {
+	t := c.Theme()
+	k := tok(t)
+	name := func() ui.Element {
+		return ui.Text(c, title).FontSize(px(t, fsSection)).FontWeight(700).TextColor(k.Text.Over(k.Bg)).SingleLine().Ellipsis("…").MinWidth(0)
+	}
+	if !strings.ContainsFunc(title, wideRune) {
+		name()
+		return
+	}
+	ui.Row(c).MinWidth(0).Children(func() {
+		name()
+		name().Absolute().Left(px(t, .5)).Right(-px(t, .5)).Top(0).Role(ui.RoleNone)
+	})
 }
 
 // tabs are a page's views as pills; it reports a change of *at.

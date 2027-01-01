@@ -8,15 +8,15 @@ import (
 
 // resetSteps chooses an item of Reset…, then clicks the buttons after it.
 func resetSteps(item string, after ...string) []historyDemoStep {
-	return append([]historyDemoStep{{label: "Reset Voxt…"}, {label: item, menu: true}}, historySteps(after...)...)
+	return append([]historyDemoStep{{label: "Reset Voxt"}, {label: item, menu: true}}, historySteps(after...)...)
 }
 
 func settingsDemoStorageCases() []settingsDemoCase {
 	return []settingsDemoCase{
-		{name: "open data folder", fixture: "en/settings-storage-normal", steps: historySteps("Data folder", "Open Data folder"), want: []string{"openStorageFolder " + settingsFixtureHome + "/data"}},
-		{name: "open model folder", fixture: "en/settings-storage-normal", scroll: "Model library", steps: historySteps("Model library", "Open Model library"), want: []string{"openStorageFolder " + settingsFixtureHome + "/models"}},
-		{name: "choose data folder", fixture: "en/settings-storage-normal", steps: historySteps("Data folder", "Move…"), want: []string{"chooseStorageDataFolder"}},
-		{name: "choose model folder", fixture: "en/settings-storage-normal", scroll: "Model library", steps: historySteps("Model library", "Change…"), want: []string{"chooseStorageModelFolder"}},
+		{name: "open data folder", fixture: "en/settings-storage-normal", steps: historySteps("Open Data folder"), want: []string{"openStorageFolder " + settingsFixtureHome + "/data"}},
+		{name: "open model folder", fixture: "en/settings-storage-normal", scroll: "Model library", steps: historySteps("Open Model library"), want: []string{"openStorageFolder " + settingsFixtureHome + "/models"}},
+		{name: "choose data folder", fixture: "en/settings-storage-normal", steps: historySteps("Move"), want: []string{"chooseStorageDataFolder"}},
+		{name: "choose model folder", fixture: "en/settings-storage-normal", scroll: "Model library", steps: historySteps("Change"), want: []string{"chooseStorageModelFolder"}},
 		{name: "storage history settings", fixture: "en/settings-storage-normal", steps: historySteps("Recordings"), want: []string{"showHistorySettings"}},
 		{name: "remove previous data", fixture: "en/settings-storage-normal", steps: historySteps("Remove it"), want: []string{"removePrevious"}},
 		{name: "dismiss move failure", fixture: "en/settings-storage-move-error", steps: historySteps("Dismiss"), want: []string{"dismissMoveFailure"}},

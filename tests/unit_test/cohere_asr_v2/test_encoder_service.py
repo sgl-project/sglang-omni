@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from sglang.srt.managers.schedule_batch import Modality, MultimodalDataItem
-from sglang.srt.multimodal.modality import MultimodalInputFormat
+from sglang.srt.managers.req_types import MultimodalDataItem
+from sglang.srt.multimodal.modality import Modality, MultimodalInputFormat
 
 from sglang_omni.models.cohere_asr_v2.configuration_cohere_asr_v2 import (
     CohereAsrV2EncoderConfig,

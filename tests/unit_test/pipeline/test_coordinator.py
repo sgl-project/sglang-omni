@@ -15,6 +15,7 @@ from sglang_omni.config.topology import compile_logical_processes
 from sglang_omni.pipeline.coordinator import Coordinator
 from sglang_omni.pipeline.replicas import ReplicaTopology, expand_replica_stages
 from sglang_omni.proto import CompleteMessage, OmniRequest, StreamMessage
+from sglang_omni.proto.admin import AdminResult
 from sglang_omni.proto.messages import AbortMessage, SubmitMessage
 from sglang_omni.proto.request import RequestState
 from sglang_omni.proto.session import SESSION_METADATA_KEY, TimedChunk
@@ -507,6 +508,43 @@ def test_abort_mode_pause_ends_in_flight_streams(
         await asyncio.gather(next_message, return_exceptions=True)
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_cleanup", [False, True])
+async def test_abort_pause_preserves_reused_request_id(during_cleanup: bool) -> None:
+    """An abort pause cancelled a new request reusing a completed stream's ID."""
+    coordinator, control_plane = backlog_coordinator()
+    coordinator.running = True
+    original = await open_stream_and_take_one(coordinator, "same", 4)
+    pause = asyncio.create_task(coordinator.pause_generation(timeout_s=5))
+    await asyncio.sleep(0)
+    stage_name, _, message = control_plane.submitted[-1]
+    result = AdminResult(
+        message.operation.op_id, stage_name, message.operation.action, success=True
+    )
+    if during_cleanup:
+        coordinator.handle_admin_result(result)
+        # note (shichangs): The pause can schedule aborts before the reader exits.
+        await asyncio.sleep(0)
+    else:
+        pass
+    await coordinator.handle_completion(audio_completion("same", 4))
+    await original.aclose()
+    await coordinator.submit_request("same", "replacement")
+    replacement = coordinator.completion_futures["same"]
+    if not during_cleanup:
+        coordinator.handle_admin_result(result)
+    else:
+        pass
+
+    assert (await pause)["success"]
+    await coordinator.handle_completion(
+        CompleteMessage("same", "decode", True, result="new result")
+    )
+    assert await asyncio.wait_for(replacement, timeout=5) == "new result"
+    await coordinator.release_submission("same", replacement)
+    assert control_plane.aborts == []
 
 
 @pytest.mark.parametrize("broadcast_fails", [False, True])

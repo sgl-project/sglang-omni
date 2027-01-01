@@ -1,16 +1,40 @@
 # SPDX-License-Identifier: Apache-2.0
+# Adapted from https://github.com/higurashi-ai/Haru (Apache-2.0), haru/haru/prompt.py in haru-speech 0.1.1.
 """Build Haru prompts while reusing deterministic voice-reference encodings."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 
 import torch
-from haru.audio import decode_audio, prepare_reference
-from haru.config import HaruConfig
-from haru.models.vibevoice_codec import VibeVoiceCodec
-from haru.prompt import Prompt, reference_ids, silence_latent, system_prompt_ids
 from tokenizers import Tokenizer
 
+from sglang_omni.models.haru.audio import decode_voice_reference
+from sglang_omni.models.haru.codec import VibeVoiceCodec
+from sglang_omni.models.haru.model_config import HaruConfig
 from sglang_omni.scheduling.stage_cache import StageOutputCache
+
+SILENCE_FRAMES = 16
+
+
+@dataclass(kw_only=True)
+class Prompt:
+    """Text tokens [n], both audio streams [n, latent_dim] and the positions [n] that carry them."""
+
+    tokens: torch.Tensor
+    model_latents: torch.Tensor
+    user_latents: torch.Tensor
+    model_mask: torch.Tensor
+    user_mask: torch.Tensor
+
+
+def silence_latent(codec: VibeVoiceCodec) -> torch.Tensor:
+    """Latent of digital silence, the input of an audio stream with no sound yet."""
+    if codec.silence_latent is None:
+        silence = torch.zeros(SILENCE_FRAMES * codec.config.frame_samples)
+        codec.silence_latent = codec.encode(silence)[0, -1].float()
+    else:
+        pass
+    return codec.silence_latent
 
 
 @torch.no_grad()
@@ -30,11 +54,8 @@ def build_prompt(
         reference_hash = sha256(reference_wav).hexdigest()
         cached_reference = reference_cache.get(reference_hash)
         if cached_reference is None:
-            reference = torch.tensor(
-                prepare_reference(
-                    decode_audio(reference_wav, config.sample_rate),
-                    sample_rate=config.sample_rate,
-                )
+            reference = torch.from_numpy(
+                decode_voice_reference(reference_wav, config.sample_rate)
             )
             if len(reference):
                 reference_means = codec.encode(reference)
@@ -63,18 +84,26 @@ def build_prompt(
     else:
         pass
 
-    card_tokens = system_prompt_ids(tokenizer, instructions)
+    card_tokens = (
+        tokenizer.encode(
+            f"<|im_start|>system\n{instructions}<|im_end|>\n",
+            add_special_tokens=False,
+        ).ids
+        if instructions
+        else []
+    )
     reference_frames = 0 if reference_latents is None else reference_latents.shape[0]
     opening_tokens = [config.pad_token_id, config.eop_token_id] if speak_first else []
     if not card_tokens and not reference_frames and not opening_tokens:
         opening_tokens = [config.pad_token_id]
     else:
         pass
-    tokens = (
-        card_tokens
-        + reference_ids(reference_frames, config.pad_token_id, config.eop_token_id)
-        + opening_tokens
+    reference_tokens = (
+        [config.pad_token_id] * (reference_frames - 1) + [config.eop_token_id]
+        if reference_frames
+        else []
     )
+    tokens = card_tokens + reference_tokens + opening_tokens
     prompt_positions = len(tokens)
     card_positions = len(card_tokens)
     opening_positions = len(opening_tokens)

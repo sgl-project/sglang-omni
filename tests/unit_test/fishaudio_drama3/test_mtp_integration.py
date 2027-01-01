@@ -23,10 +23,11 @@ from sglang.srt.arg_groups.model_override_base import resolved_view
 from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
     HybridLinearAttnBackend,
 )
+from sglang.srt.layers.attention.intel_amx_backend import IntelAMXAttnBackend
 from sglang.srt.layers.attention.linear.gdn_backend import GDNAttnBackend
 from sglang.srt.layers.attention.triton_backend import TritonAttnBackend
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
-from sglang.srt.managers.schedule_batch import FINISH_MATCHED_TOKEN
+from sglang.srt.managers.req_types import FINISH_MATCHED_TOKEN
 from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool, HybridReqToTokenPool
 from sglang.srt.model_executor import model_runner as sglang_model_runner
 from sglang.srt.model_executor.cuda_graph_config import Backend as CudaGraphBackend
@@ -1352,7 +1353,12 @@ def unpinned_buffer_pair(shape: tuple[int, ...]) -> list[torch.Tensor]:
     return [torch.empty(shape, dtype=torch.int64) for _ in range(2)]
 
 
-def decode_runner(row_count: int) -> DecodeRunner:
+def decode_runner(
+    row_count: int,
+    full_attention_backend_class: (
+        type[TritonAttnBackend] | type[IntelAMXAttnBackend]
+    ) = TritonAttnBackend,
+) -> DecodeRunner:
     """The real runner on stubbed SGLang infrastructure and a fake GPU forward."""
     config = FishOmniConfig(**fish_config_dict())
     text_config = config.text_config
@@ -1370,7 +1376,7 @@ def decode_runner(row_count: int) -> DecodeRunner:
     model.decode_buffers = buffers
     model.state_pool = state_pool
     attention_backend = Mock(spec=HybridLinearAttnBackend)
-    attention_backend.full_attn_backend = Mock(spec=TritonAttnBackend)
+    attention_backend.full_attn_backend = Mock(spec=full_attention_backend_class)
     kv_pool = Mock(spec=HybridLinearKVPool)
     kv_pool.full_attention_layer_id_mapping = {
         layer_id: index
@@ -1429,7 +1435,6 @@ def schedule_batch_of(forward_mode: ForwardMode) -> ScheduleBatch:
     schedule_batch = Mock(spec=ScheduleBatch)
     schedule_batch.forward_mode = forward_mode
     schedule_batch.is_prefill_only = False
-    schedule_batch.sampling_info.penalizer_orchestrator = None
     schedule_batch.copy.return_value = schedule_batch
     return schedule_batch
 
@@ -1700,8 +1705,15 @@ def test_a_lookahead_resolve_skips_rows_finished_or_retracted_since_launch() -> 
     assert streamed_message_counts() == [1, 0, 0, 0]
 
 
-def test_the_first_decode_after_a_prefill_reads_what_the_history_gives() -> None:
-    decode = decode_runner(row_count=4)
+@pytest.mark.parametrize(
+    "full_attention_backend_class", [TritonAttnBackend, IntelAMXAttnBackend]
+)
+def test_the_first_decode_after_a_prefill_reads_what_the_history_gives(
+    full_attention_backend_class: type[TritonAttnBackend] | type[IntelAMXAttnBackend],
+) -> None:
+    decode = decode_runner(
+        row_count=4, full_attention_backend_class=full_attention_backend_class
+    )
     requests = prompted_requests([3, 5])
     prefill_step(decode, requests, [3, 1], [[82, 1, 2, 3, 4], [85, 4, 3, 2, 1]])
     expected = history_staged_rows([request_data_of(request) for request in requests])

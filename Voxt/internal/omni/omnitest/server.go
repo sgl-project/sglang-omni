@@ -42,6 +42,14 @@ func Main() {
 			os.Exit(2)
 		}
 	}
+	if keep := arg(args, "--keep-weights-resident"); keep != "" && (o.Older || keep != "on" && keep != "off") {
+		if o.Older {
+			fmt.Fprintln(os.Stderr, "unknown argument --keep-weights-resident")
+		} else {
+			fmt.Fprintln(os.Stderr, "--keep-weights-resident must be on or off")
+		}
+		os.Exit(2)
+	}
 	if o.NoDraft && arg(args, "--draft-model-path") != "" {
 		fmt.Fprintln(os.Stderr, "unknown argument --draft-model-path")
 		os.Exit(2)

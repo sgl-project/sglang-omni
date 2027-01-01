@@ -40,6 +40,8 @@ type commandsState struct {
 	paletteViewKey paletteCacheKey
 	sheetView      sheetViewState
 	sheetViewKey   sheetCacheKey
+	scaleKeys      []scaleShortcut
+	scaleKeysKey   sheetCacheKey
 }
 
 // commandsCacheKey is every input of the command registry: the settings
@@ -82,9 +84,6 @@ func (a *app) commands() []command {
 		cmds = append(cmds, command{id: id, group: group, title: title, en: en, keys: keys, run: run, enabled: enabled})
 	}
 	for _, p := range pages { // every sidebar page (shell_pages.go navGroups)
-		if p.path == settingsPath {
-			continue // added below with its directory shortcut
-		}
 		if !a.pageHidden(p.path) {
 			add("go"+p.path, nav, pageTitle(p.path), p.title, pageKeys(p.path), true, func() { a.navigate(p.path) })
 		}
@@ -212,7 +211,7 @@ func (a *app) paletteLocal() *paletteLocalUI {
 func (a *app) sheetModel() *sheetViewState {
 	key := sheetCacheKey{settings: a.settingsRevision, locale: i18n.Locale()}
 	if key != a.sheetViewKey {
-		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features)
+		a.sheetView = buildSheetViewState(i18n.CurrentTranslator(), a.prefs.Features, a.scaleShortcuts())
 		a.sheetViewKey = key
 	}
 	return &a.sheetView
@@ -335,7 +334,7 @@ func (a *app) openURL(raw string) {
 	switch sec := section(path); {
 	case path == "/dictionary/profile":
 		a.switchDictionaryProfileByName(u.Query().Get("name"))
-	case sec != settingsPath && slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
+	case slices.ContainsFunc(pages, func(p navPage) bool { return p.path == sec }): // every page
 		a.navigate(sec)
 	case sec == settingsPath:
 		a.navigate(path)

@@ -149,20 +149,18 @@ TranscriptionResult FunAsrTranscriber::TranscribeWindow(
     output_ids.push_back(token_id);
     return static_cast<int>(output_ids.size()) >= max_new_tokens;
   };
-  // Note (wilsonzheng0327): a penalty would have to be applied per block
-  // position with the block's own earlier tokens; a request that asks for one
-  // decodes without the draft.
-  if (draft_.has_value() && repetition_penalty == 1.0f) {
-    result.draft_statistics =
-        draft_->Decode(model_.decoder(), embeddings, max_new_tokens,
-                       /*prefill_step_tokens=*/0, commit, cancel);
+  if (draft_.has_value()) {
+    result.draft_statistics = draft_->Decode(
+        model_.decoder(), embeddings, max_new_tokens,
+        /*prefill_step_tokens=*/0, commit, cancel, repetition_penalty);
   } else {
     std::vector<KVCache> caches = model_.decoder().NewCaches();
     mx::array next_token = mx::argmax(model_.decoder().LastLogits(
         model_.decoder().Forward(embeddings, caches)));
     mx::async_eval({next_token});
-    model_.decoder().DecodePlain(next_token, caches, repetition_penalty, commit,
-                                 cancel);
+    omni_common::RepetitionPenalty penalty(
+        repetition_penalty, model_.decoder().config().vocab_size);
+    model_.decoder().DecodePlain(next_token, caches, penalty, commit, cancel);
   }
   const std::string decoded = tokenizer_.Decode(output_ids, true);
   std::vector<std::string> spoken_parts;

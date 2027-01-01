@@ -163,6 +163,7 @@ func (manager *windowsHotkeys) finishRecording(outcome hotkeyRecordOutcome) {
 	}
 	manager.releaseRecordingHooks()
 	manager.recognizer.pressed = 0
+	manager.recognizer.clearAltMaskState()
 	manager.physicalKeys = make(map[uint16]bool)
 	manager.physicalModifiers = make(map[modifierMask]bool)
 	recording.done <- outcome

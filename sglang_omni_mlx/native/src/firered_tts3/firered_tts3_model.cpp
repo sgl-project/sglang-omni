@@ -1,0 +1,831 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "firered_tts3/firered_tts3_model.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <iomanip>
+#include <limits>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+#include "common/kv_cache.h"
+#include "common/reference_audio.h"
+#include "common/text.h"
+#include "firered_tts3/firered_tts3_weights.h"
+
+namespace firered_tts3 {
+
+namespace mx = mlx::core;
+
+namespace {
+
+constexpr const char *kBackbonePrefix = "backbone_llm";
+constexpr const char *kChatMlLatentInPad = "<|image_pad|>";
+constexpr const char *kChatMlLatentOutPad = "<|video_pad|>";
+// The backbone's, DiT's and PatchEncoder's layers are quantized to 8 bits at
+// load; embeddings, AdaLN, the heads and RedAE stay as prepared.
+constexpr int kLayerQuantizationBits = 8;
+constexpr int kQuantizationGroupSize = 64;
+constexpr int kCamPlusSampleRate = 16000;
+constexpr std::array<int, 3> kStreamChunkPatchRamp = {1, 2, 4};
+
+constexpr std::array<const char *, 43> kSupportedLanguages = {
+    "Chinese",    "English",    "Cantonese",   "Japanese",    "Korean",
+    "Spanish",    "French",     "Russian",     "Arabic",      "Turkish",
+    "Indonesian", "Portuguese", "Italian",     "Dutch",       "Vietnamese",
+    "German",     "Ukrainian",  "Thai",        "Polish",      "Romanian",
+    "Greek",      "Czech",      "Finnish",     "Hindi",       "ZH_Anhui",
+    "ZH_Fujian",  "ZH_Gansu",   "ZH_Guizhou",  "ZH_Hebei",    "ZH_Henan",
+    "ZH_Hubei",   "ZH_Hunan",   "ZH_Jiangxi",  "ZH_Liaoning", "ZH_Minnan",
+    "ZH_Ningxia", "ZH_Shaanxi", "ZH_Shandong", "ZH_Shanghai", "ZH_Shanxi",
+    "ZH_Sichuan", "ZH_Tianjin", "ZH_Wenzhou"};
+constexpr std::array<const char *, 2> kExtraDialects = {"ZH_Wu", "ZH_Yunnan"};
+
+int RootLayerBits(const std::string &name) {
+  if (name.starts_with("backbone_llm.layers.") ||
+      name.starts_with("patch_encoder.blocks.")) {
+    return kLayerQuantizationBits;
+  } else if (name.starts_with("dit.blocks.") &&
+             name.find(".adaLN_modulation.") == std::string::npos) {
+    return kLayerQuantizationBits;
+  } else {
+    return 0;
+  }
+}
+
+Variant DetectVariant(const nlohmann::json &config) {
+  if (config.contains("text_latent_interleave_ratio") &&
+      !config.at("text_latent_interleave_ratio").is_null()) {
+    throw std::invalid_argument(
+        "FireRedTTS3-Speaker checkpoints are not supported; use "
+        "FireRedTTS3-Base or FireRedTTS3-Instruct");
+  } else if (config.contains("spk_in_dim") &&
+             !config.at("spk_in_dim").is_null()) {
+    return Variant::kBase;
+  } else if (config.value("use_lm_head", false)) {
+    return Variant::kInstruct;
+  } else {
+    throw std::invalid_argument(
+        "unrecognized FireRedTTS3 checkpoint: neither spk_in_dim nor "
+        "use_lm_head is set");
+  }
+}
+
+std::string StripSuffix(std::string text, std::string_view suffix) {
+  if (text.size() >= suffix.size() &&
+      text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    text.erase(text.size() - suffix.size());
+  } else {
+  }
+  return text;
+}
+
+std::string RepeatString(std::string_view unit, int count) {
+  std::string out;
+  out.reserve(unit.size() * static_cast<size_t>(std::max(0, count)));
+  for (int i = 0; i < count; ++i) {
+    out.append(unit);
+  }
+  return out;
+}
+
+// Instruct's chat prompt, with one pad token per audio patch.
+std::string FormatChatMlPrompt(const std::string &input_text,
+                               int audio_input_patch_count,
+                               const std::string &output_text,
+                               int audio_output_patch_count) {
+  const std::string audio_input =
+      audio_input_patch_count > 0
+          ? "<|sosp|>" +
+                RepeatString(kChatMlLatentInPad, audio_input_patch_count) +
+                "<|eosp|>\n"
+          : "";
+  const std::string audio_output =
+      audio_output_patch_count > 0
+          ? "<|sosp|>" +
+                RepeatString(kChatMlLatentOutPad, audio_output_patch_count) +
+                "<|eosp|>\n"
+          : "";
+  return "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
+         "<|im_start|>user\n" +
+         audio_input + input_text +
+         " /no_think<|im_end|>\n"
+         "<|im_start|>assistant\n<think>\n\n</think>\n\n" +
+         output_text + audio_output + "<|im_end|>\n";
+}
+
+// Puts patch_embeddings [1, patches, hidden] in place of the prompt's run of
+// pad_token_id. Prompts hold one pad per patch; more come from the text.
+mx::array ReplacePads(const std::vector<int> &token_ids,
+                      const mx::array &token_embeddings, int pad_token_id,
+                      const mx::array &patch_embeddings) {
+  const int patch_count = patch_embeddings.shape(1);
+  if (std::count(token_ids.begin(), token_ids.end(), pad_token_id) !=
+      patch_count) {
+    throw std::invalid_argument(
+        "FireRedTTS3 text must not contain audio placeholder tokens");
+  } else {
+  }
+  const int start = static_cast<int>(
+      std::find(token_ids.begin(), token_ids.end(), pad_token_id) -
+      token_ids.begin());
+  return mx::slice_update(
+      token_embeddings, mx::astype(patch_embeddings, token_embeddings.dtype()),
+      {0, start, 0}, {1, start + patch_count, token_embeddings.shape(2)});
+}
+
+std::vector<float> ArrayToVector(const mx::array &waveform) {
+  const mx::array flat = mx::reshape(mx::astype(waveform, mx::float32), {-1});
+  mx::eval(flat);
+  if (flat.size() == 0) {
+    return {};
+  } else {
+    const float *data = flat.data<float>();
+    return std::vector<float>(data, data + flat.size());
+  }
+}
+
+// Decodes patches to audio as they come, after prompt_state when given.
+class IncrementalRedAEStreamer {
+public:
+  IncrementalRedAEStreamer(const RedAEAudioDecoder &decoder, float redae_scale,
+                           int patch_size,
+                           std::optional<RedAEDecoderState> prompt_state,
+                           std::function<void(std::vector<float>)> on_audio)
+      : decoder_(decoder), redae_scale_(redae_scale),
+        on_audio_(std::move(on_audio)) {
+    if (prompt_state.has_value()) {
+      state_ = std::move(*prompt_state);
+      // The prompt's own last samples, which its decoding held back.
+      skip_samples_ = decoder_.config().EdgeSamples();
+    } else {
+      // A new stream's first chunk must fill the iSTFT's overlap.
+      const int min_frames =
+          decoder_.config().FftSize() / decoder_.config().HopLength() - 1;
+      const int patch_frames =
+          patch_size * decoder_.config().enc_extra_downsample_rate;
+      min_first_patches_ = (min_frames + patch_frames - 1) / patch_frames;
+    }
+  }
+
+  void PushPatch(const mx::array &patch) {
+    pending_.push_back(patch);
+    const int target =
+        std::max(kStreamChunkPatchRamp[std::min(
+                     chunk_count_, kStreamChunkPatchRamp.size() - 1)],
+                 chunk_count_ == 0 ? min_first_patches_ : 1);
+    if (static_cast<int>(pending_.size()) >= target) {
+      DecodePending(/*last_chunk=*/false);
+    } else {
+    }
+  }
+
+  void Finish() {
+    if (!pending_.empty()) {
+      DecodePending(/*last_chunk=*/true);
+    } else if (chunk_count_ > 0) {
+      Emit(decoder_.FlushStream(state_));
+    } else {
+    }
+  }
+
+private:
+  void DecodePending(bool last_chunk) {
+    const mx::array latents = mx::divide(mx::concatenate(pending_, 1),
+                                         mx::array(redae_scale_, mx::float32));
+    pending_.clear();
+    ++chunk_count_;
+    Emit(decoder_.DecodeStream(latents, state_, last_chunk));
+  }
+
+  void Emit(const mx::array &audio) {
+    std::vector<float> samples = ArrayToVector(audio);
+    const int skipped =
+        std::min(skip_samples_, static_cast<int>(samples.size()));
+    samples.erase(samples.begin(), samples.begin() + skipped);
+    skip_samples_ -= skipped;
+    if (!samples.empty()) {
+      on_audio_(std::move(samples));
+    } else {
+    }
+  }
+
+  const RedAEAudioDecoder &decoder_;
+  float redae_scale_;
+  std::function<void(std::vector<float>)> on_audio_;
+  RedAEDecoderState state_;
+  std::vector<mx::array> pending_;
+  size_t chunk_count_ = 0;
+  int min_first_patches_ = 1;
+  int skip_samples_ = 0;
+};
+
+// The last count rows of x [1, length, width].
+mx::array LastRows(const mx::array &x, int count) {
+  return mx::slice(x, {0, x.shape(1) - count, 0}, x.shape());
+}
+
+} // namespace
+
+InstructTokens::InstructTokens(const omni_common::Tokenizer &tokenizer) {
+  const auto id = [&](const char *token) {
+    const int added_id = tokenizer.AddedTokenId(token);
+    if (added_id < 0) {
+      throw std::invalid_argument(
+          std::string("FireRedTTS3-Instruct tokenizer has no ") + token);
+    } else {
+      return added_id;
+    }
+  };
+  latent_in_pad = id(kChatMlLatentInPad);
+  latent_out_pad = id(kChatMlLatentOutPad);
+  audio_start = id("<|sosp|>");
+  text_end = id("<|eot|>");
+}
+
+std::string VariantName(Variant variant) {
+  switch (variant) {
+  case Variant::kBase:
+    return "base";
+  case Variant::kInstruct:
+    return "instruct";
+  }
+  return "unknown";
+}
+
+std::string TaskTypeName(TaskType task_type) {
+  switch (task_type) {
+  case TaskType::kTts:
+    return "Base";
+  case TaskType::kVoiceDesign:
+    return "VoiceDesign";
+  case TaskType::kSemanticEdit:
+    return "SemanticEdit";
+  case TaskType::kAcousticEdit:
+    return "AcousticEdit";
+  }
+  return "Base";
+}
+
+TaskType ParseTaskType(std::string_view value) {
+  std::string normalized;
+  for (const char ch :
+       omni_common::StripUnicodeWhitespace(std::string(value))) {
+    if (ch != '_' && ch != '-') {
+      normalized.push_back(
+          static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    } else {
+    }
+  }
+  if (normalized.empty() || normalized == "base") {
+    return TaskType::kTts;
+  } else if (normalized == "voicedesign") {
+    return TaskType::kVoiceDesign;
+  } else if (normalized == "semanticedit") {
+    return TaskType::kSemanticEdit;
+  } else if (normalized == "acousticedit") {
+    return TaskType::kAcousticEdit;
+  } else {
+    throw std::invalid_argument(
+        "task_type must be one of: Base, VoiceDesign, SemanticEdit, "
+        "AcousticEdit");
+  }
+}
+
+bool IsEdit(TaskType task_type) {
+  return task_type == TaskType::kSemanticEdit ||
+         task_type == TaskType::kAcousticEdit;
+}
+
+omni_common::SamplerConfig DefaultTextSampling(TaskType task_type) {
+  if (task_type == TaskType::kVoiceDesign) {
+    return {.temperature = 0.7f, .top_k = 20, .top_p = 0.8f};
+  } else {
+    return {};
+  }
+}
+
+float DefaultGuidanceScale(Variant variant, TaskType task_type,
+                           float fallback) {
+  if (variant != Variant::kInstruct) {
+    return fallback;
+  } else {
+  }
+  switch (task_type) {
+  case TaskType::kTts:
+    return 2.0f;
+  case TaskType::kVoiceDesign:
+  case TaskType::kSemanticEdit:
+  case TaskType::kAcousticEdit:
+    return 1.2f;
+  }
+  return fallback;
+}
+
+bool IsSupportedLanguage(std::string_view language) {
+  for (const char *tag : kSupportedLanguages) {
+    if (language == tag) {
+      return true;
+    } else {
+    }
+  }
+  for (const char *tag : kExtraDialects) {
+    if (language == tag) {
+      return true;
+    } else {
+    }
+  }
+  return false;
+}
+
+void ValidateOptions(Variant variant, const GenerationOptions &options,
+                     bool has_reference_audio) {
+  const auto is_blank = [](const std::optional<std::string> &text) {
+    return !text.has_value() ||
+           omni_common::StripUnicodeWhitespace(*text).empty();
+  };
+  const bool is_edit = IsEdit(options.task_type);
+  if (options.n_timesteps <= 0 || options.min_patches < 0 ||
+      options.max_patches <= 0 || options.max_text_tokens <= 0) {
+    throw std::invalid_argument(
+        "n_timesteps, max_patches and max_text_tokens must be positive and "
+        "min_patches must be non-negative");
+  } else if (variant == Variant::kBase && options.task_type != TaskType::kTts) {
+    throw std::invalid_argument(
+        "FireRedTTS3-Base supports only task_type=Base");
+  } else if (variant == Variant::kBase &&
+             !IsSupportedLanguage(options.language)) {
+    throw std::invalid_argument("unsupported FireRedTTS3 language: " +
+                                options.language);
+  } else if (!is_edit && is_blank(options.text)) {
+    throw std::invalid_argument("input must be a non-empty string");
+  } else if (options.task_type == TaskType::kVoiceDesign &&
+             has_reference_audio) {
+    throw std::invalid_argument("VoiceDesign does not accept reference audio");
+  } else if (options.task_type != TaskType::kVoiceDesign &&
+             !has_reference_audio) {
+    throw std::invalid_argument("reference audio is required for this task");
+  } else if (options.task_type == TaskType::kTts &&
+             is_blank(options.reference_text)) {
+    throw std::invalid_argument("reference transcript is required");
+  } else if (options.task_type != TaskType::kTts &&
+             is_blank(options.instructions)) {
+    throw std::invalid_argument("instructions are required for this task");
+  } else {
+  }
+}
+
+FireRedTTS3Config FireRedTTS3Config::FromJson(const nlohmann::json &config) {
+  FireRedTTS3Config parsed;
+  parsed.variant = DetectVariant(config);
+  parsed.backbone = omni_common::Qwen3DecoderConfig::FromJson(config);
+  parsed.side_path = SidePathConfig::FromJson(config);
+  parsed.redae = RedAEConfig::FromJson(config);
+  if (parsed.side_path.hidden_size != parsed.backbone.hidden_size) {
+    throw std::invalid_argument(
+        "FireRedTTS3Config side_path.hidden_size must match backbone "
+        "hidden_size");
+  } else if (parsed.side_path.redae_dim != parsed.redae.bottleneck_dim) {
+    throw std::invalid_argument(
+        "FireRedTTS3Config redae_dim must match bottleneck_dim");
+  } else {
+  }
+  if (config.contains("generation_defaults") &&
+      config.at("generation_defaults").is_object()) {
+    const auto &gen = config.at("generation_defaults");
+    parsed.default_n_timesteps =
+        gen.value("n_timesteps", parsed.default_n_timesteps);
+    parsed.default_inference_cfg =
+        gen.value("inference_cfg", parsed.default_inference_cfg);
+    parsed.default_stop_threshold =
+        gen.value("stop_threshold", parsed.default_stop_threshold);
+    parsed.default_min_patches =
+        gen.value("min_patches", parsed.default_min_patches);
+    parsed.default_max_patches =
+        gen.value("max_patches", parsed.default_max_patches);
+  } else {
+  }
+  return parsed;
+}
+
+omni_common::WeightMap NormalizeRootWeights(omni_common::WeightMap weights,
+                                            mx::Dtype dtype) {
+  omni_common::WeightMap normalized;
+  normalized.reserve(weights.size());
+  while (!weights.empty()) {
+    auto node = weights.extract(weights.begin());
+    std::string key = std::move(node.key());
+    if (key.starts_with("backbone_llm.lm_head.")) {
+      key = "backbone_llm.output_projection." +
+            key.substr(std::string("backbone_llm.lm_head.").size());
+    } else if (key.starts_with("backbone_llm.model.")) {
+      key = "backbone_llm." +
+            key.substr(std::string("backbone_llm.model.").size());
+    } else {
+    }
+    mx::array tensor = std::move(node.mapped());
+    const bool keep_fp32 =
+        key.starts_with("dit_head.") || key.starts_with("stop_head.") ||
+        key.starts_with("spk_proj_llm.") || key.starts_with("spk_proj_dit.");
+    if (!keep_fp32 && tensor.dtype() == mx::float32) {
+      tensor = mx::astype(tensor, dtype);
+    } else {
+    }
+    normalized.insert_or_assign(std::move(key), std::move(tensor));
+  }
+  return PrepareSidePathWeights(std::move(normalized));
+}
+
+omni_common::WeightMap PrepareRedAEWeights(omni_common::WeightMap weights,
+                                           mx::Dtype dtype) {
+  for (auto &[key, tensor] : weights) {
+    // Keep spectral head and Hann window in float32 to preserve phase accuracy.
+    const bool keep_fp32 = key.starts_with("decoder.istft_head.");
+    if (!keep_fp32 && tensor.dtype() == mx::float32) {
+      tensor = mx::astype(tensor, dtype);
+    } else {
+    }
+  }
+  return weights;
+}
+
+std::string FormatAcousticInstruction(std::string_view attribute,
+                                      double value) {
+  const std::string lowered = omni_common::AsciiLowercase(
+      omni_common::StripUnicodeWhitespace(std::string(attribute)));
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(1);
+  if (lowered.empty() || lowered == "speed") {
+    out << "adjust the speed to " << value << "x";
+    return out.str();
+  } else if (lowered == "volume") {
+    out << "adjust the volume to " << value;
+    return out.str();
+  } else if (lowered == "pitch") {
+    const int steps = static_cast<int>(std::llround(value));
+    return "shift the pitch by " + std::to_string(steps) +
+           (std::abs(steps) == 1 ? " step" : " steps");
+  } else {
+    throw std::invalid_argument(
+        "acoustic_attribute must be one of: Speed, Pitch, Volume");
+  }
+}
+
+FireRedTTS3Model::LoadedBundle
+FireRedTTS3Model::LoadBundle(const std::filesystem::path &model_directory) {
+  const mx::Dtype dtype =
+      omni_common::LoadTimeQuantization() ? mx::bfloat16 : mx::float32;
+  const nlohmann::json raw_config =
+      omni_common::ReadJson(model_directory / "config.json");
+  FireRedTTS3Config cfg = FireRedTTS3Config::FromJson(raw_config);
+  auto root_weights = NormalizeRootWeights(
+      omni_common::LoadSafetensors(model_directory), dtype);
+  omni_common::Checkpoint root_ckpt =
+      omni_common::QuantizedCheckpoint(std::move(root_weights), raw_config,
+                                       kQuantizationGroupSize, RootLayerBits);
+  omni_common::Checkpoint redae_ckpt(
+      PrepareRedAEWeights(
+          omni_common::LoadSafetensors(model_directory / "redae"), dtype),
+      nlohmann::json::object());
+  std::optional<omni_common::WeightMap> campp_weights;
+  if (cfg.side_path.spk_in_dim.has_value()) {
+    const std::filesystem::path campp_path =
+        model_directory / "campp" / "model.safetensors";
+    if (!std::filesystem::is_regular_file(campp_path)) {
+      throw std::runtime_error(
+          "FireRedTTS3-Base has no " + campp_path.string() +
+          "; make it from campplus_voxceleb.bin with "
+          "sglang_omni_mlx/native/ci/convert_firered_tts3_campp.py");
+    } else {
+    }
+    campp_weights = mx::load_safetensors(campp_path.string()).first;
+  } else {
+  }
+  return LoadedBundle{std::move(cfg), std::move(root_ckpt),
+                      std::move(redae_ckpt), std::move(campp_weights)};
+}
+
+FireRedTTS3Model::FireRedTTS3Model(LoadedBundle bundle,
+                                   const std::filesystem::path &model_directory)
+    : config_(std::move(bundle.config)),
+      root_checkpoint_(std::move(bundle.root_checkpoint)),
+      redae_checkpoint_(std::move(bundle.redae_checkpoint)),
+      tokenizer_(model_directory),
+      backbone_(root_checkpoint_, kBackbonePrefix, config_.backbone),
+      patch_encoder_(root_checkpoint_, config_.side_path, "patch_encoder"),
+      dit_(root_checkpoint_, config_.side_path, "dit"),
+      heads_(root_checkpoint_, config_.side_path),
+      redae_encoder_(redae_checkpoint_, config_.redae, "encoder"),
+      redae_decoder_(redae_checkpoint_, config_.redae, "decoder"),
+      backbone_dtype_(LayerDtype(
+          root_checkpoint_, std::string(kBackbonePrefix) + ".embed_tokens")),
+      instruct_tokens_(config_.variant == Variant::kInstruct
+                           ? std::optional(InstructTokens(tokenizer_))
+                           : std::nullopt) {
+  if (bundle.campp_weights.has_value()) {
+    campp_.emplace(std::move(*bundle.campp_weights));
+  } else {
+  }
+}
+
+FireRedTTS3Model::FireRedTTS3Model(const std::filesystem::path &model_directory)
+    : FireRedTTS3Model(LoadBundle(model_directory), model_directory) {}
+
+ReferenceConditioning
+FireRedTTS3Model::EncodeReferenceWav(std::string_view wav_bytes,
+                                     TaskType task_type) const {
+  const omni_common::DecodedAudio decoded =
+      omni_common::DecodeAnyWav(wav_bytes);
+  std::vector<float> samples =
+      decoded.sample_rate == SampleRate()
+          ? decoded.samples
+          : omni_common::Resample(decoded.samples, decoded.sample_rate,
+                                  SampleRate());
+  if (samples.empty()) {
+    throw std::invalid_argument("reference audio must not be empty");
+  } else if (IsEdit(task_type)) {
+    samples.resize(std::min(
+        samples.size(), static_cast<size_t>(SampleRate() * kMaxEditSeconds)));
+  } else {
+  }
+  const size_t patch_samples =
+      config_.redae.DownsampleRate() * config_.side_path.patch_size;
+  const size_t padding =
+      (patch_samples - samples.size() % patch_samples) % patch_samples;
+  samples.insert(samples.begin(), padding, 0.0f);
+
+  const mx::array audio(samples.data(), {1, static_cast<int>(samples.size())},
+                        mx::float32);
+  ReferenceConditioning reference{
+      mx::multiply(mx::astype(redae_encoder_.Encode(audio), mx::float32),
+                   mx::array(config_.side_path.redae_scale, mx::float32))};
+  mx::eval(reference.latents);
+  if (!IsEdit(task_type)) {
+    RedAEDecoderState &state = reference.decoder_state.emplace();
+    // DecodeStream queues the state; only the audio it returns is dropped.
+    mx::eval(redae_decoder_.DecodeStream(
+        mx::divide(reference.latents,
+                   mx::array(config_.side_path.redae_scale, mx::float32)),
+        state));
+  } else {
+  }
+  if (campp_.has_value()) {
+    reference.speaker_embedding = campp_->Embed(
+        omni_common::Resample(samples, SampleRate(), kCamPlusSampleRate));
+    mx::eval(*reference.speaker_embedding);
+  } else {
+  }
+  return reference;
+}
+
+FireRedTTS3Model::PreparedPrompt FireRedTTS3Model::BuildPrompt(
+    const GenerationOptions &options,
+    const std::optional<ReferenceConditioning> &reference) const {
+  const std::string text = omni_common::StripUnicodeWhitespace(options.text);
+  const std::string instructions =
+      omni_common::StripUnicodeWhitespace(options.instructions.value_or(""));
+  const std::string reference_text =
+      omni_common::StripUnicodeWhitespace(options.reference_text.value_or(""));
+  const int reference_patches =
+      reference.has_value()
+          ? reference->latents.shape(1) / config_.side_path.patch_size
+          : 0;
+  const auto embed = [&](const std::vector<int> &token_ids) {
+    return backbone_.EmbedTokens(mx::array(
+        token_ids.data(), {1, static_cast<int>(token_ids.size())}, mx::int32));
+  };
+
+  if (config_.variant == Variant::kBase) {
+    const mx::array &speaker = *reference->speaker_embedding;
+    const mx::array embeddings = mx::concatenate(
+        {mx::expand_dims(
+             mx::astype(heads_.ProjectSpeakerForLlm(speaker), backbone_dtype_),
+             1),
+         embed(tokenizer_.Encode("<|" + options.language + "|><|sot|>" +
+                                 reference_text + text + "<|eot|>")),
+         mx::astype(patch_encoder_.Encode(reference->latents),
+                    backbone_dtype_)},
+        1);
+    return PreparedPrompt{embeddings,
+                          static_cast<size_t>(embeddings.shape(1)),
+                          reference_patches,
+                          /*has_text_phase=*/false,
+                          reference->latents,
+                          heads_.ProjectSpeakerForDit(speaker)};
+  } else {
+  }
+
+  std::string prompt;
+  int pad_token_id = instruct_tokens_->latent_in_pad;
+  switch (options.task_type) {
+  case TaskType::kTts:
+    pad_token_id = instruct_tokens_->latent_out_pad;
+    prompt = StripSuffix(
+        FormatChatMlPrompt("Convert text to speech.\n" + reference_text + text,
+                           0, "", reference_patches),
+        "<|eosp|>\n<|im_end|>\n");
+    break;
+  case TaskType::kVoiceDesign:
+    prompt = StripSuffix(
+        FormatChatMlPrompt(instructions +
+                               "\n\n根据上述音色描述，首先整理成语音属性，"
+                               "再合成以下文本对应的音频：\n" +
+                               text,
+                           0, "<|sot|>", 0),
+        "<|im_end|>\n");
+    break;
+  case TaskType::kSemanticEdit:
+    prompt = StripSuffix(
+        FormatChatMlPrompt("Identify the content of the audio. " + instructions,
+                           reference_patches, "<|sot|>", 0),
+        "<|im_end|>\n");
+    break;
+  case TaskType::kAcousticEdit:
+    prompt = StripSuffix(
+        FormatChatMlPrompt(instructions, reference_patches, "", 1),
+        std::string(kChatMlLatentOutPad) + "<|eosp|>\n<|im_end|>\n");
+    break;
+  }
+
+  const std::vector<int> token_ids = tokenizer_.Encode(prompt);
+  mx::array embeddings = embed(token_ids);
+  if (reference.has_value()) {
+    embeddings = ReplacePads(token_ids, embeddings, pad_token_id,
+                             patch_encoder_.Encode(reference->latents));
+  } else {
+  }
+  const bool continues_reference = options.task_type == TaskType::kTts;
+  return PreparedPrompt{embeddings,
+                        token_ids.size(),
+                        continues_reference ? reference_patches : 0,
+                        options.task_type == TaskType::kVoiceDesign ||
+                            options.task_type == TaskType::kSemanticEdit,
+                        continues_reference ? std::optional(reference->latents)
+                                            : std::nullopt,
+                        std::nullopt};
+}
+
+SynthesisResult FireRedTTS3Model::Synthesize(
+    const GenerationOptions &options,
+    const std::optional<ReferenceConditioning> &reference,
+    const std::atomic<bool> &cancel,
+    const std::function<void(std::vector<float>)> &on_audio,
+    const std::function<void()> &check_deadline) const {
+  ValidateOptions(config_.variant, options, reference.has_value());
+
+  const auto check_active = [&] {
+    if (cancel.load()) {
+      throw omni_common::GenerationCancelled();
+    } else {
+    }
+    if (check_deadline) {
+      check_deadline();
+    } else {
+    }
+  };
+
+  check_active();
+  const PreparedPrompt prompt = BuildPrompt(options, reference);
+  mx::random::KeySequence keys(options.seed.value_or(std::random_device()()));
+
+  std::vector<omni_common::KVCache> caches = backbone_.NewCaches();
+  mx::array raw_hidden =
+      backbone_.Forward(prompt.embeddings, caches, {}, nullptr, &cancel);
+  mx::array normed_hidden = backbone_.Normalize(raw_hidden);
+  check_active();
+
+  SynthesisResult result{
+      omni_common::FinishReason::kStop,
+      prompt.token_count,
+      0,
+      0,
+      "",
+      mx::zeros({1, 0, config_.side_path.redae_dim}, mx::float32)};
+
+  const auto feed_token = [&](int token_id) {
+    const mx::array tok(&token_id, {1, 1}, mx::int32);
+    raw_hidden = backbone_.Forward(backbone_.EmbedTokens(tok), caches, {},
+                                   nullptr, &cancel);
+    normed_hidden = backbone_.Normalize(raw_hidden);
+  };
+
+  // Optional text autoregressive phase (VoiceDesign / SemanticEdit), followed
+  // by two <|sosp|> transition tokens before patch 0 (model_runner.py:630-642).
+  if (prompt.has_text_phase) {
+    std::vector<int> generated_text_ids;
+    for (int step = 0; step < options.max_text_tokens; ++step) {
+      check_active();
+      const mx::array logits =
+          mx::expand_dims(backbone_.LastLogits(raw_hidden), 0);
+      mx::array token = omni_common::SampleToken(
+          logits, options.text_sampling,
+          mx::random::gumbel(logits.shape(), mx::float32, keys.next()));
+      const int sampled = token.item<int32_t>();
+      feed_token(sampled);
+      if (sampled == instruct_tokens_->text_end) {
+        break;
+      } else {
+        generated_text_ids.push_back(sampled);
+      }
+    }
+    result.text_token_count = static_cast<int>(generated_text_ids.size());
+    if (!generated_text_ids.empty()) {
+      result.generated_text = tokenizer_.Decode(generated_text_ids, true);
+    } else {
+    }
+    check_active();
+    feed_token(instruct_tokens_->audio_start);
+    check_active();
+    feed_token(instruct_tokens_->audio_start);
+  } else {
+  }
+
+  const int hidden_size = config_.side_path.hidden_size;
+  const int redae_dim = config_.side_path.redae_dim;
+  const int patch_size = config_.side_path.patch_size;
+  const int history_patches = config_.side_path.num_history_patches;
+  const int history_len = config_.side_path.HistoryLength();
+
+  mx::array backbone_conditioning =
+      mx::zeros({1, history_patches, hidden_size}, mx::float32);
+  mx::array latent_history =
+      mx::zeros({1, history_len, redae_dim}, mx::float32);
+  if (prompt.prompt_latents.has_value()) {
+    latent_history =
+        LastRows(mx::concatenate({latent_history, *prompt.prompt_latents}, 1),
+                 history_len);
+  } else {
+  }
+
+  const FlowSchedule schedule = dit_.PrecomputeSchedule(options.n_timesteps);
+  IncrementalRedAEStreamer streamer(
+      redae_decoder_, config_.side_path.redae_scale, patch_size,
+      prompt.prompt_latents.has_value() ? reference->decoder_state
+                                        : std::nullopt,
+      on_audio);
+  std::vector<mx::array> generated_patches;
+
+  mx::array current_hidden = mx::astype(normed_hidden, mx::float32);
+  for (int patch_index = 0; patch_index < options.max_patches; ++patch_index) {
+    check_active();
+    const mx::array last_row = LastRows(current_hidden, 1);
+    if (patch_index >= options.min_patches &&
+        heads_.StopProbability(last_row) >= options.stop_threshold) {
+      result.finish_reason = omni_common::FinishReason::kStop;
+      break;
+    } else {
+    }
+
+    // The first patch's history is the prompt's own patches.
+    const mx::array conditioning_rows =
+        patch_index == 0 && prompt.prompt_patch_count > 0
+            ? LastRows(current_hidden, prompt.prompt_patch_count)
+            : last_row;
+    backbone_conditioning =
+        LastRows(mx::concatenate({backbone_conditioning, conditioning_rows}, 1),
+                 history_patches + 1);
+    const mx::array dit_conditioning = heads_.ProjectDitConditioning(
+        backbone_conditioning, prompt.speaker_dit_conditioning);
+
+    const mx::array noise = mx::random::normal({1, patch_size, redae_dim},
+                                               mx::float32, keys.next());
+    const mx::array patch =
+        dit_.SamplePatch(latent_history, noise, dit_conditioning, schedule,
+                         options.inference_cfg);
+
+    latent_history =
+        LastRows(mx::concatenate({latent_history, patch}, 1), history_len);
+    generated_patches.push_back(patch);
+    result.patch_count = static_cast<int>(generated_patches.size());
+    streamer.PushPatch(patch);
+
+    if (result.patch_count >= options.max_patches) {
+      result.finish_reason = omni_common::FinishReason::kLength;
+      break;
+    } else {
+    }
+
+    const mx::array feedback =
+        mx::astype(patch_encoder_.Encode(patch), backbone_dtype_);
+    raw_hidden = backbone_.Forward(feedback, caches, {}, nullptr, &cancel);
+    current_hidden = mx::astype(backbone_.Normalize(raw_hidden), mx::float32);
+    mx::async_eval(current_hidden);
+  }
+
+  check_active();
+  streamer.Finish();
+  if (!generated_patches.empty()) {
+    result.generated_latents = generated_patches.size() == 1
+                                   ? generated_patches[0]
+                                   : mx::concatenate(generated_patches, 1);
+    mx::eval(result.generated_latents);
+  } else {
+  }
+  return result;
+}
+
+} // namespace firered_tts3

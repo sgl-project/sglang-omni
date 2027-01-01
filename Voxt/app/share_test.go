@@ -288,6 +288,41 @@ func TestInsightsNumbers(t *testing.T) {
 	}
 }
 
+// Summer time starts at midnight in Cuba and Egypt: that day has no
+// midnight, and still joins the days on both sides of it.
+func TestInsightsDayWithoutMidnight(t *testing.T) {
+	local := time.Local
+	defer func() { time.Local = local }()
+	for name, day := range map[string]time.Time{
+		"America/Havana": time.Date(2026, 3, 8, 15, 0, 0, 0, time.UTC),
+		"Africa/Cairo":   time.Date(2026, 4, 24, 15, 0, 0, 0, time.UTC),
+	} {
+		zone, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Local = zone
+		now := time.Date(day.Year(), day.Month(), day.Day(), 15, 0, 0, 0, zone)
+		var log activity.Log
+		for _, off := range []int{-1, 0, 1} {
+			log.Add(now.AddDate(0, 0, off), activity.Result{Chars: 1})
+		}
+		if got := insightsLongest(log); got != 3 {
+			t.Errorf("%s: longest streak %d, want 3", name, got)
+		}
+		weeks := buildInsightsViewState(i18n.CurrentTranslator(), log, now).Weeks
+		last, weekday := weeks[len(weeks)-1], int(now.Weekday())
+		if last[weekday] != 1 {
+			t.Errorf("%s: today has level %d, want 1: %v", name, last[weekday], last)
+		}
+		for i := weekday + 1; i < len(last); i++ {
+			if last[i] != -1 {
+				t.Errorf("%s: a day to come has level %d: %v", name, last[i], last)
+			}
+		}
+	}
+}
+
 // TestShareClickThrough clicks the cards' controls as a user does: the corner buttons, the prompt, the studio's board and tools,
 // the wardrobe, Put on, then the insights card's Copy and a click
 // outside each card.

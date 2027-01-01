@@ -5,6 +5,7 @@ import html
 
 import pytest
 from gateway.executor.executor import Executor
+from playwright.async_api import Page
 from test_executor_lines import run_script
 
 # The page counts what reaches it, also from a frame, so a key that was not to go out is seen.
@@ -22,6 +23,25 @@ root.innerHTML = `<style>.at{{position:absolute;left:0;top:0;width:400px;height:
 
 def in_frame(content: str) -> str:
     return f'<iframe style="border:0;width:600px;height:300px" srcdoc="{html.escape(STYLE + content)}"></iframe>'
+
+
+@pytest.mark.parametrize("command", ["type", 'type_json ""'])
+def test_empty_replacement_does_not_submit_the_old_value(
+    monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """Typing nothing selected the old note and the next Enter submitted it unchanged."""
+    content = """<form onsubmit="event.preventDefault(); sent.push(note.value)">
+      <input id=note value="Private note">
+    </form><script>window.sent = []; note.focus()</script>"""
+
+    async def check(
+        page: Page, runner: Executor, answer: str | None, prompts: list[str]
+    ) -> None:
+        assert await page.evaluate("[sent, keys]") == [[], []]
+        assert await page.input_value("#note") == "Private note"
+        assert "FAILED: nothing was typed" in prompts[1] and "empty" in prompts[1]
+
+    run_script(monkeypatch, [f"{command}\nenter\n", "done"], check, STYLE + content)
 
 
 def test_a_reply_typed_into_nothing_is_not_sent_empty(

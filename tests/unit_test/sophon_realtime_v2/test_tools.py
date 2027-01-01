@@ -6,7 +6,7 @@ import asyncio
 import numpy as np
 
 from sglang_omni.models.sophon_realtime_v2.backend import Conversation, Piece
-from sglang_omni.models.sophon_realtime_v2.config import engine_options
+from sglang_omni.models.sophon_realtime_v2.config import SophonV2Options, engine_options
 from sglang_omni.models.sophon_realtime_v2.reply import Reply, ReplyOptions, Voice
 from sglang_omni.models.sophon_realtime_v2.tools import (
     chat_tools,
@@ -279,3 +279,14 @@ def test_any_tool_can_be_silent() -> None:
     # get_weather is a silent tool, not a direct one: nothing is said after the call and the thinker does not go on.
     assert texts == []
     assert len(brain.rounds_seen) == 1 and reply.thought.is_silent
+
+
+def test_the_turn_taking_defaults_are_those_of_the_released_package() -> None:
+    options = SophonV2Options()
+    assert options.turn_question_language == "zh"
+    config = options.turn_config()
+    assert config.thresholds == [0.7, 0.6, 0.5, 0.35, 0.25, 0.15]
+    assert config.fallback == 2.0
+    # The wait before the first sound after a long utterance is off, and a deployment can turn it on.
+    assert options.long_hold == 0.0
+    assert SophonV2Options(long_hold=0.5).long_hold == 0.5

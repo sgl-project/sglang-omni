@@ -16,6 +16,7 @@ from sglang.srt.models.registry import ModelRegistry
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_worker_v2 import DFlashWorkerV2
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.utils import cpu_has_amx_support
 from tokenizers import Tokenizer
 from transformers import AutoConfig
 
@@ -64,7 +65,8 @@ from sglang_omni.speculative.dflash_draft import (
 )
 from sglang_omni.vendor.sglang.server_args import override_server_args
 
-ATTENTION_BACKEND = "triton"
+# The Triton attention backend has no CPU build.
+ATTENTION_BACKEND = "intel_amx" if current_platform.is_cpu() else "triton"
 PAGE_SIZE = 1
 # note (zhaochenyang20): A 60 s voice reference is about 900 prompt rows at 15 frames per second; larger prefills run eagerly. SeedTTS EN prompts (sheared reference, three condition rows, three silence rows) are 69-178 rows, and at concurrency 16 every prefill batch, at most 1275 rows, replayed a captured bucket on one H100.
 PREFILL_CUDA_GRAPH_MAX_TOKENS = 2048
@@ -305,7 +307,11 @@ class Zonos3EngineBuilder(
 
     def validate_before_infrastructure(self, server_args: ServerArgs) -> None:
         chunked_prefill_size = server_args.chunked_prefill_size or 0
-        if not server_args.disable_radix_cache:
+        if current_platform.is_cpu() and not cpu_has_amx_support():
+            raise ValueError(
+                "Zonos3 on CPU requires an Intel Xeon with AMX: SGLang's CPU convolution reads weights that only AMX loading packs."
+            )
+        elif not server_args.disable_radix_cache:
             raise ValueError("Zonos3 needs disable_radix_cache=True")
         elif chunked_prefill_size > 0 or server_args.enable_mixed_chunk:
             raise ValueError(

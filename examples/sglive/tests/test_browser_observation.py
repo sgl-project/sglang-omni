@@ -860,7 +860,7 @@ def test_mixed_wait_coalesces_eligible_weak_wakes_before_ready(monkeypatch):
                 pacing, capture, *, post_action_surface, release_not_before
             ):
                 assert post_action_surface is not None and not releases
-                assert pacing.remaining_steps == 24
+                assert pacing.remaining_steps == executor.MAX_STEPS - 1
                 entered = now()
 
                 async def capture_state(deadline):
@@ -1748,6 +1748,38 @@ def test_zoomed_profile_selects_at_the_dropdown_in_the_scrolled_screenshot(
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("zoom", [1, 1.25, 1.5, 2])
+@pytest.mark.parametrize("model_name", ["local", "deepseek-flash"])
+def test_zoomed_profile_lists_a_control_where_a_click_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, zoom: float, model_name: str
+) -> None:
+    """The list of the page used CSS coordinates even when the model saw a zoomed screenshot."""
+
+    async def run() -> None:
+        async with profile_page(monkeypatch, tmp_path) as (page, setting):
+            await setting.select_option(value=str(zoom), timeout=5000)
+            await page.wait_for_function(
+                "z => devicePixelRatio === z", arg=zoom, timeout=5000
+            )
+            await page.set_content(
+                """<body style="margin:0"><button onclick="window.hit='save'"
+                style="position:absolute;left:428px;top:196px;width:120px;height:40px">Save</button>
+                <button onclick="window.hit='delete'"
+                style="position:absolute;left:240px;top:120px;width:120px;height:40px">Delete all</button>"""
+            )
+            runner = runner_for(page)
+            runner.model = model_name
+            with Image.open(io.BytesIO(await runner.screenshot())) as image:
+                assert image.size == (1280, 800)
+                width, height = runner.coordinate_range
+                point = f"{round(488 * zoom * width / image.width)} {round(216 * zoom * height / image.height)}"
+            assert f'{point} button "Save"\n' in await runner.page_controls()
+            await runner.execute(runner.read_action(f"click {point} Save"))
+            assert await page.evaluate("window.hit") == "save"
+
+    asyncio.run(run())
+
+
 def test_the_screenshot_after_a_scroll_shows_the_page_there():
     async def run():
         rows = "".join(
@@ -1848,6 +1880,24 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             assert await page.evaluate(
                 "[scrollY, document.querySelector('#items').scrollTop]"
             ) == [0, 450]
+            await page.evaluate("items.firstElementChild.style.width='120%'")
+            assert await seconds(runner, -150) < 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 300]
+            await runner.execute({"action": "scroll", "dy": -400})
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 0]
+            assert await seconds(runner, -400) >= 1
+
+        async with browser_page(
+            '<body style="height:2000px"><div id="items" style="height:400px;overflow:hidden">'
+            '<div style="height:2000px">Articles</div></div>'
+        ) as page:
+            runner = runner_for(page)
+            await page.mouse.move(100, 100)
+            await page.evaluate(
+                "items.scrollTop=800; items.addEventListener('wheel', e=>items.scrollTop+=e.deltaY, {passive:true})"
+            )
+            assert await seconds(runner, -400) >= 1
+            assert await page.evaluate("[scrollY, items.scrollTop]") == [0, 400]
 
         async with browser_page(
             '<body style="height:2000px"><div id="rail" style="width:300px;height:180px;display:flex;overflow:auto;scroll-snap-type:x mandatory" '
@@ -1859,6 +1909,13 @@ def test_only_a_scroll_to_an_end_of_the_page_waits_for_the_bounce(monkeypatch):
             await page.evaluate("rail.scrollLeft=900")
             await page.mouse.move(100, 100)
             assert await seconds(runner, -300) >= 1
+            await page.evaluate(
+                "rail.firstElementChild.style.height='300px'; rail.scrollLeft=900"
+            )
+            assert await seconds(runner, -300) >= 1
+            assert await page.evaluate(
+                "[scrollY, rail.scrollTop, rail.scrollLeft]"
+            ) == [0, 0, 600]
             await page.evaluate(
                 "rail.addEventListener('wheel', e=>e.preventDefault(), {passive:false})"
             )
