@@ -35,9 +35,8 @@ STOP_WORDS = re.compile(
 )
 # Note (Jiaxin Deng): "Okay, stop playing for me" reached the router, which let the game run on. These stop only as the whole
 # last sentence, after an optional filler, so "Stop playing music" and "输入停一下" are still requests.
-STOP_FILLER = r"(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)"
 STOP_SENTENCE = re.compile(
-    rf"(?:{STOP_FILLER}\W*)*"
+    r"(?:(?:ok(?:ay)?|please|请|hey|so|now|no|wait|好[了的]?|不?对|不是|行了|可以了|够了|嗯|啊|哎|喂|诶|那|你)\W*)*"
     r"(?:stop(?: (?:playing|doing (?:that|it)|that|it(?: now)?|now|everything|the game)(?: for me)?)?"
     r"(?:[\s,，]+please)?|halt|停|停下|停止"
     r"|先?(?:别玩了|不要玩了|不玩了|别弄了|不要弄了|停一下)"
@@ -45,17 +44,6 @@ STOP_SENTENCE = re.compile(
     r"|住手|(?:别|不要)[点按发]了)",
     re.IGNORECASE,
 )
-# Said alone, these stop a task inside Voxt like the words above. Elsewhere they can be a request: "打开视频。暂停。".
-PAUSED = re.compile(
-    rf"(?:{STOP_FILLER}\W*)*(?:(?:先|快)?暂停(?:一下)?[吧啊呀]?\W*|pause(?: it| now)?\W*)+",
-    re.IGNORECASE,
-)
-# These do so too, but to a question of SGLive they can be the answer.
-CALLED_OFF = re.compile(
-    rf"(?:{STOP_FILLER}\W*)*(?:(?:算了|不用了)[吧啊呀]?\W*)+", re.IGNORECASE
-)
-# These begin a correction ("等等，改搜 vLLM") or forbid one step ("别发了"), so alone they do not end a task inside Voxt.
-NOT_ALONE = re.compile(r"\W*(?:(?:等等|等一下|(?:别|不要)[点按发]了)\W*)+")
 # Note (Jiaxin Deng): ASR can return "停" and "停一下" as "听" and "听一下". Only the whole utterance counts, because
 # "打开第一首歌。听一下。" ends in a real request.
 MISHEARD_STOP = re.compile(r"\W*(?:听(?:一下)?\W*)+")
@@ -194,30 +182,6 @@ def is_stop(text: str) -> bool:
 
 def ends_task(text: str) -> bool:
     return VOICE_STOPS and is_stop(text)
-
-
-def is_only_stop(text: str, *, is_asked: bool = False) -> bool:
-    """Whether all that was said is a stop, as ends a task inside Voxt: "停下", "算了，不用了", but not "让音乐停下来" or
-    "停。改搜 vLLM。". To a question, "不用了" is an answer.
-    """
-    text = re.sub(OWN_NAME, "", in_simplified(text), flags=re.IGNORECASE)
-    parts = [
-        part.strip() for part in re.split(r"[,，、.!?。！？;；]", text) if part.strip()
-    ]
-    stops = [
-        part
-        for part in parts
-        if says_stop(part)
-        or PAUSED.fullmatch(part)
-        or (CALLED_OFF.fullmatch(part) and not is_asked)
-    ]
-    # Qwen3-ASR often writes a short "停" as "听" (#5612), which can also answer a question of SGLive.
-    if MISHEARD_STOP.fullmatch(text):
-        return not is_asked
-    return any(not NOT_ALONE.fullmatch(part) for part in stops) and all(
-        part in stops or re.fullmatch(rf"(?:{STOP_FILLER}\s*)+", part, re.IGNORECASE)
-        for part in parts
-    )
 
 
 def without_stop(verdict: str | None) -> str | None:

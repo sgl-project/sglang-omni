@@ -86,9 +86,9 @@ from gateway.session.phrases import (
     QUESTION_FILLER,
     RESUME_PREVIOUS_TASK,
     YES_WORDS,
+    ends_task,
     in_simplified,
     is_called_first,
-    is_only_stop,
     is_stop,
     match_dictation_start,
     names_sglive,
@@ -894,7 +894,7 @@ class Routing:
                         if (
                             text
                             and said_before
-                            and not (is_stop(text) or self.is_spoken_stop(text))
+                            and not is_stop(text)
                             and self.first_words.task_speech() is None
                         ):
                             text = f"{said_before} {text}"
@@ -914,9 +914,7 @@ class Routing:
                 if self.pending is not asyncio.current_task():
                     return
                 else:
-                    self.checking_stop = self.checking_stop and self.is_spoken_stop(
-                        text
-                    )
+                    self.checking_stop = self.checking_stop and ends_task(text)
                 if self.pending_text is not None and not self.checking_stop:
                     text, since = self.pending_text, self.pending_text_received
                     from_text = True
@@ -1098,17 +1096,6 @@ class Routing:
         else:
             return None
 
-    def is_spoken_stop(self, text: str) -> bool:
-        """Whether these words end the task, as all of what the user said. To a confirmation they only say no inside Voxt."""
-        if VOICE_STOPS:
-            return is_stop(text)
-        else:
-            return (
-                self.locked_task() is not None
-                and (self.pending_confirm is None or self.pending_confirm.done())
-                and is_only_stop(text, is_asked=self.pending_question is not None)
-            )
-
     def with_offer(self, answer: str) -> str:
         """The answer of a task that is over, with a question about the request that waited for it."""
         if not self.waiting:
@@ -1172,7 +1159,7 @@ class Routing:
             pass
 
     async def pass_over_stop(self, text: str, *, from_text: bool) -> None:
-        """Inside Voxt only a stop said alone ends a task, but these words can still be the last thing that the user said to SGLive."""
+        """Inside Voxt no word stops a task, but a stop can still be the last thing that the user said to SGLive."""
         is_for_sglive = from_text or (
             self.locked_task() is not None
             and await self.verdict_while_waiting(text) not in ("ignore", "unsure")
@@ -1211,7 +1198,7 @@ class Routing:
     async def show_skipped_stop(
         self, accepted: list[str], skipped: str, earlier: asyncio.Task[None] | None
     ) -> None:
-        """Note (Jiaxin Deng): the model of the steps skipped words such as "取消吧" as side talk every time, and the
+        """Note (Jiaxin Deng): the model of the steps skipped "算了，不用了" and "取消吧" as side talk every time, and the
         router says stop to 50 of 55. So the router reads what was skipped, for the input box only.
         """
         # Words that are still being cleaned up go first. Newer words cancel all of this together.
@@ -1260,7 +1247,7 @@ class Routing:
             and self.speakers.is_someone_else(voice)
             and not names_sglive(words)
             # The voice of the user is taken for someone else's in 1% of their sentences, and a lost stop can send.
-            and not (is_stop(words) or self.is_spoken_stop(words))
+            and not is_stop(words)
         )
 
     async def read_ahead(self, audio: bytes) -> str:
@@ -1289,7 +1276,7 @@ class Routing:
         voice = await self.speakers.voice_in(part.audio)
         if not text or is_over() or self.is_other_voice(voice, text):
             return
-        elif self.is_spoken_stop(text):
+        elif ends_task(text):
             self.first_words.hold(part, text)
         else:
             pass
@@ -1304,7 +1291,7 @@ class Routing:
             self.read_early(part, verdict, text)
         if verdict == "stop":
             self.first_words.hold(part, text)
-        elif verdict is None and self.is_spoken_stop(text):
+        elif verdict is None and ends_task(text):
             pass
         else:
             self.first_words.let_go(part)
@@ -1538,27 +1525,18 @@ class Routing:
         is_confirming = (
             self.pending_confirm is not None and not self.pending_confirm.done()
         )
-        if VOICE_STOPS or recovery is not None:
+        if not stopping or VOICE_STOPS or recovery is not None:
             pass
         elif is_confirming:
             # It answers the confirmation with no.
             stopping = False
-        elif not from_text and self.is_spoken_stop(text):
-            # Words that go on are no stop, so it waits for the end of them.
-            await final.wait()
-            if self.pending is asyncio.current_task():
-                stopping = True
-            else:
-                return
-        elif stopping:
+        else:
             await final.wait()
             if self.pending is asyncio.current_task():
                 await self.pass_over_stop(text, from_text=from_text)
             else:
                 pass
             return
-        else:
-            pass
         if (
             question_id is not None
             and not from_text
@@ -1597,8 +1575,7 @@ class Routing:
             pass
         if stopping:
             if (
-                VOICE_STOPS
-                and not from_text
+                not from_text
                 and self.locked_task() is not None
                 and self.first_words.task_speech() is None
             ):

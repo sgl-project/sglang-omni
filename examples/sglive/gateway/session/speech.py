@@ -30,7 +30,13 @@ from gateway.session.options import (
     VISION_URL,
     VOCABULARY,
 )
-from gateway.session.phrases import in_simplified, is_stop, norm, only_vocabulary
+from gateway.session.phrases import (
+    ends_task,
+    in_simplified,
+    is_stop,
+    norm,
+    only_vocabulary,
+)
 from gateway.session.progress import CurrentProgress, TaskProgress
 from gateway.session.speaker import Speakers
 from playwright.async_api import Error as PlaywrightError
@@ -734,7 +740,7 @@ class Speech:
         stopping = False
         try:
             text = await self.transcribe(pcm[carried_bytes:])
-            stopping = is_stop(text) or self.is_spoken_stop(text)
+            stopping = is_stop(text)
             return text if stopping else await joined
         finally:
             joined.cancel()
@@ -816,7 +822,7 @@ class Speech:
                 f"Could not check a short sound for a stop word ({type(error).__name__})"
             )
             text = ""
-        if self.is_spoken_stop(text):
+        if ends_task(text):
             await self.broadcast({"type": "user_text", "text": text, "partial": False})
             self.mark_speech_consumed("Task stopped (voice).")
             self.show_request(text)
