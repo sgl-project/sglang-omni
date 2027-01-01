@@ -32,8 +32,6 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		picked := ownSize(a.prefs.Features, kind)
 		if picked {
 			frame.H = 0 // a picked size keeps the preview as high as its text
-		} else if a.ov.resize.wide && !a.ov.resize.high {
-			frame.H = a.prefs.Features.CardFrames[recordingSizeKey].H // so does a drag of the width alone
 		}
 		if picked || frame.W > 0 {
 			previewCard = &sessionCardViewState{Kind: kind, SizeStep: a.prefs.Features.CardSize(kind), Frame: frame}
@@ -53,7 +51,7 @@ func (a *app) sessionOverlaySize(state *sessionOverlayViewState) (width, height 
 		Measured:       a.ov.textW,
 		PreviewHeights: a.sessionOverlayPreviewHeights(state),
 		Reveal:         a.ov.reveal,
-		Resizing:       (a.ov.resize.wide || a.ov.resize.high) && a.ov.resize.key == recordingSizeKey,
+		Resizing:       a.ov.resize.high && a.ov.resize.key == recordingSizeKey,
 		StablePreview:  usesRecordingPreview(a.sess),
 		PreviewCard:    previewCard,
 	})

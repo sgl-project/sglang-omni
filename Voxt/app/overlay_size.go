@@ -59,7 +59,7 @@ func linesFace(pill *sessionPillViewState, text string, rowW int, input sessionO
 	w, most := max(layout.LinesW, rowW), layout.LinesHeight(layout.LinesMax*layout.LineH)
 	if pill.Frame.W > 0 || pill.Frame.H > 0 {
 		w, most = layout.FitFace(cmp.Or(pill.Frame.W, w), cmp.Or(pill.Frame.H, most), max(layout.LinesMinW, rowW), linesMinH, input.WorkArea, input.Overlay.Margin)
-		if input.Resizing && pill.Frame.H > 0 {
+		if input.Resizing {
 			return w, most, true
 		}
 		most -= (most - layout.LinesHeight(0)) % layout.LineH
@@ -194,7 +194,7 @@ type sessionOverlayLayoutInput struct {
 	Measured       map[ovSized]ovMeasured
 	PreviewHeights map[string]int
 	Reveal         bool
-	Resizing       bool // the recording bar's edge is held
+	Resizing       bool // the height of the recording bar is being dragged
 	// StablePreview keeps the preview's first width while its working title
 	// replaces the mode name.
 	StablePreview bool
