@@ -470,9 +470,12 @@ async function run() {
   assert.equal(getElement("tabs").children.length, 0);
   preview.onclick();
   assert.deepEqual(sent.pop(), { type: "hello", frames: true });
+  assert.equal(getElement("overlay").hidden, true);
   emit({ ...frame, jpeg: "fresh" });
+  assert.equal(getElement("overlay").hidden, true);
   screen.onload();
   assert.equal(screen.hidden, false);
+  assert.equal(getElement("overlay").hidden, false);
   assert.equal(screen.src, "data:image/jpeg;base64,fresh");
   emit({ type: "speech_started" });
   emit({ type: "user_text", text: "打开文档", partial: true });

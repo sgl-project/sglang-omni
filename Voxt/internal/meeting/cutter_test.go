@@ -149,3 +149,50 @@ func TestCutterRejectsStationaryNoiseAndKeepsQuietSpeech(t *testing.T) {
 		}
 	})
 }
+
+// TestCutterKeepsTheEndOfALongSentence: a sentence cut at the longest
+// utterance leaves up to a second of speech for the next one, which is kept
+// also when the speaker stops right after the cut.
+func TestCutterKeepsTheEndOfALongSentence(t *testing.T) {
+	for _, said := range []time.Duration{7 * time.Second, 7300 * time.Millisecond, 13300 * time.Millisecond} {
+		t.Run(said.String(), func(t *testing.T) {
+			var c Cutter
+			us := c.Push(speechPCM(said, cutterRate))
+			us = append(us, c.Push(silencePCM(2*time.Second, cutterRate))...)
+			us = append(us, c.Flush()...)
+			var end time.Duration
+			for _, u := range us {
+				if u.Start > end {
+					t.Errorf("nothing covers %v to %v", end, u.Start)
+				}
+				end = u.End
+			}
+			if end < said {
+				t.Fatalf("utterances end at %v, speech at %v", end, said)
+			}
+		})
+	}
+}
+
+// TestCutterDropsSilenceLeftByACut: what a cut leaves is not kept for being
+// left; without speech in it there is no utterance.
+func TestCutterDropsSilenceLeftByACut(t *testing.T) {
+	var c Cutter
+	us := c.Push(speechPCM(6600*time.Millisecond, cutterRate))
+	us = append(us, c.Push(silencePCM(3*time.Second, cutterRate))...)
+	us = append(us, c.Flush()...)
+	if len(us) != 1 {
+		t.Fatalf("%d utterances, want the sentence alone", len(us))
+	}
+}
+
+// TestCutterKeepsAShortLastWord: the last word after a cut is part of the
+// sentence, also when alone it would be too short for an utterance.
+func TestCutterKeepsAShortLastWord(t *testing.T) {
+	var c Cutter
+	us := c.Push(concat(speechPCM(6700*time.Millisecond, cutterRate), silencePCM(120*time.Millisecond, cutterRate),
+		speechPCM(250*time.Millisecond, cutterRate), silencePCM(2*time.Second, cutterRate)))
+	if len(us) != 2 || us[1].End < 7070*time.Millisecond {
+		t.Fatalf("%d utterances, want the last word kept", len(us))
+	}
+}

@@ -719,7 +719,7 @@ public struct ScreenWindowResult: Codable, Sendable {
 
 public let screenMaxSide = 1600
 
-/// The longer side screen.window draws for a request's maxSide.
+/// The longer side a picture of the helper gets for a request's maxSide: it fits in a line (maxLine).
 public func screenSide(_ maxSide: Int?) -> Int {
     guard let n = maxSide, n > 0 else { return screenMaxSide }
     return min(n, screenMaxSide)
@@ -736,12 +736,7 @@ public struct ClipboardImageParams: Codable, Sendable {
 public struct ClipboardImageResult: Codable, Sendable {
     /// A JPEG; base64 on the wire. nil: the clipboard holds no picture to send.
     public var jpeg: Data?
-    /// True only when a source byte or pixel limit rejected the picture.
-    public var tooLarge: Bool?
-    public init(jpeg: Data? = nil, tooLarge: Bool? = nil) {
-        self.jpeg = jpeg
-        self.tooLarge = tooLarge
-    }
+    public init(jpeg: Data? = nil) { self.jpeg = jpeg }
 }
 
 // MARK: output.*

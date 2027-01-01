@@ -5,21 +5,16 @@ package main
 // microphone hears in sglive_run_speech.go, and the check in sglive_run_check.go.
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	"github.com/hehehai/actnowkit/sounds"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/core"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/helper/proto"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/hotkey"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/i18n"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/local"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/providers"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/settings"
 	"github.com/sgl-project/sglang-omni/Voxt/internal/sglive"
-	"github.com/sgl-project/sglang-omni/Voxt/internal/uitext"
 )
 
 const sgliveSetupPath = "/settings/sglive"
@@ -39,12 +34,8 @@ type sgliveBar struct {
 		process *sglive.Run // while it is open
 		// wantMic is what the user asked of the microphone last.
 		wantMic bool
-		// stopKeys are the ones that the process was told of and its bar shows, and
-		// watchedStop those of the helper's configuration; "": Esc.
-		stopKeys    string
-		watchedStop string
-		stop        context.CancelFunc // ends the start or the process
-		gone        chan struct{}      // closed when nothing of the last start is left
+		stop    context.CancelFunc // ends the start or the process
+		gone    chan struct{}      // closed when nothing of the last start is left
 		// needsSpeech: the problem in view is that no speech model is ready.
 		needsSpeech bool
 		startNotice int // the starting notice's sequence; 0: none
@@ -68,12 +59,21 @@ type sgliveSetup struct {
 // sgliveTrouble is why the bar is not there.
 type sgliveTrouble struct {
 	text, action string // for the user, and the notice's button
-	short        string // for the notice, which has one line; "": text
+	reason       sgliveRunReason
 	missing      string // the permission
 	failed       bool   // it was starting or open, and can simply start again
 }
 
-func (a *app) sgliveNow() sgliveView { return a.bar.view }
+func (a *app) sgliveNow() sgliveView {
+	view := a.bar.view
+	switch {
+	case view.Missing != "":
+		view.Problem = sglivePermissionProblem(i18n.CurrentTranslator(), view)
+	case view.reason != 0:
+		view.Problem = view.reason.text(i18n.CurrentTranslator())
+	}
+	return view
+}
 
 // sgliveSetupNow is what a bar would run with now, or what is missing for it.
 func (a *app) sgliveSetupNow() (sgliveSetup, *sgliveTrouble) {
@@ -107,7 +107,7 @@ func (a *app) openSGLive(mic bool) {
 	case sgliveStarting:
 		b.wantMic = b.wantMic || mic
 		if b.view.Missing != "" {
-			a.showSGLiveStartNotice(sgliveWaits(b.view.Missing).notice()) // it waits for the user
+			a.showSGLiveStartNotice(sglivePermissionNotice(b.view.Missing)) // it waits for the user
 		}
 		return
 	case sgliveOpen:
@@ -153,8 +153,11 @@ func (a *app) sgliveOpened(start int, process *sglive.Run) {
 		return
 	}
 	a.clearSGLiveStartNotice()
-	b.process, b.stopKeys = process, ""
+	b.process = process
 	a.showSGLive(sgliveView{Phase: sgliveOpen})
+	if a.meetingActive() {
+		process.SetRawMic(true)
+	}
 	if b.wantMic {
 		b.wantMic = false
 		a.setSGLiveMic(true)
@@ -169,7 +172,9 @@ func (a *app) setSGLiveMic(on bool) {
 		return
 	}
 	b.wantMic = on
-	b.process.SetMic(on)
+	if b.process != nil { // still starting: sgliveOpened turns it on if wantMic is
+		b.process.SetMic(on)
+	}
 }
 
 // sgliveMicIs is the microphone as the bar has it, also after a click there.
@@ -181,6 +186,7 @@ func (a *app) sgliveMicIs(start int, on bool) {
 	if on {
 		a.warmSpeech() // it unloads when it is not used
 	}
+	a.logSGLive("debug", "SGLive says its microphone is "+onOff(on))
 	b.wantMic = on
 	view := b.view
 	view.Mic = on
@@ -199,77 +205,15 @@ func (a *app) sgliveTyping(start int, on bool) {
 // sgliveKeyPressed is SGLive's shortcut.
 func (a *app) sgliveKeyPressed() {
 	b := &a.bar
+	a.logSGLive("debug", "SGLive's shortcut asks for the microphone "+onOff(!b.wantMic))
 	switch on := !b.wantMic; {
 	case b.view.Phase != sgliveOpen:
 		a.openSGLive(true)
-	case !hotkey.SGLiveSharesKeys(a.prefs.Features):
-		a.setSGLiveMic(on)
 	case on && a.sgliveHolds.held():
 		b.process.StopTask() // the microphone stays off, as in setSGLiveMic
 	default:
 		b.wantMic = on // if it stops a task instead, the gateway says how the microphone is
 		b.process.StopTaskOrSetMic(on)
-	}
-}
-
-// sgliveStopPressed takes a press of the keys that the settings or the bar show as
-// the ones that stop SGLive, or that did when the press was sent. If they also open
-// it, sgliveKeyPressed takes the press, unless it came late or while a shortcut is
-// recorded: then it can only stop.
-func (a *app) sgliveStopPressed(e proto.HotkeyEventParams) bool {
-	stops := e.Binding == hotkey.SGLiveStop || e.Binding == hotkey.SGLiveHold
-	if keys, stopped, ok := hotkey.ParseSGLiveOpen(e.Binding); ok {
-		late := e.Generation > 0 && e.Generation < a.hotkeyGen
-		inSettings := keys == hotkey.SGLiveStopKeys(a.prefs.Features)
-		both := inSettings && hotkey.SGLiveSharesKeys(a.prefs.Features) && !late && a.keyRec.ID == ""
-		stops = !both && (stopped || inSettings || a.bar.process != nil && keys == a.bar.stopKeys)
-	}
-	if stops && e.Phase != proto.PhaseUp && a.bar.process != nil {
-		a.bar.process.StopTask()
-	}
-	return stops
-}
-
-// sgliveWatchedStop are the keys that stop SGLive in the configuration for the helper; "": Esc.
-func (a *app) sgliveWatchedStop(plan hotkey.Plan) string {
-	for _, b := range plan.Bindings {
-		if _, stops, _ := hotkey.ParseSGLiveOpen(b.ID); stops || b.ID == hotkey.SGLiveStop {
-			return hotkey.SGLiveStopKeys(a.prefs.Features)
-		}
-	}
-	return ""
-}
-
-// tellSGLiveStopKeys tells the gateway of the keys only once the helper watches them:
-// the gateway ignores Esc then. While the helper watches none, it is Esc.
-func (a *app) tellSGLiveStopKeys() {
-	b := &a.bar
-	if b.process == nil {
-		return
-	}
-	keys := b.watchedStop
-	if hotkey.SGLiveStopKeys(a.prefs.Features) == settings.DefaultCancel || !a.helperReady() || !a.hotkeys.Installed {
-		keys = ""
-	}
-	if keys == b.stopKeys {
-		return
-	}
-	b.stopKeys = keys
-	name := ""
-	if keys != "" {
-		name = uitext.HotkeyText(keys)
-	}
-	b.process.SetStopKeys(name)
-}
-
-// stopSGLiveTask passes on an Esc that Voxt swallows as its cancel shortcut: the
-// gateway does not see it, and Esc stops what SGLive does.
-func (a *app) stopSGLiveTask() {
-	if a.bar.process == nil || a.bar.stopKeys != "" {
-		return
-	}
-	if chord, err := hotkey.Parse(a.prefs.Features.Cancel.Keys); err == nil && chord.Key == "Escape" {
-		a.bar.process.StopTask()
 	}
 }
 
@@ -326,7 +270,7 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 		a.showSGLive(sgliveView{})
 		return
 	}
-	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing}
+	view := sgliveView{Problem: trouble.text, Action: trouble.action, Missing: trouble.missing, reason: trouble.reason}
 	if trouble.failed {
 		view.Phase = sgliveFailed
 	}
@@ -334,12 +278,8 @@ func (a *app) sgliveStopped(trouble *sgliveTrouble) {
 	a.showNotice(trouble.notice())
 }
 
-func (t *sgliveTrouble) notice() sessionNotice {
-	return sessionNotice{text: cmp.Or(t.short, t.text), action: t.action, hold: 2 * noticeTime}
-}
-
 func (a *app) showSGLiveStarting() {
-	a.showSGLiveStartNotice(sessionNotice{text: i18n.T("SGLive is starting…"), info: true, hold: sgliveStartNoticeHold})
+	a.showSGLiveStartNotice(sessionNotice{localize: sgliveStartingUp.text, info: true, hold: sgliveStartNoticeHold})
 }
 
 // showSGLiveStartNotice shows progress on the overlay and remembers it, so a
@@ -383,28 +323,21 @@ func (a *app) sgliveMicSound(on bool) {
 	}
 }
 
-func (a *app) logSGLive(level, message string) {
-	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: "sglive", Message: message})
+// meetingTurnsSGLiveMicOff is a meeting, subtitles or a voice memo that begins.
+func (a *app) meetingTurnsSGLiveMicOff() {
+	if a.bar.wantMic {
+		a.logSGLive("debug", "a meeting turns SGLive's microphone off")
+	}
+	a.setSGLiveMic(false)
 }
 
-// sgliveTroubleOf is what the user reads about the end of a run. The log has the rest.
-func sgliveTroubleOf(err error) *sgliveTrouble {
-	var missing sgliveMissing
-	switch {
-	case err == nil, errors.Is(err, sglive.ErrClosed):
-		return nil
-	case errors.As(err, &missing):
-		return missing.trouble()
-	case errors.Is(err, errSGLiveUpdated):
-		return &sgliveTrouble{text: i18n.T("Voxt was updated. Quit and reopen Voxt, then open SGLive.")}
-	case errors.Is(err, errSGLiveUnread):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read which permissions it has. Try again.")}
-	case errors.Is(err, errSGLiveKey):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive did not start, because Voxt could not read the model's key from the Keychain.")}
-	case errors.Is(err, sglive.ErrNotReady):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive took too long to start. Try again.")}
-	case errors.Is(err, errSGLiveWasOpen):
-		return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive ended unexpectedly. What it was doing may be half done.")}
+func onOff(on bool) string {
+	if on {
+		return "on"
 	}
-	return &sgliveTrouble{failed: true, action: actionSGLiveAgain, text: i18n.T("SGLive could not start. The Logs page has the details.")}
+	return "off"
+}
+
+func (a *app) logSGLive(level, message string) {
+	a.logs.Append(core.LogEntry{Time: time.Now(), Level: core.Severity(level), Source: "sglive", Message: message})
 }

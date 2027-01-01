@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from array import array
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import torch
-from sglang.srt.managers.schedule_batch import Req, ScheduleBatch
+from sglang.srt.managers.req import Req
+from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
@@ -538,7 +540,7 @@ class HaruSessionAdapter(ARSessionAdapter):
         native_request = Req(
             rid=payload.request_id,
             origin_input_text="",
-            origin_input_ids=input_ids,
+            origin_input_ids=array("q", input_ids),
             sampling_params=sampling_params,
             vocab_size=config.lm.vocab_size,
         )

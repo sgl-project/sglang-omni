@@ -1797,6 +1797,7 @@ def model_only_counts(
 MODEL_SUBSET_PARTITIONS = 4
 
 
+@pytest.mark.docs_review_exhaustive
 @pytest.mark.parametrize("partition", range(MODEL_SUBSET_PARTITIONS))
 def test_model_only_asks_every_question_whose_answer_can_move_it_on_every_small_case(
     tmp_path: Path, remembered_wording: None, partition: int
@@ -2031,6 +2032,7 @@ def test_a_question_about_a_left_out_finding_shows_what_replaced_a_retired_label
     assert [MatchQuestion.model_validate(dict(scored.waiting[0]))] == asked
 
 
+@pytest.mark.docs_review_exhaustive
 def test_no_answer_moves_a_case_with_nothing_waiting_on_every_small_case(
     remembered_wording: None,
 ) -> None:
@@ -2155,6 +2157,7 @@ def answers_of(question: PendingQuestion) -> list[str]:
     return ["none", *dict.fromkeys(label.defect_id for label in question.labels)]
 
 
+@pytest.mark.docs_review_exhaustive
 def test_a_question_about_a_left_out_finding_holds_back_exactly_where_answers_can_reach_on_every_small_case(
     remembered_wording: None,
 ) -> None:
@@ -2337,6 +2340,7 @@ def confirmed(*finding_ids: str) -> DuplicateGroup:
     )
 
 
+@pytest.mark.docs_review_exhaustive
 def test_model_only_never_depends_on_the_audit_on_every_small_case(
     remembered_wording: None,
 ) -> None:

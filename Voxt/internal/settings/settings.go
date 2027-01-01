@@ -50,6 +50,8 @@ type Settings struct {
 
 // General: languages and how the app stays around.
 type General struct {
+	// Window-only bindings never go to the global hotkey service.
+	ScaleKeys ScaleKeys `json:"scaleKeys,omitzero"`
 	// Language is the UI language as a BCP-47 tag ("en", "zh-Hans"), or ""
 	// to follow the system (its first preferred language, systemLanguage);
 	// see i18n.Match.
@@ -76,6 +78,14 @@ type General struct {
 	// does not restore what was there, and a result the answer card shows
 	// is copied too (Voxt 1.x's "Also copy result to clipboard").
 	CopyResult bool `json:"copyResult,omitempty"`
+}
+
+// ScaleKeys overrides the platform shortcuts. An empty field uses the
+// default, "off" disables that action, otherwise it holds a key chord.
+type ScaleKeys struct {
+	Increase string `json:"increase,omitempty"`
+	Decrease string `json:"decrease,omitempty"`
+	Reset    string `json:"reset,omitempty"`
 }
 
 // Privacy: what VoxtNew keeps on this Mac and what it logs.
@@ -347,6 +357,7 @@ const (
 	// DefaultNote is the note shortcut's default, Voxt 1.x's: right
 	// Command tapped alone, which no ActNow app has.
 	DefaultNote = "RightCommand"
+	DefaultTask = "Control+Option+C"
 )
 
 // Defaults returns the settings of a fresh install.
@@ -365,6 +376,7 @@ func Defaults() Settings {
 			Rewrite:        Rewrite{Feature: Feature{Hotkeys: []Hotkey{{Keys: DefaultRewrite, Trigger: TriggerTap}}}, Cleanup: true, PolishInstruction: true, ShowCard: true},
 			PasteLast:      Hotkey{Keys: DefaultPasteLast, Trigger: TriggerTap},
 			Cancel:         Hotkey{Keys: DefaultCancel, Trigger: TriggerTap},
+			Task:           Hotkey{Keys: DefaultTask, Trigger: TriggerTap},
 			Note:           Hotkey{Keys: DefaultNote, Trigger: TriggerTap},
 			Sessions:       [4]Hotkey{3: {Keys: DefaultSessionNext, Trigger: TriggerTap}},
 			ReturnFinishes: true,
@@ -398,6 +410,8 @@ func Migrate(data []byte) (Settings, error) {
 	if len(data) == 0 {
 		return s, nil
 	}
+	// An omitted task shortcut in a saved document can mean the user cleared it.
+	s.Features.Task = Hotkey{}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return Defaults(), err
 	}

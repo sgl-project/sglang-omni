@@ -386,3 +386,62 @@ func TestTranscribeAsyncM4APreservesContainerAndFilename(t *testing.T) {
 		t.Fatalf("unexpected transcript: %q", res.Text)
 	}
 }
+
+// A connection lost after Finish, before the service said it finished, has
+// not brought the last words: the stream fails, and the session goes on with
+// the preview and says so. The words so far are not the final result.
+func TestSonioxConnectionLostAfterFinishIsNotFinal(t *testing.T) {
+	for name, drop := range map[string]func(*websocket.Conn){
+		"dropped": func(c *websocket.Conn) { _ = c.CloseNow() },
+		"closed":  func(c *websocket.Conn) { _ = c.Close(websocket.StatusGoingAway, "") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.CloseNow()
+				_, _, _ = conn.Read(r.Context()) // the config
+				b, _ := json.Marshal(serverMessage{Tokens: []serverToken{
+					{Text: "Send it to Anna ", IsFinal: true},
+					{Text: "but not to Bob", IsFinal: false},
+				}})
+				_ = conn.Write(r.Context(), websocket.MessageText, b)
+				for {
+					typ, payload, err := conn.Read(r.Context())
+					if err != nil {
+						return
+					}
+					if typ == websocket.MessageText && len(payload) == 0 {
+						drop(conn)
+						return
+					}
+				}
+			}))
+			defer srv.Close()
+
+			client, err := New(asr.Config{Key: "k", Endpoint: "ws" + strings.TrimPrefix(srv.URL, "http")})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			st, err := client.Open(ctx, asr.StreamRequest{SampleRate: 16000})
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			defer st.Close()
+			if ev := <-st.Events(); ev.Kind != asr.EventPartial || ev.Text != "Send it to Anna but not to Bob" {
+				t.Fatalf("preview = %+v", ev)
+			}
+			if err := st.Finish(); err != nil {
+				t.Fatalf("Finish: %v", err)
+			}
+			ev, ok := <-st.Events()
+			if !ok || ev.Kind != asr.EventError {
+				t.Fatalf("got %+v (open %v), want an error", ev, ok)
+			}
+		})
+	}
+}

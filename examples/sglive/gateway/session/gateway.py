@@ -168,6 +168,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.mic_active = False
         self.mic_pending = False
         self.microphone_held = False
+        # The microphone opens without echo cancellation from now on.
+        self.raw_microphone = False
         self.closed_by_user = False
         # Sees every event, for the program that started the gateway.
         self.observer: Callable[[dict[str, object]], None] | None = None
@@ -265,10 +267,8 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.deferred_delegate: asyncio.Task | None = None
         self.confirm_declined = False
         self.stop_generation = 0
-        # The stop that physical input asked for, until it begins.
+        # The stop that Escape asked for, until it begins.
         self.input_stop: asyncio.Task[None] | None = None
-        # Escape among the input it covers makes it the key stop.
-        self.input_stop_reason = "user input"
         self.running_stop: RunningStop | None = None
         self.speech_generation = 0
         self.input_generation = 0
@@ -787,7 +787,9 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 if event.get("status") in ("failed", "stuck")
                 else EventKind.RESULT
             )
-            self.memory.record(kind, event["answer"][:200])
+            partial = event.get("partial_result", "")
+            known = f" Partial result, not a final answer: {partial}" if partial else ""
+            self.memory.record(kind, event["answer"][:200] + known[:500])
             if reason := event.get("reason"):
                 logger.warning(
                     f"{LOG_PREFIX}the task ended after {len(self.task_steps)} steps ({reason})"
@@ -795,7 +797,7 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
                 why = (
                     event.get("answer")
                     if reason == "cannot"
-                    else ending_sentence(reason, self.speaks_chinese())
+                    else ending_sentence(reason, self.speaks_chinese(), partial)
                 )
                 event = {**event, "answer": self.with_place(why)}
             else:
@@ -825,14 +827,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         first = self.running_stop
         if reason == "superseded":
             await self.stop_now(reason, since)
-        elif (
-            reason in ("user input", "key")
-            and first is not None
-            and first.executor is self.executor
-        ):
+        elif reason == "key" and first is not None and first.executor is self.executor:
             # note (onedaydayy): the stopped task leaves self.task before its cleanup ends, so this stop finds it gone
             # and would report stopped while the task was still releasing a button.
-            if reason == "key" and first.reason not in ("disconnect", "shutdown"):
+            if first.reason not in ("disconnect", "shutdown"):
                 first.reason = "key"
             else:
                 pass

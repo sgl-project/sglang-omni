@@ -292,6 +292,10 @@ def try_resolve_arch_from_raw_config(
         return "IndexEchoS2ST"
     elif mt and mt in _CONFIG_MODEL_TYPE_TO_ARCH:
         return _CONFIG_MODEL_TYPE_TO_ARCH[mt]
+    elif raw.get("model_name") == "LLaDA3.0-Live" and isinstance(
+        raw.get("component_paths"), dict
+    ):
+        return "LLaDA3LiveForConditionalGeneration"
     else:
         pass
 

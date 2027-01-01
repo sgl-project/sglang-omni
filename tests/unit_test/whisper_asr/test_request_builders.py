@@ -13,10 +13,14 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 import torch
+from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+from sglang.srt.sampling.logit_bias import LogitBiasRows
 
 import sglang_omni.preprocessing.transcription as transcription
+from sglang_omni.model_runner import base as model_runner_base
 from sglang_omni.models.whisper_asr import engine_builder
 from sglang_omni.models.whisper_asr import request_builders as whisper_request_builders
+from sglang_omni.models.whisper_asr.model_runner import WhisperModelRunner
 from sglang_omni.models.whisper_asr.request_builders import (
     build_prev_context_tokens,
     decoder_token_budgets,
@@ -26,6 +30,7 @@ from sglang_omni.models.whisper_asr.start_of_transcript import (
     StartOfTranscriptPrompt,
     WhisperStartOfTranscript,
 )
+from sglang_omni.platforms.cpu import CPUOmniPlatform
 from sglang_omni.proto import OmniRequest, StagePayload
 from sglang_omni.scheduling.types import BeamHypothesis, DeferredResult
 from sglang_omni.serve.openai_errors import generation_error_status_code
@@ -96,7 +101,9 @@ class FakeTokenizer:
 
 
 def make_request_builder(
-    tokenizer: FakeTokenizer | None = None, speculative_num_steps: int = 0
+    tokenizer: FakeTokenizer | None = None,
+    speculative_num_steps: int = 0,
+    config: SimpleNamespace | None = None,
 ):
     fake_processor = SimpleNamespace(
         feature_extractor=lambda audio, *, sampling_rate, return_tensors: (
@@ -106,7 +113,7 @@ def make_request_builder(
     request_builder, _ = make_whisper_scheduler_adapters(
         processor=fake_processor,
         tokenizer=tokenizer if tokenizer is not None else FakeTokenizer(),
-        generation_config=generation_config(),
+        generation_config=config if config is not None else generation_config(),
         encoder_token_count=ENCODER_TOKEN_COUNT,
         max_new_tokens=32,
         speculative_num_steps=speculative_num_steps,
@@ -256,6 +263,52 @@ def test_speculative_request_keeps_sampling_and_segment_timestamps(
     assert data.req.sampling_params.temperature == 0.7
     assert data.req.sampling_params.custom_params["segment_timestamps"] is True
     assert data.req.custom_logit_processor is not None
+
+
+def test_only_a_speculative_request_carries_the_suppressed_tokens(monkeypatch) -> None:
+    """A draft round reads suppressed tokens from the request alone, and would transcribe them without this bias."""
+    monkeypatch.setattr(
+        transcription,
+        "load_audio",
+        lambda source, **kwargs: np.zeros(1600, dtype=np.float32),
+    )
+    config = generation_config()
+    config.suppress_tokens = [7, 9]
+
+    plain = make_request_builder(config=config)(make_payload())
+    speculative = make_request_builder(speculative_num_steps=7, config=config)(
+        make_payload()
+    )
+
+    assert plain.req.sampling_params.logit_bias is None
+    assert speculative.req.sampling_params.logit_bias == {"7": -1.0e9, "9": -1.0e9}
+
+
+def test_the_batch_mask_picks_the_tokens_the_request_bias_picked(monkeypatch) -> None:
+    """A suppressed token that outscores the rest would be sampled if the mask missed a row or a column."""
+    monkeypatch.setattr(model_runner_base, "current_platform", CPUOmniPlatform())
+    num_requests, vocab_size = 16, 64
+    suppress_index = torch.tensor([1, 2, 7, 40, 63])
+    logits = torch.randn(
+        num_requests, vocab_size, generator=torch.Generator().manual_seed(0)
+    )
+    logits[:, suppress_index] += 10.0
+    biased = logits.clone()
+    LogitBiasRows(
+        rows=torch.arange(num_requests).repeat_interleave(len(suppress_index)),
+        token_ids=suppress_index.repeat(num_requests),
+        values=torch.full((num_requests * len(suppress_index),), -1.0e9),
+    ).apply(biased, 1)
+    runner = WhisperModelRunner(
+        SimpleNamespace(gpu_id=0, model_runner=SimpleNamespace(model=None)),
+        None,
+        suppress_index=suppress_index,
+    )
+
+    runner.process_sampling_logits(LogitsProcessorOutput(next_token_logits=logits), [])
+
+    assert torch.equal(logits.argmax(dim=-1), biased.argmax(dim=-1))
+    assert torch.equal(logits.softmax(dim=-1), biased.softmax(dim=-1))
 
 
 def test_decoder_budget_invariant_exhaustive() -> None:

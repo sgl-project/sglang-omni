@@ -245,6 +245,9 @@ def test_both_routing_prompts_start_as_the_users_does(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], page: AsyncMock
 ) -> None:
     page.title.return_value = ""
+    monkeypatch.setattr(
+        executor.Executor, "read_pressed", AsyncMock(return_value=[True])
+    )
     """With a session of any content, a prompt has to share more than the two warm-up prompts share with each other."""
     arguments = {"press_key": '{"key": "Enter"}', "dictate": '{"skip": ""}'}
 
