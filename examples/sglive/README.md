@@ -99,6 +99,8 @@ With the ASR and vision servers running and `pytest` installed, try a spoken sto
 PYTHONPATH=. python tests/interrupt_run.py /path/to/stop.wav --after 4
 ```
 
+By default, the running task gets spoken corrections in its next screen step, just as in the browser. Use `--no-speech-in-steps` to replay with the separate router. The JSON field `speech_in_steps` records the setting. If the task continues without a gateway `ignored` event, `verdict` and `pending` can be `null`.
+
 The typed request is to check ten boxes from top to bottom. When four are checked, the next 128 ms packet starts the recording. More boxes can change before the gateway detects speech. The JSON row is `eligible` only if there was one speech onset, the original task was still active and 1–9 boxes were checked at onset. Compare `checked_at_onset`, `checked_at_decision` and `checked_at_end`. A stop can arrive after the last box was checked.
 
 Each window counts non-wait calls to the executor's `execute` and checkbox `change` events separately. A click can change the page even if cancellation prevents its `action` reply. `pending` runs from speech detection to the gateway's voice stop call or its `ignored` event. For a stop, `stopping` covers cleanup through the `stopped` notification and `after_stop` covers the remaining observation, including one second after the gateway goes idle.
