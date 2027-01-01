@@ -57,6 +57,10 @@ async def is_warmable(server: Executor) -> bool:
 
 
 async def warm_models(gateway, vocabulary: str) -> str:
+    from gateway.config import settings
+
+    if settings.agent_backend == "async_llm":
+        return "async_llm: skipped HTTP router/executor warm-up"
     router = gateway.make_executor(False, no_events, never)
     vision = gateway.make_executor(True, no_events, never)
     vision.tabs = NoScreen([])

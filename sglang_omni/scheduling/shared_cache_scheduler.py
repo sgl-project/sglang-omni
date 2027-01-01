@@ -1566,6 +1566,8 @@ class SharedCacheScheduler:
         plan: _SharedCacheStepPlan,
         *,
         input_embeds: Optional[torch.Tensor] = None,
+        pixel_values: Optional[torch.Tensor] = None,
+        image_grid_thw: Optional[torch.Tensor] = None,
         return_logits: bool = True,
     ) -> Optional[torch.Tensor]:
         input_ids = input_ids_cpu.to(device=self.device, dtype=torch.int64)
@@ -1585,6 +1587,32 @@ class SharedCacheScheduler:
             )
             if input_embeds is not None:
                 kwargs["input_embeds"] = input_embeds.to(device=self.device)
+            elif pixel_values is not None and image_grid_thw is not None:
+                visual = getattr(self.model, "visual", None)
+                if visual is None:
+                    raise RuntimeError(
+                        "pixel_values provided but model has no visual tower (check language_model_only=False)"
+                    )
+                pv = pixel_values.to(device=self.device, dtype=visual.dtype)
+                grid = image_grid_thw.to(device=self.device, dtype=torch.int64)
+                vis_feats = visual(pv, grid_thw=grid)
+                embeds = self.model.model.embed_tokens(input_ids).clone()
+                img_tok_id = int(
+                    getattr(
+                        getattr(self.model, "config", None),
+                        "image_token_id",
+                        248056,
+                    )
+                )
+                img_mask = input_ids == img_tok_id
+                n_mask = int(img_mask.sum().item())
+                n_vis = int(vis_feats.shape[0])
+                if n_mask != n_vis:
+                    raise ValueError(
+                        f"Vision token count mismatch: {n_mask} image pads vs {n_vis} visual features"
+                    )
+                embeds[img_mask] = vis_feats.to(dtype=embeds.dtype)
+                kwargs["input_embeds"] = embeds
             hidden_states = self.model.model(**kwargs)
             if not return_logits:
                 return None
@@ -2256,10 +2284,14 @@ class SharedCacheScheduler:
                 else None
             )
             need_logits = any(req.return_logits for req in reqs)
+            pv_single = reqs[0].pixel_values if len(reqs) == 1 else None
+            grid_single = reqs[0].image_grid_thw if len(reqs) == 1 else None
             logits = self._run_model_forward(
                 flat_ids,
                 plan,
                 input_embeds=flat_embeds,
+                pixel_values=pv_single,
+                image_grid_thw=grid_single,
                 return_logits=need_logits,
             )
         except Exception as exc:

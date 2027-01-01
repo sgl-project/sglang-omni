@@ -188,15 +188,19 @@ class TpMirrorMaster:
             input_embeds=input_embeds,
         )
         view_blocks = as_sequence_list(cache_view)
-        self.pending_ops.append(
-            {
-                "op": "prefill",
-                "ids": as_int_list(token_ids),
-                "write": self.handle_of(write_to),
-                "view": [self.handle_of(b) for b in view_blocks],
-                "return_logits": bool(return_logits),
-            }
-        )
+        op_payload: dict[str, object] = {
+            "op": "prefill",
+            "ids": as_int_list(token_ids),
+            "write": self.handle_of(write_to),
+            "view": [self.handle_of(b) for b in view_blocks],
+            "return_logits": bool(return_logits),
+        }
+        if pixel_values is not None and image_grid_thw is not None:
+            op_payload["pixel_values"] = pixel_values
+            op_payload["image_grid_thw"] = image_grid_thw
+        else:
+            pass
+        self.pending_ops.append(op_payload)
         return fut
 
     def submit_decode(
@@ -514,12 +518,24 @@ def run_mirror_loop(
                     if op_kind == "prefill":
                         write_blk = block_for(op.get("write"))
                         view_blks = [block_for(h) for h in as_int_list(op.get("view"))]
-                        scheduler.submit_prefill(
-                            as_int_list(op.get("ids")),
-                            write_to=write_blk,
-                            cache_view=view_blks,
-                            return_logits=bool(op.get("return_logits")),
-                        )
+                        pv_obj = op.get("pixel_values")
+                        grid_obj = op.get("image_grid_thw")
+                        if pv_obj is not None and grid_obj is not None:
+                            scheduler.submit_prefill(
+                                as_int_list(op.get("ids")),
+                                write_to=write_blk,
+                                cache_view=view_blks,
+                                return_logits=bool(op.get("return_logits")),
+                                pixel_values=pv_obj,
+                                image_grid_thw=grid_obj,
+                            )
+                        else:
+                            scheduler.submit_prefill(
+                                as_int_list(op.get("ids")),
+                                write_to=write_blk,
+                                cache_view=view_blks,
+                                return_logits=bool(op.get("return_logits")),
+                            )
                     elif op_kind == "decode":
                         out_blk = block_for(op.get("out"))
                         ctx_view = [block_for(h) for h in as_int_list(op.get("view"))]

@@ -1,0 +1,732 @@
+"""AsyncLLM / OpenAI GA Realtime executor adapter for SGLive.
+
+Bridges SGLive's Gateway, floating bar, Voxt client, and native macOS/browser
+``DesktopPage`` actuator to an ``sglang_omni.agent`` AsyncAgentCoordinator server
+(for example Qwen4-SharedCache-Agent with MTP K=4 over ``/v1/realtime``).
+
+Activated only when ``--agent-backend async_llm`` is set; the default SGLive
+backend (``--agent-backend default``) remains completely unchanged.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import os
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+import websockets
+from gateway.config import settings
+from gateway.executor.executor import ActionPermission, Emit, StepMetric
+from gateway.executor.tabs import Tabs
+
+logger = logging.getLogger(__name__)
+
+MAX_OBSERVE_CONTROLS = 80
+DEFAULT_INSTRUCTIONS = (
+    "You are a fast, precise macOS desktop agent controlling the user's real "
+    "mouse, keyboard, and apps. Each user task and each action result already "
+    "includes the latest compact live window snapshot (lines like "
+    "`#3 button \"Save\" @(620,410)`), so DO NOT call observe redundantly unless "
+    "nothing was provided or you need a fresh read after waiting. "
+    "Use open_app(app_name='Stickies') to switch apps; "
+    "click_element(element_id=3) for listed controls; "
+    "click_point(x=..., y=...) for raw coordinates; "
+    "type_text(text='...') to type into the focused field; "
+    "press_key(key='n', modifiers=['cmd']) for shortcuts "
+    "(always pass `key` as a string like 'a', 'n', 'Enter', and `modifiers` as a list like ['cmd']). "
+    "Act decisively in minimal steps, and call finish_task(answer='...') immediately once complete."
+)
+
+DESKTOP_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "observe",
+        "description": "Inspect the foreground macOS window and return indexed UI controls with screen coordinates.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "open_app",
+        "description": "Open or bring a macOS application to the front by name (e.g. 'Stickies', 'Calculator', 'Safari').",
+        "parameters": {
+            "type": "object",
+            "properties": {"app_name": {"type": "string"}},
+            "required": ["app_name"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "click_element",
+        "description": "Click a UI control listed by the most recent observe call using its element id.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "element_id": {"type": "integer"},
+                "double": {"type": "boolean"},
+            },
+            "required": ["element_id"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "click_point",
+        "description": "Move the real mouse pointer to (x, y) in display coordinates and click.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "double": {"type": "boolean"},
+            },
+            "required": ["x", "y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "type_text",
+        "description": "Type text into the currently focused field using the real keyboard.",
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "press_key",
+        "description": "Press a key or keyboard shortcut (e.g. key='Enter', or key='n' with modifiers=['cmd']).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "modifiers": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["key"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "scroll",
+        "description": "Scroll vertically by dy pixels (positive scrolls down, negative scrolls up) at optional (x, y).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "dy": {"type": "integer"},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+            },
+            "required": ["dy"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "drag",
+        "description": "Drag the mouse from (x, y) to (to_x, to_y).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "to_x": {"type": "number"},
+                "to_y": {"type": "number"},
+            },
+            "required": ["x", "y", "to_x", "to_y"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "finish_task",
+        "description": "Call when the user's request is finished with a short final summary.",
+        "parameters": {
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"],
+        },
+    },
+]
+
+
+def _format_key_combo(key: str, modifiers: list[str] | None) -> str:
+    if not modifiers:
+        return key
+    mapping = {
+        "cmd": "Meta",
+        "command": "Meta",
+        "meta": "Meta",
+        "ctrl": "Control",
+        "control": "Control",
+        "alt": "Alt",
+        "option": "Alt",
+        "shift": "Shift",
+    }
+    norm = [mapping.get(m.lower(), m) for m in modifiers if m]
+    return "+".join([*norm, key]) if norm else key
+
+
+@dataclass
+class AsyncLLMExecutor:
+    """Drop-in replacement for SGLive's ``Executor`` backed by ``/v1/realtime``."""
+
+    base_url: str
+    model: str
+    tabs: Tabs
+    emit: Emit
+    confirm: Callable[..., Awaitable[bool]]
+    ask: Callable[[str], Awaitable[str]] | None = field(default=None, kw_only=True)
+    accept_request: Callable[[], Awaitable[bool]] | None = field(
+        default=None, kw_only=True
+    )
+    key_variable: str = field(default="AGENT_BRIDGE_API_KEY", kw_only=True)
+    reasoning: str | None = field(default=None, kw_only=True)
+    screen: Any = field(default=None, kw_only=True)
+    http: Any = field(default=None, kw_only=True)
+    ws_url: str = field(default="", kw_only=True)
+    claude: bool = field(default=False, init=False)
+
+    clarifications: list[tuple[str, str]] = field(default_factory=list, init=False)
+    stopped: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+    may_act: ActionPermission = field(default_factory=ActionPermission, init=False)
+    untyped_dictation: tuple[tuple[int, int], list[dict]] | None = field(
+        default=None, init=False
+    )
+    metrics: list[StepMetric] = field(default_factory=list, init=False)
+    table: list[dict] = field(default_factory=list, init=False)
+    show_pen: Callable[[tuple[float, float]], None] | None = field(
+        default=None, init=False
+    )
+    page_top: float = field(default=0, init=False)
+    irreversible: list[dict] = field(default_factory=list, init=False)
+    is_superseded: bool = field(default=False, init=False)
+    approves_all: bool = field(default=False, init=False)
+    click_count: tuple[int, int] | None = field(default=None, init=False)
+
+    _last_target: Any = field(default=None, init=False)
+    _last_controls: list[dict[str, Any]] = field(default_factory=list, init=False)
+    _last_obs_id: str = field(default="", init=False)
+
+    def _ws_endpoint(self) -> str:
+        return self.ws_url or settings.async_llm_ws or self.base_url
+
+    def _ws_headers(self) -> dict[str, str]:
+        env_name = settings.async_llm_api_key_env or self.key_variable
+        api_key = os.environ.get(env_name, "")
+        if api_key:
+            return {"Authorization": f"Bearer {api_key}"}
+        return {}
+
+    async def _still_ours(self) -> None:
+        if self.stopped.is_set() or self.is_superseded:
+            raise asyncio.CancelledError
+
+    async def _observe_desktop(self) -> dict[str, Any]:
+        page = self.tabs.page
+        target = page.foreground()
+        controls = await page.elements(target)
+        self._last_target = target
+        self._last_controls = list(controls)
+        self._last_obs_id = uuid.uuid4().hex[:12]
+        left, top, right, bottom = target.display
+        lines: list[str] = []
+        self.table = []
+        kept: list[dict[str, Any]] = []
+        for ctrl in controls:
+            r_left, r_top, r_right, r_bottom = ctrl["rect"]
+            w = r_right - r_left
+            h = r_bottom - r_top
+            if w <= 1 or h <= 1:
+                continue
+            role = str(ctrl.get("role", "")).strip()
+            name = str(ctrl.get("name", "")).strip().replace("\n", " ")[:60]
+            state = str(ctrl.get("state", "")).strip().replace("\n", " ")[:30]
+            if not name and role not in ("field", "text", "checkbox", "radio", "dropdown"):
+                continue
+            idx = len(kept) + 1
+            cx = round((r_left + r_right) / 2.0)
+            cy = round((r_top + r_bottom) / 2.0)
+            kept.append(ctrl)
+            self.table.append(
+                {
+                    "id": idx,
+                    "role": role,
+                    "name": name,
+                    "state": state,
+                    "x": cx,
+                    "y": cy,
+                    "box": [round(r_left), round(r_top), round(r_right), round(r_bottom)],
+                }
+            )
+            state_tag = f" [{state}]" if state else ""
+            lines.append(f'#{idx} {role} "{name}" @({cx},{cy}){state_tag}')
+            if idx >= MAX_OBSERVE_CONTROLS:
+                break
+        self._last_controls = kept
+        header = (
+            f"obs={self._last_obs_id} pid={target.pid} "
+            f"screen={round(right - left)}x{round(bottom - top)} n={len(kept)}"
+        )
+        return {
+            "snapshot": header + ("\n" + "\n".join(lines) if lines else "\n(no controls)"),
+            "element_count": len(kept),
+        }
+
+    async def _safe_observe_snapshot(self, settle_s: float = 0.0) -> str:
+        if settle_s > 0:
+            await asyncio.sleep(settle_s)
+        try:
+            obs = await self._observe_desktop()
+            return str(obs["snapshot"])
+        except Exception as exc:
+            return f"(observe unavailable: {exc})"
+
+    async def _capture_image_data_url(self) -> str | None:
+        if not settings.async_llm_vision:
+            return None
+        shot_fn = getattr(self.tabs.page, "screenshot", None)
+        if not callable(shot_fn):
+            return None
+        try:
+            raw = await shot_fn(type="jpeg", quality=60, timeout=3.0)
+            if not raw:
+                return None
+            from PIL import Image
+
+            img = Image.open(io.BytesIO(raw)).convert("RGB")
+            max_edge = 960
+            w, h = img.size
+            if max(w, h) > max_edge:
+                scale = max_edge / float(max(w, h))
+                img = img.resize(
+                    (max(32, int(w * scale)), max(32, int(h * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=70)
+            b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{b64}"
+        except Exception as exc:
+            logger.warning(f"[AsyncLLMExecutor] screenshot capture skipped: {exc}")
+            return None
+
+    def _to_target_coords(self, target: Any, x: float, y: float) -> tuple[float, float]:
+        # DesktopPage.point converts normalized or image coords into display coords.
+        # Pass display coords directly when target.display matches, or convert via bounds.
+        left, top, right, bottom = target.display
+        width = max(1.0, right - left)
+        height = max(1.0, bottom - top)
+        nx = max(0.0, min(1.0, (x - left) / width))
+        ny = max(0.0, min(1.0, (y - top) / height))
+        return nx, ny
+
+    async def _execute_tool(
+        self, name: str, args: dict[str, Any], step_idx: int
+    ) -> tuple[dict[str, Any], str | None]:
+        """Execute one committed tool call on the live Mac desktop.
+
+        Returns ``(tool_output_dict, finished_answer_or_None)``.
+        """
+        t0 = time.perf_counter()
+        page = self.tabs.page
+        action_desc: dict[str, Any] = {"action": name, **args}
+        try:
+            await self.may_act.wait()
+            await self._still_ours()
+            if name == "observe":
+                obs = await self._observe_desktop()
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "observe", "elements": obs["element_count"]},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return obs, None
+            if name == "open_app":
+                app_name = str(args.get("app_name") or args.get("app") or "").strip()
+                if not app_name:
+                    return {"error": "missing app_name"}, None
+                from gateway.desktop import macos
+
+                await macos.open_app(app_name, self._still_ours)
+                await asyncio.sleep(0.35)
+                snap = await self._safe_observe_snapshot()
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "open_app", "app": app_name},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                return {"ok": True, "app_name": app_name, "screen": snap}, None
+            if name == "click_element":
+                el_id = int(args.get("element_id", 0))
+                if self._last_target is None or not (
+                    1 <= el_id <= len(self._last_controls)
+                ):
+                    return {"error": f"unknown element_id {el_id}; call observe first"}, None
+                ctrl = self._last_controls[el_id - 1]
+                r_left, r_top, r_right, r_bottom = ctrl["rect"]
+                cx, cy = (r_left + r_right) / 2.0, (r_top + r_bottom) / 2.0
+                target = page.foreground()
+                nx, ny = self._to_target_coords(target, cx, cy)
+                double = bool(args.get("double", False))
+                act_kind = "double_click" if double else "click"
+                await page.act(
+                    target,
+                    {"action": act_kind, "x": nx, "y": ny},
+                    control=ctrl,
+                    listed_controls=self._last_controls,
+                    may_act=self.may_act,
+                    stopped=self.stopped,
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {
+                            "action": act_kind,
+                            "element_id": el_id,
+                            "name": ctrl.get("name", ""),
+                        },
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.18)
+                return {
+                    "ok": True,
+                    "clicked": ctrl.get("name", ""),
+                    "screen": snap,
+                }, None
+            if name == "click_point":
+                target = page.foreground()
+                x = float(args["x"])
+                y = float(args["y"])
+                nx, ny = self._to_target_coords(target, x, y)
+                double = bool(args.get("double", False))
+                act_kind = "double_click" if double else "click"
+                await page.act(
+                    target,
+                    {"action": act_kind, "x": nx, "y": ny},
+                    may_act=self.may_act,
+                    stopped=self.stopped,
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": act_kind, "x": x, "y": y},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.18)
+                return {"ok": True, "x": x, "y": y, "screen": snap}, None
+            if name == "type_text":
+                text = str(args.get("text", ""))
+                target = page.foreground()
+                focus = page.focus(target)
+                await page.act(
+                    target,
+                    {"action": "type", "text": text},
+                    may_act=self.may_act,
+                    stopped=self.stopped,
+                    expected_text_focus=focus,
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "type", "text": text[:60]},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.12)
+                return {"ok": True, "typed_len": len(text), "screen": snap}, None
+            if name == "press_key":
+                key = str(args.get("key", ""))
+                mods = args.get("modifiers")
+                combo = _format_key_combo(
+                    key, [str(m) for m in mods] if isinstance(mods, list) else None
+                )
+                target = page.foreground()
+                await page.act(
+                    target,
+                    {"action": "press_key", "key": combo},
+                    may_act=self.may_act,
+                    stopped=self.stopped,
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": {"action": "press_key", "key": combo},
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.18)
+                return {"ok": True, "key": combo, "screen": snap}, None
+            if name == "scroll":
+                target = page.foreground()
+                payload: dict[str, Any] = {"action": "scroll", "dy": int(args["dy"])}
+                if "x" in args and "y" in args:
+                    nx, ny = self._to_target_coords(
+                        target, float(args["x"]), float(args["y"])
+                    )
+                    payload["x"], payload["y"] = nx, ny
+                await page.act(
+                    target, payload, may_act=self.may_act, stopped=self.stopped
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": payload,
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.15)
+                return {"ok": True, "dy": int(args["dy"]), "screen": snap}, None
+            if name == "drag":
+                target = page.foreground()
+                nx, ny = self._to_target_coords(
+                    target, float(args["x"]), float(args["y"])
+                )
+                tx, ty = self._to_target_coords(
+                    target, float(args["to_x"]), float(args["to_y"])
+                )
+                await page.act(
+                    target,
+                    {"action": "drag", "x": nx, "y": ny, "to_x": tx, "to_y": ty},
+                    may_act=self.may_act,
+                    stopped=self.stopped,
+                )
+                await self.emit(
+                    {
+                        "type": "action",
+                        "step": step_idx,
+                        "action": action_desc,
+                        "status": "ok",
+                        "model_ms": (time.perf_counter() - t0) * 1000,
+                        "prompt_tokens": 0,
+                    }
+                )
+                snap = await self._safe_observe_snapshot(settle_s=0.18)
+                return {"ok": True, "screen": snap}, None
+            if name == "finish_task":
+                answer = str(args.get("answer") or "Done.")
+                return {"ok": True, "finished": True}, answer
+            return {"error": f"unsupported tool {name!r}"}, None
+        except asyncio.CancelledError:
+            try:
+                if "ws" in locals() and ws is not None:
+                    await ws.send(json.dumps({"type": "response.cancel"}))
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            logger.warning(f"[AsyncLLMExecutor] tool {name} failed: {exc}")
+            await self.emit(
+                {
+                    "type": "action",
+                    "step": step_idx,
+                    "action": action_desc,
+                    "status": "failed",
+                    "message": str(exc)[:160],
+                    "model_ms": (time.perf_counter() - t0) * 1000,
+                    "prompt_tokens": 0,
+                }
+            )
+            return {"error": str(exc)[:240]}, None
+
+    async def run(self, task: str) -> str | None:
+        ws_url = self._ws_endpoint()
+        headers = self._ws_headers()
+        step_idx = 0
+        answer: str | None = None
+        logger.info(f"[AsyncLLMExecutor] connecting {ws_url} task={task!r}")
+        await self.emit({"type": "phase", "phase": "acting"})
+        try:
+            async with websockets.connect(
+                ws_url,
+                additional_headers=headers if headers else None,
+                max_size=16 * 1024 * 1024,
+            ) as ws:
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "session.update",
+                            "session": {
+                                "type": "realtime",
+                                "instructions": DEFAULT_INSTRUCTIONS,
+                                "tools": DESKTOP_TOOLS,
+                                "tool_choice": "auto",
+                            },
+                        }
+                    )
+                )
+                initial_snap = await self._safe_observe_snapshot()
+                initial_prompt = f"{task}\n\n[Current Screen]\n{initial_snap}"
+                user_content: list[dict[str, Any]] = [
+                    {"type": "input_text", "text": initial_prompt}
+                ]
+                init_img = await self._capture_image_data_url()
+                if init_img is not None:
+                    user_content.append(
+                        {"type": "input_image", "image_url": init_img}
+                    )
+                await ws.send(
+                    json.dumps(
+                        {
+                            "type": "conversation.item.create",
+                            "item": {
+                                "type": "message",
+                                "role": "user",
+                                "content": user_content,
+                            },
+                        }
+                    )
+                )
+                # Note: OpenAIRealtimeSessionHandler auto-starts a response when a
+                # user message item is created, so do NOT send a duplicate response.create here.
+
+                pending_calls: list[tuple[str, str, dict[str, Any]]] = []
+                text_buf: list[str] = []
+                while not self.stopped.is_set() and not self.is_superseded:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=0.2)
+                    except asyncio.TimeoutError:
+                        continue
+                    event = json.loads(raw)
+                    etype = event.get("type", "")
+                    if etype in ("response.output_text.delta", "response.text.delta"):
+                        delta = str(event.get("delta", ""))
+                        if delta:
+                            text_buf.append(delta)
+                    elif etype == "response.output_item.done":
+                        item = event.get("item") or {}
+                        if item.get("type") == "function_call":
+                            call_id = str(item.get("call_id") or "")
+                            fn_name = str(item.get("name") or "")
+                            raw_args = item.get("arguments") or "{}"
+                            try:
+                                parsed_args = (
+                                    json.loads(raw_args)
+                                    if isinstance(raw_args, str)
+                                    else dict(raw_args)
+                                )
+                            except json.JSONDecodeError:
+                                parsed_args = {}
+                            if not isinstance(parsed_args, dict):
+                                parsed_args = {}
+                            pending_calls.append((call_id, fn_name, parsed_args))
+                    elif etype == "response.done":
+                        if text_buf:
+                            msg = "".join(text_buf).strip()
+                            text_buf.clear()
+                            if msg:
+                                await self.emit(
+                                    {
+                                        "type": "assistant_message",
+                                        "kind": "progress",
+                                        "text": msg,
+                                    }
+                                )
+                        if not pending_calls:
+                            break
+                        calls_to_run = pending_calls
+                        pending_calls = []
+                        for call_id, fn_name, fn_args in calls_to_run:
+                            step_idx += 1
+                            if step_idx > settings.max_steps:
+                                answer = f"Stopped after {settings.max_steps} steps."
+                                break
+                            result, done_answer = await self._execute_tool(
+                                fn_name, fn_args, step_idx
+                            )
+                            out_item: dict[str, Any] = {
+                                "type": "function_call_output",
+                                "call_id": call_id,
+                                "output": json.dumps(result, ensure_ascii=False),
+                            }
+                            if done_answer is None and fn_name != "finish_task":
+                                step_img = await self._capture_image_data_url()
+                                if step_img is not None:
+                                    out_item["image_url"] = step_img
+                            await ws.send(
+                                json.dumps(
+                                    {
+                                        "type": "conversation.item.create",
+                                        "item": out_item,
+                                    }
+                                )
+                            )
+                            if done_answer is not None:
+                                answer = done_answer
+                                break
+                        if answer is not None:
+                            break
+                        await ws.send(json.dumps({"type": "response.create"}))
+                    elif etype == "error":
+                        err_msg = str(
+                            (event.get("error") or {}).get("message") or event
+                        )
+                        logger.warning(f"[AsyncLLMExecutor] server error: {err_msg}")
+                        await self.emit(
+                            {
+                                "type": "done",
+                                "status": "failed",
+                                "answer": f"AsyncLLM error: {err_msg}",
+                            }
+                        )
+                        return err_msg
+                if self.stopped.is_set() or self.is_superseded:
+                    try:
+                        await ws.send(json.dumps({"type": "response.cancel"}))
+                    except Exception:
+                        pass
+                    return None
+        except asyncio.CancelledError:
+            try:
+                if "ws" in locals() and ws is not None:
+                    await ws.send(json.dumps({"type": "response.cancel"}))
+            except Exception:
+                pass
+            raise
+        except Exception as exc:
+            logger.exception("[AsyncLLMExecutor] connection failed")
+            await self.emit(
+                {
+                    "type": "done",
+                    "status": "failed",
+                    "answer": f"AsyncLLM connection failed: {exc}",
+                }
+            )
+            return str(exc)
+
+        final_answer = answer or "Done."
+        await self.emit(
+            {"type": "done", "status": "completed", "answer": final_answer}
+        )
+        return final_answer

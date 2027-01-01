@@ -550,19 +550,36 @@ class Routing:
                 pass
             return await self.ask_user(question, executor)
 
-        kind = TickExecutor if vision and STYLE == "tick" else Executor
-        executor = kind(
-            VISION_URL if vision else EXECUTOR_URL,
-            VISION_MODEL if vision else EXECUTOR_MODEL,
-            self.tabs,
-            owned_emit,
-            confirm or self.ask_confirm,
-            ask=ask if confirm is None else None,
-            http=self.http,
-            key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
-            reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
-            screen=self.screen if vision else None,
-        )
+        if settings.agent_backend == "async_llm":
+            from gateway.async_llm_executor import AsyncLLMExecutor
+
+            executor = AsyncLLMExecutor(
+                VISION_URL if vision else EXECUTOR_URL,
+                VISION_MODEL if vision else EXECUTOR_MODEL,
+                self.tabs,
+                owned_emit,
+                confirm or self.ask_confirm,
+                ask=ask if confirm is None else None,
+                http=self.http,
+                key_variable=settings.async_llm_api_key_env,
+                reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
+                screen=self.screen if vision else None,
+                ws_url=settings.async_llm_ws,
+            )
+        else:
+            kind = TickExecutor if vision and STYLE == "tick" else Executor
+            executor = kind(
+                VISION_URL if vision else EXECUTOR_URL,
+                VISION_MODEL if vision else EXECUTOR_MODEL,
+                self.tabs,
+                owned_emit,
+                confirm or self.ask_confirm,
+                ask=ask if confirm is None else None,
+                http=self.http,
+                key_variable="VISION_API_KEY" if separate else "EXECUTOR_API_KEY",
+                reasoning=VISION_REASONING if vision else EXECUTOR_REASONING,
+                screen=self.screen if vision else None,
+            )
         if self.native_controls_active and self.page_top is not None:
             executor.show_pen, executor.page_top = self.show_pen, self.page_top
         else:
@@ -1284,6 +1301,16 @@ class Routing:
                 await self.broadcast({"type": "phase", "phase": "routing"})
             else:
                 pass
+            if settings.agent_backend == "async_llm":
+                await final.wait()
+                if self.pending is not asyncio.current_task():
+                    return
+                await self.commit_transcript(text, partial)
+                if self.pending is not asyncio.current_task():
+                    return
+                await self.begin_task(text, since, vision=True)
+                await self.executor.run(text)
+                return
             started = time.perf_counter()
             page = self.tabs.page
             self.request_target = self.input_target if DESKTOP else (page, page.url)

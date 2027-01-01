@@ -245,6 +245,7 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         enable_prefix_cache: bool = True,
         max_think_tokens: int = 240,
         mtp_runner: MtpRunnerLike | None = None,
+        vision_encoder: object = None,
     ) -> None:
         super().__init__(
             llm,
@@ -259,6 +260,8 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         self.enable_prefix_cache = enable_prefix_cache
         self.max_think_tokens = max(32, max_think_tokens)
         self.mtp_runner = mtp_runner
+        self.vision_encoder = vision_encoder
+        self.pending_image_bytes: dict[str, bytes] = {}
         self.sampling_params = SharedCacheSamplingParams(
             temperature=temperature,
             top_p=top_p,
@@ -356,6 +359,42 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
             f"tools={len(self.chat_tools)} instructions_chars={len(instructions)} "
             f"reasoning_effort={self.reasoning_effort}"
         )
+
+    def set_pending_image(self, session_id: str, image_bytes: bytes) -> None:
+        if image_bytes:
+            self.pending_image_bytes[session_id] = image_bytes
+        else:
+            self.pending_image_bytes.pop(session_id, None)
+
+    def encode_turn_image(
+        self, session_id: str, tail_tokens: list[int]
+    ) -> tuple[list[int], object, object]:
+        raw_bytes = self.pending_image_bytes.pop(session_id, None)
+        encoder = self.vision_encoder
+        if raw_bytes is None or not callable(encoder):
+            return tail_tokens, None, None
+        else:
+            pass
+        result = encoder(raw_bytes)
+        if not isinstance(result, tuple) or len(result) != 3:
+            return tail_tokens, None, None
+        else:
+            pass
+        img_tokens, pixel_values, image_grid_thw = result
+        if not img_tokens or pixel_values is None or image_grid_thw is None:
+            return tail_tokens, None, None
+        else:
+            pass
+        im_end = self.control_ids.im_end
+        ins = len(tail_tokens)
+        for idx in range(len(tail_tokens) - 1, -1, -1):
+            if tail_tokens[idx] == im_end:
+                ins = idx
+                break
+            else:
+                pass
+        updated = [*tail_tokens[:ins], *img_tokens, *tail_tokens[ins:]]
+        return updated, pixel_values, image_grid_thw
 
     def decode_ids(self, token_ids: Sequence[int]) -> str:
         return self.qwen_tokenizer.decode(list(token_ids), skip_special_tokens=True)
@@ -731,9 +770,21 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                             pass
                 else:
                     pass
+                turn_pixel_values: object = None
+                turn_image_grid: object = None
+                if attempt == 0 and self.vision_encoder is not None:
+                    tail_tokens, turn_pixel_values, turn_image_grid = (
+                        self.encode_turn_image(session_id, tail_tokens)
+                    )
+                else:
+                    pass
+                has_image = (
+                    turn_pixel_values is not None and turn_image_grid is not None
+                )
                 use_mtp = (
                     self.mtp_runner is not None
                     and attempt == 0
+                    and not has_image
                     and len(tail_tokens) <= self.root_chunk_tokens
                 )
                 if use_mtp and self.mtp_runner is not None:
@@ -755,7 +806,11 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
                     self.mtp_runner.drop_hc(out_block)
                 else:
                     logits, dt_pre = await self.prefill_prompt_tokens(
-                        tail_tokens, out_block, cache_view=prefix_view
+                        tail_tokens,
+                        out_block,
+                        cache_view=prefix_view,
+                        pixel_values=turn_pixel_values,
+                        image_grid_thw=turn_image_grid,
                     )
                     prefill_s += dt_pre
 
@@ -1053,9 +1108,28 @@ class Qwen4SharedCacheBackend(SharedCacheAgentBackend):
         token_ids: list[int],
         out_block: SharedCacheBlock,
         cache_view: SharedCacheView | None = None,
+        pixel_values: object = None,
+        image_grid_thw: object = None,
     ) -> tuple[object, float]:
         t0 = time.perf_counter()
         logits: object = None
+        if pixel_values is not None and image_grid_thw is not None:
+            prompt_out = await asyncio.wait_for(
+                asyncio.shield(
+                    self.llm.prefill_block(
+                        token_ids,
+                        cache_view=cache_view,
+                        write_to=out_block,
+                        return_logits=True,
+                        pixel_values=pixel_values,
+                        image_grid_thw=image_grid_thw,
+                    )
+                ),
+                timeout=120.0,
+            )
+            return prompt_out.logits, time.perf_counter() - t0
+        else:
+            pass
         for s_idx in range(0, len(token_ids), self.root_chunk_tokens):
             chunk = token_ids[s_idx : s_idx + self.root_chunk_tokens]
             is_last = s_idx + self.root_chunk_tokens >= len(token_ids)

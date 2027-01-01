@@ -359,6 +359,15 @@ class OpenAIRealtimeSessionHandler:
         if item_type == "function_call_output":
             call_id = optional_string(item_raw.get("call_id")) or ""
             output_text = optional_string(item_raw.get("output")) or ""
+            img_bytes = extract_image_bytes(item_raw.get("image_url"))
+            if img_bytes is not None:
+                set_img = getattr(self.coordinator.backend, "set_pending_image", None)
+                if callable(set_img):
+                    set_img(self.session_id, img_bytes)
+                else:
+                    pass
+            else:
+                pass
             await self.coordinator.record_item(
                 self.session_id,
                 ItemRecord(
@@ -378,6 +387,15 @@ class OpenAIRealtimeSessionHandler:
                 pass
         elif item_type == "message":
             text = extract_message_text(item_raw.get("content"))
+            img_bytes = extract_content_image_bytes(item_raw.get("content"))
+            if img_bytes is not None:
+                set_img = getattr(self.coordinator.backend, "set_pending_image", None)
+                if callable(set_img):
+                    set_img(self.session_id, img_bytes)
+                else:
+                    pass
+            else:
+                pass
             role = optional_string(item_raw.get("role")) or "user"
             await self.coordinator.record_item(
                 self.session_id,
@@ -456,6 +474,43 @@ class OpenAIRealtimeSessionHandler:
         self.utterance_tasks.clear()
         await self.driver.stop()
         await self.coordinator.close_session(self.session_id)
+
+
+def extract_image_bytes(raw_url: object) -> bytes | None:
+    if isinstance(raw_url, Mapping):
+        url = optional_string(raw_url.get("url"))
+    else:
+        url = optional_string(raw_url)
+    if url is None or not url.startswith("data:image/"):
+        return None
+    else:
+        pass
+    _, sep, b64_part = url.partition(";base64,")
+    if not sep or not b64_part:
+        return None
+    else:
+        pass
+    try:
+        return base64.b64decode(b64_part)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def extract_content_image_bytes(content: object) -> bytes | None:
+    found: bytes | None = None
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, Mapping) and part.get("type") == "input_image":
+                decoded = extract_image_bytes(part.get("image_url"))
+                if decoded is not None:
+                    found = decoded
+                else:
+                    pass
+            else:
+                pass
+    else:
+        pass
+    return found
 
 
 def extract_message_text(content: object) -> str:

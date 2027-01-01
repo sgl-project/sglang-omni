@@ -155,6 +155,26 @@ class Settings(BaseModel):
         allow_inf_nan=False,
     )
 
+    agent_backend: Literal["default", "async_llm"] = option(
+        "default",
+        "executor",
+        "agent brain backend: default SGLive cascade or async_llm SharedCache coordinator",
+    )
+    async_llm_ws: str = option(
+        "",
+        "models",
+        "OpenAI Realtime WebSocket URL for --agent-backend async_llm (e.g. ws://127.0.0.1:18000/v1/realtime)",
+    )
+    async_llm_api_key_env: str = option(
+        "AGENT_BRIDGE_API_KEY",
+        "models",
+        "environment variable holding the bearer API key for --async-llm-ws",
+    )
+    async_llm_vision: bool = option(
+        False,
+        "models",
+        "send resized desktop screenshots as input_image to --async-llm-ws (requires server --enable-vision)",
+    )
     executor_style: Literal["line", "tools", "tick"] = option(
         "line",
         "executor",
@@ -313,6 +333,15 @@ class Settings(BaseModel):
             raise ValueError("Input should be a valid number")
         else:
             return value
+
+    @model_validator(mode="after")
+    def validate_async_llm(self) -> Settings:
+        if self.agent_backend == "async_llm" and not self.async_llm_ws:
+            raise ValueError(
+                "--agent-backend async_llm requires --async-llm-ws ws://.../v1/realtime"
+            )
+        else:
+            return self
 
     @model_validator(mode="after")
     def validate_tts(self) -> Settings:
