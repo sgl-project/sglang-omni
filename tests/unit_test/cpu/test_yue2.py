@@ -145,6 +145,36 @@ def test_cpu_host_without_the_cpu_engine_is_told_how_to_enable_it(
         engine_builder.create_ar_executor("model", max_concurrency=1, device="cpu")
 
 
+def test_cpu_stages_refuse_to_share_weights_before_loading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load_runtime = Mock()
+    build_engine = Mock()
+    monkeypatch.setattr(stages, "current_platform", CPUOmniPlatform())
+    monkeypatch.setattr(Yue2Runtime, "from_pretrained", load_runtime)
+    monkeypatch.setattr(Yue2EngineBuilder, "build", build_engine)
+
+    with pytest.raises(ValueError, match="shared_weights_dir"):
+        stages.create_acoustic_executor(
+            "model",
+            vae_path="vae",
+            vae_core_frames=16,
+            vae_halo_frames=64,
+            fuse_projections=False,
+            fused_kernels=False,
+            share_ar_weights=True,
+            shared_weights_dir="weights",
+            device="cpu",
+        )
+    with pytest.raises(ValueError, match="shared_weights_dir"):
+        engine_builder.create_ar_executor(
+            "model", max_concurrency=1, shared_weights_dir="weights", device="cpu"
+        )
+
+    load_runtime.assert_not_called()
+    build_engine.assert_not_called()
+
+
 def test_cpu_ar_stage_requires_sglang_to_select_cpu(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

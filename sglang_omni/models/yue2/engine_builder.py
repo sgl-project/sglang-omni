@@ -39,6 +39,7 @@ from sglang_omni.scheduling.omni_scheduler import OmniScheduler
 from sglang_omni.scheduling.sglang_backend.output_processor import SGLangOutputProcessor
 from sglang_omni.scheduling.stage_kv_budget import peek_stage_kv_cache_bytes
 from sglang_omni.utils.checkpoint import resolve_checkpoint
+from sglang_omni.utils.device import resolve_concrete_device
 
 DEFAULT_KV_CACHE_TOKENS = 65536
 
@@ -206,8 +207,9 @@ def create_ar_executor(
     shared_weights_dir: str | None = None,
     server_args_overrides: Mapping[str, object] | None = None,
 ) -> OmniScheduler[Yue2ARRequestData]:
+    resolved = resolve_concrete_device(device, gpu_id)
     if (
-        serving_device(device, gpu_id).type == "cpu"
+        serving_device(resolved, shared_weights_dir).type == "cpu"
         and not srt_platforms.current_platform.is_cpu()
     ):
         raise ValueError(

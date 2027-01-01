@@ -13,8 +13,9 @@ from sglang_omni.utils.audio_payload import audio_waveform_payload
 from sglang_omni.utils.device import resolve_concrete_device
 
 
-def serving_device(device: str | None, gpu_id: int | None) -> torch.device:
-    resolved = resolve_concrete_device(device, gpu_id)
+def serving_device(
+    resolved: torch.device, shared_weights_dir: str | None
+) -> torch.device:
     if resolved.type == "cpu" and not current_platform.is_cpu():
         raise ValueError(
             "YuE2 serving requires an accelerator or an Omni CPU platform. "
@@ -22,6 +23,11 @@ def serving_device(device: str | None, gpu_id: int | None) -> torch.device:
             "unset SGLANG_PLATFORM and SGLANG_OMNI_PLATFORM_SPEC if they select "
             "a non-CPU platform, and set SGLANG_PLUGINS to exclude any non-CPU "
             "platform plugin."
+        )
+    elif resolved.type == "cpu" and shared_weights_dir is not None:
+        raise ValueError(
+            "YuE2 cannot share AR weights between stages on CPU. Remove the "
+            "shared_weights_dir override so that each stage loads its own weights."
         )
     else:
         return resolved
@@ -67,14 +73,15 @@ def create_acoustic_executor(
     gpu_id: int | None = None,
     device: str | None = None,
 ) -> Yue2AcousticScheduler:
+    borrowed_weights_dir = shared_weights_dir if share_ar_weights else None
     runtime = Yue2Runtime.from_pretrained(
         model_path,
         vae_path,
-        serving_device(device, gpu_id),
+        serving_device(resolve_concrete_device(device, gpu_id), borrowed_weights_dir),
         vae_core_frames=vae_core_frames,
         vae_halo_frames=vae_halo_frames,
         fuse_projections=fuse_projections,
         fused_kernels=fused_kernels,
-        shared_weights_dir=shared_weights_dir if share_ar_weights else None,
+        shared_weights_dir=borrowed_weights_dir,
     )
     return Yue2AcousticScheduler(runtime)

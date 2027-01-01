@@ -481,9 +481,10 @@ def test_stages_accept_the_host_accelerator_and_reject_cpu(
 ) -> None:
     monkeypatch.setattr(current_platform, "device_type", "xpu", raising=False)
     monkeypatch.setattr(current_platform, "is_cpu", lambda: False)
-    assert serving_device(None, 0) == torch.device("xpu", 0)
+    xpu = torch.device("xpu", 0)
+    assert serving_device(xpu, "weights") == xpu
     with pytest.raises(ValueError, match="accelerator"):
-        serving_device("cpu", 0)
+        serving_device(torch.device("cpu"), None)
     with pytest.raises(ValueError, match="accelerator"):
         create_ar_executor("model", max_concurrency=1, device="cpu")
 
