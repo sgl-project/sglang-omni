@@ -981,7 +981,13 @@ class Speech:
             is_judged = self.locked_task() is not None and not self.hooks.hears_user
             before, rest, begun = None, [], None
             spoken_s = len(self.speech) * seconds
-            if not is_judged or spoken_s < SEGMENT_FROM_S:
+            answering_question = (
+                self.speech_question_id is not None
+                and self.speech_question_id == self.current_question_id()
+                and not self.resume_question
+            )
+            split_after_s = SEGMENT_S if answering_question else SEGMENT_FROM_S
+            if not is_judged or spoken_s < split_after_s:
                 pass
             elif self.silence_s >= VAD_EARLY_S:
                 # The job begun in this pause has heard all of the part, so it is not cut off.
