@@ -879,10 +879,10 @@ def test_reply_resumes_the_same_task_without_routing_or_typing(
     asyncio.run(run())
 
 
-def test_windows_reply_input_keeps_question_then_restores_physical_interrupt(
+def test_the_users_input_keeps_a_question_and_the_task_after_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Clicking and typing a Windows browser reply previously cancelled its waiting task."""
+    """The click and the keys of a reply in a browser cancelled the task that waited for it."""
 
     async def run() -> None:
         async with dialogue(monkeypatch) as gateway:
@@ -911,53 +911,15 @@ def test_windows_reply_input_keeps_question_then_restores_physical_interrupt(
                 await resumed.wait()
                 assert gateway.pending_question is None and gateway.task is active
                 gateway.on_input(False)
+                await asyncio.sleep(0)
+                assert gateway.task is active and not active.done()
+                gateway.on_input(True)
                 await asyncio.gather(active, return_exceptions=True)
                 assert active.cancelled() and owner.stopped.is_set()
                 assert gateway.task is None
             finally:
                 active.cancel()
                 await asyncio.gather(active, return_exceptions=True)
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize(
-    "state", ["escape", "confirmation", "stale_owner", "done", "absent"]
-)
-def test_question_input_exemption_does_not_disable_other_interrupts(
-    monkeypatch: pytest.MonkeyPatch, state: str
-) -> None:
-    """Only a live Windows clarification can exempt ordinary physical input."""
-
-    async def run() -> None:
-        async with dialogue(monkeypatch) as gateway:
-            patch_all(monkeypatch, "session", "DESKTOP", True)
-            patch_all(monkeypatch, "session", "MACOS", False)
-            gateway.stop = AsyncMock()
-            question = asyncio.create_task(
-                gateway.ask_user("Which day?", gateway.executor)
-            )
-            try:
-                await asyncio.sleep(0)
-                if state == "confirmation":
-                    gateway.pending_confirm = asyncio.get_running_loop().create_future()
-                elif state == "stale_owner":
-                    gateway.question_owner = Mock(), gateway.task
-                elif state == "done":
-                    gateway.pending_question.set_result("Friday")
-                elif state == "absent":
-                    gateway.cancel_question()
-                gateway.on_input(state == "escape")
-                await asyncio.sleep(0)
-                gateway.stop.assert_awaited_once()
-                assert gateway.stop.await_args.args[0] == (
-                    "key" if state == "escape" else "user input"
-                )
-            finally:
-                question.cancel()
-                await asyncio.gather(question, return_exceptions=True)
-                if gateway.pending_confirm is not None:
-                    gateway.pending_confirm.cancel()
 
     asyncio.run(run())
 

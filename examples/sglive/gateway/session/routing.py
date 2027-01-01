@@ -132,7 +132,7 @@ REPLY_EVENTS = ("action", "declined", "assistant_message", "done")
 # In tick style the policy types, presses keys and opens things itself, so a router's answer counts only if it says that words during a task are no request, or one that waits until the task is over.
 NO_REQUEST = ("ignore", "stop", "progress", "other", "resume")
 # The reasons of a stop by the user: a word, a Stop button, Escape, or a click or key of their own.
-USER_STOPS = ("voice", "button", "bar", "key", "user input")
+USER_STOPS = ("voice", "button", "bar", "key")
 
 
 @dataclass(frozen=True)

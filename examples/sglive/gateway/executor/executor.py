@@ -79,6 +79,7 @@ from gateway.executor.options import (
     MACOS,
     STYLE,
     VIEWPORT,
+    WINDOWS,
     dump,
 )
 from gateway.executor.prefill import FramePrefill
@@ -1143,6 +1144,14 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                     if self.page.foreground() != fence:
                         repetitions = 0
+                        if (
+                            WINDOWS
+                            and self.page.has_user_acted(fence)
+                            and await self.waited_for_user()
+                        ):
+                            steps_left.append(step)
+                        else:
+                            pass
                         continue
                     else:
                         self.table = controls
@@ -1563,7 +1572,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         title = await self.tabs.title(self.page, for_router=True)
                     # Two pages or windows often share a title, so it only labels the note.
                     if DESKTOP:
-                        window = fence.window if MACOS else fence
+                        window = fence.window if MACOS or WINDOWS else fence
                         clicked_since = any(
                             metric.action["action"] in ("click", "double_click")
                             for metric in self.metrics[looked_at_metric:]
@@ -2434,7 +2443,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         )
                         is_user = False
                         if (
-                            MACOS
+                            (MACOS or WINDOWS)
                             and self.page.foreground() != fence
                             and self.page.has_user_acted(fence)
                         ):
@@ -2648,7 +2657,7 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                         except PlaywrightError:
                             # Nothing was done yet, so look once more before giving the request up.
                             if (
-                                MACOS
+                                (MACOS or WINDOWS)
                                 and self.page.has_user_acted(fence)
                                 and await self.waited_for_user()
                             ):
@@ -3002,7 +3011,12 @@ class Executor(ModelCalls, PageChecks, BrowserActions):
                                             self.may_act.press_guard()
                                         )
                                         try:
-                                            observation = await self.execute(action)
+                                            with (
+                                                self.page.acting(fence)
+                                                if WINDOWS
+                                                else nullcontext()
+                                            ):
+                                                observation = await self.execute(action)
                                             if isinstance(observation, dict):
                                                 execution_method = observation.get(
                                                     "execution_method"

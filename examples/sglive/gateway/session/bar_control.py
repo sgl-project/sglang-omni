@@ -193,47 +193,23 @@ class BarControl:
             pass
         if is_bar_input and not is_escape:
             return
-        # Note (Jiaxin Deng): on a Mac the user can click, type and scroll beside a task. Only a stop that they mean ends it;
-        # an action that meets their input is refused and the model looks again.
-        if MACOS and not is_escape:
-            self.typed_target = None
-            return
-        else:
-            pass
-        # Note (Jinyan): without native controls, a browser client without hello.pid receives the clicks and keys used to answer.
-        if (
-            DESKTOP
-            and not MACOS
-            and not self.native_controls_active
-            and not is_escape
-            and self.client_process_id is None
-            and self.pending_confirm is None
-            and self.pending_question is not None
-            and self.owns_question(self.question_id, self.pending_question)
-        ):
-            return
         # The user may have sent the dictated words, or put the cursor elsewhere.
         self.typed_target = None
-        if self.input_stop and not self.input_stop.done():
-            # A busy loop can run several hook callbacks (a touchpad scroll sends many) before the queued stop begins; it covers them all.
-            self.input_stop_reason = "key" if is_escape else self.input_stop_reason
-        elif (
-            is_escape
-            or self.pending
-            or self.speech
-            or self.dictating
-            or (self.task and not self.task.done())
-        ):
-            self.input_stop_reason = "key" if is_escape else "user input"
+        # Note (Jiaxin Deng): the user can click, type and scroll beside a task. Only a stop that they mean ends it;
+        # an action that meets their input is refused and the model looks again.
+        if not is_escape:
+            return
+        elif self.input_stop is None or self.input_stop.done():
             self.input_stop = asyncio.create_task(
                 self.stop_for_input(time.perf_counter())
             )
         else:
+            # A key held down repeats before the queued stop begins; it covers them all.
             pass
 
     async def stop_for_input(self, since: float) -> None:
         self.input_stop = None
-        await self.stop(self.input_stop_reason, since)
+        await self.stop("key", since)
 
     async def handle_bar_command(self, command: str, origin: str = "the bar") -> None:
         if not self.desktop_connected or self.desktop_ending or not self.clients:

@@ -269,8 +269,6 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         self.stop_generation = 0
         # The stop that physical input asked for, until it begins.
         self.input_stop: asyncio.Task[None] | None = None
-        # Escape among the input it covers makes it the key stop.
-        self.input_stop_reason = "user input"
         self.running_stop: RunningStop | None = None
         self.speech_generation = 0
         self.input_generation = 0
@@ -829,14 +827,10 @@ class Gateway(Speech, Routing, Questions, BarControl, Front):
         first = self.running_stop
         if reason == "superseded":
             await self.stop_now(reason, since)
-        elif (
-            reason in ("user input", "key")
-            and first is not None
-            and first.executor is self.executor
-        ):
+        elif reason == "key" and first is not None and first.executor is self.executor:
             # note (onedaydayy): the stopped task leaves self.task before its cleanup ends, so this stop finds it gone
             # and would report stopped while the task was still releasing a button.
-            if reason == "key" and first.reason not in ("disconnect", "shutdown"):
+            if first.reason not in ("disconnect", "shutdown"):
                 first.reason = "key"
             else:
                 pass

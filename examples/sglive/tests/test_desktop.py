@@ -1267,17 +1267,17 @@ def test_windows_touch_and_pen_taps_count_as_the_user(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows physical input")
 @pytest.mark.parametrize(
-    "pid,kind,target,confirm_acts,question_acts",
+    "pid,kind,target,confirm_acts",
     [
-        (77, "LeftMouseDown", 77, True, True),
-        (77, "LeftMouseDown", 78, False, False),
-        (77, "ScrollWheel", 77, True, True),
-        (77, "ScrollWheel", 78, False, False),
-        (77, "KeyDown", 77, True, True),
-        (77, "KeyDown", 78, False, False),
-        (77, "Escape", 77, False, False),
-        (None, "LeftMouseDown", 77, False, True),
-        ("77", "LeftMouseDown", 77, False, True),
+        (77, "LeftMouseDown", 77, True),
+        (77, "LeftMouseDown", 78, False),
+        (77, "ScrollWheel", 77, True),
+        (77, "ScrollWheel", 78, False),
+        (77, "KeyDown", 77, True),
+        (77, "KeyDown", 78, False),
+        (77, "Escape", 77, False),
+        (None, "LeftMouseDown", 77, False),
+        ("77", "LeftMouseDown", 77, False),
     ],
 )
 @pytest.mark.parametrize("asks", ["confirm_request", "assistant_message"])
@@ -1288,10 +1288,9 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
     kind: str,
     target: int,
     confirm_acts: bool,
-    question_acts: bool,
 ) -> None:
-    """When a Windows client names its process in hello, only input on its windows is exempt during prompts."""
-    acts = confirm_acts if asks == "confirm_request" else question_acts
+    """After other input meanwhile a yes does nothing, as on a Mac. An answer to a question acts on nothing, so only Escape ends it."""
+    acts = confirm_acts if asks == "confirm_request" else kind != "Escape"
     user32 = Mock()
     user32.GetForegroundWindow.return_value = 500
     user32.WindowFromPoint.return_value = 500
@@ -1315,6 +1314,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         key_filter = keyboard_listener.call_args.kwargs["win32_event_filter"]
         mouse_filter = mouse_listener.call_args.kwargs["win32_event_filter"]
         page = Desktop(monitor=listeners)
+        page.foreground = lambda: windows_desktop.Target(500, listeners.generation)
         page.keyboard = Mock(
             press=AsyncMock(side_effect=lambda key: page.actions.append("press_key"))
         )
@@ -1325,7 +1325,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         async def record(event: dict) -> None:
             if event["type"] == asks:
                 asked.set()
-            elif event["type"] in ("action", "done", "stopped"):
+            elif event["type"] in ("action", "done", "error", "stopped"):
                 finished.set()
 
         async def ask(agent: Executor, task: str) -> None:
@@ -1336,6 +1336,7 @@ def test_windows_only_input_on_the_client_answers_what_the_gateway_asks(
         monkeypatch.setattr(gateway, "broadcast", record)
         monkeypatch.setattr(server, "gateway", gateway)
         patch_all(monkeypatch, "session", "DESKTOP", True)
+        patch_all(monkeypatch, "executor", "DESKTOP", True)
         patch_all(monkeypatch, "session", "MACOS", False)
         patch_all(monkeypatch, "session", "FRONT_WS", "")
         monkeypatch.setattr(server, "own_page", lambda socket: True)
@@ -3199,7 +3200,7 @@ def test_windows_elements_retries_after_transient_uia_error(
 
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
-    page.foreground = lambda: 42
+    page.front_window = lambda: 42
     monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
@@ -3220,7 +3221,7 @@ def test_windows_elements_skips_zero_foreground_handle(
 
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
-    page.foreground = lambda: 0
+    page.front_window = lambda: 0
     monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
@@ -3240,7 +3241,7 @@ def test_windows_elements_caches_empty_result_from_successful_read(
 
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     page.no_controls = set()
-    page.foreground = lambda: 99
+    page.front_window = lambda: 99
     monkeypatch.setattr(windows_desktop.user32, "FindWindowW", Mock(return_value=0))
 
     assert asyncio.run(page.elements()) == []
@@ -3556,7 +3557,7 @@ def test_windows_elements_include_visible_taskbar_buttons_for_a_window_without_c
     visible: bool,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
-    page.foreground = Mock(return_value=42)
+    page.front_window = Mock(return_value=42)
     page.no_controls = {42}
     page.mouse = types.SimpleNamespace(size=(1280, 960))
     button = {"name": "Taskbar: Example Editor", "rect": (200, 920, 244, 960)}
@@ -3590,7 +3591,7 @@ def test_windows_taskbar_click_only_uses_the_verified_point(
     page.mouse = Mock()
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     monkeypatch.setattr(
-        page, "foreground", Mock(return_value=19 if case == "wrong-window" else 10)
+        page, "front_window", Mock(return_value=19 if case == "wrong-window" else 10)
     )
     hit_button = Mock(
         CurrentAutomationId=(
@@ -3612,9 +3613,13 @@ def test_windows_taskbar_click_only_uses_the_verified_point(
         "taskbar_runtime_id": (1, 2),
     }
     can_click = Mock(return_value=case != "interrupted")
+    target = windows_desktop.Target(window=10, generation=0)
+    monkeypatch.setattr(
+        windows_desktop.user32, "GetAsyncKeyState", Mock(return_value=0)
+    )
 
     if case == "click":
-        assert asyncio.run(page.click_taskbar_button(button, 10, can_click)) == (
+        assert asyncio.run(page.click_taskbar_button(button, target, can_click)) == (
             222,
             940,
         )
@@ -3623,7 +3628,7 @@ def test_windows_taskbar_click_only_uses_the_verified_point(
         )
     else:
         with pytest.raises(PlaywrightError, match="taskbar button"):
-            asyncio.run(page.click_taskbar_button(button, 10, can_click))
+            asyncio.run(page.click_taskbar_button(button, target, can_click))
         page.mouse.controller.click.assert_not_called()
     if case == "covered":
         automation.ElementFromPoint.assert_not_called()
@@ -3706,7 +3711,7 @@ def test_windows_open_app_restores_an_existing_window(
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     page.keyboard = AsyncMock()
-    page.foreground = Mock(side_effect=[10, 10, 42])
+    page.front_window = Mock(side_effect=[10, 10, 42])
     monkeypatch.setattr(
         windows_desktop, "matching_windows", Mock(return_value=[42, 43])
     )
@@ -3740,7 +3745,7 @@ def test_windows_open_app_retries_before_falling_back_to_start(
     page.keyboard = AsyncMock()
     page.keyboard.controller = MagicMock()
     foreground_windows = [10] * 11 + [42] if activated else [10] * 20 + [20, 43, 43]
-    page.foreground = Mock(side_effect=foreground_windows)
+    page.front_window = Mock(side_effect=foreground_windows)
     monkeypatch.setattr(
         windows_desktop, "matching_windows", Mock(side_effect=[[42], [42, 43]])
     )
@@ -3787,7 +3792,7 @@ def test_windows_open_app_falls_back_to_start_search(
     monkeypatch.setattr(page, "leave_system_prompts", Mock())
     page.keyboard = AsyncMock()
     needs_browser_verification = name == "Chrome"
-    page.foreground = Mock(
+    page.front_window = Mock(
         side_effect=(
             [10, 10, 20, 41, 43, 43] if needs_browser_verification else [10, 10, 20, 43]
         )
@@ -3815,7 +3820,7 @@ def test_windows_open_app_stops_when_system_dialog_appears_during_activation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     page = windows_desktop.DesktopPage.__new__(windows_desktop.DesktopPage)
-    page.foreground = Mock(return_value=10)
+    page.front_window = Mock(return_value=10)
     page.keyboard = AsyncMock()
     page.keyboard.controller = MagicMock()
     monkeypatch.setattr(windows_desktop, "matching_windows", Mock(return_value=[42]))

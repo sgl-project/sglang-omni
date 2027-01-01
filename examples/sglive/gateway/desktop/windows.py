@@ -7,8 +7,8 @@ import ctypes
 import io
 import os
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
@@ -22,6 +22,7 @@ from gateway.desktop.system_prompts import (
 )
 from gateway.desktop.windows_volume import set_muted, set_volume
 from gateway.executor.actions import presses_focused, risky_control, split_shortcut
+from gateway.executor.browser import UserActed
 from gateway.executor.options import VIEWPORT, dump
 from PIL import ImageGrab
 from playwright.async_api import Error as PlaywrightError
@@ -32,6 +33,11 @@ SETTLE_S = 0.4
 HOLD_CHECK_S = 0.05
 # How long a cancelled paste keeps its text on the clipboard for a Control+V still in flight.
 PASTE_GRACE_S = 0.5
+# After an action met the user's own input: how long they must pause, and the longest wait for that. The same as on a Mac.
+USER_PAUSE_S = 0.5
+USER_WAIT_S = 10
+# The left and the right button of the mouse.
+MOUSE_BUTTON_KEY_CODES = (0x01, 0x02)
 VK_OEM_PLUS = 0xBB
 MODIFIERS = {
     "control": keyboard.Key.ctrl,
@@ -1208,20 +1214,37 @@ def hit_entry(info: dict | None) -> tuple[WindowsHit, str] | None:
     )
 
 
+def user_holds_button() -> bool:
+    """Whether a mouse button is down, as while the user drags. SGLive's own press counts too, so ask before it."""
+    return any(
+        user32.GetAsyncKeyState(button) & 0x8000 for button in MOUSE_BUTTON_KEY_CODES
+    )
+
+
+@dataclass(frozen=True)
+class Target:
+    """The window in front, and how often the user had clicked, typed or scrolled by then."""
+
+    window: int
+    generation: int
+
+
 class DesktopPage:
     url = "desktop://windows"
+    monitor: InputListeners | None = None
+    # What the action that is running was planned on.
+    acting_on: Target | None = None
 
     def __init__(self) -> None:
         # Per-monitor DPI awareness, so screenshot pixels and pointer coordinates are the same pixels.
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        self.mouse = DesktopMouse(guard=self.leave_system_prompts)
+        self.mouse = DesktopMouse(guard=self.check_action)
         width, height = self.mouse.size
         # The model sees the screen at its own aspect ratio, 1280 wide.
         VIEWPORT["height"] = round(VIEWPORT["width"] * height / width)
-        self.keyboard = DesktopKeyboard(guard=self.leave_system_prompts)
+        self.keyboard = DesktopKeyboard(guard=self.check_action)
         # Note (Jiaxin Deng): reading the control tree of a game costs 250 ms a step and always finds nothing.
         self.no_controls: set[int] = set()
-        self.monitor: InputListeners | None = None
 
     @property
     def pointer_bar(self) -> BarProcess | None:
@@ -1235,11 +1258,45 @@ class DesktopPage:
         else:
             pass
 
+    @contextmanager
+    def acting(self, target: Target) -> Iterator[None]:
+        """Cuts the action inside short when it meets the user's own input."""
+        self.acting_on = target
+        try:
+            yield
+        finally:
+            self.acting_on = None
+
+    def check_action(self) -> None:
+        self.leave_system_prompts()
+        if self.acting_on is not None and (
+            self.has_user_acted(self.acting_on)
+            or (not self.mouse.is_held and user_holds_button())
+        ):
+            raise UserActed()
+        else:
+            pass
+
+    def has_user_acted(self, target: Target) -> bool:
+        return target.generation != self.input_count()
+
+    def is_same_window(self, target: Target) -> bool:
+        return target.window == self.front_window()
+
+    async def wait_for_user(self) -> None:
+        """Wait until the user pauses, so that the next look is not out of date at once."""
+        deadline = time.monotonic() + USER_WAIT_S
+        while time.monotonic() < deadline and (
+            user_holds_button()
+            or time.monotonic() - self.monitor.acted_at < USER_PAUSE_S
+        ):
+            await asyncio.sleep(0.05)
+
     def leave_system_prompts(self) -> None:
         """UAC, SmartScreen and credential dialogs are for the user alone: no picture and no act while Windows asks."""
         if is_secure_desktop():
             raise PlaywrightError(WINDOWS_SYSTEM_PROMPT_MESSAGE)
-        front_window = self.foreground()
+        front_window = self.front_window()
         front_pid = window_process_id(front_window) or 0
         front_class = window_class_name(front_window)
         snapshot_cache: list[dict[int, str] | None] = [None]
@@ -1278,17 +1335,24 @@ class DesktopPage:
     async def wait_for_load_state(self, state: str, timeout: float = 0) -> None:
         pass
 
-    def foreground(self) -> int:
+    def front_window(self) -> int:
         return user32.GetForegroundWindow() or 0
 
+    def foreground(self) -> Target:
+        count = self.input_count()
+        return Target(self.front_window(), count)
+
+    def input_count(self) -> int:
+        return self.monitor.generation if self.monitor is not None else 0
+
     async def title(self) -> str:
-        return window_title(self.foreground()) or "Windows desktop"
+        return window_title(self.front_window()) or "Windows desktop"
 
     async def elements(self) -> list[dict]:
         """Read foreground controls and visible taskbar app buttons."""
         from gateway.desktop import uia
 
-        window = self.foreground()
+        window = self.front_window()
         loop = asyncio.get_running_loop()
         found = []
         if window and window not in self.no_controls:
@@ -1372,7 +1436,7 @@ class DesktopPage:
         return hit_entry(info)
 
     async def action_hits(
-        self, target: int, action: dict
+        self, target: Target, action: dict
     ) -> tuple[tuple[WindowsHit, str] | None, ...]:
         """Inspect the Windows UIA controls an action will press before confirmation or dispatch."""
         kind = action["action"]
@@ -1387,7 +1451,7 @@ class DesktopPage:
         return ()
 
     @staticmethod
-    def same_hits(target: int, before: tuple, after: tuple) -> bool:
+    def same_hits(target: Target, before: tuple, after: tuple) -> bool:
         """Whether the Windows controls hit after confirmation still match those approved."""
         if before == after:
             return True
@@ -1442,7 +1506,7 @@ class DesktopPage:
             return actual
 
     async def click_taskbar_button(
-        self, entry: dict, foreground: int, can_click: Callable[[], bool]
+        self, entry: dict, target: Target, can_click: Callable[[], bool]
     ) -> tuple[int, int]:
         from gateway.desktop import uia
 
@@ -1464,10 +1528,12 @@ class DesktopPage:
         except comtypes.COMError:
             raise PlaywrightError("Could not verify the taskbar button") from None
         self.leave_system_prompts()
-        if (
+        if self.has_user_acted(target) or user_holds_button():
+            raise UserActed()
+        elif (
             not matches
             or not can_click()
-            or self.foreground() != foreground
+            or not self.is_same_window(target)
             or not taskbar_owns_point(taskbar, point)
         ):
             raise PlaywrightError("The taskbar button or foreground window changed")
@@ -1489,10 +1555,10 @@ class DesktopPage:
         if not name:
             raise PlaywrightError("No application name was supplied")
         self.leave_system_prompts()
-        before = self.foreground()
+        before = self.front_window()
         windows = await asyncio.to_thread(matching_windows, name)
         self.leave_system_prompts()
-        if self.foreground() != before:
+        if self.front_window() != before:
             raise PlaywrightError("Foreground window changed during application lookup")
         if before in windows:
             dump(f"  open app: already in foreground (window {before})")
@@ -1508,7 +1574,7 @@ class DesktopPage:
                 if attempt == 0:
                     user32.SetForegroundWindow(window)
                 elif (
-                    self.foreground() == before
+                    self.front_window() == before
                     and not user32.GetAsyncKeyState(VK_MENU) & 0x8000
                 ):
                     # Note (CruxZhou): Windows can reject the first call from a background process until it sends input.
@@ -1518,7 +1584,7 @@ class DesktopPage:
                 else:
                     pass
                 for _ in range(8):
-                    active = self.foreground()
+                    active = self.front_window()
                     if active in windows and not user32.IsIconic(active):
                         self.leave_system_prompts()
                         dump(f"  open app: activated existing window {active}")
@@ -1531,7 +1597,7 @@ class DesktopPage:
                     else:
                         await asyncio.sleep(0.05)
             self.leave_system_prompts()
-            active = self.foreground()
+            active = self.front_window()
             if active in windows and not user32.IsIconic(active):
                 dump(f"  open app: activated existing window {active}")
                 return
@@ -1545,7 +1611,7 @@ class DesktopPage:
         # not allowed to take the foreground (Windows only flashes its taskbar button), so typing would land elsewhere.
         dump(f"  open app: searching Start for {name}")
         await self.keyboard.press("win")
-        start = self.foreground()
+        start = self.front_window()
         if start in (0, before):
             raise PlaywrightError("Start search did not come to the front")
         else:
@@ -1557,11 +1623,11 @@ class DesktopPage:
         for tick in range(40):
             await asyncio.sleep(0.1)
             self.leave_system_prompts()
-            active = self.foreground()
+            active = self.front_window()
             if active not in (before, start, 0):
                 if (windows or app_name_key(name) in CHROMIUM_BROWSERS) and (
                     active not in await asyncio.to_thread(matching_windows, name)
-                    or self.foreground() != active
+                    or self.front_window() != active
                 ):
                     continue
                 else:
@@ -1570,7 +1636,7 @@ class DesktopPage:
                     return
             # Note (Jiaxin Deng): with a Chinese input method on, the first Enter only commits the letters into
             # the search box. Search still being in front means nothing launched, so Enter is safe to repeat.
-            if tick in (12, 24) and self.foreground() == start:
+            if tick in (12, 24) and self.front_window() == start:
                 await self.keyboard.press("enter")
         raise PlaywrightError(f"{name} did not come to the front")
 
@@ -1646,6 +1712,9 @@ class InputListeners(tuple):
     bar: BarProcess | None
     # False while the user has another shortcut for stopping, as in Voxt.
     escape_stops = not settings.supervised
+    # How often the user clicked, typed or scrolled outside the bar, and when they last did.
+    generation = 0
+    acted_at = 0.0
 
     def __new__(cls, keyboard_listener, mouse_listener):
         instance = super().__new__(cls, (keyboard_listener, mouse_listener))
@@ -1656,6 +1725,10 @@ class InputListeners(tuple):
         """The processes whose windows take input that is not a takeover."""
         bar_process_id = self.bar.window_process_id if self.bar is not None else None
         return {self.client_process_id, bar_process_id} - {None}
+
+    def count_input(self) -> None:
+        self.generation += 1
+        self.acted_at = time.monotonic()
 
 
 def on_physical_input(callback) -> InputListeners:
@@ -1668,6 +1741,8 @@ def on_physical_input(callback) -> InputListeners:
                 if not any(
                     user32.GetAsyncKeyState(key) & 0x8000 for key in MODIFIER_KEY_CODES
                 ):
+                    # It may close something on the screen, but it is for the app in front.
+                    listeners.count_input()
                     return True
                 else:
                     is_escape = False
@@ -1678,8 +1753,13 @@ def on_physical_input(callback) -> InputListeners:
                     not is_escape
                     and window_process_id(user32.GetForegroundWindow()) in exempt
                 )
+                if not is_client:
+                    listeners.count_input()
+                else:
+                    pass
                 callback(is_escape, is_client)
             else:
+                listeners.count_input()
                 callback(is_escape)
         else:
             pass
@@ -1695,8 +1775,13 @@ def on_physical_input(callback) -> InputListeners:
                     and os.path.basename(process_executable(process_id) or "").lower()
                     in INPUT_METHOD_PROGRAMS
                 )
+                if not is_client:
+                    listeners.count_input()
+                else:
+                    pass
                 callback(False, is_client)
             else:
+                listeners.count_input()
                 callback(False)
         else:
             pass

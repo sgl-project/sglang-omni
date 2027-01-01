@@ -139,11 +139,10 @@ def test_stopped_task_keeps_context_without_carrying_over_actions(
     assert "keep every part" not in prompt
 
 
-@pytest.mark.parametrize("is_escape", [False, True])
 def test_a_task_the_user_ended_by_hand_is_not_carried_on(
-    prompt_gateway: Gateway, is_escape: bool
+    prompt_gateway: Gateway,
 ) -> None:
-    """After a click or key of the user, the next request was told to keep every part of the ended one."""
+    """After a stop by the user, the next request was told to keep every part of the ended one."""
     gateway = prompt_gateway
 
     async def run() -> None:
@@ -151,7 +150,7 @@ def test_a_task_the_user_ended_by_hand_is_not_carried_on(
         gateway.memory.record(EventKind.INSTRUCTION, "Read the question in WeChat.")
         gateway.memory.record(EventKind.ACTION, "open_app WeChat")
         gateway.task = asyncio.create_task(asyncio.Event().wait())
-        gateway.on_input(is_escape)
+        gateway.on_input(True)
         await gateway.input_stop
 
     asyncio.run(run())

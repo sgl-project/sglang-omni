@@ -358,7 +358,7 @@ def windows_desktop_page(monkeypatch: pytest.MonkeyPatch, state: dict) -> tuple:
     keyboard_obj.guard = page.leave_system_prompts
     page.mouse = mouse_obj
     page.keyboard = keyboard_obj
-    monkeypatch.setattr(page, "foreground", lambda: state["front_hwnd"])
+    monkeypatch.setattr(page, "front_window", lambda: state["front_hwnd"])
     return page, mouse_ctrl, keyboard_ctrl
 
 
